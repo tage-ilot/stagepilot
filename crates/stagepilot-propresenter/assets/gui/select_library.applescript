@@ -12,9 +12,15 @@ on run argv
 			tell process "ProPresenter"
 				set stepName to "find the library row"
 				set w to window "ProPresenter"
-				repeat with e in (entire contents of w)
+				-- The window's elements are read ONCE into a list and then taken one by one: looping over `entire contents` itself hands
+				-- out references that macOS cannot resolve later ("Can't make item N ... into type specifier"). ProPresenter 19 shows the
+				-- library names as text fields (AXTextField), older ones as plain text (AXStaticText): both are accepted.
+				set els to entire contents of w
+				repeat with idx from 1 to (count of els)
+					set e to item idx of els
 					try
-						if role of e is "AXStaticText" and (value of e as text) is target then
+						set r to role of e
+						if (r is "AXStaticText" or r is "AXTextField") and (value of e as text) is target then
 							set p to position of e
 							set s to size of e
 							set cx to (item 1 of p) + (item 1 of s) / 2

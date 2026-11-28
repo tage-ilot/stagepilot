@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **The first slide of a song no longer shows twice.** ProPresenter answers the trigger for a song's first slide and switches to it about a tenth of a second later. StagePilot checked at once, took the song for not shown and triggered it again two seconds later, so the first slide and its background started over (9 of 14 songs on the rig). It now waits up to 0.6 s for ProPresenter to switch, and never triggers a song again that is already on screen.
+- **Presenter Link can select the Playback library on screen on a ProPresenter that lists its libraries as text fields.** The list of libraries was only looked for as plain text and read item by item, which macOS refused (`Can't make item N ... into type specifier`), so `Open the Playback library in ProPresenter once` never cleared by itself. The list is now read once and both kinds of entry are accepted. The same item-by-item reading is fixed in the song import script. This changes the Presenter Link helper on the ProPresenter computer (0.1.1 to 0.1.2); it updates itself.
+- **The Auto-Presenter follows a 4 Line template from Playback.** The 4 Line cues are not the 2 Line ones halved (a verse of 8 slides has 4 cues, a chorus 3, a bridge 2, each tag 1), so a 4 Line song was refused as `Cues do not match the file`. When no line count fits, StagePilot now maps each section on its own, spreading that section's slides over its cues, and says `Aligned by section (Playback has fewer slides than the file)`. If a section's cues still do not fit the file, the song is followed by bars with the same plain sentence as before, never by a wrong slide.
+
 ## [2.46.0-rc.2] - 2026-11-27
 
 ### Added

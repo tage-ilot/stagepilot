@@ -77,6 +77,15 @@ describe("a song's chip", () => {
     expect(twoLine).toMatchObject({ lines_per_slide: 2, template: "ProPresenter 2 Line Template" });
   });
 
+  it("marks a song followed section by section (a 4 Line series that is no whole number of lines) as one to check, with the tip", () => {
+    const [bySection] = followSongs({ code: "cues_by_section", text: "Aligned by section (Playback has fewer slides than the file)", advice: "Matching the template is still best: in Playback choose a ProPresenter 1 Line Template for this song", lines_per_slide: 1, playback_lines: null, template: "ProPresenter 1 Line Template" });
+    expect(songChipWords(bySection!)).toEqual({ word: "Aligned by section (Playback has fewer slides than the file)", mark: "!", tone: "warning" });
+    expect(bySection).toMatchObject({ following: "cues" });
+    expect(hasNoCues(bySection!)).toBe(false);
+    expect(hasFix(bySection!)).toBe(true);
+    expect(templateFix(bySection!)).toContain("Lyrics Bus, ProPresenter 1 Line Template, Update.");
+  });
+
   it("marks a song followed by lines (Playback and the file count lines per slide differently) as one to check, with the two numbers and the one-sentence tip", () => {
     const [byLines] = followSongs({ code: "cues_by_lines", text: "Aligned by lines (Playback 2 per slide, the file 1 per slide)", advice: "Matching the template is still best: in Playback choose a ProPresenter 1 Line Template for this song", lines_per_slide: 1, playback_lines: 2, template: "ProPresenter 1 Line Template" });
     expect(songChipWords(byLines!)).toEqual({ word: "Aligned by lines (Playback 2 per slide, the file 1 per slide)", mark: "!", tone: "warning" });

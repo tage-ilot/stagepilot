@@ -566,9 +566,69 @@ async fn a_wrong_presentation_is_shown_again_at_most_once_every_two_seconds() {
         .iter()
         .filter(|c| c.starts_with("active_presentation"))
         .count();
-    assert!(reads <= 10, "{reads} reads: {:?}", rig.api.calls());
+    // (Each try also asks every 50 ms for up to 0.6 s whether the item has come up: 13 reads.)
+    assert!(
+        reads <= 10 + 13 * items,
+        "{reads} reads: {:?}",
+        rig.api.calls()
+    );
     assert_eq!(rig.api.active_file().as_deref(), Some("Second Song"));
     assert_eq!(follower.handle().status().state, FollowState::Following);
+}
+
+// ---- ProPresenter switches late ------------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn an_item_that_propresenter_switches_100_ms_late_is_shown_once_and_counted_as_good() {
+    let rig = rig();
+    let all = songs(&rig, true).await;
+    // The rig run: the trigger is answered, the presentation is the active one about 105 ms later.
+    // Another song is on screen, so the item really has to switch it.
+    assert!(rig.api.open_presentation("Second Song"));
+    rig.api
+        .switch_items_after(std::time::Duration::from_millis(100));
+    let mut follower = Follower::new(Timing::default());
+    let mut clock = Clock::start(61.0);
+    // 6 s of steps is far past the 2 s the item used to be shown again after.
+    advance(&mut follower, &rig.api, &all[0], &mut clock, 6.0, true, 0).await;
+    assert_eq!(rig.api.item_triggers(), 1, "{:?}", log(&rig.api));
+    assert_eq!(&log(&rig.api)[..2], strings(&["item:0", "slide:15"]));
+    let items: Vec<_> = follower
+        .handle()
+        .recent_triggers()
+        .into_iter()
+        .filter(|r| r.slide == 0)
+        .collect();
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert!(items[0].ok, "{items:?}");
+    assert_eq!(follower.handle().status().state, FollowState::Following);
+}
+
+#[tokio::test]
+async fn an_item_that_shows_up_after_the_wait_is_not_triggered_again() {
+    let rig = rig();
+    let all = songs(&rig, true).await;
+    // Later than the 0.6 s the item is waited for: that try counts as failed ...
+    assert!(rig.api.open_presentation("Second Song"));
+    rig.api
+        .switch_items_after(std::time::Duration::from_millis(800));
+    let mut follower = Follower::new(Timing::default());
+    let mut clock = Clock::start(61.0);
+    advance(&mut follower, &rig.api, &all[0], &mut clock, 0.1, true, 0).await;
+    assert_eq!(rig.api.item_triggers(), 1);
+    let first = follower.handle().recent_triggers();
+    assert!(!first[0].ok, "{first:?} {:?}", rig.api.calls());
+    // ... but ProPresenter did switch. At the next try the item is on screen, so it is not triggered a second time.
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    advance(&mut follower, &rig.api, &all[0], &mut clock, 4.0, true, 0).await;
+    assert_eq!(rig.api.item_triggers(), 1, "{:?}", log(&rig.api));
+    assert_eq!(rig.api.active_file().as_deref(), Some("Oh My Soul"));
+    assert_eq!(follower.handle().status().state, FollowState::Following);
+    assert!(
+        !rig.api.slides_triggered().is_empty(),
+        "{:?}",
+        log(&rig.api)
+    );
 }
 
 // ---- failures ----------------------------------------------------------------------------------------------------------

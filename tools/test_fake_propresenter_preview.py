@@ -173,7 +173,7 @@ class PreviewTests(unittest.TestCase):
             status, _, body = self.rig.call("GET", "/api/v1/propresenter-link/status")
             said = json.loads(body)
             self.assertEqual((said["mode"], said["state"]), ("helper", over["state"]), key)
-            self.assertEqual(said["bundled_version"], "0.1.1")
+            self.assertEqual(said["bundled_version"], "0.1.2")
             self.assertTrue(said["message"])
             if said["state"] in ("not_installed", "not_answering", "needs_command"):
                 self.assertFalse(said["can_import"])
@@ -204,7 +204,7 @@ class PreviewTests(unittest.TestCase):
         self.assertTrue(made["command"].startswith("curl -fsS http://192.168.1.20:"))
         self.assertIn("/propresenter-helper/", made["command"])
         self.assertTrue(made["expires_at"].endswith("Z"))
-        self.assertEqual(made["bundled_version"], "0.1.1")
+        self.assertEqual(made["bundled_version"], "0.1.2")
         status, _, body = self.rig.call("DELETE", "/api/v1/propresenter-link/helper-install")
         self.assertEqual(json.loads(body), {"ended": True})
         # Nothing of it reached the backend.

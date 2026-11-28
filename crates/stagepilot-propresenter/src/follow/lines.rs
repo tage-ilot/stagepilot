@@ -263,6 +263,7 @@ pub fn by_lines(
             check_section,
             uncertain: false,
             lines: Some(LineFit { playback: n, file }),
+            by_section: false,
         }),
     })
 }

@@ -119,7 +119,9 @@ on resultTable(fw)
 		try
 			return table 1 of scroll area 1 of group 3 of group 1 of fw
 		end try
-		repeat with e in (entire contents of fw)
+		set els to entire contents of fw
+		repeat with idx from 1 to (count of els)
+			set e to item idx of els
 			try
 				if role of e is "AXTable" then return e
 			end try
@@ -181,7 +183,9 @@ on run argv
 					set clicked to true
 				end try
 				if not clicked then
-					repeat with e in (entire contents of window "ProPresenter")
+					set els to entire contents of window "ProPresenter"
+					repeat with idx from 1 to (count of els)
+						set e to item idx of els
 						try
 							if role of e is "AXButton" and ((title of e as text) is "Search" or (description of e as text) is "Search") then
 								click e
@@ -201,7 +205,9 @@ on run argv
 		tell application "System Events"
 			tell process procName
 				set chosen to false
-				repeat with e in (entire contents of fw)
+				set els to entire contents of fw
+				repeat with idx from 1 to (count of els)
+					set e to item idx of els
 					try
 						set r to role of e
 						set n to my nameOf(e)
@@ -220,7 +226,9 @@ on run argv
 					end try
 				end repeat
 				if not chosen then
-					repeat with e in (entire contents of fw)
+					set els to entire contents of fw
+					repeat with idx from 1 to (count of els)
+						set e to item idx of els
 						try
 							if role of e is "AXPopUpButton" then
 								click e
@@ -241,7 +249,9 @@ on run argv
 		tell application "System Events"
 			tell process procName
 				set field to missing value
-				repeat with e in (entire contents of fw)
+				set els to entire contents of fw
+				repeat with idx from 1 to (count of els)
+					set e to item idx of els
 					try
 						if role of e is "AXTextField" or role of e is "AXSearchField" or role of e is "AXComboBox" then
 							set field to e
@@ -307,7 +317,9 @@ on run argv
 				set playlistPopup to missing value
 				set textFields to {}
 				set nameIndex to 0
-				repeat with e in (entire contents of dlg)
+				set els to entire contents of dlg
+				repeat with idx from 1 to (count of els)
+					set e to item idx of els
 					try
 						set r to role of e
 						set n to my nameOf(e)
