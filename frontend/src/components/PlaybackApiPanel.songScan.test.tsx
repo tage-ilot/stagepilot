@@ -19,20 +19,23 @@ const songScan = () => document.querySelector("[data-part=song-scan]") as HTMLEl
 const scanButtons = () => screen.queryAllByRole("button", { name: /^Scan Playback|^Scan with Playback/ });
 
 describe("songScanButton: the label and whether it can be pressed", () => {
-  const base = { libraryUsable: false, libraryNote: null, apiConnected: true, playing: false, running: false, reading: false };
+  const base = { libraryUsable: false, apiConnected: true, playing: false, running: false, reading: false };
   it.each([
     ["only the Playback API", base, "api", SCAN_PLAYBACK_API, null],
     ["the Library Link usable", { ...base, libraryUsable: true }, "library", SCAN_PLAYBACK_LIBRARY, null],
-    ["the Library Link usable but its order failed", { ...base, libraryUsable: true, libraryNote: NOTE }, "api", SCAN_PLAYBACK_API, null],
     ["nothing: not connected", { ...base, apiConnected: false }, "api", SCAN_PLAYBACK_API, SCAN_NEEDS_API],
     ["nothing: not connected, Library Link usable", { ...base, apiConnected: false, libraryUsable: true }, "library", SCAN_PLAYBACK_LIBRARY, SCAN_NEEDS_API],
     ["nothing: playing, API only", { ...base, playing: true }, "api", SCAN_PLAYBACK_API, SCAN_NEEDS_STOPPED],
     ["playing, Library Link usable (reading touches nothing)", { ...base, playing: true, libraryUsable: true }, "library", SCAN_PLAYBACK_LIBRARY, null],
-    ["nothing: playing, Library Link order failed", { ...base, playing: true, libraryUsable: true, libraryNote: NOTE }, "api", SCAN_PLAYBACK_API, SCAN_NEEDS_STOPPED],
     ["nothing: a scan is running", { ...base, running: true }, "api", SCAN_PLAYBACK_API, SCAN_IS_RUNNING],
     ["nothing: a scan is running, Library Link usable", { ...base, running: true, libraryUsable: true }, "library", SCAN_PLAYBACK_LIBRARY, SCAN_IS_RUNNING],
   ] as const)("%s", (_name, state, kind, label, reason) => {
     expect(songScanButton(state)).toEqual({ kind, label, reason });
+  });
+
+  it("a note on the Library Link's order never decides the button: usable means the Library scan", () => {
+    expect(songScanButton({ ...base, libraryUsable: true })).toMatchObject({ kind: "library", label: SCAN_PLAYBACK_LIBRARY });
+    expect(songScanButton({ ...base, libraryUsable: true, playing: true })).toEqual({ kind: "library", label: SCAN_PLAYBACK_LIBRARY, reason: null });
   });
 
   it("has one constant per label, with the words Hunter asked for", () => {
@@ -66,11 +69,16 @@ describe("the one song-scan button in the Song order section", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("Library Link usable but its order failed: Scan Playback API, the plain line stays, and there is no second button", () => {
-    render(<PlaybackApiPanel library={libraryController("ready")} playback={controller({ status: playbackStatus({ order_source: "none", order_library_note: NOTE, song_order: [], stale: true }) })} />);
-    expect(scanButtons().map((b) => b.textContent)).toEqual(["Scan Playback API"]);
+  it("Library Link usable but its order refused (a note): still Scan Playback Library, the plain line stays, no second button, no API confirmation", () => {
+    const playback = controller({ status: playbackStatus({ order_source: "none", order_library_note: NOTE, song_order: [], stale: true }) });
+    render(<PlaybackApiPanel library={libraryController("ready")} playback={playback} />);
+    expect(scanButtons().map((b) => b.textContent)).toEqual(["Scan Playback Library"]);
     expect(screen.getByTestId("order-library-note")).toHaveTextContent(NOTE);
-    expect(songScan()).toHaveAttribute("data-scan", "api");
+    expect(songScan()).toHaveAttribute("data-scan", "library");
+    fireEvent.click(screen.getByRole("button", { name: "Scan Playback Library" }));
+    expect(playback.refreshFromLibrary).toHaveBeenCalledOnce();
+    expect(playback.discover).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it.each([

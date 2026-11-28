@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **The Song order button says "Scan Playback Library" whenever the Library Link works.** It no longer turns into "Scan Playback API" because the Library Link's order is not being used; the line under the heading says why and what to do, and pressing the button reads the Library Link again and checks again, without stepping through Playback.
+- **The Library Link's order works with what you decide in Song order.** A service song you skip (for example one with no track in Playback) no longer stops the order, and a song you paired by hand counts as paired, even when its name is different in Playback. Complaints about a song you have not decided now end with what to do (`Pick the Playback song for it, or skip it, in the Song order section.`). You can skip a service song before any scan, and the order is checked again as soon as you save. A hand pair that is in another place than Playback's setlist still has to be sorted by skipping a song or picking another one; the sentence says which.
+
 ## [2.46.0-rc.2] - 2026-11-27
 
 ### Added

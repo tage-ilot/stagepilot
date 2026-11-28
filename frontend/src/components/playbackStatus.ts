@@ -125,14 +125,15 @@ export interface SongScanButton {
 }
 
 /**
- * The best song scan available. The Library Link when it is usable (answering, not an old copy) and its order has no failed condition;
- * otherwise the Playback API (also when the Library Link is usable but its order failed: then its plain line says why). `reading`: a
- * Library Link read is in flight (that button shows its own loading).
+ * The best song scan available. The rule: whenever the Library Link is usable (answering, not an old copy) the button is the Library
+ * scan, even when the Library Link's order was refused (its plain line says what to do; pressing the button reads the Library Link
+ * again and decides again, it never steps through Playback). The Playback API is the button only when the Library Link is not usable.
+ * `reading`: a Library Link read is in flight (that button shows its own loading).
  */
-export function songScanButton({ libraryUsable, libraryNote, apiConnected, playing, running, reading }: {
-  libraryUsable: boolean; libraryNote: string | null | undefined; apiConnected: boolean; playing: boolean; running: boolean; reading: boolean;
+export function songScanButton({ libraryUsable, apiConnected, playing, running, reading }: {
+  libraryUsable: boolean; apiConnected: boolean; playing: boolean; running: boolean; reading: boolean;
 }): SongScanButton {
-  const library = libraryUsable && !libraryNote;
+  const library = libraryUsable;
   const kind = library ? "library" : "api";
   const reason = !apiConnected ? SCAN_NEEDS_API
     : running || (!library && reading) ? SCAN_IS_RUNNING

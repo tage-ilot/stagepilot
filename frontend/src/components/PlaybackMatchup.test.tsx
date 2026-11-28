@@ -176,10 +176,12 @@ describe("the matchup with the library", () => {
     expect(screen.getByTestId("arrangement-summary")).toHaveTextContent("1 is only alike by title.");
   });
 
-  it("with no scan it is a comparison only: no switches, and and no sentence about it", () => {
+  it("with no scan a service song can be skipped (no track in Playback) but a Playback song cannot: it has no scan number yet", () => {
     render(<Host initial={{ song_order: [], song_count: 0 }} library={withLibrary(sampleLibrary())} />);
     expect(rows()).toHaveLength(5);
-    expect(screen.queryAllByRole("switch").filter((s) => /^Skip /.test(s.getAttribute("aria-label") ?? ""))).toHaveLength(0);
+    const skips = screen.queryAllByRole("switch").map((s) => s.getAttribute("aria-label") ?? "").filter((label) => /^Skip /.test(label));
+    expect(skips).toHaveLength(4);
+    expect(skips.some((label) => label.startsWith("Skip Playback song"))).toBe(false);
     expect(screen.queryByTestId("matchup-readonly-note")).not.toBeInTheDocument();
     expect(rows()[0]!.querySelector("[data-stamp]")).toHaveTextContent("Matched");
   });
