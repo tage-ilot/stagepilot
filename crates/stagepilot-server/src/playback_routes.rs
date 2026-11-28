@@ -871,7 +871,12 @@ async fn arrangement(State(rt): State<Rt>, body: Bytes) -> Json {
         );
     }
     match rt.playback.save_arrangement(songs, plan_songs).await {
-        Ok(()) => ok(status_json(&rt)),
+        Ok(()) => {
+            // The person's skips are what the Library Link's order was waiting for (or no longer allows): decide
+            // again now, so the order is used (or the sentence changes) without another press.
+            crate::playback_order::refresh(&rt).await;
+            ok(status_json(&rt))
+        }
         Err(error) => failure(error, 409),
     }
 }

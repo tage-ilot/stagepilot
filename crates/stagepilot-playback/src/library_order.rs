@@ -9,14 +9,15 @@
 //! 1. the Library Link is ready (or outdated, which still works) and its answer is current;
 //! 2. the Playback API is connected and has said which song is selected and its setlist version;
 //! 3. the setlist is the one Playback has open, and the selected song is in it;
-//! 4. the loaded service plan pairs with it: every plan song pairs exactly or closely by title
-//!    (`library::match_setlist`, the one matcher; songs only Playback has are allowed);
+//! 4. the loaded service plan pairs with it: every plan song pairs exactly or closely by title, or by the
+//!    pair a person confirmed by hand (`library::match_setlist`, the one matcher; songs only Playback has
+//!    are allowed). A plan song the person skipped in Song arrangement does not have to pair at all;
 //! 5. no `setlist_song_id` is missing or repeated.
 //!
 //! A sixth guard keeps condition 4 honest: the countdown pairs the Nth plan song that is not skipped
 //! with the Nth Playback song that is not skipped (`arrangement::pair_songs`; neither list is ever
-//! reordered). Every plan song must therefore sit where its own song sits in Playback's order, with the
-//! skips already saved in Song arrangement. If it does not, the library order would start the wrong
+//! reordered). Every plan song must therefore sit where its own song sits in Playback's order (the song
+//! it is paired to, by title or by hand), with the skips already saved in Song arrangement. If it does not, the library order would start the wrong
 //! timer, so it is not used and the learned order or the scan stays what decides, as today.
 //!
 //! This module is pure: it reads what it is given and returns a verdict. Saving the order is the
@@ -29,6 +30,10 @@ use std::collections::BTreeSet;
 
 /// What every sentence of the Song order section starts with when the Library Link's order is not used.
 pub const NOT_USING: &str = "Not using the Library Link's order:";
+
+/// What a refusal for a plan song without a Playback song ends with: the two things a person can do about it.
+pub const PICK_OR_SKIP: &str =
+    "Pick the Playback song for it, or skip it, in the Song order section.";
 
 /// What the decision reads. The caller fills it from the helper, the Playback plugin and the plan.
 #[derive(Debug, Clone)]
@@ -139,24 +144,33 @@ pub fn decide(evidence: &Evidence<'_>) -> Verdict {
         return not_used("No service plan is loaded.");
     };
     let matched = match_setlist(plan, &setlist.songs);
-    if let Some(song) = matched
+    // A plan song skipped in Song arrangement (no track in Playback) does not have to pair. The saved skips
+    // are plan song ids, so they can only be read when the ids line up with the plan.
+    let ids_line_up = plan.len() == evidence.plan_ids.len();
+    let skipped_plan_ids: Vec<&str> = evidence.skipped_plan.iter().map(String::as_str).collect();
+    let is_skipped =
+        |index: usize| ids_line_up && skipped_plan_ids.contains(&evidence.plan_ids[index].as_str());
+    if let Some((_, song)) = matched
         .songs
         .iter()
-        .find(|song| song.status != PlanMatch::Matched)
+        .enumerate()
+        .find(|(index, song)| song.status != PlanMatch::Matched && !is_skipped(*index))
     {
         let title = quoted(&song.title);
         let words = match song.status {
             PlanMatch::Uncertain => format!(
-                "{title} may be {} in Playback's setlist, but the titles are only alike.",
+                "{title} may be {} in Playback's setlist, but the titles are only alike. {PICK_OR_SKIP}",
                 song.candidate
                     .as_ref()
                     .map_or_else(String::new, |c| format!("“{}”", quoted(&c.title)))
             ),
-            PlanMatch::DuplicateInPlan => format!("{title} is in the plan more than once."),
-            PlanMatch::DuplicateInPlayback => {
-                format!("{title} is in Playback's setlist more than once.")
+            PlanMatch::DuplicateInPlan => {
+                format!("{title} is in the plan more than once. {PICK_OR_SKIP}")
             }
-            _ => format!("{title} is not in Playback's setlist."),
+            PlanMatch::DuplicateInPlayback => {
+                format!("{title} is in Playback's setlist more than once. {PICK_OR_SKIP}")
+            }
+            _ => format!("{title} is not in Playback's setlist. {PICK_OR_SKIP}"),
         };
         return not_used(&words);
     }
@@ -165,23 +179,39 @@ pub fn decide(evidence: &Evidence<'_>) -> Verdict {
         let plan_ids: Vec<&str> = evidence.plan_ids.iter().map(String::as_str).collect();
         let skipped_plan: Vec<&str> = evidence.skipped_plan.iter().map(String::as_str).collect();
         let pairs = pair_songs(&plan_ids, &ids, &skipped_plan, evidence.skipped_playback);
-        let crossed = |plan_index: usize| {
-            pairs.iter().find(|(p, _)| *p == plan_index).map_or(
-                !skipped_plan.contains(&plan_ids[plan_index]),
-                |(_, playback_index)| {
-                    matched.songs[plan_index]
-                        .library
-                        .as_ref()
-                        .and_then(|song| song.setlist_song_id)
-                        != Some(ids[*playback_index])
-                },
-            )
+        // The Playback song the countdown would start for a plan song, when it is not the song the plan song is
+        // paired to (by title or by hand). `Some(None)`: the plan song would start nothing.
+        let crossed = |plan_index: usize| -> Option<Option<usize>> {
+            if is_skipped(plan_index) {
+                return None;
+            }
+            let own = matched.songs[plan_index]
+                .library
+                .as_ref()
+                .and_then(|song| song.setlist_song_id);
+            match pairs.iter().find(|(p, _)| *p == plan_index) {
+                None => Some(None),
+                Some((_, playback_index)) if own != Some(ids[*playback_index]) => {
+                    Some(Some(*playback_index))
+                }
+                Some(_) => None,
+            }
         };
-        if let Some(plan_index) = (0..plan.len()).find(|i| crossed(*i)) {
-            return not_used(&format!(
-                "{} is not in the same place in the plan as in Playback's setlist.",
-                quoted(&plan[plan_index].title)
-            ));
+        if let Some((plan_index, starts)) =
+            (0..plan.len()).find_map(|i| crossed(i).map(|starts| (i, starts)))
+        {
+            let place = "is not in the same place in the plan as in Playback's setlist";
+            let title = quoted(&plan[plan_index].title);
+            let words = match starts {
+                Some(playback_index) => format!(
+                    "{title} {place}: the countdown would start “{}” for it. Skip one of them, or pick another Playback song for {title}, in the Song order section.",
+                    quoted(&setlist.songs[playback_index].title)
+                ),
+                None => format!(
+                    "{title} {place}: no Playback song is left to start it. Skip it, or skip a Playback song that is not in this service, in the Song order section."
+                ),
+            };
+            return not_used(&words);
         }
     }
     Verdict::Use(LibraryOrder {
@@ -209,7 +239,7 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(i, (id, title))| {
-                json!({"setlist_song_id": id, "order": i + 1, "title": title,
+                json!({"setlist_song_id": id, "order": i + 1, "title": title, "content_id": 500 + i,
                        "length_s": 300.0 + i as f64, "scan_length_s": 296.5 + i as f64})
             })
             .collect();
@@ -296,7 +326,7 @@ mod tests {
         let plan = titles(&["Way", "Holy"]);
         assert_eq!(
             reason(decide(&evidence(&list, &plan))),
-            "Not using the Library Link's order: Way is not in the same place in the plan as in Playback's setlist."
+            "Not using the Library Link's order: Way is not in the same place in the plan as in Playback's setlist: the countdown would start “Holy” for it. Skip one of them, or pick another Playback song for Way, in the Song order section."
         );
     }
 
@@ -329,6 +359,205 @@ mod tests {
             }),
             Verdict::Use(_)
         ));
+    }
+
+    #[test]
+    fn a_skipped_plan_song_with_no_track_in_playback_does_not_stop_the_order() {
+        // Give Thanks is only in the plan. Refused until the person skips it, then the rest pairs.
+        let list = setlist(&[(Some(11), "Holy"), (Some(12), "Way")]);
+        let plan = titles(&["Holy", "Give Thanks", "Way"]);
+        let base = evidence(&list, &plan);
+        assert_eq!(
+            reason(decide(&base)),
+            "Not using the Library Link's order: Give Thanks is not in Playback's setlist. Pick the Playback song for it, or skip it, in the Song order section."
+        );
+        let skipped = ["song-1".to_string()];
+        match decide(&Evidence {
+            skipped_plan: &skipped,
+            ..base.clone()
+        }) {
+            Verdict::Use(order) => assert_eq!(order.order, vec![11, 12]),
+            other => panic!("{other:?}"),
+        }
+        // Skipping a song that does pair, but leaving the missing one: still refused.
+        let other = ["song-0".to_string()];
+        assert!(reason(decide(&Evidence {
+            skipped_plan: &other,
+            ..base
+        }))
+        .contains("Give Thanks is not in Playback's setlist"));
+    }
+
+    #[test]
+    fn a_plan_song_paired_by_hand_with_a_different_title_counts_as_matched_in_place() {
+        let list = setlist(&[
+            (Some(11), "Holy"),
+            (Some(12), "Oh My Soul, Bless The Lord (Psalm 103)"),
+            (Some(13), "Way"),
+        ]);
+        let mut plan = titles(&["Holy", "Oh My Soul", "Way"]);
+        // Alone, the titles are only alike: refused, with what to do.
+        let line = reason(decide(&evidence(&list, &plan)));
+        assert!(line.contains("only alike"), "{line}");
+        assert!(line.ends_with(PICK_OR_SKIP), "{line}");
+        // The person paired it with Playback song 12 (MultiTracks number 501 in this setlist).
+        plan[1].pair = Some(crate::library::HandPair {
+            content_id: 501,
+            title_seen: "Oh My Soul, Bless The Lord (Psalm 103)".into(),
+        });
+        match decide(&evidence(&list, &plan)) {
+            Verdict::Use(order) => assert_eq!(order.order, vec![11, 12, 13]),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_hand_pair_that_crosses_the_order_is_not_used_and_says_which_song() {
+        // Plan song #2 was paired with Playback's song #3, but the countdown would start Playback's #2 for it.
+        let list = setlist(&[
+            (Some(11), "Holy"),
+            (Some(12), "Way"),
+            (Some(13), "Grace Abounding"),
+        ]);
+        let mut plan = titles(&["Holy", "Mercy", "Way"]);
+        plan[1].pair = Some(crate::library::HandPair {
+            content_id: 502,
+            title_seen: "Grace Abounding".into(),
+        });
+        let line = reason(decide(&evidence(&list, &plan)));
+        assert_eq!(
+            line,
+            "Not using the Library Link's order: Mercy is not in the same place in the plan as in Playback's setlist: the countdown would start “Way” for it. Skip one of them, or pick another Playback song for Mercy, in the Song order section."
+        );
+    }
+
+    /// Every complaint a person can clear in Song order: shown with what to do, then the person's choice (skip, or pair by
+    /// hand) clears it and the order is used.
+    #[test]
+    fn every_complaint_a_person_can_clear_names_the_song_and_the_choice_then_the_order_is_used() {
+        let hand = |content_id| {
+            Some(crate::library::HandPair {
+                content_id,
+                title_seen: "x".into(),
+            })
+        };
+        let used = |e: Evidence<'_>| match decide(&e) {
+            Verdict::Use(order) => order.order,
+            other => panic!("expected the order to be used, got {other:?}"),
+        };
+        let skip_plan = |index: usize| vec![format!("song-{index}")];
+
+        // Not in Playback's setlist: skip it, or pair it.
+        let list = setlist(&[(Some(11), "Holy"), (Some(12), "Way")]);
+        let mut plan = titles(&["Holy", "Give Thanks", "Way"]);
+        assert!(reason(decide(&evidence(&list, &plan))).ends_with(PICK_OR_SKIP));
+        let skips = skip_plan(1);
+        assert_eq!(
+            used(Evidence {
+                skipped_plan: &skips,
+                ..evidence(&list, &plan)
+            }),
+            vec![11, 12]
+        );
+
+        // Only alike: pair it (Playback song 12), or skip it.
+        let list = setlist(&[(Some(11), "Holy"), (Some(12), "Oceans Where Feet May Fail")]);
+        plan = titles(&["Holy", "Oceans"]);
+        let line = reason(decide(&evidence(&list, &plan)));
+        assert!(
+            line.contains("only alike") && line.ends_with(PICK_OR_SKIP),
+            "{line}"
+        );
+        let skips = skip_plan(1);
+        assert_eq!(
+            used(Evidence {
+                skipped_plan: &skips,
+                ..evidence(&list, &plan)
+            }),
+            vec![11, 12]
+        );
+        plan[1].pair = hand(501);
+        assert_eq!(used(evidence(&list, &plan)), vec![11, 12]);
+
+        // The plan has a title twice: skip one, or pair it by hand.
+        let list = setlist(&[(Some(11), "Holy"), (Some(12), "Way")]);
+        plan = titles(&["Holy", "Holy", "Way"]);
+        let line = reason(decide(&evidence(&list, &plan)));
+        assert!(
+            line.contains("Holy is in the plan more than once") && line.ends_with(PICK_OR_SKIP)
+        );
+        let skips = skip_plan(1);
+        // (The skipped copy no longer has to pair; the other copy still has to be told apart, so it is paired too.)
+        plan[0].pair = hand(500);
+        assert_eq!(
+            used(Evidence {
+                skipped_plan: &skips,
+                ..evidence(&list, &plan)
+            }),
+            vec![11, 12]
+        );
+
+        // Playback has a title twice: pair the plan song with the right one.
+        let list = setlist(&[(Some(11), "Holy"), (Some(12), "Holy"), (Some(13), "Way")]);
+        plan = titles(&["Holy", "Way"]);
+        let line = reason(decide(&evidence(&list, &plan)));
+        assert!(
+            line.contains("Holy is in Playback's setlist more than once")
+                && line.ends_with(PICK_OR_SKIP)
+        );
+        plan[0].pair = hand(500);
+        // Paired to the first copy, the second copy is a Playback song that is not in this service: skip it.
+        let skipped_playback = [12];
+        assert_eq!(
+            used(Evidence {
+                skipped_playback: &skipped_playback,
+                ..evidence(&list, &plan)
+            }),
+            vec![11, 12, 13]
+        );
+        // The other copy is the one the person wants: the countdown would start the first one, so it is refused
+        // until that first copy is skipped (a Playback song that is not in this service).
+        plan[0].pair = hand(501);
+        let line = reason(decide(&evidence(&list, &plan)));
+        assert!(
+            line.contains("countdown would start “Holy” for it"),
+            "{line}"
+        );
+        let skipped_playback = [11];
+        assert_eq!(
+            used(Evidence {
+                skipped_playback: &skipped_playback,
+                ..evidence(&list, &plan)
+            }),
+            vec![11, 12, 13]
+        );
+
+        // Crossed order: a Playback song in the middle that the plan does not have. Skip it, and the order is used.
+        let list = setlist(&[(Some(11), "Holy"), (Some(12), "Walk-in"), (Some(13), "Way")]);
+        plan = titles(&["Holy", "Way"]);
+        let line = reason(decide(&evidence(&list, &plan)));
+        assert!(
+            line.contains("countdown would start “Walk-in” for it"),
+            "{line}"
+        );
+        assert!(line.contains("Skip one of them"), "{line}");
+        let skipped_playback = [12];
+        assert_eq!(
+            used(Evidence {
+                skipped_playback: &skipped_playback,
+                ..evidence(&list, &plan)
+            }),
+            vec![11, 12, 13]
+        );
+        // ...or skip the plan song instead of the Playback one? Then Way is skipped and Walk-in starts nothing: used.
+        let skips = skip_plan(1);
+        assert_eq!(
+            used(Evidence {
+                skipped_plan: &skips,
+                ..evidence(&list, &plan)
+            }),
+            vec![11, 12, 13]
+        );
     }
 
     #[test]
@@ -398,7 +627,7 @@ mod tests {
         let missing = titles(&["Holy", "Faithfulness"]);
         assert_eq!(
             reason(decide(&evidence(&list, &missing))),
-            "Not using the Library Link's order: Faithfulness is not in Playback's setlist."
+            "Not using the Library Link's order: Faithfulness is not in Playback's setlist. Pick the Playback song for it, or skip it, in the Song order section."
         );
         let twice = titles(&["Holy", "Holy"]);
         assert!(

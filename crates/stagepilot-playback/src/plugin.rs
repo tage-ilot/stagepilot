@@ -893,7 +893,14 @@ impl PlaybackPlugin {
         self.inner.check_idle()?;
         let current = self.inner.settings.snapshot();
         let plan = self.inner.store.snapshot().plan;
-        if current.playback_api.song_order.is_empty() {
+        // Without a saved song order a service song can still be skipped (it has no track in Playback), which is
+        // what lets the Library Link's order be used. Nothing to skip or to forget, or a Playback song (its number
+        // comes from the scan), still needs the scan first.
+        if current.playback_api.song_order.is_empty()
+            && (!skipped_song_ids.is_empty()
+                || (skipped_plan_song_ids.is_empty()
+                    && current.playback_api.skipped_plan_song_ids.is_empty()))
+        {
             return Err(PlaybackError::Invalid(
                 "Scan songs first, then choose which songs to skip.".into(),
             ));

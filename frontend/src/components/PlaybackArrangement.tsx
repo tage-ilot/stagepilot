@@ -34,12 +34,11 @@ export function PlaybackArrangement({ status, draft, library }: { status: Playba
 
   let rows: MatchRow[] = [];
   let mode: "classic" | "library" | null = null;
-  let live = false;
   let join: "id" | "position" | null = null;
   let notScanOfThisSetlist = false;
   if (useLibrary) {
     const view = libraryRows(input, libraryPlan!, scan);
-    if (view) { rows = view.rows; mode = "library"; live = view.live; join = view.join; }
+    if (view) { rows = view.rows; mode = "library"; join = view.join; }
     else { rows = classicRows(input); mode = "classic"; notScanOfThisSetlist = true; }
   } else if (scan) {
     rows = classicRows(input);
@@ -49,7 +48,9 @@ export function PlaybackArrangement({ status, draft, library }: { status: Playba
   // Nothing to arrange without a scan or the library's setlist, and no setlist line to show.
   if (!rows.length && !(showLine && noSetlist)) return null;
 
-  const skips = mode === "classic" || live;
+  // Service songs can be skipped in every view (a song with no track in Playback is how the Library Link's order gets used);
+  // a Playback song can be skipped once the saved scan's numbers are tied to it (`skipId`).
+  const skips = mode !== null;
   // Pairing a song by hand is part of the library's matchup: the scan-only view has no titles to pair by.
   const pair: PairActions | undefined = mode === "library" && library
     ? { canPair: library.canPair, busy: library.pending === "pair", error: library.error, pair: library.pairSong, undo: library.unpairSong }

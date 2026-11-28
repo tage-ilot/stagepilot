@@ -27,8 +27,6 @@ export function PlaybackApiPanel({ playback, draft, library, plan = null, timeZo
   // The Library Link answers (ready or outdated) with data that is not an old copy: the button reads it instead of stepping through Playback.
   const libraryUsable = Boolean(library?.status?.active) && !library?.status?.stale && Boolean(playback?.refreshFromLibrary);
   const reading = playback?.pending === "library";
-  // A condition of the Library Link's order failed: its plain line is shown, and the best scan available is the Playback API's.
-  const libraryNote = libraryUsable ? status?.order_library_note ?? null : null;
   const apiConnected = status?.sources.playback_api.connected ?? false;
   const orderSaved = Boolean(status?.song_order.length) && !status?.stale && !status?.plan_changed;
   const libraryRead = playback?.libraryRead ?? null;
@@ -38,7 +36,7 @@ export function PlaybackApiPanel({ playback, draft, library, plan = null, timeZo
   // Reading the Library Link touches nothing in Playback, so it works while a song plays; stepping through the songs does not.
   const canStep = apiConnected && !status?.playing && !running && !reading;
   // ONE button, always drawn: the best scan there is, greyed out with its reason when none can run now.
-  const scan = songScanButton({ libraryUsable, libraryNote, apiConnected, playing: Boolean(status?.playing), running, reading });
+  const scan = songScanButton({ libraryUsable, apiConnected, playing: Boolean(status?.playing), running, reading });
   const byLibrary = scan.kind === "library";
   useEffect(() => { if (!canStep) setConfirm(false); }, [canStep]);
 

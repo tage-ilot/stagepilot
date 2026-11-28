@@ -425,7 +425,7 @@ async fn a_plan_song_that_is_missing_or_uncertain_or_twice_or_a_repeated_number_
     let status = r.status().await;
     assert_eq!(
         note(&status),
-        "Not using the Library Link's order: Faithfulness is not in Playback's setlist."
+        "Not using the Library Link's order: Faithfulness is not in Playback's setlist. Pick the Playback song for it, or skip it, in the Song order section."
     );
     assert_eq!(status["order_source"], "none");
     assert_eq!(status["song_order"], json!([]));
@@ -704,7 +704,7 @@ async fn a_plan_in_another_order_than_playbacks_is_not_used_because_the_countdow
     let status = r.status().await;
     assert_eq!(
         note(&status),
-        "Not using the Library Link's order: Battle Belongs is not in the same place in the plan as in Playback's setlist."
+        "Not using the Library Link's order: Battle Belongs is not in the same place in the plan as in Playback's setlist: the countdown would start “Holy Forever” for it. Skip one of them, or pick another Playback song for Battle Belongs, in the Song order section."
     );
     assert_eq!(status["order_source"], "none");
     assert_eq!(status["song_order"], json!([]));
@@ -712,6 +712,80 @@ async fn a_plan_in_another_order_than_playbacks_is_not_used_because_the_countdow
     let scanned = r.scan().await;
     assert_eq!(scanned["song_order"], json!([101, 102, 103, 104]));
     assert_eq!(scanned["order_source"], "scan");
+    r.runtime.stop().await;
+}
+
+#[tokio::test]
+async fn a_sunday_like_plan_uses_the_library_order_once_the_person_skips_and_pairs_what_does_not_match(
+) {
+    // Five plan songs, four in Playback. "Give Thanks" has no track; "Oh My Soul (Psalm 103)" is longer in Playback.
+    let songs = [
+        (101, "Battle Belongs"),
+        (102, "Oh My Soul, Bless The Lord (Psalm 103)"),
+        (103, "Gratitude"),
+        (104, "Firm Foundation"),
+    ];
+    let r = rig(&songs).await;
+    r.paired_and_in_use().await;
+    r.set_plan(
+        "plan-s",
+        &[
+            "Battle Belongs",
+            "Give Thanks",
+            "Oh My Soul (Psalm 103)",
+            "Gratitude",
+            "Firm Foundation",
+        ],
+    );
+    r.runtime.store.mutate(|s| {
+        s.plan.as_mut().unwrap().date = chrono::NaiveDate::from_ymd_opt(2026, 11, 22).unwrap();
+    });
+    let sent = r.sent_to_playback();
+    // The button reads the helper again and says which song needs a choice, ending with what to do.
+    let (code, status) = r.press().await;
+    assert_eq!(code, StatusCode::OK, "{status}");
+    assert_eq!(
+        note(&status),
+        "Not using the Library Link's order: Give Thanks is not in Playback's setlist. Pick the Playback song for it, or skip it, in the Song order section."
+    );
+    assert_eq!(status["order_source"], "none");
+    assert_eq!(r.sent_to_playback(), sent, "nothing was stepped");
+
+    // The person skips Give Thanks before any scan: saved, and the next song in need is named at once.
+    let (code, status) = r
+        .call(
+            "PUT",
+            "/api/v1/playback-api/arrangement",
+            Some(json!({"skipped_song_ids": [], "skipped_plan_song_ids": ["plan-s-1"]})),
+        )
+        .await;
+    assert_eq!(code, StatusCode::OK, "{status}");
+    assert_eq!(status["skipped_plan_song_ids"], json!(["plan-s-1"]));
+    assert!(note(&status).contains("Oh My Soul (Psalm 103)"), "{status}");
+    assert!(
+        note(&status).ends_with("in the Song order section."),
+        "{status}"
+    );
+    assert_eq!(status["order_source"], "none");
+
+    // ...and pairs the long title by hand: the order is the Library's by itself, nothing pressed.
+    r.runtime
+        .playback_library
+        .advance_clock(Duration::from_secs(31));
+    let (code, body) = r
+        .call(
+            "PUT",
+            "/api/v1/playback-library/pairs",
+            Some(json!({"key": "plan-s-2", "setlist_song_id": 102})),
+        )
+        .await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    let status = r.status().await;
+    assert_eq!(note(&status), "", "{status}");
+    assert_eq!(status["order_source"], "library", "{status}");
+    assert_eq!(status["song_order"], json!([101, 102, 103, 104]));
+    assert_eq!(status["skipped_plan_song_ids"], json!(["plan-s-1"]));
+    assert_eq!(r.sent_to_playback(), sent, "nothing was stepped");
     r.runtime.stop().await;
 }
 
@@ -834,7 +908,7 @@ async fn a_failing_condition_says_why_steps_through_nothing_and_leaves_the_scan_
     assert_eq!(code, StatusCode::OK, "{status}");
     assert_eq!(
         note(&status),
-        "Not using the Library Link's order: Faithfulness is not in Playback's setlist."
+        "Not using the Library Link's order: Faithfulness is not in Playback's setlist. Pick the Playback song for it, or skip it, in the Song order section."
     );
     assert_eq!(status["order_source"], "none");
     assert_eq!(status["song_order"], json!([]));

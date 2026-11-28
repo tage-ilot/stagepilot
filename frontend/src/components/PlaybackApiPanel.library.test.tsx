@@ -77,30 +77,30 @@ describe("Scan Playback Library with the Library Link working", () => {
     expect(screen.getByTestId("library-read-line")).toHaveTextContent("Read 1 song from the Library Link");
   });
 
-  it("a failed condition: the plain line stays, and the one button is the best scan left, Scan Playback API (confirm, then step)", () => {
+  it("a failed condition: the plain line stays, and the one button is still Scan Playback Library: it reads again and never opens the API confirmation", () => {
     const playback = controller({ status: failed() });
     render(<PlaybackApiPanel library={libraryController("ready")} playback={playback} />);
     expect(screen.getByTestId("order-library-note")).toHaveTextContent(NOTE);
     expect(screen.getByTestId("library-read-line")).toBeEmptyDOMElement();
-    expect(screen.queryByRole("button", { name: "Scan Playback Library" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Scan Playback API" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Scan with Playback instead" })).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Scan Playback API" }));
-    expect(playback.refreshFromLibrary).not.toHaveBeenCalled();
-    // Today's confirm, with today's words, and then it steps as before.
-    const dialog = screen.getByRole("dialog", { name: "Scan Playback API?" });
-    expect(dialog).toHaveTextContent("must stay stopped");
-    expect(dialog).toHaveTextContent("Nothing will be played.");
-    fireEvent.click(screen.getAllByRole("button", { name: "Scan Playback API" }).at(-1)!);
-    expect(playback.discover).toHaveBeenCalledOnce();
+    const button = screen.getByRole("button", { name: "Scan Playback Library" });
+    expect(button).toBeEnabled();
+    fireEvent.click(button);
+    expect(playback.refreshFromLibrary).toHaveBeenCalledOnce();
+    expect(playback.discover).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("a failed condition while Playback plays: Scan Playback API is greyed out (stepping needs Playback stopped) and says why", () => {
-    render(<PlaybackApiPanel library={libraryController("ready")} playback={controller({ status: failed({ playing: true }) })} />);
+  it("a failed condition while Playback plays: Scan Playback Library still reads the Library Link (it touches nothing in Playback)", () => {
+    const playback = controller({ status: failed({ playing: true }) });
+    render(<PlaybackApiPanel library={libraryController("ready")} playback={playback} />);
     expect(screen.getByTestId("order-library-note")).toBeVisible();
-    const button = screen.getByRole("button", { name: "Scan Playback API" });
-    expect(button).toBeDisabled();
-    expect(button).toHaveAccessibleDescription("Stop Playback to scan songs.");
-    expect(screen.queryByRole("button", { name: "Scan with Playback instead" })).not.toBeInTheDocument();
+    const button = screen.getByRole("button", { name: "Scan Playback Library" });
+    expect(button).toBeEnabled();
+    fireEvent.click(button);
+    expect(playback.refreshFromLibrary).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("button", { name: "Scan Playback API" })).not.toBeInTheDocument();
   });
 
   it.each(["not_installed", "needs_key", "unreachable"] as const)("Library Link %s: Scan Playback API, exactly as before (confirm, then step through Playback)", (state) => {
