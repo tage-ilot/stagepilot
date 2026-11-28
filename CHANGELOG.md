@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [2.46.0-rc.3] - 2026-11-28
+
 ### Fixed
 
 - **The Song order button says "Scan Playback Library" whenever the Library Link works.** It no longer turns into "Scan Playback API" because the Library Link's order is not being used; the line under the heading says why and what to do, and pressing the button reads the Library Link again and checks again, without stepping through Playback.
