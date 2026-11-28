@@ -18,6 +18,8 @@ use std::sync::Arc;
 
 /// What the status shows for a song, in church-operator words (`SPEC.md`, "Per-song readiness").
 pub const FOLLOWING_BY_CUES: &str = "Following by Playback cues";
+/// A series whose cues per section are not the file's slides (a real 4 Line template): each section is spread over its slides.
+pub const CUES_BY_SECTION: &str = "Aligned by section (Playback has fewer slides than the file)";
 pub const FOLLOWING_BY_BARS: &str = "Following by bars (no Playback cues)";
 pub const NO_CUES_ADVICE: &str =
     "No cues: in Playback choose a ProPresenter 1 Line Template for this song";
@@ -75,6 +77,9 @@ pub enum Readiness {
         playback: usize,
         file: usize,
     },
+    /// Followed by cues whose count per section is not the file's, whatever the lines (a real 4 Line series): each section's
+    /// slides are spread over the file's slides of that section. Check.
+    CuesBySection,
     /// Followed by bars; `Some` is the test the cues failed (`None`: it has no cues, which is the plain case).
     Bars(Option<CueProblem>),
     NotInPlayback,
@@ -104,6 +109,7 @@ impl Readiness {
             Self::CuesByLines { playback, file } => format!(
                 "Aligned by lines (Playback {playback} per slide, the file {file} per slide)"
             ),
+            Self::CuesBySection => CUES_BY_SECTION.to_string(),
             Self::Bars(None | Some(CueProblem::NoCues | CueProblem::TooFew { .. })) => {
                 FOLLOWING_BY_BARS.to_string()
             }
@@ -143,7 +149,7 @@ impl Readiness {
                 "In Playback choose {} for this song",
                 template_phrase(lines)
             )),
-            Self::CuesByLines { .. } => Some(format!(
+            Self::CuesByLines { .. } | Self::CuesBySection => Some(format!(
                 "Matching the template is still best: in Playback choose {} for this song",
                 template_phrase(lines)
             )),
@@ -154,7 +160,10 @@ impl Readiness {
     /// `cues` or `bars` when the song is followed, else `None`.
     pub fn following(&self) -> Option<&'static str> {
         match self {
-            Self::Cues | Self::CuesAligned { .. } | Self::CuesByLines { .. } => Some("cues"),
+            Self::Cues
+            | Self::CuesAligned { .. }
+            | Self::CuesByLines { .. }
+            | Self::CuesBySection => Some("cues"),
             Self::Bars(_) => Some("bars"),
             _ => None,
         }
@@ -166,6 +175,7 @@ impl Readiness {
             Self::Cues => "cues",
             Self::CuesAligned { .. } => "cues_aligned",
             Self::CuesByLines { .. } => "cues_by_lines",
+            Self::CuesBySection => "cues_by_section",
             Self::Bars(None | Some(CueProblem::NoCues | CueProblem::TooFew { .. })) => "bars",
             Self::Bars(Some(CueProblem::Mismatch { .. })) => "cues_do_not_match",
             Self::Bars(Some(_)) => "bars_cues_unusable",
@@ -373,6 +383,9 @@ impl Preparer {
                                 playback: fit.playback,
                                 file: fit.file,
                             },
+                            Some(Alignment {
+                                by_section: true, ..
+                            }) => Readiness::CuesBySection,
                             Some(alignment) => Readiness::CuesAligned {
                                 section: prepared
                                     .section_names

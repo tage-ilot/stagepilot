@@ -22,6 +22,7 @@
 //!   section (snapped to bar lines when the caller holds the beat grid). Background-only slides are never spread over.
 
 pub mod binding;
+pub mod by_section;
 pub mod engine;
 pub mod lines;
 pub mod prepare;
@@ -391,6 +392,9 @@ pub struct Alignment {
     /// Set when the cues were mapped by lines because Playback's template and the file count lines per slide differently (see
     /// [`lines::by_lines`]); then `extras`, `shifts` and `uncertain` do not apply.
     pub lines: Option<LineFit>,
+    /// Set when the cues were mapped section by section ([`by_section::by_sections`]): Playback's slides of each section are
+    /// spread over the file's slides of that section; then `extras`, `shifts` and `uncertain` do not apply either.
+    pub by_section: bool,
 }
 
 /// The slides to fire for a song followed by Playback's cues.
@@ -442,6 +446,7 @@ pub fn cue_plan(
     // many lines make (a 3-line slide among 2-line ones), the song is followed by lines.
     let file_lines = map.lines_per_slide();
     let playback_lines = lines::infer(map, sections, &sorted);
+    let mut planned = None;
     if let Some(playback) = playback_lines {
         let differ = file_lines != Some(playback);
         if differ || !lines::slides_match(map, playback) {
@@ -454,11 +459,20 @@ pub fn cue_plan(
                 mismatch.clone(),
             );
             if by_lines.is_ok() || differ {
-                return by_lines;
+                planned = Some(by_lines);
             }
         }
     }
-    exact_or_aligned(map, sections, &sorted, mismatch)
+    let planned =
+        planned.unwrap_or_else(|| exact_or_aligned(map, sections, &sorted, mismatch.clone()));
+    // Last try: a series that is no whole number of lines per slide (a real 4 Line series) is followed section by section when
+    // every section fits; else the first refusal stands and the song is followed by bars.
+    match planned {
+        Err(problem) => {
+            by_section::by_sections(map, sections, &sorted, mismatch).map_err(|_| problem)
+        }
+        done => done,
+    }
 }
 
 /// Rules 3 and 4 and Revision 2: the exact layout, else the cues aligned group by group.
@@ -924,6 +938,7 @@ impl Search<'_> {
                 check_section,
                 uncertain: placed.uncertain.iter().any(|u| *u),
                 lines: None,
+                by_section: false,
             }),
         }
     }

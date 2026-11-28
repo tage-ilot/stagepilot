@@ -290,7 +290,7 @@ value stays in `settings.json` and is saved back as it was.
 |---|---|---|
 | `ProPresenter API: Connected to ProPresenter at <host>` | the connection the timer and Looks use (the existing status) | nothing |
 | `Presenter Link: Ready, on this computer` | ProPresenter runs on the computer StagePilot runs on | nothing, there is nothing to set up |
-| `Presenter Link: Ready, version 0.1.1` | the helper on the other ProPresenter computer answers | nothing |
+| `Presenter Link: Ready, version 0.1.2` | the helper on the other ProPresenter computer answers | nothing |
 | `Can add songs, cannot import missing songs (macOS Accessibility not allowed)` | the Link works, but cannot drive ProPresenter's own Search to load a missing song | the sentence under the lines says how: allow it in System Settings > Privacy & Security > Accessibility |
 | `Update available, version 0.0.9` | the helper works and is older than the one StagePilot carries | StagePilot updates it by itself when nothing is playing; if it says it cannot, press **Update the Presenter Link** and run the command |
 | `Needs the command again` | the helper does not know this StagePilot's key | press **Set up the ProPresenter computer** and run the command again |
@@ -504,6 +504,14 @@ groups is Playback's. When no template stands out the song is treated as before 
   2-line slides is followed the same way, by its lines.
 - **Check.** Such a song says `Aligned by lines (Playback 2 per slide, the file 1 per slide)` and is still followed by cues, never blocked.
   The tip under it says that matching the template in Playback is still best (`choose the ProPresenter 1 Line Template`).
+- **A series that is no whole number of lines (a real 4 Line series).** Playback's 4 Line cues for a song of one-line slides are not the
+  file's slides divided by anything (a verse of 8 slides has 4 cues, a chorus 3, a bridge 2, each tag 1). When no template above fits,
+  the cues are mapped section by section: Playback's slide `j` of a section that has `c` slides shows the file's slides `[j*m/c,
+  (j+1)*m/c)` of the group's `m` text slides (in turn, evenly spaced up to the next cue). The song says
+  `Aligned by section (Playback has fewer slides than the file)` and is followed by cues. This is the last try: it needs every section
+  that has words to have cues, each section's slide numbers to follow one another, a repeated group to start at the same slide again,
+  groups to follow each other in the file's order, no section to have more slides than the file's group, and no cue to stand for more
+  than 4 file slides.
 - **Refused only when it really does not fit**: no template can be told from the cues, or a group's slides fit no template (even with
   one slide more than its lines make). The song is then followed by bars and says `Cues do not match the file (...)`.
 
@@ -533,7 +541,9 @@ say), in the status below.
   section loops are therefore followed by themselves, unlike the countdown timer, which ignores loops.
 - **Pause, stop and the end of the song** trigger nothing: the slide stays. On resume the wanted slide is shown if it is another one.
 - **The right song must be on screen.** If another presentation is active before a slide is triggered, the playlist item is shown again,
-  at most once every 2 seconds.
+  at most once every 2 seconds. ProPresenter answers the item trigger first and switches about 100 ms later, so after the trigger the
+  active presentation is asked every 50 ms for up to 0.6 s before the trigger counts as failed; an item that turns up on screen after
+  that is never triggered again (it would restart its first slide and background).
 - **A click in ProPresenter holds the song.** After every trigger StagePilot remembers the slide it expects and reads ProPresenter's current
   slide about four times a second (`GET /v1/presentation/slide_index`). When it is another slide or another presentation more than 0.6
   seconds after StagePilot's own trigger, a person clicked: the status says "Paused: someone changed the slide in ProPresenter" and nothing
@@ -619,6 +629,7 @@ Each plan song says, in the words of the screen:
 | `cues` | Following by Playback cues |
 | `cues_aligned` | Following by Playback cues, aligned with extra slides (check the first slide of Intro) |
 | `cues_by_lines` | Aligned by lines (Playback 2 per slide, the file 1 per slide) (followed by cues; `advice`: Matching the template is still best: in Playback choose a ProPresenter 1 Line Template for this song) |
+| `cues_by_section` | Aligned by section (Playback has fewer slides than the file) (followed by cues; `advice`: Matching the template is still best: in Playback choose a ProPresenter 1 Line Template for this song) |
 | `bars` | Following by bars (no Playback cues) (`advice`: No cues: in Playback choose a ProPresenter 1 Line Template for this song; the 2 or 4 Line Template when the file's slides have 2 or 4 lines) |
 | `cues_do_not_match` | Cues do not match the file (cues go to slide N, file has M cues) (followed by bars; `advice`: In Playback choose the ProPresenter 2 Line Template for this song) |
 | `bars_cues_unusable` | Following by bars (cues not used: a cue after the song end / a cue is in no section / ...) |

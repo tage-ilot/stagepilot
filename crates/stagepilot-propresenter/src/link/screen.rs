@@ -311,6 +311,24 @@ mod tests {
         }
     }
 
+    /// The rig run (ProPresenter 19.1 on the iMac): the library names are text fields, and looping over `entire contents`
+    /// itself fails with "Can't make item N ... into type specifier". The scripts read the list once and take it item by item.
+    #[test]
+    fn the_scripts_read_the_screen_as_a_list_and_accept_text_fields() {
+        assert!(SELECT_LIBRARY.contains("AXStaticText") && SELECT_LIBRARY.contains("AXTextField"));
+        for (name, text) in [
+            ("select_library", SELECT_LIBRARY),
+            ("import_song", IMPORT_SONG),
+        ] {
+            assert!(
+                !text.contains("repeat with e in"),
+                "{name}: loops over references"
+            );
+            assert!(text.contains("set els to entire contents of"), "{name}");
+            assert!(text.contains("set e to item idx of els"), "{name}");
+        }
+    }
+
     #[tokio::test]
     async fn a_computer_that_is_not_a_mac_cannot_import() {
         if cfg!(target_os = "macos") {

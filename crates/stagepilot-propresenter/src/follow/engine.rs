@@ -58,6 +58,11 @@ pub struct Timing {
     pub warn_every_s: f64,
     /// Failed triggers in a row that pause following.
     pub max_failures: u32,
+    /// After the item is triggered, ProPresenter is asked this long (at most) which presentation is active before the trigger
+    /// counts as failed: it answers the trigger first and switches about 100 ms later.
+    pub settle_s: f64,
+    /// ... asking this often.
+    pub settle_step_s: f64,
 }
 
 impl Default for Timing {
@@ -70,6 +75,8 @@ impl Default for Timing {
             retry_s: 1.0,
             warn_every_s: 60.0,
             max_failures: 5,
+            settle_s: 0.6,
+            settle_step_s: 0.05,
         }
     }
 }
@@ -293,6 +300,9 @@ struct Run {
     seen_starts: u64,
     /// When (on the input's clock) the follower learned the song plays and the item was not shown yet.
     signal_at: Option<f64>,
+    /// The last time the item was shown, the song's presentation was not seen on screen within `settle_s`. ProPresenter may still
+    /// have taken it (late), so before the item is triggered again the active presentation is read once more.
+    item_unsure: bool,
 }
 
 impl Run {
@@ -313,6 +323,7 @@ impl Run {
             last_warn_at: None,
             seen_starts: 0,
             signal_at: None,
+            item_unsure: false,
         }
     }
 
@@ -361,12 +372,15 @@ impl From<ApiError> for FireError {
     }
 }
 
-/// Shows the song's playlist item (its first slide) and checks that its presentation is the active one. Gives back the clock's
-/// reading when the trigger request was sent and how long ProPresenter took to answer it (seconds on `clock`).
+/// Shows the song's playlist item (its first slide) and checks that its presentation is the active one. ProPresenter answers the
+/// trigger before it has switched (about 100 ms on the rig), so the active presentation is asked again every
+/// `settle_step_s` for up to `settle_s` before the trigger counts as failed. Gives back the clock's reading when the trigger
+/// request was sent and how long ProPresenter took to answer it (seconds on `clock`).
 async fn fire_item(
     api: &dyn ProPresenterApi,
     prepared: &Prepared,
     clock: &Clock,
+    timing: &Timing,
 ) -> Result<(f64, f64), FireError> {
     let binding = &prepared.binding;
     let playlist = api.playlist(&binding.playlist_id).await?;
@@ -378,9 +392,21 @@ async fn fire_item(
     api.trigger_playlist_item(&binding.playlist_id, item.index)
         .await?;
     let answer = clock() - sent;
-    match api.active_presentation().await? {
-        Some(uuid) if uuid == binding.presentation_uuid => Ok((sent, answer)),
-        _ => Err(FireError::Wrong),
+    let began = std::time::Instant::now();
+    loop {
+        if matches!(api.active_presentation().await?, Some(uuid) if uuid == binding.presentation_uuid)
+        {
+            return Ok((sent, answer));
+        }
+        let waited = began.elapsed().as_secs_f64();
+        if waited >= timing.settle_s {
+            return Err(FireError::Wrong);
+        }
+        let step = timing
+            .settle_step_s
+            .clamp(0.001, 1.0)
+            .min(timing.settle_s - waited);
+        tokio::time::sleep(std::time::Duration::from_secs_f64(step.max(0.001))).await;
     }
 }
 
@@ -748,10 +774,22 @@ impl Follower {
         title: &str,
         prepared: &Prepared,
         (now, tick_clock): (f64, f64),
+        timing: &Timing,
     ) -> Result<(), FireError> {
-        let began = (rec.clock)();
-        let result = fire_item(api, prepared, &rec.clock).await;
         let presentation = prepared.binding.presentation_uuid.as_str();
+        // An earlier try was not seen in time: it may have worked after all. An item that is on screen now is never triggered
+        // again (that would restart its first slide and background).
+        if run.item_unsure {
+            if let Some(uuid) = api.active_presentation().await? {
+                if uuid == presentation {
+                    run.item_unsure = false;
+                    return Ok(());
+                }
+            }
+        }
+        let began = (rec.clock)();
+        let result = fire_item(api, prepared, &rec.clock, timing).await;
+        run.item_unsure = matches!(result, Err(FireError::Wrong));
         match &result {
             Ok((sent, answer)) => {
                 let late_s = run
@@ -807,7 +845,7 @@ impl Follower {
                 return;
             }
             run.last_item_at = Some(now);
-            match Self::show_item(api, run, rec, title, prepared, times).await {
+            match Self::show_item(api, run, rec, title, prepared, times, timing).await {
                 Ok(()) => {
                     run.started = true;
                     run.last_fired = Some(0);
@@ -841,7 +879,7 @@ impl Follower {
                     return;
                 }
                 run.last_item_at = Some(now);
-                match Self::show_item(api, run, rec, title, prepared, times).await {
+                match Self::show_item(api, run, rec, title, prepared, times, timing).await {
                     Ok(()) => {
                         run.last_fired = Some(0);
                         run.last_fire_at = now;

@@ -91,6 +91,10 @@ struct State {
     clicks: Vec<usize>,
     fail_triggers: Option<ApiError>,
     ignore_items: bool,
+    /// A playlist-item trigger is answered at once but the presentation is switched this long after (zero: at once).
+    switch_delay: Duration,
+    /// The switch that is on its way: when it happens and what is on screen then.
+    switching: Option<(std::time::Instant, Active)>,
     delay: Duration,
     /// ProPresenter has not opened any file that was not there when the API started, until a person adds it by hand
     /// ([`FakeApi::add_by_hand`]) or opens it ([`FakeApi::open_in_library`]).
@@ -149,6 +153,8 @@ impl FakeApi {
                 clicks: Vec::new(),
                 fail_triggers: None,
                 ignore_items: false,
+                switch_delay: Duration::ZERO,
+                switching: None,
                 delay: Duration::ZERO,
                 unopened_copies: false,
                 opened: BTreeSet::new(),
@@ -157,7 +163,14 @@ impl FakeApi {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(|p| p.into_inner())
+        let mut s = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if s.switching
+            .as_ref()
+            .is_some_and(|(at, _)| *at <= std::time::Instant::now())
+        {
+            s.active = s.switching.take().map(|(_, a)| a);
+        }
+        s
     }
 
     /// A playlist with these items (as the API would show them), optionally inside a folder.
@@ -360,6 +373,12 @@ impl FakeApi {
     /// A playlist-item trigger is accepted but changes nothing on screen (ProPresenter did not take it).
     pub fn ignore_item_triggers(&self, ignore: bool) {
         self.lock().ignore_items = ignore;
+    }
+
+    /// A playlist-item trigger is answered at once, but the presentation only becomes the active one this long later (what a real
+    /// ProPresenter does: about 100 ms).
+    pub fn switch_items_after(&self, delay: Duration) {
+        self.lock().switch_delay = delay;
     }
 
     /// Every following call waits this long before it answers (a slow ProPresenter).
@@ -734,13 +753,19 @@ impl ProPresenterApi for FakeApi {
         if s.ignore_items {
             return Ok(());
         }
-        s.active = Some(Active {
+        let shown = Active {
             library,
             file,
             uuid,
             from: Some((playlist_id.to_string(), index)),
             slide: 0,
-        });
+        };
+        if s.switch_delay.is_zero() {
+            s.switching = None;
+            s.active = Some(shown);
+        } else {
+            s.switching = Some((std::time::Instant::now() + s.switch_delay, shown));
+        }
         Ok(())
     }
 

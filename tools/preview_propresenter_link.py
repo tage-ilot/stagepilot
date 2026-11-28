@@ -51,7 +51,7 @@ sys.dont_write_bytecode = True
 import fake_playback_library as playback_library  # noqa: E402
 import fake_propresenter_api as pp_api  # noqa: E402
 
-BUNDLED = "0.1.1"
+BUNDLED = "0.1.2"
 
 # ---- tiny synthetic songs (the same protobuf layout ProPresenter 19 uses; made up, no lyrics) --------------------------------
 
@@ -188,7 +188,7 @@ def start_api(folder, port, lazy):
 SCENARIOS = [
     ("live", "As this computer really is (Local)", None),
     ("not_installed", "Another computer: Not installed", {"state": "not_installed", "paired": False}),
-    ("ready", "Another computer: Ready, version 0.1.1", {"state": "ready", "version": BUNDLED}),
+    ("ready", "Another computer: Ready, version 0.1.2", {"state": "ready", "version": BUNDLED}),
     ("no_import", "Another computer: Ready, cannot import (macOS Accessibility not allowed)",
      {"state": "ready", "version": BUNDLED, "can_import": False,
       "import_blocker": "Allow the ProPresenter Link in System Settings > Privacy & Security > Accessibility, then try again."}),

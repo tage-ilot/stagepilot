@@ -7,6 +7,7 @@
 
 use super::align_tests::Layout;
 use super::lines_tests::{assert_follows, lines_fit};
+use super::prepare::Readiness;
 use super::*;
 use serde_json::Value;
 
@@ -68,45 +69,50 @@ fn read(json: &str) -> (Vec<Section>, Vec<LyricCue>) {
     (sections, cues)
 }
 
-/// First slide number of each file group when Playback numbers `n` lines per slide.
-fn starts(layout: &Layout, n: usize) -> Vec<usize> {
-    let mut next = 0;
-    layout
-        .groups
-        .iter()
-        .map(|(_, _, slides)| {
-            let at = next;
-            let lines = slides.iter().filter(|s| s.is_some()).count();
-            next += lines.div_ceil(n).max(1);
-            at
-        })
-        .collect()
-}
+/// Real 4 Line cues from Playback for this song (2026-11-27, Names style): how many cues each section of the arrangement has. It
+/// is NOT the 2 Line series halved: a verse has 4 cues, a chorus 3, a bridge 2, each tag 1, every one-slide section 1; the Count Off
+/// has none. 39 cues, slides 1 to 37 (the Count Off is slide 0).
+const FOUR_LINE_CUES: [usize; 19] = [0, 1, 4, 4, 3, 1, 4, 4, 3, 1, 2, 2, 2, 1, 1, 1, 1, 3, 1];
 
-/// The 4 Line series: the real recording of the 2 Line template (so the real times) turned into 4 lines per slide (the series
-/// itself was not saved): slide `j` of a group of 4-line slides is the first of the pair of 2-line slides `2j`, `2j + 1`.
-fn four_line(layout: &Layout, cues: &[LyricCue]) -> Vec<LyricCue> {
-    let (two, four) = (starts(layout, 2), starts(layout, 4));
-    cues.iter()
-        .filter_map(|c| {
-            let g = (0..two.len()).rev().find(|g| two[*g] <= c.slide as usize)?;
-            let j = c.slide as usize - two[g];
-            j.is_multiple_of(2).then(|| LyricCue {
-                time_s: c.time_s,
-                slide: (four[g] + j / 2) as u32,
-            })
-        })
-        .collect()
+/// The 4 Line series. Only the numbers per section were kept, so the times are the real 1 Line recording's: the cue of a section
+/// that stands where Playback's `j`-th of `c` slides starts is the 1 Line cue `j * m / c` of the `m` that section has (so the first
+/// cue of a section keeps its real time, up to a bar before the section), and the slide numbers are Playback's: groups one after
+/// the other, a group as long as its first play, a repeat starting where the group started.
+fn four_line() -> (Vec<Section>, Vec<LyricCue>) {
+    let (sections, one) = read(ONE_LINE);
+    let layout = layout();
+    let map = SongMap::from_song(&layout.song()).unwrap();
+    let schedule = build_schedule(&map, &sections, &one, None).unwrap();
+    let mut per_section: Vec<Vec<f64>> = vec![Vec::new(); sections.len()];
+    for step in &schedule.steps {
+        per_section[step.section_index].push(step.time_s);
+    }
+    let mut start: Vec<Option<usize>> = vec![None; layout.groups.len()];
+    let mut next = 0;
+    for (k, g) in layout.arrangement.iter().enumerate() {
+        if start[*g].is_none() {
+            start[*g] = Some(next);
+            next += FOUR_LINE_CUES[k].max(usize::from(*g == 0));
+        }
+    }
+    let mut cues = Vec::new();
+    for (k, g) in layout.arrangement.iter().enumerate() {
+        let (c, m) = (FOUR_LINE_CUES[k], per_section[k].len());
+        for j in 0..c {
+            cues.push(LyricCue {
+                time_s: per_section[k][j * m / c],
+                slide: (start[*g].unwrap() + j) as u32,
+            });
+        }
+    }
+    (sections, cues)
 }
 
 fn series(n: usize) -> (Vec<Section>, Vec<LyricCue>) {
     match n {
         1 => read(ONE_LINE),
         2 => read(TWO_LINE),
-        _ => {
-            let (sections, cues) = read(TWO_LINE);
-            (sections, four_line(&layout(), &cues))
-        }
+        _ => four_line(),
     }
 }
 
@@ -117,16 +123,16 @@ fn the_recordings_have_the_numbers_the_rig_reported() {
     let (_, one) = series(1);
     let (_, two) = series(2);
     let (_, four) = series(4);
-    assert_eq!([one.len(), two.len(), four.len()], [92, 48, 28]);
+    assert_eq!([one.len(), two.len(), four.len()], [92, 48, 39]);
     assert_eq!(one.iter().map(|c| c.slide).max(), Some(88));
     assert_eq!(two.iter().map(|c| c.slide).max(), Some(46));
-    assert_eq!(four.iter().map(|c| c.slide).max(), Some(26));
+    assert_eq!(four.iter().map(|c| c.slide).max(), Some(37));
 }
 
 #[test]
-fn every_template_follows_the_real_one_line_song_by_cues() {
+fn the_1_and_2_line_templates_follow_the_real_one_line_song_by_cues() {
     let layout = layout();
-    for n in [1, 2, 4] {
+    for n in [1, 2] {
         let (sections, cues) = series(n);
         let label = format!("{n} Line");
         let map = SongMap::from_song(&layout.song()).unwrap();
@@ -146,6 +152,134 @@ fn every_template_follows_the_real_one_line_song_by_cues() {
             );
         }
     }
+}
+
+/// The 4 Line series (39 real cue counts) against the 1-line file: followed by section, and the file's slides come in exactly the
+/// order the 1 Line series shows them, each once.
+#[test]
+fn the_real_4_line_series_is_followed_by_section_and_shows_every_slide_once_in_order() {
+    let layout = layout();
+    let map = SongMap::from_song(&layout.song()).unwrap();
+    let (sections, cues) = series(4);
+    let schedule = build_schedule(&map, &sections, &cues, None).unwrap();
+    assert_eq!(schedule.source, Source::Cues, "{:?}", schedule.cue_problem);
+    let alignment = schedule.alignment.as_ref().expect("an alignment");
+    assert!(alignment.by_section, "{alignment:?}");
+    assert_eq!(alignment.lines, None);
+    let (_, one) = series(1);
+    let reference = build_schedule(&map, &sections, &one, None).unwrap();
+    let flat = |s: &Schedule| s.steps.iter().map(|x| x.flat_index).collect::<Vec<_>>();
+    assert_eq!(flat(&schedule), flat(&reference));
+    // Never before its cue's section's own range, never out of time order.
+    assert!(schedule
+        .steps
+        .windows(2)
+        .all(|w| w[0].time_s <= w[1].time_s));
+    // Slides of the file per Playback slide, by section: a verse (8 slides, 4 cues) 2 each, a chorus (8, 3) 2, 3, 3, a bridge
+    // (8, 2) 4 each, the 7-slide bridge 3 and 4, a tag (2, 1) both, an intro (2, 1) both.
+    let per_cue = |section: usize| -> Vec<usize> {
+        let mut out: Vec<usize> = Vec::new();
+        let mut last = None;
+        for cue in cues.iter().filter(|c| {
+            schedule
+                .steps
+                .iter()
+                .any(|s| s.time_s == c.time_s && s.section_index == section)
+        }) {
+            let at = schedule
+                .steps
+                .iter()
+                .position(|s| s.time_s == cue.time_s)
+                .unwrap();
+            if let Some(l) = last {
+                out.push(at - l);
+            }
+            last = Some(at);
+        }
+        out
+    };
+    assert_eq!(
+        per_cue(2),
+        vec![2, 2, 2],
+        "Verse 1 (the last cue's share is what is left)"
+    );
+    assert_eq!(per_cue(4), vec![2, 3], "Chorus");
+    assert_eq!(per_cue(10), vec![4], "Bridge");
+    assert_eq!(per_cue(12), vec![3], "the 7-slide Bridge");
+    // The words: a check, followed by cues, advice for the file's own template.
+    let readiness = Readiness::CuesBySection;
+    assert_eq!(
+        readiness.text(),
+        "Aligned by section (Playback has fewer slides than the file)"
+    );
+    assert_eq!(readiness.code(), "cues_by_section");
+    assert_eq!(readiness.following(), Some("cues"));
+    assert_eq!(
+        readiness.advice_for(Some(1)).as_deref(),
+        Some("Matching the template is still best: in Playback choose a ProPresenter 1 Line Template for this song")
+    );
+}
+
+/// Cues that do not fit the file section by section are never followed: bars with the plain sentence, no wrong slide.
+#[test]
+fn a_4_line_series_that_does_not_fit_the_file_section_by_section_is_followed_by_bars() {
+    let layout = layout();
+    let map = SongMap::from_song(&layout.song()).unwrap();
+    let (sections, cues) = series(4);
+    let refused = |cues: &[LyricCue], why: &str| {
+        let schedule = build_schedule(&map, &sections, cues, None).unwrap();
+        assert_eq!(
+            schedule.source,
+            Source::Bars,
+            "{why}: {:?}",
+            schedule.alignment
+        );
+        assert!(
+            matches!(schedule.cue_problem, Some(CueProblem::Mismatch { .. })),
+            "{why}: {:?}",
+            schedule.cue_problem
+        );
+        assert!(schedule.alignment.is_none(), "{why}");
+    };
+    // A slide number that is not the one after the last in its section.
+    let mut jump = cues.clone();
+    jump[5].slide += 3;
+    refused(&jump, "a number jumps inside a section");
+    // A section with more cues than its group has slides (the Ending is one slide): the song is not this file.
+    let mut crowded = cues.clone();
+    let last = *crowded.last().unwrap();
+    crowded.push(LyricCue {
+        time_s: last.time_s + 1.0,
+        slide: last.slide + 1,
+    });
+    refused(&crowded, "two cues for a one-slide section");
+    // A section with words and no cue: the section-by-section mapping does not follow cues that stop short of the file (the other
+    // mappings are asked first and may still take such a series, as they always did).
+    let mut stopped = cues.clone();
+    stopped.truncate(20);
+    let mismatch = CueProblem::Mismatch {
+        max_slide: 0,
+        file_cues: 0,
+    };
+    assert!(by_section::by_sections(&map, &sections, &stopped, mismatch.clone()).is_err());
+    assert!(by_section::by_sections(&map, &sections, &cues, mismatch).is_ok());
+    // A repeat that starts at another slide than its group did.
+    let mut moved = cues.clone();
+    let tag = moved.iter().rposition(|c| c.slide == 32).unwrap();
+    moved[tag].slide = 31;
+    refused(&moved, "a repeat starting elsewhere");
+    // Only one cue for a verse of eight slides: more than four slides to one cue.
+    let verse = [(20.281, 47.323), (47.323, 74.366)];
+    let thin: Vec<LyricCue> = cues
+        .iter()
+        .filter(|c| {
+            !verse
+                .iter()
+                .any(|(a, b)| c.time_s > *a + 0.5 && c.time_s < *b)
+        })
+        .copied()
+        .collect();
+    refused(&thin, "one cue stands for a whole verse");
 }
 
 #[test]
