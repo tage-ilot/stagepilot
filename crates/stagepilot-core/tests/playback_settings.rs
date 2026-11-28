@@ -276,3 +276,47 @@ fn fast_transport_and_identity_persist() {
     store.save(&settings).unwrap();
     assert_eq!(store.load().unwrap().unwrap(), settings);
 }
+
+#[test]
+fn the_pair_map_is_saved_with_the_playback_settings_and_an_older_file_without_it_reads_as_empty() {
+    // An older settings file has no pair map: it reads as empty and nothing is written for it.
+    let old =
+        playback(json!({"song_order": [11, 12, 13], "skipped_plan_song_ids": ["a"]})).unwrap();
+    assert!(old.paired_song_ids.is_empty());
+    let written = serde_json::to_value(&old).unwrap();
+    assert!(
+        written.get("paired_song_ids").is_none(),
+        "an empty map is not written: {written}"
+    );
+    // The person's pairs survive a save and a load through the real settings file.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let store = SettingsFileStore::new(&path);
+    let mut saved = PersistentSettings::default();
+    saved.playback_api.song_order = vec![11, 12, 13];
+    saved.playback_api.paired_song_ids = BTreeMap::from([("plan-song-1".to_string(), 13_i64)]);
+    store.save(&saved).unwrap();
+    assert_eq!(
+        read(&path)["playback_api"]["paired_song_ids"],
+        json!({"plan-song-1": 13})
+    );
+    let loaded = SettingsFileStore::new(&path).load().unwrap().unwrap();
+    assert_eq!(
+        loaded.playback_api.paired_song_ids,
+        BTreeMap::from([("plan-song-1".to_string(), 13_i64)])
+    );
+}
+
+#[test]
+fn a_doubled_pair_never_spoils_the_file() {
+    // One Playback song goes with one plan song: the first (by id) keeps it, the file stays valid.
+    let (settings, _) = PersistentSettings::from_value(json!({
+        "schema_version": 2,
+        "playback_api": {"song_order": [11, 12], "paired_song_ids": {"b": 12, "a": 12, "c": 11}}
+    }))
+    .unwrap();
+    assert_eq!(
+        settings.playback_api.paired_song_ids,
+        BTreeMap::from([("a".to_string(), 12_i64), ("c".to_string(), 11_i64)])
+    );
+}

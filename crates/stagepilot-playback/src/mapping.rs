@@ -99,6 +99,8 @@ pub struct Mapper {
     /// Songs left out of the pairing (see `arrangement`); the order itself never changes.
     pub skipped_song_ids: BTreeSet<i64>,
     pub skipped_plan_song_ids: BTreeSet<String>,
+    /// The person's pairs (plan song id -> Playback song number): read before the place pairing.
+    pub paired_song_ids: BTreeMap<String, i64>,
     pub captured_version: Option<i64>,
     pub setlist_id: Option<SetlistId>,
     pub stale: bool,
@@ -130,6 +132,7 @@ impl Default for Mapper {
             song_order: vec![],
             skipped_song_ids: BTreeSet::new(),
             skipped_plan_song_ids: BTreeSet::new(),
+            paired_song_ids: BTreeMap::new(),
             captured_version: None,
             setlist_id: None,
             stale: true,
@@ -189,6 +192,14 @@ impl Mapper {
         if playback != self.skipped_song_ids || plan != self.skipped_plan_song_ids {
             self.skipped_song_ids = playback;
             self.skipped_plan_song_ids = plan;
+            self.generation += 1;
+        }
+    }
+
+    /// Install the person's pairs; a change drops anything queued under the old pairing.
+    pub fn set_pairs(&mut self, paired: &BTreeMap<String, i64>) {
+        if *paired != self.paired_song_ids {
+            self.paired_song_ids = paired.clone();
             self.generation += 1;
         }
     }
@@ -710,7 +721,7 @@ impl Mapper {
         Some(promoted)
     }
 
-    /// The plan song this Playback song drives, honouring the saved skips.
+    /// The plan song this Playback song drives, honouring the person's pairs first and then the saved skips.
     fn plan_index(&self, song_id: i64, state: &ApplicationState) -> Option<usize> {
         let ids: Option<Vec<&str>> = state
             .plan
@@ -722,12 +733,18 @@ impl Mapper {
             .map(String::as_str)
             .collect();
         let skipped: Vec<i64> = self.skipped_song_ids.iter().copied().collect();
+        let paired: Vec<(&str, i64)> = self
+            .paired_song_ids
+            .iter()
+            .map(|(plan, song)| (plan.as_str(), *song))
+            .collect();
         plan_index_for(
             song_id,
             ids.as_deref(),
             &self.song_order,
             &skipped_plan,
             &skipped,
+            &paired,
         )
     }
 
@@ -1042,6 +1059,56 @@ mod tests {
             plan_of(&mut m, ev(EventType::SongStarted, Some(10)), &state(None)),
             None
         );
+    }
+
+    #[test]
+    fn a_hand_pair_starts_the_paired_plan_songs_timer_never_the_nth() {
+        let mut m = ready(); // Playback songs 10, 20, 30; plan songs s0, s1, s2.
+        m.observe(Some(hb(10, 5)), &[], None);
+        let started =
+            |m: &mut Mapper, song| plan_of(m, ev(EventType::SongStarted, Some(song)), &state(None));
+        // By place, as always: song 30 is the third and starts plan song 3.
+        assert_eq!(started(&mut m, 30), Some(Plan::Position(3)));
+        // The person paired plan song 1 (s0) with Playback's third song: its timer starts, and the songs they
+        // did not decide close up around it.
+        let mut pairs = BTreeMap::new();
+        pairs.insert("s0".to_string(), 30);
+        m.set_pairs(&pairs);
+        assert_eq!(started(&mut m, 30), Some(Plan::Position(1)));
+        assert_eq!(started(&mut m, 10), Some(Plan::Position(2)));
+        assert_eq!(started(&mut m, 20), Some(Plan::Position(3)));
+        // The current song follows the pair too (a seek or a resume goes to the paired song's timer).
+        assert!(m.song_is_current(30, &state(Some(0))));
+        assert!(!m.song_is_current(30, &state(Some(2))));
+        // A skip next to a pair: plan song 2 (s1) has no track.
+        m.set_skips(&[], &["s1".to_string()]);
+        assert_eq!(started(&mut m, 30), Some(Plan::Position(1)));
+        assert_eq!(started(&mut m, 10), Some(Plan::Position(3)));
+        assert_eq!(started(&mut m, 20), None, "nothing is left to start");
+        // Unpaired: back to the place pairing with the skip.
+        m.set_pairs(&BTreeMap::new());
+        assert_eq!(started(&mut m, 10), Some(Plan::Position(1)));
+        assert_eq!(started(&mut m, 20), Some(Plan::Position(3)));
+        assert_eq!(started(&mut m, 30), None);
+    }
+
+    #[test]
+    fn changing_the_pairs_drops_what_was_queued_under_the_old_pairing() {
+        let mut m = ready();
+        let queued = m
+            .observe(
+                Some(hb(10, 5)),
+                &[ev(EventType::SongStarted, Some(30))],
+                None,
+            )
+            .remove(0);
+        let mut pairs = BTreeMap::new();
+        pairs.insert("s0".to_string(), 30);
+        m.set_pairs(&pairs);
+        assert_eq!(m.plan(&queued, &state(None)), None);
+        let same = m.generation;
+        m.set_pairs(&pairs);
+        assert_eq!(m.generation, same, "the same pairs change nothing");
     }
 }
 

@@ -30,7 +30,7 @@ export function PlaybackArrangement({ status, draft, library }: { status: Playba
 
   const planSkips = draft?.skippedPlanSongs ?? new Set(status.skipped_plan_song_ids ?? []);
   const playbackSkips = draft?.skippedPlaybackSongs ?? new Set(status.skipped_song_ids ?? []);
-  const input: MatchupInput = { plan, order: scan ? order : [], lengths: status.song_lengths ?? [], planSkips, playbackSkips };
+  const input: MatchupInput = { plan, order: scan ? order : [], lengths: status.song_lengths ?? [], planSkips, playbackSkips, paired: status.paired_song_ids };
 
   let rows: MatchRow[] = [];
   let mode: "classic" | "library" | null = null;

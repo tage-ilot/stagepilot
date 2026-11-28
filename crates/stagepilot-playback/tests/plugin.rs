@@ -662,6 +662,120 @@ async fn song_started_drives_the_timer_and_stop_stops_it() {
     r.plugin.stop().await.unwrap();
 }
 
+/// A scanned order (101, 102, 103) against the plan Alpha, Beta, Gamma (ids a, b, c), connected and valid.
+async fn scanned_rig(fake: &FakePlayback) -> Rig {
+    songs(fake);
+    let r = rig(fake).await;
+    r.load_plan().await;
+    r.plugin.start().await.unwrap();
+    until("connected", || r.plugin.connection().connected).await;
+    r.plugin.discover_song_order().await.unwrap();
+    until("order valid", || !r.plugin.mapper_stale()).await;
+    r
+}
+
+/// The operator selects `song` in Playback and presses play: the first plan song index the countdown starts.
+async fn play_song(fake: &FakePlayback, r: &Rig, song: i64) -> Option<usize> {
+    {
+        let mut s = fake.state.lock().unwrap();
+        s.song = song;
+        s.position = 0.0;
+        s.playing = false;
+    }
+    fake.send_raw(&format!(
+        r#"{{"setlistSelectSong":{{"setlistSongID":{song}}}}}"#
+    ));
+    fake.beat();
+    // Playback says the song is selected (a poll on the plugin's own view, not a guessed delay).
+    until("selection seen", || {
+        r.plugin.library_evidence().1.map(|h| h.song_id) == Some(song)
+    })
+    .await;
+    {
+        let mut s = fake.state.lock().unwrap();
+        s.playing = true;
+        s.position = 0.5;
+    }
+    fake.beat();
+    until("a song started", || {
+        r.store.snapshot().playing_song_index.is_some()
+    })
+    .await;
+    r.store.snapshot().playing_song_index
+}
+
+#[tokio::test]
+async fn a_hand_pair_and_a_skip_decide_which_plan_songs_timer_a_playback_song_starts() {
+    // The person paired plan song 1 (Alpha) with Playback's third song (103) and skipped plan song 2 (Beta, no
+    // track in Playback). Place alone would start Gamma for 103; the pair starts Alpha's timer.
+    let fake = FakePlayback::start().await;
+    let r = scanned_rig(&fake).await;
+    r.plugin
+        .save_arrangement(vec![], vec!["b".into()])
+        .await
+        .unwrap();
+    r.plugin
+        .save_pairs(BTreeMap::from([("a".to_string(), 103)]))
+        .await
+        .unwrap();
+    assert_eq!(
+        r.settings.snapshot().playback_api.paired_song_ids,
+        BTreeMap::from([("a".to_string(), 103)]),
+        "the pair map is saved with the Playback settings"
+    );
+    assert_eq!(play_song(&fake, &r, 103).await, Some(0), "Alpha's timer");
+    r.plugin.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_song_the_person_did_not_decide_is_still_paired_by_place_around_the_pair() {
+    // With Alpha paired to 103 and Beta skipped, the first Playback song goes with the one plan song left (Gamma).
+    let fake = FakePlayback::start().await;
+    let r = scanned_rig(&fake).await;
+    r.plugin
+        .save_arrangement(vec![], vec!["b".into()])
+        .await
+        .unwrap();
+    r.plugin
+        .save_pairs(BTreeMap::from([("a".to_string(), 103)]))
+        .await
+        .unwrap();
+    assert_eq!(play_song(&fake, &r, 101).await, Some(2), "Gamma's timer");
+    r.plugin.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn unpairing_goes_back_to_place_pairing_and_an_older_file_has_no_pairs() {
+    let fake = FakePlayback::start().await;
+    let r = scanned_rig(&fake).await;
+    assert!(
+        r.settings
+            .snapshot()
+            .playback_api
+            .paired_song_ids
+            .is_empty(),
+        "no pairs until a person makes one"
+    );
+    r.plugin
+        .save_pairs(BTreeMap::from([("a".to_string(), 103)]))
+        .await
+        .unwrap();
+    assert!(r.plugin.saved_pairs().contains_key("a"));
+    r.plugin.save_pairs(BTreeMap::new()).await.unwrap();
+    assert!(r
+        .settings
+        .snapshot()
+        .playback_api
+        .paired_song_ids
+        .is_empty());
+    assert_eq!(
+        play_song(&fake, &r, 103).await,
+        Some(2),
+        "Playback's third song starts the third plan song again"
+    );
+    r.plugin.stop().await.unwrap();
+}
+
 #[tokio::test]
 async fn cold_start_learns_the_first_song_from_up_next_and_a_blip_gives_it_back() {
     // Learned order: no scan, the plan's Up next is where the first Playback song lands; a play

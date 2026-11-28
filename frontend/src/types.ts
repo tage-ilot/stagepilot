@@ -797,6 +797,8 @@ export interface PlaybackStatusResponse extends PlaybackConnection {
   /** Songs left out of the pairing. Order never changes; see songPairing.ts. */
   skipped_song_ids?: number[];
   skipped_plan_song_ids?: string[];
+  /** The plan songs the person paired with a Playback song by hand (plan song id -> Playback song number): read before the pairing by place, everywhere. */
+  paired_song_ids?: Record<string, number>;
   /** False when a saved skip names a plan song the loaded plan no longer has. */
   arrangement_current?: boolean;
   song_count: number;

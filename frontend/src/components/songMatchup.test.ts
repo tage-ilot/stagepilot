@@ -112,6 +112,14 @@ describe("the scan-only rows (no library)", () => {
     expect(countStamps(rows).skipped).toBe(2);
   });
 
+  it("a pair the person made decides the row: plan song 1 goes with Playback song 3, the rest close up around it", () => {
+    const rows = classicRows(base({ paired: { p1: 42 }, planSkips: new Set(["p4"]) }));
+    expect(rows.map((r) => `${r.kind}:${r.plan?.number ?? "-"}:${r.playback?.number ?? "-"}`)).toEqual([
+      "pair:1:3", "pair:2:1", "pair:3:2", "plan-only:4:-", "pair:5:4", "playback-only:-:5",
+    ]);
+    expect(rows[0]!.sentence).toContain("Plan song 1, One Thing Remains goes with Playback song 3.");
+  });
+
   it("a song with nothing left to pair with says so", () => {
     const rows = classicRows(base({ planSkips: new Set(["p1"]) }));
     expect(rows[0]!.stamp).toBe("skipped");
@@ -224,6 +232,24 @@ describe("the library rows", () => {
     expect(rows[0]).toMatchObject({ stamp: "skipped", plan: { skipped: true } });
     expect(rows[1]!.stamp).toBe("check-order");
     expect(rows[1]!.notes[0]).toBe("With the skips as they are, Playback song 1, A, will start this plan song's timer, not B.");
+  });
+
+  it("a pair the person made is what starts the timer: no complaint about its place once the saved pair map says so", () => {
+    // Plan song 1 (Mercy) is paired by hand with Playback's third song; B and C are matched by title.
+    const mercy = song("Grace Abounding", 3);
+    const lib = libraryPlan([
+      paired("Mercy", 1, mercy, { confidence: "by_hand" }),
+      paired("B", 2, song("B", 1)),
+      paired("C", 3, song("C", 2)),
+    ]);
+    const order = [2000001, 2000002, 2000003];
+    // Before the pair is saved for the countdown, place pairing would start Playback song 1 for plan song 1.
+    const before = libraryRows(input(["Mercy", "B", "C"], { order }), lib, true)!.rows;
+    expect(before[0]!.notes.join(" ")).toContain("will start this plan song's timer, not Grace Abounding");
+    // With the pair saved (`paired_song_ids`), every row is right and says nothing about the order.
+    const after = libraryRows(input(["Mercy", "B", "C"], { order, paired: { p1: 2000003 } }), lib, true)!.rows;
+    expect(after.map((r) => r.stamp)).toEqual(["matched", "matched", "matched"]);
+    expect(after.flatMap((r) => r.notes).join(" ")).not.toContain("will start");
   });
 
   it("gives no skip ids and no runtime claims without a scan, and ties by place when the numbers cannot be checked", () => {

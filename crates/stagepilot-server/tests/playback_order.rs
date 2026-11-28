@@ -789,6 +789,120 @@ async fn a_sunday_like_plan_uses_the_library_order_once_the_person_skips_and_pai
     r.runtime.stop().await;
 }
 
+#[tokio::test]
+async fn a_hand_pair_that_crosses_the_order_is_used_and_it_starts_the_paired_songs_timer() {
+    // Sunday-like, with the long title sitting later in Playback than in the plan: plan song 1 is "Oh My Soul
+    // (Psalm 103)", Playback's third song is "Oh My Soul, Bless The Lord (Psalm 103)". Give Thanks has no track.
+    let songs = [
+        (101, "Battle Belongs"),
+        (102, "Holy Forever"),
+        (103, "Oh My Soul, Bless The Lord (Psalm 103)"),
+        (104, "Firm Foundation"),
+    ];
+    let r = rig(&songs).await;
+    r.paired_and_in_use().await;
+    r.set_plan(
+        "plan-s",
+        &[
+            "Oh My Soul (Psalm 103)",
+            "Give Thanks",
+            "Battle Belongs",
+            "Holy Forever",
+            "Firm Foundation",
+        ],
+    );
+    r.runtime.store.mutate(|s| {
+        s.plan.as_mut().unwrap().date = chrono::NaiveDate::from_ymd_opt(2026, 11, 22).unwrap();
+    });
+    let (code, status) = r.press().await;
+    assert_eq!(code, StatusCode::OK, "{status}");
+    assert!(note(&status).contains("Oh My Soul (Psalm 103)"), "{status}");
+    assert_eq!(status["paired_song_ids"], json!({}));
+
+    // The person pairs the long title (Playback's third song) with plan song 1 and skips Give Thanks.
+    r.runtime
+        .playback_library
+        .advance_clock(Duration::from_secs(31));
+    let (code, body) = r
+        .call(
+            "PUT",
+            "/api/v1/playback-library/pairs",
+            Some(json!({"key": "plan-s-0", "setlist_song_id": 103})),
+        )
+        .await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    let (code, status) = r
+        .call(
+            "PUT",
+            "/api/v1/playback-api/arrangement",
+            Some(json!({"skipped_song_ids": [], "skipped_plan_song_ids": ["plan-s-1"]})),
+        )
+        .await;
+    assert_eq!(code, StatusCode::OK, "{status}");
+    // Used at once, no complaint, nothing pressed: the pair is read before the place.
+    let status = r.status().await;
+    assert_eq!(note(&status), "", "{status}");
+    assert_eq!(status["order_source"], "library", "{status}");
+    assert_eq!(status["song_order"], json!([101, 102, 103, 104]));
+    assert_eq!(status["paired_song_ids"], json!({"plan-s-0": 103}));
+    assert_eq!(
+        r.runtime
+            .settings_service
+            .snapshot()
+            .playback_api
+            .paired_song_ids
+            .get("plan-s-0"),
+        Some(&103),
+        "the pair map is saved with the Playback settings"
+    );
+
+    // Playback starting song 3 starts plan song 1's timer (not plan song 3's).
+    let play = |song: i64| {
+        let mut s = r.fake.state.lock().unwrap();
+        s.song = song;
+        s.position = 0.5;
+        s.playing = true;
+    };
+    r.until("Playback's heartbeat is current", |s| s["stale"] == false)
+        .await;
+    play(103);
+    r.fake.beat();
+    for _ in 0..LIMIT {
+        if r.runtime.store.snapshot().playing_song_index.is_some() {
+            break;
+        }
+        tokio::time::sleep(STEP).await;
+    }
+    assert_eq!(
+        r.runtime.store.snapshot().playing_song_index,
+        Some(0),
+        "plan song 1, Oh My Soul"
+    );
+
+    // Unpaired: it is back to what it was, the sentence names the song and the map is empty again.
+    r.runtime
+        .playback_library
+        .advance_clock(Duration::from_secs(31));
+    let (code, _) = r
+        .call(
+            "DELETE",
+            "/api/v1/playback-library/pairs?key=plan-s-0",
+            None,
+        )
+        .await;
+    assert_eq!(code, StatusCode::OK);
+    let status = r.status().await;
+    assert_eq!(status["paired_song_ids"], json!({}), "{status}");
+    assert!(r
+        .runtime
+        .settings_service
+        .snapshot()
+        .playback_api
+        .paired_song_ids
+        .is_empty());
+    r.runtime.stop().await;
+}
+
 // ---- "Scan Playback Songs" with the Library Link working ----------------------------------------------
 
 const REFRESH: &str = "/api/v1/playback-api/song-order/refresh-from-library";

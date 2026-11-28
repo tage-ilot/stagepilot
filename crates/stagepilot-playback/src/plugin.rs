@@ -42,7 +42,7 @@ use stagepilot_core::settings::{PersistentSettings, SettingsService};
 use stagepilot_core::state::{ConnectionStatus, PluginHealth, PluginStatus, ServicePlan};
 use stagepilot_core::state_service::{SongClock, StateService};
 use stagepilot_core::store::StateStore;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -530,6 +530,7 @@ impl PlaybackPlugin {
                     saved.setlist_id.as_ref().map(from_cfg),
                 );
                 mapper.set_skips(&saved.skipped_song_ids, &saved.skipped_plan_song_ids);
+                mapper.set_pairs(&saved.paired_song_ids);
             }
         }
         let mut arbiter = PlaybackSourceArbiter::new(monotonic_clock());
@@ -724,6 +725,12 @@ impl PlaybackPlugin {
         )
     }
 
+    /// The plan songs the person paired with a Playback song by hand (plan song id -> Playback song number): the
+    /// pair map the countdown, the lengths and the Library order check all read first.
+    pub fn saved_pairs(&self) -> BTreeMap<String, i64> {
+        lock(&self.inner.shared).config.paired_song_ids.clone()
+    }
+
     /// The API is selected, enabled and has a client: the only time an order is worth deciding.
     pub fn wants_library_order(&self) -> bool {
         let s = lock(&self.inner.shared);
@@ -872,6 +879,8 @@ impl PlaybackPlugin {
             saved.planning_center_update_service_type_id.clone();
         settings.playback_api.scan_plan_key = saved.scan_plan_key.clone();
         settings.playback_api.order_source = saved.order_source;
+        // The person's pairs are kept by the Library Link's look, never by the general settings page.
+        settings.playback_api.paired_song_ids = saved.paired_song_ids.clone();
         settings.playback_api.lengths_applied_key = saved.lengths_applied_key.clone();
         options_of(&settings.playback_api, true)
             .validate()
@@ -937,6 +946,32 @@ impl PlaybackPlugin {
         s.mapper
             .set_skips(&skipped_song_ids, &skipped_plan_song_ids);
         Ok(())
+    }
+
+    /// Save the pair map (plan song id -> Playback song number) and give it to the countdown at once. It does not
+    /// need a saved song order: the pairs are the person's decision whether or not Playback was scanned. Returns
+    /// whether anything changed. A change means the measured lengths now belong to other plan songs, so the
+    /// record of a Planning Center write no longer describes this pairing (the same as for a skip).
+    pub async fn save_pairs(&self, paired: BTreeMap<String, i64>) -> Result<bool, PlaybackError> {
+        let _life = self.inner.lifecycle.lock().await;
+        self.inner.check_idle()?;
+        let mut updated = lock(&self.inner.shared).config.clone();
+        if updated.paired_song_ids == paired {
+            return Ok(false);
+        }
+        updated.paired_song_ids = paired.clone();
+        updated.normalise();
+        let mut errors = Vec::new();
+        updated.validate(&[], &mut errors);
+        if !errors.is_empty() {
+            return Err(PlaybackError::Invalid("Invalid paired songs.".into()));
+        }
+        updated.lengths_applied_key = None;
+        self.inner.save_playback(updated.clone())?;
+        let mut s = lock(&self.inner.shared);
+        s.config = updated.clone();
+        s.mapper.set_pairs(&updated.paired_song_ids);
+        Ok(true)
     }
 
     /// Apply new effective settings (Python `reconfigure`).
@@ -1902,6 +1937,7 @@ impl Inner {
             config.setlist_id.as_ref().map(from_cfg),
         )?;
         s.mapper.set_skips(&[], &config.skipped_plan_song_ids);
+        s.mapper.set_pairs(&config.paired_song_ids);
         let heartbeat = s.heartbeat;
         s.mapper.observe(heartbeat, &[], None);
         Ok(())

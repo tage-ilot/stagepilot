@@ -168,6 +168,11 @@ struct Rig {
 }
 
 async fn rig() -> Rig {
+    rig_with(|_| {}).await
+}
+
+/// The same rig with the saved Playback settings adjusted first (the person's skips and pairs).
+async fn rig_with(tune: impl FnOnce(&mut stagepilot_core::config::PlaybackApiSettings)) -> Rig {
     let (fake, api) = start_fake().await;
     let mut persistent = PersistentSettings {
         integration_modes: IntegrationModes {
@@ -187,6 +192,7 @@ async fn rig() -> Rig {
     persistent.playback_api.captured_at = Some(Utc::now());
     persistent.playback_api.captured_version = Some(1);
     persistent.playback_api.setlist_id = Some(SetlistId::Int(5));
+    tune(&mut persistent.playback_api);
     let service = Arc::new(SettingsService::ephemeral_with_secret(
         persistent,
         Some("test-secret".into()),
@@ -561,4 +567,90 @@ async fn planning_center_errors_are_reported_as_what_they_are() {
     let (code, body) = r.call("GET", &format!("{BASE}/categories"), None).await;
     assert_eq!(code, StatusCode::OK, "{body}");
     r.preview().await;
+}
+
+#[tokio::test]
+async fn a_hand_pair_and_a_skip_decide_which_plan_song_gets_each_length_and_undo_puts_them_back() {
+    // The person paired plan song 1 (i1) with Playback's third song and skipped plan song 2 (i2, no track in
+    // Playback). Playback's fourth song is left over. The undecided songs follow in place: i3 gets the first
+    // Playback song, i4 the second.
+    let r = rig_with(|settings| {
+        settings.paired_song_ids.insert("i1".into(), 13);
+        settings.skipped_plan_song_ids = vec!["i2".into()];
+    })
+    .await;
+    r.choose().await;
+    let preview = r.preview().await;
+    let rows: Vec<(String, i64)> = preview["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            (
+                i["status"].as_str().unwrap().to_string(),
+                i["new_length"].as_i64().unwrap_or(-1),
+            )
+        })
+        .collect();
+    assert_eq!(rows[0], ("updated".into(), 260), "{preview}");
+    assert_eq!(rows[1].0, "skipped", "{preview}");
+    assert_eq!(rows[2], ("updated".into(), 280), "{preview}");
+    assert_eq!(rows[3], ("updated".into(), 266), "{preview}");
+    let token = preview["token"].as_str().unwrap();
+    let (code, body) = r
+        .call(
+            "POST",
+            &format!("{BASE}/confirm"),
+            Some(json!({"token": token, "confirm": true})),
+        )
+        .await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert_eq!(
+        [
+            r.remote("i1"),
+            r.remote("i2"),
+            r.remote("i3"),
+            r.remote("i4")
+        ],
+        [260, 266, 280, 266],
+        "the length of Playback's third song went to plan song 1"
+    );
+    let (code, body) = r
+        .call(
+            "POST",
+            &format!("{BASE}/restore"),
+            Some(json!({"confirm": true})),
+        )
+        .await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert_eq!(
+        [
+            r.remote("i1"),
+            r.remote("i2"),
+            r.remote("i3"),
+            r.remote("i4")
+        ],
+        PLAN_LENGTHS,
+        "the undo restores the paired plan song too"
+    );
+}
+
+#[tokio::test]
+async fn a_preview_made_before_a_pair_changed_is_refused() {
+    let r = rig().await;
+    r.choose().await;
+    let preview = r.preview().await;
+    let token = preview["token"].as_str().unwrap().to_string();
+    let mut pairs = BTreeMap::new();
+    pairs.insert("i1".to_string(), 13_i64);
+    r.runtime.playback.save_pairs(pairs).await.unwrap();
+    let (code, body) = r
+        .call(
+            "POST",
+            &format!("{BASE}/confirm"),
+            Some(json!({"token": token, "confirm": true})),
+        )
+        .await;
+    assert_eq!(code, StatusCode::CONFLICT, "{body}");
+    assert_eq!(r.patches(), 0);
 }

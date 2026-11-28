@@ -3193,6 +3193,13 @@
       ],
       "title": "Order Source"
      },
+     "paired_song_ids": {
+      "additionalProperties": {
+       "type": "integer"
+      },
+      "title": "Paired Song Ids",
+      "type": "object"
+     },
      "planning_center_update_service_type_id": {
       "anyOf": [
        {
@@ -3758,6 +3765,13 @@
       "default": "none",
       "title": "Order Source",
       "type": "string"
+     },
+     "paired_song_ids": {
+      "additionalProperties": {
+       "type": "integer"
+      },
+      "title": "Paired Song Ids",
+      "type": "object"
      },
      "plan_changed": {
       "default": false,
