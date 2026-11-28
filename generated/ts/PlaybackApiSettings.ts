@@ -7,7 +7,14 @@ export type PlaybackApiSettings = { enabled: boolean, host: string | null, port:
  * Learn which Playback song is which plan song while songs play (until a scan gives the
  * exact order). Older settings files do not have it and get the default, on.
  */
-learn_order: boolean, planning_center_update_service_type_id: string | null, song_order: Array<bigint>, captured_version: bigint | null, setlist_id: SetlistId | null, scan_plan_key: string | null, lengths_applied_key: string | null, captured_at: string | null, song_lengths: Array<number | null>, skipped_song_ids: Array<bigint>, skipped_plan_song_ids: Array<string>, discovery_duration_seconds: number | null, lengths_measured_at: string | null, 
+learn_order: boolean, planning_center_update_service_type_id: string | null, song_order: Array<bigint>, captured_version: bigint | null, setlist_id: SetlistId | null, scan_plan_key: string | null, lengths_applied_key: string | null, captured_at: string | null, song_lengths: Array<number | null>, skipped_song_ids: Array<bigint>, skipped_plan_song_ids: Array<string>, 
+/**
+ * The plan songs a person paired with a Playback song by hand: plan song id -> Playback song number. The one
+ * pair map every place that matches the two lists reads first (the countdown, the length update, the Library
+ * order check, the Song order section); a song with no entry here is matched by place after the skips. Written
+ * by the Library Link's look at the pairs the person confirmed; absent in older files, which read as empty.
+ */
+paired_song_ids?: { [key in string]: bigint }, discovery_duration_seconds: number | null, lengths_measured_at: string | null, 
 /**
  * Who saved `song_order`. Absent in older files and while there is no order; an order with no
  * source is a scan.

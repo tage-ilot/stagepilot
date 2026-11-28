@@ -19,7 +19,7 @@
 use crate::playback_library::{effective_settings, note_in_use};
 use crate::runtime::Runtime;
 use stagepilot_playback::library::PlanTitle;
-use stagepilot_playback::library_order::{decide, Evidence, LibraryOrder, Verdict};
+use stagepilot_playback::library_order::{decide, hand_pairs_of, Evidence, LibraryOrder, Verdict};
 use stagepilot_playback::plugin::LibrarySave;
 use std::time::Duration;
 
@@ -91,6 +91,22 @@ async fn look(rt: &Runtime, fresh: bool, needs_use: bool) -> Looked {
         skipped_plan: &skipped_plan,
         skipped_playback: &skipped_playback,
     });
+    // The person's pairs are the countdown's first rule (the pair map saved with the Playback settings). They are
+    // read from the setlist Playback has open, with the same pairing the decision used, and kept whether or not the
+    // Library Link's order is used: a pair or an undo takes effect at once, and a Library Link that is silent leaves
+    // what is saved.
+    if let (true, Some(setlist), Some(titles)) =
+        (open.current, open.setlist.as_ref(), titles.as_deref())
+    {
+        if titles.len() == plan_ids.len() {
+            let wanted = hand_pairs_of(titles, &plan_ids, setlist);
+            if wanted != rt.playback.saved_pairs() {
+                if let Err(error) = rt.playback.save_pairs(wanted).await {
+                    tracing::warn!(error = %error, "playback_pairs_not_saved");
+                }
+            }
+        }
+    }
     match verdict {
         Verdict::Quiet => {
             rt.playback.set_library_note(None);

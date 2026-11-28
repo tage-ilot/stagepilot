@@ -181,6 +181,7 @@ fn the_status_response_matches_openapi() {
         song_lengths: vec![],
         skipped_song_ids: vec![],
         skipped_plan_song_ids: vec![],
+        paired_song_ids: Default::default(),
         arrangement_current: true,
         discovery_duration_seconds: None,
         planning_center_update_service_type_id: None,

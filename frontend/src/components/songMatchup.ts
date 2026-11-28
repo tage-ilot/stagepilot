@@ -5,7 +5,7 @@ import { arrangeSongs, CLOSE_SECONDS, LIKELY_DIFFERENT_SECONDS, secondsApart } f
 /**
  * The song matchup (DESIGN.md "Song arrangement"): one row per plan song and per Playback song, in the order a person reads
  * them, each with the plain words for where the two sides disagree. Two sources feed it and both end in the same rows:
- *  - `classicRows`: the saved scan alone (Playback songs are "Playback song N", paired by position after the skips), exactly what
+ *  - `classicRows`: the saved scan alone (Playback songs are "Playback song N", paired by position after the skips and the person's own pairs), exactly what
  *    the window did before the Library Link existed;
  *  - `libraryRows`: the Playback library's setlist, paired with the plan by title (the backend says how sure each pair is), with
  *    the saved scan joined on afterwards so the skips and "which song will really start this timer" stay true.
@@ -87,6 +87,8 @@ export interface MatchupInput {
   lengths: readonly (number | null)[];
   planSkips: ReadonlySet<string>;
   playbackSkips: ReadonlySet<number>;
+  /** The person's pairs (plan song id -> Playback song number, `status.paired_song_ids`): read before the pairing by place. */
+  paired?: Readonly<Record<string, number>>;
 }
 
 const known = (seconds: number | null | undefined): seconds is number => typeof seconds === "number" && Number.isFinite(seconds) && seconds >= 0;
@@ -153,8 +155,8 @@ function finish(row: Omit<MatchRow, "sentence">): MatchRow {
 // ---- the scan alone ---------------------------------------------------------------------------
 
 /** The scan-only matchup: the Nth song left on each side pairs, after the skips; Playback songs have no titles. */
-export function classicRows({ plan, order, lengths, planSkips, playbackSkips }: MatchupInput): MatchRow[] {
-  const lines = arrangeSongs(plan.map((song) => song.id), order.length, planSkips, playbackSkips, order);
+export function classicRows({ plan, order, lengths, planSkips, playbackSkips, paired }: MatchupInput): MatchRow[] {
+  const lines = arrangeSongs(plan.map((song) => song.id), order.length, planSkips, playbackSkips, order, paired);
   const planCell = (index: number): PlanCell => {
     const song = plan[index]!;
     return { number: index + 1, id: song.id, title: song.title, seconds: song.duration_seconds, key: null, skipped: planSkips.has(song.id) };
@@ -251,7 +253,7 @@ export interface LibraryView {
  * be joined to the setlist this returns null: the caller shows the scan-only view instead of guessing.
  */
 export function libraryRows(input: MatchupInput, library: LibraryPlan, scan: boolean): LibraryView | null {
-  const { plan, order, planSkips, playbackSkips } = input;
+  const { plan, order, planSkips, playbackSkips, paired: byHand } = input;
   const songs = setlistSongs(library);
   const join = scan ? joinScan(order, songs) : null;
   if (scan && !join) return null;
@@ -262,7 +264,7 @@ export function libraryRows(input: MatchupInput, library: LibraryPlan, scan: boo
   const startsPlan = new Map<number, LibrarySong | undefined>();
   const startedBy = new Map<LibrarySong, number>();
   if (join) {
-    for (const line of arrangeSongs(plan.map((song) => song.id), order.length, planSkips, playbackSkips, order)) {
+    for (const line of arrangeSongs(plan.map((song) => song.id), order.length, planSkips, playbackSkips, order, byHand)) {
       if (line.kind !== "pair") continue;
       const song = join.of[line.playback];
       startsPlan.set(line.plan, song);

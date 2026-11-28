@@ -778,6 +778,7 @@ fn status_json(rt: &Runtime) -> Value {
         },
         skipped_song_ids,
         skipped_plan_song_ids: config.skipped_plan_song_ids.clone(),
+        paired_song_ids: config.paired_song_ids.clone(),
         arrangement_current,
         lengths_measured_at: if outdated {
             None
@@ -1061,7 +1062,9 @@ async fn choose_length_category(State(rt): State<Rt>, body: Bytes) -> Json {
 fn plan_lengths(rt: &Runtime, config: &PlaybackApiSettings) -> Vec<Option<f64>> {
     match rt.store.snapshot().plan {
         Some(plan)
-            if !config.skipped_song_ids.is_empty() || !config.skipped_plan_song_ids.is_empty() =>
+            if !config.skipped_song_ids.is_empty()
+                || !config.skipped_plan_song_ids.is_empty()
+                || !config.paired_song_ids.is_empty() =>
         {
             let ids: Vec<&str> = plan.songs.iter().map(|s| s.id.as_str()).collect();
             let skipped_plan: Vec<&str> = config
@@ -1069,12 +1072,19 @@ fn plan_lengths(rt: &Runtime, config: &PlaybackApiSettings) -> Vec<Option<f64>> 
                 .iter()
                 .map(String::as_str)
                 .collect();
+            // The person's pairs first: a length belongs to the plan song its Playback song is paired with.
+            let paired: Vec<(&str, i64)> = config
+                .paired_song_ids
+                .iter()
+                .map(|(plan, song)| (plan.as_str(), *song))
+                .collect();
             align_lengths(
                 &ids,
                 &config.song_order,
                 &config.song_lengths,
                 &skipped_plan,
                 &config.skipped_song_ids,
+                &paired,
             )
         }
         _ => config.song_lengths.clone(),
@@ -1085,17 +1095,23 @@ fn plan_lengths(rt: &Runtime, config: &PlaybackApiSettings) -> Vec<Option<f64>> 
 /// preview depended on has changed since.
 fn scan_signature(rt: &Runtime) -> String {
     let c = rt.playback.config();
-    py_dumps(&json!([
-        c.song_order,
-        c.song_lengths,
-        c.skipped_song_ids,
-        c.skipped_plan_song_ids,
-        c.captured_at.map(|at| at.to_string()),
-        c.captured_version,
-        c.setlist_id,
-        c.planning_center_update_service_type_id,
-        c.scan_plan_key,
-    ]))
+    let mut parts = vec![
+        json!(c.song_order),
+        json!(c.song_lengths),
+        json!(c.skipped_song_ids),
+        json!(c.skipped_plan_song_ids),
+        json!(c.captured_at.map(|at| at.to_string())),
+        json!(c.captured_version),
+        json!(c.setlist_id),
+        json!(c.planning_center_update_service_type_id),
+        json!(c.scan_plan_key),
+    ];
+    // The person's pairs decide which plan song each length goes to, so a preview made before a pair changed is
+    // out of date. Only added when there are pairs, so the signature of every other setup is what it always was.
+    if !c.paired_song_ids.is_empty() {
+        parts.push(json!(c.paired_song_ids));
+    }
+    py_dumps(&Value::Array(parts))
 }
 
 async fn preview_lengths(State(rt): State<Rt>) -> Json {

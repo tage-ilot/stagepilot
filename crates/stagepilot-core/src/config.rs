@@ -503,6 +503,13 @@ pub struct PlaybackApiSettings {
     pub skipped_song_ids: Vec<i64>,
     #[serde(default)]
     pub skipped_plan_song_ids: Vec<String>,
+    /// The plan songs a person paired with a Playback song by hand: plan song id -> Playback song number. The one
+    /// pair map every place that matches the two lists reads first (the countdown, the length update, the Library
+    /// order check, the Song order section); a song with no entry here is matched by place after the skips. Written
+    /// by the Library Link's look at the pairs the person confirmed; absent in older files, which read as empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[ts(optional, as = "Option<BTreeMap<String, i64>>")]
+    pub paired_song_ids: BTreeMap<String, i64>,
     #[serde(default)]
     pub discovery_duration_seconds: Option<f64>,
     #[serde(default)]
@@ -536,6 +543,7 @@ impl Default for PlaybackApiSettings {
             song_lengths: vec![],
             skipped_song_ids: vec![],
             skipped_plan_song_ids: vec![],
+            paired_song_ids: BTreeMap::new(),
             discovery_duration_seconds: None,
             lengths_measured_at: None,
             order_source: None,
@@ -551,6 +559,13 @@ impl PlaybackApiSettings {
         // file invalid on the next launch (the app then ran on defaults). Drop it on load.
         let order = &self.song_order;
         self.skipped_song_ids.retain(|id| order.contains(id));
+        // A pair map is only ever a list of the person's pairs: never let a damaged or doubled entry make the
+        // whole file invalid. A Playback song pairs with one plan song only (the first by id keeps it).
+        let mut taken = std::collections::BTreeSet::new();
+        self.paired_song_ids.retain(|_, song| taken.insert(*song));
+        while self.paired_song_ids.len() > 200 {
+            self.paired_song_ids.pop_last();
+        }
     }
 
     pub fn validate(&self, path: &[Value], errors: &mut Errors) {

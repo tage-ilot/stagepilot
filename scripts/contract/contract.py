@@ -107,6 +107,9 @@ RUST_SCALAR_EXTENSIONS = {
     # the recorded Python app has neither.
     "order_source": (str,),
     "order_library_note": (str, type(None)),
+    # The plan songs a person paired with a Playback song by hand (plan song id -> Playback song number),
+    # on the Playback status (always there, empty until a pair is made). The recorded Python app has none.
+    "paired_song_ids": (dict,),
     # Lightkey capture/replay mode ("auto" | "replay" | "record") of #293; the Python app only had
     # the Record switch and the Replay on/off.
     "mode": (str,),

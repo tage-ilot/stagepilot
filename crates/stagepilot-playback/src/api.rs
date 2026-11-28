@@ -175,6 +175,9 @@ pub struct PlaybackStatusResponse {
     pub song_lengths: Vec<Option<f64>>,
     pub skipped_song_ids: Vec<i64>,
     pub skipped_plan_song_ids: Vec<String>,
+    /// The plan songs the person paired with a Playback song by hand (plan song id -> Playback song number): the one
+    /// pair map the countdown, the length update, the Library order check and the Song order section all read first.
+    pub paired_song_ids: std::collections::BTreeMap<String, i64>,
     pub arrangement_current: bool,
     pub discovery_duration_seconds: Option<f64>,
     pub planning_center_update_service_type_id: Option<String>,

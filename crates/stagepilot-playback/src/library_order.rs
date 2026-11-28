@@ -14,19 +14,24 @@
 //!    are allowed). A plan song the person skipped in Song arrangement does not have to pair at all;
 //! 5. no `setlist_song_id` is missing or repeated.
 //!
-//! A sixth guard keeps condition 4 honest: the countdown pairs the Nth plan song that is not skipped
-//! with the Nth Playback song that is not skipped (`arrangement::pair_songs`; neither list is ever
-//! reordered). Every plan song must therefore sit where its own song sits in Playback's order (the song
-//! it is paired to, by title or by hand), with the skips already saved in Song arrangement. If it does not, the library order would start the wrong
-//! timer, so it is not used and the learned order or the scan stays what decides, as today.
+//! A sixth guard keeps condition 4 honest: the countdown starts the plan song a Playback song is paired
+//! with, and `arrangement::pair_songs` decides that with the person's own pairs first (the pair map: a
+//! plan song they paired with a Playback song by hand, a song they skipped is left out) and the Nth plan
+//! song with the Nth Playback song only for the songs they have not decided (neither list is ever
+//! reordered). A pair the person made is therefore never refused for its place. For every other plan
+//! song, its own song must sit where the countdown would pair it, with the skips already saved in Song
+//! arrangement. If it does not, the library order would start the wrong timer, so it is not used and the
+//! learned order or the scan stays what decides, as today.
 //!
 //! This module is pure: it reads what it is given and returns a verdict. Saving the order is the
 //! plugin's job (`PlaybackPlugin::apply_library_order`), asking the helper is the server's.
 
 use crate::arrangement::pair_songs;
-use crate::library::{match_setlist, ParsedSetlist, PlanMatch, PlanTitle};
+use crate::library::{
+    match_setlist, MatchConfidence, ParsedSetlist, PlanMatch, PlanTitle, SetlistMatch,
+};
 use crate::normalizer::Heartbeat;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What every sentence of the Song order section starts with when the Library Link's order is not used.
 pub const NOT_USING: &str = "Not using the Library Link's order:";
@@ -86,6 +91,31 @@ fn not_used(reason: &str) -> Verdict {
 fn quoted(title: &str) -> String {
     let clean: String = title.chars().filter(|c| !c.is_control()).take(60).collect();
     clean.trim().to_string()
+}
+
+/// The plan songs a person paired with a Playback song by hand, as the pair map the countdown reads: plan song id ->
+/// Playback song number (`setlist_song_id`). Only a pair the person made counts (a song matched by its title is paired
+/// by place, as it always was); a song whose Playback song has no number is left out.
+pub fn hand_pairs(matched: &SetlistMatch, plan_ids: &[String]) -> BTreeMap<String, i64> {
+    if matched.songs.len() != plan_ids.len() {
+        return BTreeMap::new();
+    }
+    matched
+        .songs
+        .iter()
+        .zip(plan_ids)
+        .filter(|(song, _)| song.confidence == Some(MatchConfidence::ByHand))
+        .filter_map(|(song, id)| Some((id.clone(), song.library.as_ref()?.setlist_song_id?)))
+        .collect()
+}
+
+/// `hand_pairs` for a plan and the setlist Playback has open.
+pub fn hand_pairs_of(
+    plan: &[PlanTitle],
+    plan_ids: &[String],
+    setlist: &ParsedSetlist,
+) -> BTreeMap<String, i64> {
+    hand_pairs(&match_setlist(plan, &setlist.songs), plan_ids)
 }
 
 pub fn decide(evidence: &Evidence<'_>) -> Verdict {
@@ -178,7 +208,17 @@ pub fn decide(evidence: &Evidence<'_>) -> Verdict {
     if plan.len() == evidence.plan_ids.len() {
         let plan_ids: Vec<&str> = evidence.plan_ids.iter().map(String::as_str).collect();
         let skipped_plan: Vec<&str> = evidence.skipped_plan.iter().map(String::as_str).collect();
-        let pairs = pair_songs(&plan_ids, &ids, &skipped_plan, evidence.skipped_playback);
+        // The person's pairs are read first, exactly as the countdown reads them: only the songs they have not
+        // decided are paired by place.
+        let by_hand = hand_pairs(&matched, evidence.plan_ids);
+        let by_hand: Vec<(&str, i64)> = by_hand.iter().map(|(p, s)| (p.as_str(), *s)).collect();
+        let pairs = pair_songs(
+            &plan_ids,
+            &ids,
+            &skipped_plan,
+            evidence.skipped_playback,
+            &by_hand,
+        );
         // The Playback song the countdown would start for a plan song, when it is not the song the plan song is
         // paired to (by title or by hand). `Some(None)`: the plan song would start nothing.
         let crossed = |plan_index: usize| -> Option<Option<usize>> {
@@ -412,8 +452,9 @@ mod tests {
     }
 
     #[test]
-    fn a_hand_pair_that_crosses_the_order_is_not_used_and_says_which_song() {
-        // Plan song #2 was paired with Playback's song #3, but the countdown would start Playback's #2 for it.
+    fn a_hand_pair_that_crosses_the_order_is_used_because_the_persons_pair_wins() {
+        // Plan song #2 was paired by hand with Playback's song #3. Place alone would start Playback's #2 for it; the
+        // person's pair is read first, and only Holy and Way (undecided) are paired by place with the rest.
         let list = setlist(&[
             (Some(11), "Holy"),
             (Some(12), "Way"),
@@ -424,11 +465,13 @@ mod tests {
             content_id: 502,
             title_seen: "Grace Abounding".into(),
         });
-        let line = reason(decide(&evidence(&list, &plan)));
-        assert_eq!(
-            line,
-            "Not using the Library Link's order: Mercy is not in the same place in the plan as in Playback's setlist: the countdown would start “Way” for it. Skip one of them, or pick another Playback song for Mercy, in the Song order section."
-        );
+        match decide(&evidence(&list, &plan)) {
+            Verdict::Use(order) => assert_eq!(order.order, vec![11, 12, 13]),
+            other => panic!("{other:?}"),
+        }
+        let paired = hand_pairs_of(&plan, ids_of(&plan), &list);
+        assert_eq!(paired.len(), 1);
+        assert_eq!(paired.get("song-1"), Some(&13));
     }
 
     /// Every complaint a person can clear in Song order: shown with what to do, then the person's choice (skip, or pair by
@@ -663,5 +706,39 @@ mod tests {
             Verdict::Use(order) => assert_eq!(order.lengths, vec![None, None]),
             other => panic!("{other:?}"),
         }
+    }
+    /// The plan song at `index` is paired by hand with the Playback song that has MultiTracks number `content_id`
+    /// (the helper's test setlist numbers its songs 500, 501, ... in Playback's order).
+    fn by_hand(plan: &mut [PlanTitle], index: usize, content_id: u64) {
+        plan[index].pair = Some(crate::library::HandPair {
+            content_id,
+            title_seen: "x".into(),
+        });
+    }
+
+    #[test]
+    fn a_song_matched_by_its_title_is_not_a_hand_pair() {
+        let list = setlist(&[(Some(11), "Holy"), (Some(12), "Way")]);
+        let plan = titles(&["Holy", "Way"]);
+        assert!(hand_pairs_of(&plan, ids_of(&plan), &list).is_empty());
+    }
+
+    #[test]
+    fn a_hand_pair_whose_playback_song_the_person_skipped_goes_back_to_place_pairing() {
+        // The person paired Mercy with Playback's third song and then skipped that song: the skip is a decision
+        // too, so Mercy is paired by place (with Playback's second song), which crosses the order for Way.
+        let list = setlist(&[
+            (Some(11), "Holy"),
+            (Some(12), "Way"),
+            (Some(13), "Grace Abounding"),
+        ]);
+        let mut plan = titles(&["Holy", "Mercy", "Way"]);
+        by_hand(&mut plan, 1, 502);
+        let skipped = [13];
+        let line = reason(decide(&Evidence {
+            skipped_playback: &skipped,
+            ..evidence(&list, &plan)
+        }));
+        assert!(line.contains("is not in the same place"), "{line}");
     }
 }

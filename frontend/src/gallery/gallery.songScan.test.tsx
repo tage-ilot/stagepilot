@@ -17,7 +17,7 @@ describe("the Playback song scan in the gallery", () => {
   it.each([
     ["library", "Scan Playback Library", null],
     ["api", "Scan Playback API", null],
-    ["library-failed", "Scan Playback API", null],
+    ["library-failed", "Scan Playback Library", null],
     ["off-not-connected", "Scan Playback API", "Connect to the Playback API first."],
     ["off-playing", "Scan Playback API", "Stop Playback to scan songs."],
     ["off-running", "Scan Playback API", "A scan is running."],
