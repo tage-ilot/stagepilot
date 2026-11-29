@@ -18,6 +18,7 @@ import { presenterLinkStates } from "./PresenterLinkStates";
 import { remotePages } from "./RemoteStates";
 import { scanTemplates } from "./ScanStates";
 import { songScanStates } from "./SongScanStates";
+import { startupStates } from "./StartupStates";
 import { ConnectionGroup, type SampleState } from "./StateCard";
 import { actionTemplates, noticeTemplates, optionalTemplates, settingsTemplates, summaryTemplates } from "./TemplateStates";
 
@@ -42,6 +43,7 @@ const GROUPS: { id: string; title: string; intro: string; states: SampleState[];
   { id: "page-playback", title: "Page: Playback / MIDI", intro: "Playback and MIDI: the Song order band (remembered open or closed), the MIDI input actions and the velocities.", states: playbackPages },
   { id: "page-lighting", title: "Page: Lighting", intro: "Lighting: OSC and MIDI views, the settings group on one line, Refresh outputs, the optional test cue and timeline.", states: lightingPages },
   { id: "page-remote", title: "Page: Remote access", intro: "Remote access (inside StagePilot): boxed groups, notices as lines and as named question groups, the remembered open section.", states: remotePages },
+  { id: "startup-timelines", title: "State group: Startup timelines", intro: "The loading bar at startup, replayed on the real bar with the timings of a normal reopen (0.9 s), a first start after an update (6.5 s), a slow start (2 s, 16 s), a stall and a failure. Pick a speed; the bar paces itself to what this device did last time and never waits for an event to move.", states: startupStates },
   { id: "template-settings", title: "Template: Settings", intro: "SettingsSection: every column set, held, error, hint, busy, boxed.", states: settingsTemplates, lead: TEMPLATES_NOTE },
   { id: "template-actions", title: "Template: Actions", intro: "ActionRow and its buttons: idle, busy, disabled, with the note.", states: actionTemplates },
   { id: "template-scan", title: "Template: Scan", intro: "ScanProgress, ScanChooser and ScanHelp: the one search every Live Link block draws under its row, in each connection's colour: scanning, several found, nothing found, macOS blocking the local network.", states: scanTemplates },

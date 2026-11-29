@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { Button } from "./components/ui";
 import { Dashboard } from "./components/Dashboard";
@@ -21,6 +21,7 @@ import { useDashboardAccess } from "./access/AccessContext";
 import { useStagePilot } from "./hooks/useStagePilot";
 import { useUpdater } from "./hooks/useUpdater";
 import { rememberLoadingLogo } from "./startup/logoLanding";
+import { StartupBar } from "./startup/StartupBar";
 import { useStartupProgress } from "./startup/useStartupProgress";
 
 function StagePilotApp() {
@@ -167,22 +168,7 @@ function StagePilotApp() {
               StagePilot
             </h1>
             <span className="loading-spinner-circular loading-spinner-circular--mobile-only" aria-hidden="true" />
-            <div
-              aria-label="StagePilot startup progress"
-              aria-valuemax={100}
-              aria-valuemin={1}
-              aria-valuenow={Math.round(startupProgress.value)}
-              aria-valuetext={startupProgress.valueText}
-              className={`loading-progress-track loading-progress-track--${startupProgress.tone} loading-progress-track--desktop-only mx-auto mt-10 w-full max-w-xl`}
-              role="progressbar"
-            >
-              <div
-                className={`loading-progress-fill ${startupProgress.moving ? "loading-progress-fill--moving" : ""}`}
-                style={{ "--progress": startupProgress.value / 100 } as CSSProperties}
-              >
-                <span className="loading-progress-scan" />
-              </div>
-            </div>
+            <StartupBar progress={startupProgress} />
             <p className="mt-6 text-lg font-semibold text-ink">
               {progressHeadline}
             </p>
