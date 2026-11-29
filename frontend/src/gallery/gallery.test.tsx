@@ -1,9 +1,13 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { Frame, Gallery } from "./Gallery";
 import { installMadeUpApi } from "./madeUpApi";
+
+// The gallery page draws every state of every connection in one frame; with the Presenter Link and startup states added it takes
+// 19-27 s on the slow release runners (macOS Intel), over the 20 s default, so these tests get more time.
+vi.setConfig({ testTimeout: 90_000 });
 
 /** The section gallery: every state of the Connection section for every connection, made-up data, no backend. */
 const sample = (id: string) => document.querySelector(`[data-sample="${id}"]`) as HTMLElement;
