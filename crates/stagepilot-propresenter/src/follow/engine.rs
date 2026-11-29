@@ -22,7 +22,7 @@
 
 use super::binding::playlist_items;
 use super::prepare::Prepared;
-use crate::link::api::{ApiError, ProPresenterApi, SlidePosition};
+use crate::link::api::{retry_while_unauthorised, ApiError, ProPresenterApi, SlidePosition};
 use serde::Serialize;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -63,6 +63,11 @@ pub struct Timing {
     pub settle_s: f64,
     /// ... asking this often.
     pub settle_step_s: f64,
+    /// ProPresenter answers 403 for a song until MultiTracks has authorised it (usually the second attempt): a trigger that gets 403
+    /// is asked again, this many tries in all ...
+    pub authorise_tries: u32,
+    /// ... this many seconds apart, quietly. A song that is still 403 after the tries is the warning chip, not a reason to stop.
+    pub authorise_wait_s: f64,
 }
 
 impl Default for Timing {
@@ -77,6 +82,8 @@ impl Default for Timing {
             max_failures: 5,
             settle_s: 0.6,
             settle_step_s: 0.05,
+            authorise_tries: 3,
+            authorise_wait_s: 3.0,
         }
     }
 }
@@ -389,8 +396,13 @@ async fn fire_item(
         .find(|i| i.presentation_uuid == binding.presentation_uuid)
         .ok_or(FireError::NotInPlaylist)?;
     let sent = clock();
-    api.trigger_playlist_item(&binding.playlist_id, item.index)
-        .await?;
+    retry_while_unauthorised(
+        timing.authorise_tries,
+        std::time::Duration::from_secs_f64(timing.authorise_wait_s.clamp(0.0, 10.0)),
+        |_| {},
+        || api.trigger_playlist_item(&binding.playlist_id, item.index),
+    )
+    .await?;
     let answer = clock() - sent;
     let began = std::time::Instant::now();
     loop {
@@ -900,7 +912,13 @@ impl Follower {
             }
         }
         let before = (rec.clock)();
-        let result = api.trigger_slide(want.slide).await;
+        let result = retry_while_unauthorised(
+            timing.authorise_tries,
+            std::time::Duration::from_secs_f64(timing.authorise_wait_s.clamp(0.0, 10.0)),
+            |_| {},
+            || api.trigger_slide(want.slide),
+        )
+        .await;
         let answer_s = (rec.clock)() - before;
         let late_s = want.cue_s.map(|cue| want.at - cue + (before - tick_clock));
         let why = match late_s {

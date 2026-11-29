@@ -11,7 +11,7 @@ import { SONG_FILE_KEY_PREFIX } from "../hooks/songFilePicks";
  * One thing a person does on a page: type into a field by its label, pick an option, or press a button by its words. The gallery runs
  * these on the REAL page after it is drawn, so a held change or an error is reached the way a person reaches it, not painted on.
  */
-export type Step = { type: [label: string, value: string] } | { pick: [label: string, value: string] } | { press: string } | { toggle: string } | { key: [label: string, key: string] };
+export type Step = { type: [label: string, value: string] } | { pick: [label: string, value: string] } | { press: string } | { toggle: string } | { check: string } | { key: [label: string, key: string] };
 
 const nativeValue = (element: HTMLInputElement | HTMLSelectElement, value: string) => {
   const proto = element instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
@@ -42,6 +42,14 @@ function runStep(root: HTMLElement, step: Step): boolean {
       ?? Array.from(root.querySelectorAll<HTMLButtonElement>("[role=checkbox]")).find((node) => node.getAttribute("aria-label") === step.toggle) ?? null;
     if (!box || box.disabled) return false;
     box.click();
+    return true;
+  }
+  if ("check" in step) {
+    // A radio (or tick box) inside a label that starts with these words.
+    const caption = Array.from(root.querySelectorAll("label")).find((node) => node.textContent?.trim().startsWith(step.check));
+    const input = caption?.querySelector<HTMLInputElement>("input[type=radio], input[type=checkbox]") ?? null;
+    if (!input || input.disabled) return false;
+    input.click();
     return true;
   }
   if ("press" in step) {

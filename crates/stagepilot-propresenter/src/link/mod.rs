@@ -249,4 +249,10 @@ pub trait ProPresenterHost: Send + Sync {
 
     /// Best effort: select the library's row on screen so ProPresenter loads the files added there.
     async fn select_library(&self, name: &str) -> Result<SelectOutcome, LinkError>;
+
+    /// Whether the screen of the ProPresenter computer is locked (nothing can be typed or clicked then). `None` when this host
+    /// cannot tell (another computer's helper, a computer that is not a Mac): the answer is never guessed.
+    async fn screen_locked(&self) -> Option<bool> {
+        None
+    }
 }

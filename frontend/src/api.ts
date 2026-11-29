@@ -55,6 +55,7 @@ import type {
   AddSongsJob,
   AddSongsPlan,
   AddSongsPreviewRequest,
+  AddSongsSongFiles,
   AddSongsStarted,
   AddSongsTitlesAnswer,
   LinkStatus,
@@ -541,6 +542,8 @@ export const lookupAddSongsTitles = (titles: string[]) =>
   requestJson<AddSongsTitlesAnswer>("/api/v1/propresenter-link/add-songs/titles", {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ titles }),
   });
+/** The files of ProPresenter's Songs library, for the chooser of "Pick another ProPresenter song" (file names only). */
+export const getAddSongsSongFiles = () => requestJson<AddSongsSongFiles>("/api/v1/propresenter-link/add-songs/songs");
 /** What would be done. Writes nothing anywhere. */
 export const previewAddSongs = (request: AddSongsPreviewRequest) =>
   requestJson<AddSongsPlan>("/api/v1/propresenter-link/add-songs/preview", {

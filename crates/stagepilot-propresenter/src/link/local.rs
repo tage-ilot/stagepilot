@@ -541,4 +541,8 @@ impl ProPresenterHost for LocalHost {
         library_name(name)?;
         Ok(self.screen.select_library(name).await)
     }
+
+    async fn screen_locked(&self) -> Option<bool> {
+        self.screen.locked().await
+    }
 }

@@ -6,6 +6,9 @@ import type { AddSongsJob, AddSongsPlan, AddSongsReport, AddSongsSong, ProPresen
 import type { LibraryPlan, LibraryPlanSong, LibrarySong, Song } from "../types";
 import { libraryController, libraryOf } from "./fixtures";
 
+const SAME_TITLE_OFFER = { default: "same_title" as const, text: "Same title, different MultiTracks number (18885, Playback has 28708). Mapped by section names.", source: "Songs / I Thank God.pro", other_id: 18885, file: "I Thank God (1)" };
+const SKELETON_OFFER = { default: "skeleton" as const, text: "No lyrics yet: a copy with Playback's sections as groups with no slides, named \"no lyrics yet\". Add the words in ProPresenter later.", source: null, other_id: null, file: "I Thank God - no lyrics yet (1)" };
+
 export const PLAYLISTS: ProPresenterPlaylist[] = [
   { id: "PL-SUNDAY", name: "Sunday Morning Service", folder: null, headers: ["Welcome", "Worship", "Message", "Closing"] },
   { id: "PL-TWICE", name: "Easter (two Worship headers)", folder: null, headers: ["Welcome", "Worship", "Message", "Worship"] },
@@ -63,14 +66,14 @@ export const withoutPlayback = (): PlaybackLibraryController => libraryControlle
 
 // ---- what the routes answer --------------------------------------------------------------------------------------------------
 const row = (over: Partial<AddSongsSong> & Pick<AddSongsSong, "ref_id" | "title">): AddSongsSong => ({
-  position: 1, content_id: null, action: "copy", file: `${over.title} (1)`, source: `Songs / ${over.title}.pro`, import_as: null, reason: null, choices: [], chosen_by: null, chosen_file: null, notes: [], mapping: [], guesses: [], sections: 7, key: null, already_in_playlist: false, ...over,
+  position: 1, content_id: null, action: "copy", file: `${over.title} (1)`, source: `Songs / ${over.title}.pro`, import_as: null, reason: null, choices: [], offer: null, via: null, chosen_by: null, chosen_file: null, notes: [], mapping: [], guesses: [], sections: 7, key: null, already_in_playlist: false, ...over,
 });
 const planOf = (songs: AddSongsSong[]): AddSongsPlan => {
   const stuck = songs.filter((s) => s.action === "blocked" || s.action === "needs_choice").length;
   return {
     plan_id: "0123456789abcdef0123456789abcdef",
     playlist: { id: "PL-SUNDAY", name: "Sunday Morning Service", folder: null, place: "at the end of the section under the header \"Worship\"", insert_at: 4, total_items: 9, before: "Welcome song", after: "Message", untouched: 9, blocked: null, items_hash: "abc" },
-    songs, to_add: songs.length - stuck, stuck, can_apply: songs.length - stuck > 0, propresenter: "ProPresenter 19.0.1 (API v1)", can_import: true, warnings: [],
+    songs, to_add: songs.length - stuck, stuck, needs_choice: 0, preflight: null, can_apply: songs.length - stuck > 0, propresenter: "ProPresenter 19.0.1 (API v1)", can_import: true, warnings: [],
   };
 };
 const GUESS = { section: "Interlude", position: 3, uses: 3, group_name: "Interlude", group_index: 2, groups: 2, rule: "last_reused", text: "Interlude (3rd use) uses the 2nd \"Interlude\" group: check it in ProPresenter." };
@@ -96,6 +99,20 @@ export const PREVIEW_ALL_STATUSES = planOf([
   row({ ref_id: REF(8), title: "Great Are You Lord", content_id: 12988, key: "C", action: "reuse", file: "Great Are You Lord (1)" }),
   row({ ref_id: REF(9), title: "Build My Life", content_id: 19405, key: "E", file: "Build My Life (2)" }),
 ]);
+/** The four songs where one is not importable yet and the preview stops; the checks before the screen is used come with it. */
+const PREFLIGHT_NOT_READY = { ready: false, checks: [
+  { id: "screen_unlocked", state: "not_ready" as const, text: "The screen of the ProPresenter computer is locked.", do_this: "Unlock the ProPresenter computer's screen, then press Continue." },
+  { id: "may_control", state: "ready" as const, text: "StagePilot may control ProPresenter (Accessibility and Automation).", do_this: null },
+  { id: "search_reachable", state: "unknown" as const, text: "StagePilot could not read what ProPresenter is showing on screen.", do_this: null },
+] };
+const PREFLIGHT_READY = { ready: true, checks: [
+  { id: "screen_unlocked", state: "ready" as const, text: "The screen of the ProPresenter computer is unlocked.", do_this: null },
+  { id: "may_control", state: "ready" as const, text: "StagePilot may control ProPresenter (Accessibility and Automation).", do_this: null },
+  { id: "search_reachable", state: "ready" as const, text: "ProPresenter answers and shows nothing on screen, so its Search can be opened.", do_this: null },
+] };
+const withImport = (preflight: NonNullable<AddSongsPlan["preflight"]>): AddSongsPlan => ({ ...PREVIEW_PLAYBACK_STOPPED, preflight, songs: PREVIEW_PLAYBACK_STOPPED.songs.map((s) => (s.title === "Holy Forever" ? { ...s, action: "import_then_copy" as const, file: "Holy Forever (1)", import_as: "Holy Forever", offer: SAME_TITLE_OFFER } : s)) });
+export const PREVIEW_PREFLIGHT_NOT_READY = withImport(PREFLIGHT_NOT_READY);
+export const PREVIEW_PREFLIGHT_READY = withImport(PREFLIGHT_READY);
 /** The same four with nothing blocked: the one button goes on and adds them. */
 export const PREVIEW_PLAYBACK_CLEAN = planOf(PREVIEW_PLAYBACK_STOPPED.songs.map((s) => (s.action === "blocked" ? { ...s, action: "copy" as const, file: "Firm Foundation (1)", reason: null } : s)));
 // ---- "Pick one": the person chooses the song's file on its card ------------------------------------------------------------------
@@ -123,7 +140,7 @@ const done = (over: Partial<AddSongsReport> = {}): AddSongsReport => ({
   outcome: "done", message: "Added 4 song(s) to the playlist \"Sunday Morning Service\" and read it back: all as planned.", version: "ProPresenter 19.0.1 (API v1)",
   backup: "/home/church/.config/StagePilot/propresenter-playlist-backups/Sunday Morning Service-20261122-081500.json", songs: [], differences: [], playlist_changed: true, ...over,
 });
-const resultOf = (ref_id: string, title: string, status: AddSongsReport["songs"][number]["status"], text = "Added to the playlist.", guesses: AddSongsReport["songs"][number]["guesses"] = []) => ({ ref_id, title, status, file: `${title} (1)`, text, code: null, guesses });
+const resultOf = (ref_id: string, title: string, status: AddSongsReport["songs"][number]["status"], text = "Added to the playlist.", guesses: AddSongsReport["songs"][number]["guesses"] = []) => ({ ref_id, title, status, file: `${title} (1)`, text, code: null, guesses, do_this: null, offer: null, warning: null, via: null });
 const job = (over: Partial<AddSongsJob>): AddSongsJob => ({ id: "fedcba9876543210fedcba9876543210", plan_id: "0123456789abcdef0123456789abcdef", state: "running", started_at: "2026-11-22T08:15:00Z", steps: [], songs: [], events: [], report: null, error: null, ...over });
 
 export const JOB_RUNNING = job({
@@ -135,6 +152,15 @@ export const JOB_RUNNING = job({
     { ref_id: REF(3), title: "Firm Foundation", steps: [], result: null },
   ],
   events: [{ song: REF(1), step: "copy", state: "running", text: "Making the copy from \"Songs / Battle Belongs.pro\"." }],
+});
+// ---- item 12: a song that cannot be done never stops the others ----------------------------------------------------------------
+const SUNDAY = ["I Thank God", "Goodness of God", "Fathers House"];
+/** A result row of a song that waits for its choice: the real reason, the Do this line and the offer. */
+const waiting = (index: number, title: string, code: string, text: string, do_this: string, offer: AddSongsReport["songs"][number]["offer"] = SAME_TITLE_OFFER): AddSongsReport["songs"][number] => ({ ...resultOf(REF(index), title, "needs_choice", text), file: null, code, do_this, offer });
+const IMPORT_FAILED = waiting(0, "I Thank God", "search_empty", "ProPresenter's Search found no single song for MultiTracks number 28708.", "Check the MultiTracks login in ProPresenter's Search, or press Continue to use the default.");
+const sundayResult = (first: AddSongsReport["songs"][number], over: Partial<AddSongsReport> = {}): AddSongsReport => done({
+  message: "2 added, 1 needs your choice. Added 2 song(s) to the playlist \"Sunday Morning Service\" and read it back: all as planned.",
+  songs: [first, resultOf(REF(1), SUNDAY[1]!, "added"), resultOf(REF(2), SUNDAY[2]!, "added")], ...over,
 });
 const finished = (report: AddSongsReport): AddSongsJob => job({ state: "done", report });
 export const JOB_DONE = finished(done({ songs: ["Holy Forever", "Battle Belongs", "Gratitude", "Firm Foundation"].map((t, i) => resultOf(REF(i), t, "added", "Added to the playlist.", i === 1 ? [GUESS] : [])) }));
@@ -149,8 +175,35 @@ export const JOB_STOPPED = finished(done({
   outcome: "stopped", message: "Stopped at \"Battle Belongs\": ProPresenter does not have this song and it cannot be imported from here. Nothing was added to the playlist.", playlist_changed: false,
   songs: [resultOf(REF(0), "Holy Forever", "skipped", "Left out: the job stopped first."), resultOf(REF(1), "Battle Belongs", "failed", "ProPresenter does not have this song and it cannot be imported from here."), resultOf(REF(2), "Gratitude", "not_tried", "Not reached.")],
 }));
+/** Sunday on the rig: the first song's import failed, the other two are in the playlist: `2 added, 1 needs your choice`, the default is the file of the same title. */
+export const JOB_NEEDS_CHOICE = finished(sundayResult(IMPORT_FAILED));
+/** The same song when no file of its title maps every section: the default is a copy with no lyrics yet. */
+export const JOB_NEEDS_SKELETON = finished(sundayResult(waiting(0, "I Thank God", "search_empty", "ProPresenter's Search found no single song for MultiTracks number 28708.", "Check the MultiTracks login in ProPresenter's Search, or press Continue to use the default.", SKELETON_OFFER)));
+/** Nothing at all can be used as a pattern: no default, the alternatives stay. */
+export const JOB_NO_DEFAULT = finished(sundayResult(waiting(0, "I Thank God", "search_empty", "ProPresenter's Search found no single song for MultiTracks number 28708.", "Try the import again, pick another song or skip it.", { default: null, text: "ProPresenter has no song StagePilot can use as a pattern for a copy with no lyrics yet.", source: null, other_id: null, file: null })));
+/** The real reason of each: the screen locked, StagePilot not allowed to control ProPresenter, the MultiTracks login. Said once for the songs that need the screen. */
+export const JOB_REASONS = finished(done({
+  message: "1 added, 3 need your choice. Added 1 song(s) to the playlist \"Sunday Morning Service\" and read it back: all as planned.",
+  songs: [
+    waiting(0, "Holy Forever", "screen_locked", "The screen of the ProPresenter computer is locked.", "Unlock the ProPresenter computer's screen, then press Continue."),
+    waiting(1, "Battle Belongs", "no_access", "StagePilot is not allowed to control ProPresenter on screen.", "On the ProPresenter computer allow StagePilot in System Settings > Privacy & Security > Accessibility, then press Continue."),
+    waiting(2, "Gratitude", "login_needed", "ProPresenter's Search has no MultiTracks source to look in: the MultiTracks login is probably missing.", "In ProPresenter open Search and sign in to MultiTracks, then try the import again."),
+    resultOf(REF(3), "Firm Foundation", "added"),
+  ],
+}));
+/** The second apply (Continue) ended: the copy of the file of the same title is in, the two others stay as they are. */
+export const JOB_CONTINUED = finished(done({
+  message: "Added 1 song(s) to the playlist \"Sunday Morning Service\" and read it back: all as planned.",
+  songs: [{ ...resultOf(REF(0), "I Thank God", "added", "Same title, different MultiTracks number (18885, Playback has 28708). Mapped by section names."), via: "same_title" as const }, resultOf(REF(1), SUNDAY[1]!, "already_there"), resultOf(REF(2), SUNDAY[2]!, "already_there")],
+}));
+/** MultiTracks has not authorised a song's file (ProPresenter answers 403): a warning beside it, the song is in the playlist. */
+export const JOB_NOT_AUTHORISED = finished(done({
+  songs: [resultOf(REF(0), "Holy Forever", "added"), { ...resultOf(REF(1), "Battle Belongs", "added"), warning: "ProPresenter says this song is not authorised by MultiTracks; it may refuse to show." }, resultOf(REF(2), "Gratitude", "added"), resultOf(REF(3), "Firm Foundation", "added")],
+}));
 export const JOB_LIVE = finished(done({ outcome: "live_on_screen", message: "ProPresenter is showing something on screen (slide). Clear it or wait, then press Try again. Nothing was changed.", playlist_changed: false, backup: null, songs: [resultOf(REF(3), "Firm Foundation", "failed", "ProPresenter is showing something on screen (slide). Clear it or wait, then press Try again.")] }));
 export const JOB_LIBRARY = finished(done({ outcome: "needs_library_open", message: "ProPresenter has not loaded the new songs yet. Nothing was added to the playlist.", playlist_changed: false, songs: [resultOf(REF(0), "Holy Forever", "not_loaded", "ProPresenter has not loaded this copy yet.")] }));
+
+export const SONG_FILES = ["Songs / Firm Foundation.pro", "Songs / Goodness of God.pro", "Songs / I Thank God.pro", "Songs / Living Hope.pro"];
 
 // ---- the answers one state gives --------------------------------------------------------------------------------------------
 export interface Scenario {
@@ -161,6 +214,8 @@ export interface Scenario {
   previews?: (AddSongsPlan | "hang")[];
   /** The job each apply starts, per apply (the last one repeats). */
   jobs?: AddSongsJob[];
+  /** The files of ProPresenter's Songs library the chooser lists. */
+  songFiles?: string[];
 }
 const nth = <T,>(list: T[], n: number): T => list[Math.min(n, list.length - 1)]!;
 
@@ -178,5 +233,6 @@ export function madeUpPresenterApi(scenario: Scenario = {}): PresenterApi {
     },
     apply: async () => { applies += 1; return { job_id: "fedcba9876543210fedcba9876543210", plan_id: "0123456789abcdef0123456789abcdef", state: "running" as const }; },
     job: async () => nth(scenario.jobs ?? [JOB_RUNNING], Math.max(0, applies - 1)),
+    songFiles: async () => ({ files: scenario.songFiles ?? SONG_FILES }),
   };
 }

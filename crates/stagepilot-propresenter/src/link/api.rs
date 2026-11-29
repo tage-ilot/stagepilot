@@ -516,6 +516,33 @@ impl ProPresenterApi for HttpApi {
     }
 }
 
+/// MultiTracks authorises a song for ProPresenter a moment after the song is first used: until then ProPresenter answers 403, and
+/// "it usually shows up on the second attempt". A 403 is therefore never a failure on its first answer: the request is asked again
+/// (up to `tries` times in all, `wait` apart) and only a 403 that stays is given back. `waiting` is told before each wait (the step
+/// text says so). Any other answer is given back at once.
+pub async fn retry_while_unauthorised<T, F, Fut>(
+    tries: u32,
+    wait: std::time::Duration,
+    mut waiting: impl FnMut(u32),
+    mut request: F,
+) -> Result<T, ApiError>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, ApiError>>,
+{
+    let mut attempt = 1;
+    loop {
+        match request().await {
+            Err(ApiError::Status(403)) if attempt < tries.max(1) => {
+                waiting(attempt);
+                tokio::time::sleep(wait).await;
+                attempt += 1;
+            }
+            other => return other,
+        }
+    }
+}
+
 pub mod fake;
 
 #[cfg(test)]

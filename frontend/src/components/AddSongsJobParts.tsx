@@ -1,7 +1,8 @@
 import type { AddSongsController } from "../hooks/useAddSongs";
 import type { AddSongsGuess, AddSongsJob, AddSongsJobStep, AddSongsPlan, AddSongsReport } from "../propresenterLink";
-import { differenceLine, guessPhrase, resultHeading, resultWord, STATUS } from "./addSongsStatus";
-import { backupName, guessLine, guessNote, isStuck, OPEN_LIBRARY_ONCE, resultCounts, SONG_STATUS, STEP_STATE, STEP_WORDS } from "./addSongsWording";
+import { differenceLine, guessPhrase, NOT_AUTHORISED, resultHeading, resultWord, STATUS } from "./addSongsStatus";
+import { backupName, guessLine, guessNote, isStuck, OPEN_LIBRARY_ONCE, resultCounts, SONG_STATUS, STEP_STATE, STEP_WORDS, VIA_PHRASE } from "./addSongsWording";
+import { SongChoice, SongSkipped } from "./SongChoice";
 import { StatusChip, StatusRow } from "./StatusChips";
 import { SectionNotice } from "./sections";
 import { cx } from "./ui/cx";
@@ -102,14 +103,25 @@ export function Result({ add, headingId }: { add: AddSongsController; headingId:
       {counts.includes("\u00B7") && <p className="text-sm tabular-nums text-ink-muted" data-testid="add-songs-counts">{counts}</p>}
       <ul aria-label="Result for each song" className="divide-y divide-dashed divide-edge-medium border-y border-edge-medium" data-testid="add-songs-result-songs">
         {report.songs.map((song) => {
-          const status = SONG_STATUS[song.status];
+          const choosing = song.status === "needs_choice";
+          const skipped = choosing && add.skippedRefs.has(song.ref_id);
+          const status = skipped ? SONG_STATUS.skipped : SONG_STATUS[song.status];
+          const word = skipped ? status.word : song.status === "failed" || song.status === "needs_choice" || song.code === "not_opened" ? resultWord(song) || status.word : status.word;
+          const parts = [
+            choosing && !skipped ? <SongChoice busy={add.phase !== "finished"} key="choice" loadFiles={add.songFiles} onContinue={(how) => void add.continueSong(song.ref_id, how)} onRetry={add.retrySong} onSkip={() => add.skipSong(song.ref_id)} result={song} /> : null,
+            skipped ? <SongSkipped key="skipped" /> : null,
+            // ProPresenter says MultiTracks has not authorised the file: a warning beside the song, never a reason it was not added.
+            song.warning ? <div className="flex flex-wrap items-start gap-x-3 gap-y-1" data-testid="add-songs-warning" key="warning"><StatusChip {...NOT_AUTHORISED} title={song.warning} /><span className="min-w-0 break-words text-sm text-ink-body">{song.warning}</span></div> : null,
+            song.guesses.length > 0 ? <GuessNote guesses={song.guesses} key="guesses" title={song.title} /> : null,
+          ].filter(Boolean);
           return (
             <StatusRow
-              attrs={{ "data-status": song.status }}
-              chip={<StatusChip column mark={status.mark} title={song.text} tone={status.tone} word={song.status === "failed" || song.code === "not_opened" ? resultWord(song) : status.word} />}
+              attrs={{ "data-status": skipped ? "skipped" : song.status, "data-code": song.code ?? undefined }}
+              chip={<StatusChip column mark={status.mark} title={song.text} tone={status.tone} word={word} />}
               detail={song.text}
-              extra={song.guesses.length > 0 ? <GuessNote guesses={song.guesses} title={song.title} /> : undefined}
+              extra={parts.length > 0 ? <div className="space-y-2">{parts}</div> : undefined}
               key={song.ref_id}
+              phrase={song.status === "failed" ? song.text : song.via ? VIA_PHRASE[song.via] : null}
               testId="add-songs-result-song"
               title={song.title}
             />

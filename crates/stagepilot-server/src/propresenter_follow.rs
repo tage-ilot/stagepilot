@@ -446,6 +446,7 @@ impl FollowService {
                                     playback_song_id: None,
                                     readiness: Readiness::SwitchOff,
                                     prepared: None,
+                                    not_authorised: false,
                                 })
                             })
                             .collect()
@@ -479,6 +480,8 @@ fn song_json(song: &SongStatus) -> Value {
         "code": song.readiness.code(),
         "text": song.readiness.text(),
         "advice": song.advice(),
+        // ProPresenter answers 403 for the file: MultiTracks has not authorised it. A warning chip, never a reason not to follow.
+        "not_authorised": song.not_authorised,
         // The usual lines of text per slide in the song's file, and the Playback Lyrics Bus template that fits it (1, 2 or 4).
         "lines_per_slide": song.lines_per_slide(),
         "template": template_name(song.lines_per_slide()),

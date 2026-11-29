@@ -4,7 +4,7 @@ import type { AddSongsController } from "../hooks/useAddSongs";
 import { hasSections, PLACE_END } from "../hooks/useAddSongs";
 import type { AddSongsPlan } from "../propresenterLink";
 import { placeHeading, songStatus, summaryParts } from "./addSongsStatus";
-import { END_OF_PLAYLIST, isStuck, neighbours, playlistLabel, STALE_WORDS, twoHeadersLine } from "./addSongsWording";
+import { END_OF_PLAYLIST, isStuck, neighbours, playlistLabel, PREFLIGHT_GOES_ON, PREFLIGHT_STATE, PREFLIGHT_TITLE, PREFLIGHT_TITLES, STALE_WORDS, twoHeadersLine } from "./addSongsWording";
 import { StatusChip, StatusRow } from "./StatusChips";
 import { ReasonPill, SectionNotice, SettingsSection } from "./sections";
 import { Field } from "./ui/Field";
@@ -71,6 +71,33 @@ export function PreviewSong({ song, skipped = false }: { song: AddSongsPlan["son
 }
 
 /**
+ * What a screen step needs, before any is used: the screen unlocked, StagePilot allowed to control ProPresenter, ProPresenter's Search
+ * reachable. Each is Ready, Not ready (with one `Do this` line) or Not checked (this computer cannot tell). Only drawn when a song will use
+ * the screen. A check that is not ready never stops the import: the songs that need the screen go straight to their default.
+ */
+export function Preflight({ preflight }: { preflight: NonNullable<AddSongsPlan["preflight"]> }) {
+  return (
+    <div className="space-y-1" data-ready={preflight.ready} data-testid="add-songs-preflight">
+      <h4 className="text-sm font-semibold text-ink">{PREFLIGHT_TITLE}</h4>
+      <ul aria-label={PREFLIGHT_TITLE} className="space-y-1">
+        {preflight.checks.map((check) => {
+          const state = PREFLIGHT_STATE[check.state];
+          return (
+            <li className="flex flex-wrap items-start gap-x-2 gap-y-0.5 text-sm" data-check={check.id} data-state={check.state} data-testid="add-songs-check" key={check.id}>
+              <StatusChip mark={state.mark} title={check.text} tone={state.tone} word={state.word} />
+              <span className="min-w-0 break-words font-semibold text-ink">{PREFLIGHT_TITLES[check.id] ?? check.id}</span>
+              {check.state !== "ready" && <span className="min-w-0 basis-full break-words text-ink-body sm:basis-auto">{check.text}</span>}
+              {check.do_this && <span className="min-w-0 basis-full break-words text-ink" data-testid="add-songs-check-do"><span className="font-semibold">Do this:</span> {check.do_this}</span>}
+            </li>
+          );
+        })}
+      </ul>
+      {!preflight.ready && <p className="text-sm text-ink-body" data-testid="add-songs-preflight-goes-on">{PREFLIGHT_GOES_ON}</p>}
+    </div>
+  );
+}
+
+/**
  * The preview, short: where the songs go (`Sunday Morning Service \u203A Worship`), ONE neutral line of counts, then one row per song (title,
  * chip, phrase). Red only when something stops the whole import (the playlist). No sentences: the full text is for hover and screen readers.
  */
@@ -88,6 +115,7 @@ export function PreviewBody({ add, plan, headingId }: { add: AddSongsController;
       {add.stale && <p className="text-sm font-semibold text-warning-text" data-testid="add-songs-stale">{STALE_WORDS}</p>}
       <p className={cx("text-sm tabular-nums", blocked ? "font-semibold text-danger-text" : "text-ink")} data-testid="add-songs-summary">{blocked ? "Playlist is blocked" : summaryParts(statuses).map((part, index) => <Fragment key={part}>{index > 0 && " \u00B7 "}<span className="whitespace-nowrap">{part}</span></Fragment>)}</p>
       {blocked && <span className="sr-only" data-testid="add-songs-playlist-blocked">{blocked}</span>}
+      {plan.preflight && <Preflight preflight={plan.preflight} />}
       <ol aria-label="What will happen to each song" className="divide-y divide-dashed divide-edge-medium border-y border-edge-medium" data-testid="add-songs-preview-list">
         {plan.songs.map((song) => <PreviewSong key={song.ref_id} skipped={add.skipBlocked && isStuck(song)} song={song} />)}
       </ol>

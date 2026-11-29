@@ -26,6 +26,11 @@ const CASES: { name: string; song: AddSongsSong; key: StatusKey; chip: string; p
   { name: "a file that cannot be read", song: song({ action: "blocked", file: null, reason: "ProPresenter's file for this song could not be read, so nothing can be copied from it." }), key: "cant_import", chip: "Can't import", phrase: "File unreadable" },
   { name: "a Planning Center name ProPresenter does not have", song: song({ action: "blocked", file: null, reason: "ProPresenter does not have \"Holy Forever\" in its Songs library. Playback's data is needed to import it." }), key: "cant_import", chip: "Can't import", phrase: "Needs Playback data" },
   { name: "a reason it does not know", song: song({ action: "blocked", file: null, reason: "Something new." }), key: "cant_import", chip: "Can't import", phrase: null },
+  { name: "no file has Playback's number and the import cannot be tried: the default waits for Continue", song: song({ action: "needs_fallback", file: null, reason: "ProPresenter does not have this song and it cannot be imported from here.", offer: { default: "same_title", text: "Same title, different MultiTracks number (18885, Playback has 28708). Mapped by section names.", source: "Songs / Holy Forever.pro", other_id: 18885, file: "Holy Forever (1)" } }), key: "needs_choice", chip: "Your choice", phrase: "Default ready" },
+  { name: "the same with no default at all", song: song({ action: "needs_fallback", file: null, reason: "ProPresenter does not have this song and it cannot be imported from here." }), key: "needs_choice", chip: "Your choice", phrase: "Pick another or skip" },
+  { name: "a copy of the file of the same title (Continue)", song: song({ action: "copy", file: "Holy Forever (1)", via: "same_title" }), key: "new_copy", chip: "New copy", phrase: "Same title, other number" },
+  { name: "a copy with no lyrics yet (Continue)", song: song({ action: "skeleton", file: "Holy Forever - no lyrics yet (1)", via: "skeleton" }), key: "new_copy", chip: "New copy", phrase: "No lyrics yet" },
+  { name: "a copy of the song the person picked (Continue)", song: song({ action: "copy", file: "Holy Forever (1)", via: "pick" }), key: "new_copy", chip: "New copy", phrase: "The song you picked" },
   { name: "a guess", song: song({ action: "copy", file: "Holy Forever (1)", guesses: [guess()] }), key: "check", chip: "Check", phrase: "Interlude (3rd use): 2nd group" },
   { name: "two guesses", song: song({ action: "copy", file: "Holy Forever (1)", guesses: [guess(), guess({ section: "Tag", position: 1, group_name: "Tag 2", group_index: 1 })] }), key: "check", chip: "Check", phrase: "Interlude (3rd use): 2nd group +1" },
 ];
@@ -51,13 +56,13 @@ describe("every status of the preview is ONE chip and at most one short phrase",
 
   it("every chip word is short, and is one of the documented words", () => {
     const words = Object.values(STATUS).map((entry) => entry.word);
-    expect(words).toEqual(["In playlist", "Ready", "New copy", "Will import", "Can't import", "Pick one", "Can't map", "No mtID", "Check", "Skipped"]);
+    expect(words).toEqual(["In playlist", "Ready", "New copy", "Will import", "Can't import", "Pick one", "Can't map", "No mtID", "Check", "Skipped", "Your choice"]);
     for (const word of words) expect(word.split(" ").length).toBeLessThanOrEqual(2);
   });
 
   it("uses the status tones: green for done, teal for news, red only for what stops a song, grey for skipped", () => {
     expect(Object.fromEntries(Object.entries(STATUS).map(([key, entry]) => [key, entry.tone]))).toEqual({
-      in_playlist: "success", ready: "info", new_copy: "info", will_import: "info", cant_import: "danger", pick_one: "warning", cant_map: "danger", no_mtid: "danger", check: "info", skipped: "idle",
+      in_playlist: "success", ready: "info", new_copy: "info", will_import: "info", cant_import: "danger", pick_one: "warning", cant_map: "danger", no_mtid: "danger", check: "info", skipped: "idle", needs_choice: "warning",
     });
   });
 
@@ -187,5 +192,23 @@ describe("the result as the Presenter Link's header says it", () => {
 
   it("a job that ended with no answer at all is just Stopped", () => {
     expect(finishedWords(null)).toBe("Stopped");
+  });
+});
+
+describe("the result says what was done and what waits for a choice", () => {
+  const added = (n: number) => Array.from({ length: n }, (_, i) => result(`a${i}`, `Song ${i}`, "added"));
+  const waiting = (n: number) => Array.from({ length: n }, (_, i) => result(`w${i}`, `Waiting ${i}`, "needs_choice"));
+
+  it("2 added, 1 needs your choice (never Done, never Stopped)", () => {
+    expect(resultHeading(report({ outcome: "done", songs: [...added(2), ...waiting(1)] })).text).toBe("2 added, 1 needs your choice");
+    expect(resultHeading(report({ outcome: "done", songs: [...added(3), ...waiting(2)] })).text).toBe("3 added, 2 need your choice");
+    expect(resultHeading(report({ outcome: "needs_choice", songs: waiting(1) })).text).toBe("0 added, 1 needs your choice");
+    expect(resultHeading(report({ outcome: "done_with_differences", differences: ["x"], songs: [...added(1), ...waiting(1)] })).text).toBe("1 added, 1 needs your choice, 1 differs");
+    expect(resultHeading(report({ outcome: "done", songs: added(2) })).text).toBe("Done: 2 added");
+  });
+
+  it("the chip of a song that waits says so, and a failure keeps its own word", () => {
+    expect(resultWord({ status: "needs_choice", code: "search_empty" })).toBe("Needs your choice");
+    expect(resultWord({ status: "failed", code: "unmapped" })).toBe("Can't map");
   });
 });

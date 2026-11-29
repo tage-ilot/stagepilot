@@ -1209,15 +1209,16 @@ pub fn build_copy(
     request: &CopyRequest<'_>,
     new_uuid: &mut dyn FnMut() -> String,
 ) -> Result<Copy, ProError> {
-    let song = Song::read(source)?;
-    let mapping = resolve(&song, request.sections);
-    if request.sections.is_empty() || mapping.iter().any(|m| !m.is_mapped()) {
-        return Err(ProError::Unmapped(mapping));
-    }
-    // 1. every uuid replaced
-    let mut top = split(source).ok_or(ProError::NotASong)?;
+    build_copy_for(source, request, None, new_uuid)
+}
+
+/// Every uuid of the top-level records replaced by a new one (the same old uuid always by the same new one); the map says which.
+fn remap_top(
+    top: &mut [(u32, Vec<u8>)],
+    new_uuid: &mut dyn FnMut() -> String,
+) -> Result<HashMap<String, String>, ProError> {
     let mut map: HashMap<String, String> = HashMap::new();
-    for (number, bytes) in &mut top {
+    for (number, bytes) in top.iter_mut() {
         let rec = records(bytes)
             .and_then(|r| r.into_iter().next())
             .ok_or(ProError::NotASong)?;
@@ -1238,6 +1239,73 @@ pub fn build_copy(
             *bytes = len_record(*number, &new_payload);
         }
     }
+    Ok(map)
+}
+
+/// The licence record (`multi_tracks_licensing`, 21) with its `song_identifier` (field 1) set to `id`; the record's other fields
+/// are kept, the record is made when the file has none.
+fn set_licence_id(top: &mut Vec<(u32, Vec<u8>)>, id: u64) -> Result<(), ProError> {
+    let old = top
+        .iter()
+        .find(|(n, _)| *n == 21)
+        .and_then(|(_, bytes)| records(bytes).map(|r| (bytes.clone(), r)));
+    let mut inner = match old {
+        Some((bytes, recs)) => match recs.first() {
+            Some(rec) => split(&bytes[rec.body..rec.end]).ok_or(ProError::NotASong)?,
+            None => Vec::new(),
+        },
+        None => Vec::new(),
+    };
+    set_record(&mut inner, 1, varint_record(1, id));
+    set_record(top, 21, len_record(21, &join(&inner)));
+    Ok(())
+}
+
+/// Writes Playback's key into the `music` record (made when the file has none).
+fn write_key(top: &mut Vec<(u32, Vec<u8>)>, key: Option<&str>) -> Result<KeyOutcome, ProError> {
+    Ok(match key.map(str::trim).filter(|k| !k.is_empty()) {
+        None => KeyOutcome::NotGiven,
+        Some(text) => match parse_key(text) {
+            None => KeyOutcome::Unknown(text.to_string()),
+            Some(scale) => {
+                let old = top
+                    .iter()
+                    .find(|(n, _)| *n == 23)
+                    .and_then(|(_, bytes)| records(bytes).map(|r| (bytes.clone(), r)));
+                let mut music = match old {
+                    Some((bytes, recs)) => {
+                        let rec = recs.first().ok_or(ProError::NotASong)?;
+                        split(&bytes[rec.body..rec.end]).ok_or(ProError::NotASong)?
+                    }
+                    None => Vec::new(),
+                };
+                let name = scale.name();
+                set_record(&mut music, 2, len_record(2, name.as_bytes()));
+                set_record(&mut music, 4, len_record(4, &scale.to_message()));
+                set_record(top, 23, len_record(23, &join(&music)));
+                KeyOutcome::Written(name)
+            }
+        },
+    })
+}
+
+/// [`build_copy`] that also puts `licence` (the MultiTracks number Playback plays the song under) in the copy's licence record
+/// when it is given and the song's own number is another one or none. A copy made from a file of the same title but another
+/// MultiTracks number then reads as the Playback song, which is how the Auto-Presenter finds it.
+pub fn build_copy_for(
+    source: &[u8],
+    request: &CopyRequest<'_>,
+    licence: Option<u64>,
+    new_uuid: &mut dyn FnMut() -> String,
+) -> Result<Copy, ProError> {
+    let song = Song::read(source)?;
+    let mapping = resolve(&song, request.sections);
+    if request.sections.is_empty() || mapping.iter().any(|m| !m.is_mapped()) {
+        return Err(ProError::Unmapped(mapping));
+    }
+    // 1. every uuid replaced
+    let mut top = split(source).ok_or(ProError::NotASong)?;
+    let map = remap_top(&mut top, new_uuid)?;
     // 2. the new arrangement from the remapped group ids
     let renamed = |old: &str| -> Result<String, ProError> {
         map.get(&old.to_ascii_lowercase()).cloned().ok_or_else(|| {
@@ -1266,30 +1334,11 @@ pub fn build_copy(
         );
     }
     // 4. the key
-    let key = match request.key.map(str::trim).filter(|k| !k.is_empty()) {
-        None => KeyOutcome::NotGiven,
-        Some(text) => match parse_key(text) {
-            None => KeyOutcome::Unknown(text.to_string()),
-            Some(scale) => {
-                let old = top
-                    .iter()
-                    .find(|(n, _)| *n == 23)
-                    .and_then(|(_, bytes)| records(bytes).map(|r| (bytes.clone(), r)));
-                let mut music = match old {
-                    Some((bytes, recs)) => {
-                        let rec = recs.first().ok_or(ProError::NotASong)?;
-                        split(&bytes[rec.body..rec.end]).ok_or(ProError::NotASong)?
-                    }
-                    None => Vec::new(),
-                };
-                let name = scale.name();
-                set_record(&mut music, 2, len_record(2, name.as_bytes()));
-                set_record(&mut music, 4, len_record(4, &scale.to_message()));
-                set_record(&mut top, 23, len_record(23, &join(&music)));
-                KeyOutcome::Written(name)
-            }
-        },
-    };
+    let key = write_key(&mut top, request.key)?;
+    // 4b. the licence number, when it is to change
+    if let Some(id) = licence.filter(|id| song.multitracks_id != Some(*id)) {
+        set_licence_id(&mut top, id)?;
+    }
     let bytes = join(&top);
     // 5. it must read back as intended
     let check = Song::read(&bytes)?;
@@ -1301,7 +1350,8 @@ pub fn build_copy(
             .iter()
             .all(|id| check.groups.iter().any(|g| same(&g.uuid, id)))
     });
-    if !selected_ok || !groups_ok || check.name != song.name {
+    let licence_ok = licence.is_none_or(|id| check.multitracks_id == Some(id));
+    if !selected_ok || !groups_ok || !licence_ok || check.name != song.name {
         return Err(ProError::CopyCheckFailed(
             "the new arrangement was not found".into(),
         ));
@@ -1311,6 +1361,152 @@ pub fn build_copy(
     {
         return Err(ProError::CopyCheckFailed(
             "the arrangements or groups changed in number".into(),
+        ));
+    }
+    Ok(Copy {
+        bytes,
+        mapping,
+        key,
+        uuid: check.uuid,
+    })
+}
+
+/// How a skeleton (a song with Playback's sections and no lyrics yet) is asked for.
+#[derive(Debug, Clone)]
+pub struct SkeletonRequest<'a> {
+    /// The sections Playback plays, in order (repeats included, "Count Off" included).
+    pub sections: &'a [String],
+    pub key: Option<&'a str>,
+    pub arrangement_name: &'a str,
+    /// The song's name inside the file (it says `no lyrics yet`).
+    pub name: &'a str,
+    /// The MultiTracks number Playback plays the song under: the skeleton's licence record says it.
+    pub multitracks_id: u64,
+    pub now: i64,
+}
+
+/// Records of these numbers are dropped from a pattern song before a skeleton is made from it: what belongs to the pattern's own
+/// lyrics, groups, notes, key or licence (notes 7, chord chart 9, selected arrangement 10, arrangements 11, groups 12, cues 13,
+/// CCLI 14, bible reference 15, timeline 17, music key 22, music 23). The licence record (21) is replaced.
+const SKELETON_DROPPED: [u32; 12] = [7, 9, 10, 11, 12, 13, 14, 15, 17, 21, 22, 23];
+
+fn drop_records(top: &mut Vec<(u32, Vec<u8>)>, numbers: &[u32]) {
+    top.retain(|(n, _)| !numbers.contains(n));
+}
+
+/// A song file made from an existing one used as a pattern (`template`): the pattern's own structure (its application info, its
+/// group look, every field this does not name) is kept as the bytes it was, its lyrics, arrangements, notes, key and licence
+/// are not. It has one group per distinct section name of Playback, in the order Playback first plays them, with no slide in
+/// it, one arrangement (`request.arrangement_name`, selected) that plays Playback's sections in Playback's order, the licence
+/// number of Playback's song, the key, and a name that says `no lyrics yet`. Every uuid is new. Nothing is written when the
+/// result does not read back as intended.
+pub fn build_skeleton(
+    template: &[u8],
+    request: &SkeletonRequest<'_>,
+    new_uuid: &mut dyn FnMut() -> String,
+) -> Result<Copy, ProError> {
+    if request.sections.is_empty() {
+        return Err(ProError::CopyCheckFailed(
+            "Playback gave no sections".into(),
+        ));
+    }
+    let pattern = Song::read(template)?;
+    if pattern.groups.is_empty() {
+        return Err(ProError::CopyCheckFailed(
+            "the song used as a pattern has no group to copy the look of".into(),
+        ));
+    }
+    let mut top = split(template).ok_or(ProError::NotASong)?;
+    remap_top(&mut top, new_uuid)?;
+    // The first group of the pattern, as it is now (new uuids): its look is the look of every group of the skeleton.
+    let proto = top
+        .iter()
+        .find(|(n, _)| *n == 12)
+        .and_then(|(_, bytes)| {
+            let rec = records(bytes)?.into_iter().next()?;
+            Some(bytes[rec.body..rec.end].to_vec())
+        })
+        .ok_or(ProError::NotASong)?;
+    drop_records(&mut top, &SKELETON_DROPPED);
+    // One group per distinct name, in the order Playback first plays them; the blank group is Count Off.
+    let mut kinds: Vec<(String, String, String)> = Vec::new(); // (normalised name, group name, uuid)
+    let mut played: Vec<String> = Vec::new();
+    for section in request.sections {
+        let key = normalise(section);
+        if !kinds.iter().any(|(k, _, _)| *k == key) {
+            let name = if key == "countoff" {
+                String::new()
+            } else {
+                section.trim().to_string()
+            };
+            kinds.push((key.clone(), name, new_uuid()));
+        }
+        let uuid = kinds
+            .iter()
+            .find(|(k, _, _)| *k == key)
+            .map(|(_, _, u)| u.clone())
+            .unwrap_or_default();
+        played.push(uuid);
+    }
+    for (_, name, uuid) in &kinds {
+        let mut cue_group = split(&proto).ok_or(ProError::NotASong)?;
+        let group_at = cue_group
+            .iter()
+            .position(|(n, _)| *n == 1)
+            .ok_or(ProError::NotASong)?;
+        let group_rec = records(&cue_group[group_at].1)
+            .and_then(|r| r.into_iter().next())
+            .ok_or(ProError::NotASong)?;
+        let mut group = split(&cue_group[group_at].1[group_rec.body..group_rec.end])
+            .ok_or(ProError::NotASong)?;
+        set_record(&mut group, 1, len_record(1, &uuid_message(uuid)));
+        if name.is_empty() {
+            drop_records(&mut group, &[2]);
+        } else {
+            set_record(&mut group, 2, len_record(2, name.as_bytes()));
+        }
+        cue_group[group_at] = (1, len_record(1, &join(&group)));
+        drop_records(&mut cue_group, &[2]);
+        add_record(&mut top, 12, len_record(12, &join(&cue_group)));
+    }
+    let arrangement_uuid = new_uuid();
+    let mut arrangement = len_record(1, &uuid_message(&arrangement_uuid));
+    arrangement.extend(len_record(2, request.arrangement_name.as_bytes()));
+    for uuid in &played {
+        arrangement.extend(len_record(3, &uuid_message(uuid)));
+    }
+    add_record(&mut top, 11, len_record(11, &arrangement));
+    set_record(
+        &mut top,
+        10,
+        len_record(10, &uuid_message(&arrangement_uuid)),
+    );
+    set_record(&mut top, 3, len_record(3, request.name.as_bytes()));
+    for number in [4, 5] {
+        set_record(
+            &mut top,
+            number,
+            len_record(number, &timestamp(request.now)),
+        );
+    }
+    set_licence_id(&mut top, request.multitracks_id)?;
+    let key = write_key(&mut top, request.key)?;
+    let bytes = join(&top);
+    let check = Song::read(&bytes)?;
+    let mapping = resolve(&check, request.sections);
+    let ok = check.name == request.name
+        && check.groups.len() == kinds.len()
+        && check.groups.iter().all(|g| g.cue_ids.is_empty())
+        && check.multitracks_id == Some(request.multitracks_id)
+        && check.arrangements.len() == 1
+        && check
+            .selected_arrangement()
+            .is_some_and(|a| a.name == request.arrangement_name)
+        && check.already_plays(request.sections, None)
+        && mapping.iter().all(Mapped::is_mapped);
+    if !ok {
+        return Err(ProError::CopyCheckFailed(
+            "the skeleton did not read back as intended".into(),
         ));
     }
     Ok(Copy {

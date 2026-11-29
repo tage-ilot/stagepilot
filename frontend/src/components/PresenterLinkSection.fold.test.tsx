@@ -228,7 +228,7 @@ describe("work in progress is never hidden", () => {
   it("a job that has just ended stays open and says how it ended; folding it is the person's own press", async () => {
     const user = userEvent.setup();
     vi.mocked(api.previewAddSongs).mockResolvedValue(clean());
-    vi.mocked(api.getAddSongsJob).mockResolvedValue(jobOf({ state: "done", report: report({ songs: TITLES.map((title, i) => ({ ref_id: REF[i]!, title, status: "added" as const, file: title, text: "Added.", code: null, guesses: [] })) }) }));
+    vi.mocked(api.getAddSongsJob).mockResolvedValue(jobOf({ state: "done", report: report({ songs: TITLES.map((title, i) => ({ ref_id: REF[i]!, title, status: "added" as const, file: title, text: "Added.", code: null, guesses: [], do_this: null, offer: null, warning: null, via: null })) }) }));
     view();
     await start(user);
     await screen.findByTestId("add-songs-result", undefined, { timeout: JOB_POLL_MS * 5 });

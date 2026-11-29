@@ -1,5 +1,5 @@
 import type { AddSongsGuess, AddSongsPlan, AddSongsReport, AddSongsSong, AddSongsSongResult } from "../propresenterLink";
-import { guessLine, mappingLines, ordinal, OUTCOME, songSentence, usingPhrase } from "./addSongsWording";
+import { guessLine, mappingLines, NOT_AUTHORISED_WORD, ordinal, OUTCOME, songSentence, usingPhrase } from "./addSongsWording";
 import type { Tone } from "./ui/types";
 
 /**
@@ -7,7 +7,7 @@ import type { Tone } from "./ui/types";
  * short phrase per song. The long sentences the engine sends are kept as the chip's hover text and for a screen reader (`detail`); the page
  * itself shows only the chip and the phrase. The words are listed, one line each, in docs/propresenter.md.
  */
-export type StatusKey = "in_playlist" | "ready" | "new_copy" | "will_import" | "cant_import" | "pick_one" | "cant_map" | "no_mtid" | "check" | "skipped";
+export type StatusKey = "in_playlist" | "ready" | "new_copy" | "will_import" | "cant_import" | "pick_one" | "cant_map" | "no_mtid" | "check" | "skipped" | "needs_choice";
 
 export interface StatusWords { word: string; /** A glyph that carries the state next to the word (never colour alone). */ mark: string; tone: Tone }
 
@@ -23,6 +23,7 @@ export const STATUS: Record<StatusKey, StatusWords> = {
   no_mtid: { word: "No mtID", mark: "!", tone: "danger" },
   check: { word: "Check", mark: "?", tone: "info" },
   skipped: { word: "Skipped", mark: "\u2212", tone: "idle" },
+  needs_choice: { word: "Your choice", mark: "?", tone: "warning" },
 };
 
 export interface SongStatus extends StatusWords {
@@ -103,6 +104,8 @@ export function songStatus(song: AddSongsSong, skipped = false): SongStatus {
   const make = (key: StatusKey, phrase: string | null = null, files: string[] = []): SongStatus => ({ key, ...STATUS[key], phrase, files, detail });
   if (skipped) return make("skipped");
   if (song.action === "needs_choice") return make("pick_one", null, song.choices);
+  // No file has Playback's number and the import cannot be tried now: the song waits for its offered default (never stuck).
+  if (song.action === "needs_fallback") return make("needs_choice", song.offer?.default ? "Default ready" : "Pick another or skip");
   if (song.action === "blocked") {
     const stuck = blockedStatus(song);
     return make(stuck.key, stuck.phrase);
@@ -111,6 +114,9 @@ export function songStatus(song: AddSongsSong, skipped = false): SongStatus {
   if (song.guesses.length > 0 || song.mapping.some((m) => m.how === "guessed")) return make("check", guessesPhrase(song.guesses));
   // A song that used a file without being asked (the person's pick, or the name rule) says which, in place of its usual phrase.
   const using = song.chosen_by && song.chosen_file ? usingPhrase(song.chosen_file) : null;
+  if (song.via === "skeleton") return make("new_copy", "No lyrics yet");
+  if (song.via === "same_title") return make("new_copy", "Same title, other number");
+  if (song.via === "pick") return make("new_copy", "The song you picked");
   switch (song.action) {
     case "reuse": return make("ready", using ?? "Copy exists");
     case "as_is": return make("ready", using ?? "Used as is");
@@ -135,6 +141,7 @@ export function summaryParts(statuses: readonly StatusKey[]): string[] {
     [only("cant_import"), "can't import"],
     [only("cant_map"), "can't map"],
     [only("no_mtid"), "no mtID"],
+    [only("needs_choice"), "need your choice"],
     [only("pick_one"), "pick one"],
   ];
   return parts.filter(([n], index) => index === 0 || n > 0).map(([n, words]) => `${n} ${words}`);
@@ -145,12 +152,19 @@ export const placeHeading = (plan: Pick<AddSongsPlan, "playlist">, header: strin
 
 // ---- the result ---------------------------------------------------------------------------------------------------------------
 
+/** The warning chip of a song ProPresenter says MultiTracks has not authorised: a notice, never a reason not to add it. */
+export const NOT_AUTHORISED: StatusWords = { word: NOT_AUTHORISED_WORD, mark: "!", tone: "warning" };
+
 /** The chip of a copy ProPresenter lists in the Playback library but has not opened yet (same warning look as `! Not loaded`). */
 export const NOT_OPENED_WORD = "Not opened";
+
+/** The word of a song that could not be done the normal way and waits for a click. */
+export const NEEDS_CHOICE_WORD = "Needs your choice";
 
 /** The word of a song's result chip. A failure says what kind when the engine said (`unmapped`), else `Can't import`. */
 export function resultWord(song: Pick<AddSongsSongResult, "status" | "code">): string {
   if (song.status === "not_loaded" && song.code === "not_opened") return NOT_OPENED_WORD;
+  if (song.status === "needs_choice") return NEEDS_CHOICE_WORD;
   if (song.status !== "failed") return "";
   return song.code === "unmapped" ? STATUS.cant_map.word : song.code === "wrong_song" ? "Wrong song" : song.code === "live_on_screen" ? "Live on screen" : STATUS.cant_import.word;
 }
@@ -182,10 +196,14 @@ export interface ResultHeading { text: string; tone: Tone; mark: string }
 export function resultHeading(report: Pick<AddSongsReport, "outcome" | "songs" | "differences">): ResultHeading {
   const words = OUTCOME[report.outcome];
   const added = report.songs.filter((song) => song.status === "added").length;
+  const choosing = report.songs.filter((song) => song.status === "needs_choice").length;
   const make = (text: string): ResultHeading => ({ text, tone: words.tone, mark: words.mark });
+  // A song that waits for its choice never hides what was done: `2 added, 1 needs your choice`.
+  const choice = choosing ? `, ${choosing} ${choosing === 1 ? "needs" : "need"} your choice` : "";
   switch (report.outcome) {
-    case "done": return make(added ? `Done: ${added} added` : "Done: nothing added");
-    case "done_with_differences": return make(`${added} added, ${report.differences.length} ${report.differences.length === 1 ? "differs" : "differ"}`);
+    case "done": return choosing ? { text: `${added} added${choice}`, tone: "warning", mark: "?" } : make(added ? `Done: ${added} added` : "Done: nothing added");
+    case "needs_choice": return make(`${added} added${choice}`);
+    case "done_with_differences": return make(`${added} added${choice}, ${report.differences.length} ${report.differences.length === 1 ? "differs" : "differ"}`);
     case "stopped": {
       const at = stoppedAt(report);
       return make(at ? `Stopped: ${resultWord(at)} ${quoted(at.title)}` : words.heading);

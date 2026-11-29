@@ -18,7 +18,7 @@ describe("the Presenter Link states", { timeout: 200000 }, () => {
   it("lists every state, as the task names them", () => {
     draw();
     const ids = Array.from(document.querySelectorAll('[data-group="presenter-link"] [data-sample]')).map((node) => node.getAttribute("data-sample")?.replace("presenter-link-", ""));
-    expect(ids).toEqual(["closed-ready", "closed-some", "closed-none", "closed-playing", "closed-no-songs", "open", "forced-preview", "forced-importing", "forced-finished", "no-playlists", "options", "end-of-playlist", "no-sections", "two-headers", "names", "playback", "mixed", "no-songs", "playback-stopped", "pick-one", "picked", "picked-by-name", "statuses", "playing", "swap", "previewing", "progress", "result", "result-differs", "result-stopped", "result-names", "live", "library", "try-again", "this-computer", "not-ready"]);
+    expect(ids).toEqual(["closed-ready", "closed-some", "closed-none", "closed-playing", "closed-no-songs", "open", "forced-preview", "forced-importing", "forced-finished", "no-playlists", "options", "end-of-playlist", "no-sections", "two-headers", "names", "playback", "mixed", "no-songs", "playback-stopped", "pick-one", "picked", "picked-by-name", "statuses", "playing", "swap", "previewing", "progress", "result", "result-differs", "result-stopped", "result-names", "choice", "choice-skeleton", "choice-no-default", "choice-pick", "choice-skipped", "choice-continued", "choice-reasons", "preflight", "preflight-ready", "not-authorised", "live", "library", "try-again", "this-computer", "not-ready"]);
   });
 
   it("the fold: every closed state is folded and says whether the songs can be imported; the others are open for what they show", async () => {
@@ -235,5 +235,48 @@ describe("the Presenter Link states", { timeout: 200000 }, () => {
     expect(locked).not.toBeNull();
     expect(locked?.querySelector("fieldset")).toBeDisabled();
     expect(within(sample("not-ready")).getByRole("button", { name: "Import songs to ProPresenter" })).toBeDisabled();
+  });
+
+  it("a song that needs a choice: the real reason, one Do this line, the default first, and Continue; nothing says Stopped", async () => {
+    draw();
+    await waitFor(() => expect(within(sample("choice")).getByTestId("add-songs-choice")).toBeInTheDocument(), WAIT);
+    const result = within(sample("choice")).getByTestId("add-songs-result");
+    expect(within(result).getByRole("heading", { level: 3 })).toHaveTextContent("2 added, 1 needs your choice");
+    expect(within(sample("choice")).getByTestId("presenter-link-summary")).toHaveTextContent("2 added, 1 needs your choice");
+    const choice = within(result).getByTestId("add-songs-choice");
+    expect(within(choice).getByTestId("add-songs-reason-text")).toHaveTextContent("found no single song for MultiTracks number 28708");
+    expect(within(choice).getByTestId("add-songs-do-this")).toHaveTextContent("Do this:");
+    expect(within(choice).getAllByRole("radio").map((r) => (r as HTMLInputElement).value)).toEqual(["default", "retry", "pick", "skip"]);
+    expect(within(choice).getByTestId("add-songs-way-default-hint")).toHaveTextContent("Same title, different MultiTracks number (18885, Playback has 28708). Mapped by section names.");
+    expect(result.textContent).not.toMatch(/Stopped|Can't import/);
+    await waitFor(() => expect(within(sample("choice-skeleton")).getByTestId("add-songs-way-default-hint")).toHaveTextContent("No lyrics yet"), WAIT);
+    await waitFor(() => expect(within(sample("choice-no-default")).getByTestId("add-songs-no-default")).toHaveTextContent("no song StagePilot can use as a pattern"), WAIT);
+  });
+
+  it("pick another opens the chooser of the Songs library; skip says add it by hand; continue runs a second apply", async () => {
+    draw();
+    await waitFor(() => expect(within(sample("choice-pick")).getByTestId("add-songs-song-select")).toBeInTheDocument(), WAIT);
+    expect(within(within(sample("choice-pick")).getByTestId("add-songs-song-select")).getAllByRole("option").map((o) => o.textContent)).toEqual(["Firm Foundation", "Goodness of God", "I Thank God", "Living Hope"]);
+    expect(within(sample("choice-pick")).getByRole("button", { name: "Continue" })).toBeDisabled();
+    await waitFor(() => expect(within(sample("choice-skipped")).getByTestId("add-songs-skipped")).toHaveTextContent("Add it by hand in ProPresenter."), WAIT);
+    await waitFor(() => expect(within(sample("choice-continued")).getByTestId("add-songs-result")).toHaveTextContent("Done: 1 added"), WAIT);
+    expect(within(sample("choice-continued")).getByText("Same title, other number")).toBeInTheDocument();
+    expect(within(sample("choice-continued")).queryByTestId("add-songs-choice")).toBeNull();
+  });
+
+  it("the real reasons, the checks before the screen, and the warning for a song MultiTracks has not authorised", async () => {
+    draw();
+    await waitFor(() => expect(within(sample("choice-reasons")).getAllByTestId("add-songs-choice")).toHaveLength(3), WAIT);
+    const reasons = within(sample("choice-reasons")).getAllByTestId("add-songs-reason-text").map((n) => n.textContent);
+    expect(reasons[0]).toContain("screen of the ProPresenter computer is locked");
+    expect(reasons[1]).toContain("not allowed to control ProPresenter");
+    expect(reasons[2]).toContain("MultiTracks login");
+    expect(within(sample("choice-reasons")).getAllByTestId("add-songs-do-this")).toHaveLength(3);
+    await waitFor(() => expect(within(sample("preflight")).getAllByTestId("add-songs-check").map((c) => c.getAttribute("data-state"))).toEqual(["not_ready", "ready", "unknown"]), WAIT);
+    expect(within(sample("preflight")).getByTestId("add-songs-check-do")).toHaveTextContent("Unlock the ProPresenter computer's screen");
+    await waitFor(() => expect(within(sample("preflight-ready")).getAllByTestId("add-songs-check").map((c) => c.getAttribute("data-state"))).toEqual(["ready", "ready", "ready"]), WAIT);
+    expect(within(sample("preflight-ready")).queryByTestId("add-songs-preflight-goes-on")).toBeNull();
+    await waitFor(() => expect(within(sample("not-authorised")).getByTestId("add-songs-warning")).toHaveTextContent("not authorised by MultiTracks"), WAIT);
+    expect(within(sample("not-authorised")).getByTestId("add-songs-result")).toHaveAttribute("data-outcome", "done");
   });
 });

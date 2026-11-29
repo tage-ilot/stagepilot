@@ -2,12 +2,14 @@
 
 use super::plan::{insert_position, item_kind, item_name, item_uuids, items_of};
 use super::{
-    guesses_of, AddSongs, Plan, PlanError, PlanRequest, SongAction, SongGuess, SongPlan,
-    WantedSong, PLAYBACK_ARRANGEMENT,
+    guesses_of, AddSongs, FallbackKind, FallbackOffer, Plan, PlanError, PlanRequest, SongAction,
+    SongGuess, SongPlan, WantedSong, PLAYBACK_ARRANGEMENT,
 };
-use crate::link::api::{ApiError, LibraryEntry};
+use crate::link::api::{retry_while_unauthorised, ApiError, LibraryEntry};
 use crate::link::{LinkError, PLAYBACK_LIBRARY, SONGS_LIBRARY};
-use crate::pro_file::{build_copy, CopyRequest, KeyOutcome, ProError};
+use crate::pro_file::{
+    build_copy_for, build_skeleton, CopyRequest, KeyOutcome, ProError, SkeletonRequest,
+};
 use serde::Serialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -30,6 +32,11 @@ pub struct Timing {
     pub give_up: Duration,
     /// How long ProPresenter is given before the playlist is read back.
     pub read_back: Duration,
+    /// ProPresenter answers 403 for a song until MultiTracks has authorised it (usually the second attempt): a 403 is asked again,
+    /// this many tries in all ...
+    pub authorise_tries: u32,
+    /// ... this long apart.
+    pub authorise_wait: Duration,
 }
 
 impl Default for Timing {
@@ -39,6 +46,8 @@ impl Default for Timing {
             select_after: Duration::from_secs(10),
             give_up: Duration::from_secs(30),
             read_back: Duration::from_secs(10),
+            authorise_tries: 3,
+            authorise_wait: Duration::from_secs(3),
         }
     }
 }
@@ -51,6 +60,8 @@ impl Timing {
             select_after: Duration::from_millis(25),
             give_up: Duration::from_millis(80),
             read_back: Duration::from_millis(1),
+            authorise_tries: 3,
+            authorise_wait: Duration::from_millis(2),
         }
     }
 }
@@ -114,8 +125,11 @@ pub enum SongStatus {
     /// The person left it out.
     Skipped,
     Failed,
-    /// Not reached (an earlier song failed).
+    /// Not reached (a shared reason stopped the whole change before this song).
     NotTried,
+    /// The song could not be done the normal way and `offer` says what is offered instead (and `text` why). Not an error: the person
+    /// says Continue (or picks another way), and the playlist has everything else.
+    NeedsChoice,
     /// The file was made but ProPresenter had not loaded it, so it is not in the playlist yet.
     NotLoaded,
 }
@@ -133,6 +147,14 @@ pub struct SongResult {
     pub code: Option<String>,
     /// Sections that fit more than one group and were given one: check them in ProPresenter. Never a reason to stop.
     pub guesses: Vec<SongGuess>,
+    /// One line that says what to do about `text` (`Do this`).
+    pub do_this: Option<String>,
+    /// For `needs_choice`: the one pre-selected default and what it is made from.
+    pub offer: Option<FallbackOffer>,
+    /// A warning that never stops the song (`ProPresenter says this song is not authorised by MultiTracks; it may refuse to show`).
+    pub warning: Option<String>,
+    /// The way out the copy was made by, when the person chose one.
+    pub via: Option<FallbackKind>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
@@ -145,8 +167,10 @@ pub enum ApplyOutcome {
     DoneWithDifferences,
     /// Files are made but ProPresenter has not loaded them: the playlist was not written. Press Try again.
     NeedsLibraryOpen,
-    /// A song failed; the playlist was not written.
+    /// A song failed and nothing else could be written; the playlist was not written.
     Stopped,
+    /// Nothing could be written because every song that was left needs a choice (see each song's `offer`); the playlist was not written.
+    NeedsChoice,
     /// A song started playing; nothing more was done and the playlist was not written.
     SongPlaying,
     /// ProPresenter is showing something on screen (or would not say): no screen step was run, nothing was typed or clicked.
@@ -232,21 +256,201 @@ impl std::fmt::Display for ApplyRefusal {
 
 impl std::error::Error for ApplyRefusal {}
 
-/// A song that cannot go on: a code and a sentence.
+/// What a person is told when ProPresenter says a song is not authorised by MultiTracks.
+pub const NOT_AUTHORISED_WORDS: &str =
+    "ProPresenter says this song is not authorised by MultiTracks; it may refuse to show.";
+const OPEN_LIBRARY_ONCE: &str =
+    "Open the Playback library in ProPresenter once, then press Try again.";
+const NO_IMPORT_DO: &str = "Press Continue to use the default, or fix the import and try it again.";
+
+/// A song that cannot go on: a code, the real reason in a sentence and one line that says what to do.
 struct Failure {
     code: &'static str,
     text: String,
+    do_this: Option<String>,
 }
 
 fn failure(code: &'static str, text: impl Into<String>) -> Failure {
     Failure {
         code,
         text: text.into(),
+        do_this: None,
     }
 }
 
 fn link_failure(step: &str, error: &LinkError) -> Failure {
     failure("link", format!("{step}: {}", error.words()))
+}
+
+/// A reason that holds for every step on the screen, kept to say once for the songs that still need it.
+struct Block {
+    code: &'static str,
+    text: String,
+    do_this: String,
+}
+
+impl Block {
+    fn of(failed: &Failure) -> Self {
+        Self {
+            code: failed.code,
+            text: failed.text.clone(),
+            do_this: failed
+                .do_this
+                .clone()
+                .unwrap_or_else(|| NO_IMPORT_DO.to_string()),
+        }
+    }
+
+    fn failure(&self) -> Failure {
+        Failure {
+            code: self.code,
+            text: self.text.clone(),
+            do_this: Some(self.do_this.clone()),
+        }
+    }
+}
+
+/// The real reason an import on screen did not work, in plain words, and one line that says what to do. The screen script names
+/// the step it stopped at; the words of the step are matched, never guessed at.
+fn explain_import(error: &LinkError, id: u64) -> Failure {
+    let make = |code: &'static str, text: String, do_this: &str| Failure {
+        code,
+        text,
+        do_this: Some(do_this.to_string()),
+    };
+    let shown = error.words();
+    let lower = shown.to_lowercase();
+    let access = lower.contains("assistive")
+        || lower.contains("not allowed")
+        || lower.contains("accessibility")
+        || lower.contains("-25211")
+        || lower.contains("-1719");
+    let locked = lower.contains("locked") || lower.contains("login window");
+    match error {
+        LinkError::CannotImport(_) if access => make(
+            "no_access",
+            "StagePilot is not allowed to control ProPresenter on screen.".into(),
+            "On the ProPresenter computer allow StagePilot in System Settings > Privacy & Security > Accessibility, then press Continue.",
+        ),
+        _ if locked => make(
+            "screen_locked",
+            "The screen of the ProPresenter computer is locked.".into(),
+            "Unlock the ProPresenter computer's screen, then press Continue.",
+        ),
+        _ if access => make(
+            "no_access",
+            "StagePilot is not allowed to control ProPresenter on screen.".into(),
+            "On the ProPresenter computer allow StagePilot in System Settings > Privacy & Security > Accessibility and Automation, then press Continue.",
+        ),
+        LinkError::CannotImport(why) => make(
+            "no_import",
+            format!("ProPresenter's Search cannot be used from here. {why}"),
+            "Press Continue to use the default.",
+        ),
+        LinkError::Timeout(_) => make(
+            "import_timeout",
+            "ProPresenter did not answer on screen in time.".into(),
+            "Check that ProPresenter is open and not busy, then try the import again.",
+        ),
+        LinkError::Screen { step, message } => {
+            let step = step.to_lowercase();
+            let said = message.to_lowercase();
+            if step.contains("find propresenter") || said.contains("not running") {
+                make("not_running", "ProPresenter is not running on the ProPresenter computer.".into(), "Open ProPresenter, then try the import again.")
+            } else if step.contains("choose the multitracks source") {
+                make(
+                    "login_needed",
+                    "ProPresenter's Search has no MultiTracks source to look in: the MultiTracks login is probably missing.".into(),
+                    "In ProPresenter open Search and sign in to MultiTracks, then try the import again.",
+                )
+            } else if step.contains("read the search result") || said.contains("found no song") || said.contains("not exactly one") {
+                make(
+                    "search_empty",
+                    format!("ProPresenter's Search found no single song for MultiTracks number {id}."),
+                    "Check the MultiTracks login in ProPresenter's Search, or press Continue to use the default.",
+                )
+            } else if step.contains("open the search panel") || said.contains("search button") || said.contains("search panel did not open") {
+                make(
+                    "search_closed",
+                    "ProPresenter's Search panel did not open.".into(),
+                    "Bring ProPresenter to the front on its computer (screen unlocked), then try the import again.",
+                )
+            } else {
+                make(
+                    "import_failed",
+                    format!("The import stopped at the step \"{step}\": {}", message.trim()),
+                    "Try the import again, or press Continue to use the default.",
+                )
+            }
+        }
+        other => make(
+            "import_failed",
+            other.words(),
+            "Try the import again, or press Continue to use the default.",
+        ),
+    }
+}
+
+/// The song is not added by this change: its status says it needs a choice, with the real reason, what to do and the offered
+/// default. A song with no offer (a way out that failed itself) is offered nothing but the always-there alternatives.
+fn park(result: &mut SongResult, song: &SongPlan, run: &Run<'_>, failed: Failure) {
+    run.say(
+        Some(&song.ref_id),
+        Step::Copy,
+        StepState::Note,
+        format!("Needs your choice: {}", failed.text),
+    );
+    result.status = SongStatus::NeedsChoice;
+    result.file = None;
+    result.code = Some(failed.code.to_string());
+    result.text = failed.text;
+    result.do_this = failed.do_this;
+    result.offer = Some(song.offer.clone().unwrap_or_else(|| FallbackOffer {
+        default: None,
+        text: String::new(),
+        source: None,
+        other_id: None,
+        file: None,
+    }));
+}
+
+/// `2 added, 1 needs your choice`: what happened to the songs, as counts. Zero counts are left out.
+pub fn counts_words(results: &[SongResult]) -> String {
+    let count = |status: SongStatus| results.iter().filter(|r| r.status == status).count();
+    let mut parts: Vec<String> = Vec::new();
+    let added = count(SongStatus::Added);
+    parts.push(format!("{added} added"));
+    let choose = count(SongStatus::NeedsChoice);
+    if choose > 0 {
+        parts.push(if choose == 1 {
+            "1 needs your choice".to_string()
+        } else {
+            format!("{choose} need your choice")
+        });
+    }
+    let failed = count(SongStatus::Failed);
+    if failed > 0 {
+        parts.push(format!("{failed} failed"));
+    }
+    let waiting = count(SongStatus::NotLoaded);
+    if waiting > 0 {
+        parts.push(format!("{waiting} not loaded"));
+    }
+    parts.join(", ")
+}
+
+/// The counts and a full stop, only when a song needs more than the playlist got.
+fn counts_prefix(results: &[SongResult]) -> String {
+    if results.iter().any(|r| {
+        matches!(
+            r.status,
+            SongStatus::NeedsChoice | SongStatus::Failed | SongStatus::NotLoaded
+        )
+    }) {
+        format!("{}. ", counts_words(results))
+    } else {
+        String::new()
+    }
 }
 
 struct Run<'a> {
@@ -272,7 +476,11 @@ fn sha256_hex(bytes: &[u8]) -> String {
 fn needs_entry(song: &SongPlan) -> bool {
     matches!(
         song.action,
-        SongAction::Reuse | SongAction::Copy | SongAction::ImportThenCopy | SongAction::AsIs
+        SongAction::Reuse
+            | SongAction::Copy
+            | SongAction::ImportThenCopy
+            | SongAction::AsIs
+            | SongAction::Skeleton
     ) && !song.already_in_playlist
 }
 
@@ -323,11 +531,12 @@ impl AddSongs {
         if !stuck.is_empty() {
             return Err(ApplyRefusal::StuckNotSkipped(stuck));
         }
-        if !plan
-            .songs
-            .iter()
-            .any(|s| !skip.contains(&s.ref_id) && !s.action.is_stuck() && !s.already_in_playlist)
-        {
+        if !plan.songs.iter().any(|s| {
+            !skip.contains(&s.ref_id)
+                && !s.action.is_stuck()
+                && s.action != SongAction::NeedsFallback
+                && !s.already_in_playlist
+        }) {
             return Err(ApplyRefusal::NothingToAdd);
         }
         guard.check().map_err(ApplyRefusal::SongPlaying)?;
@@ -385,6 +594,10 @@ impl AddSongs {
                 },
                 code: None,
                 guesses: s.guesses.clone(),
+                do_this: None,
+                offer: None,
+                warning: None,
+                via: None,
             })
             .collect();
         let mut report = ApplyReport {
@@ -434,26 +647,50 @@ impl AddSongs {
             }
         }
 
-        // 1b. nothing on screen, before any screen step is even planned
-        let will_use_screen = active
+        // 1b. what a screen step needs (screen unlocked, permission, nothing live), asked before anything is touched. A song that needs
+        // the screen when it is not usable goes straight to its offered default; the songs that need no screen go on.
+        let mut screen_block: Option<Block> = None;
+        if active
             .iter()
-            .any(|s| s.action == SongAction::ImportThenCopy && !s.already_in_playlist);
-        if will_use_screen {
-            if let Err(failure) = self.screen_is_free().await {
-                run.say(None, Step::Check, StepState::Failed, failure.text.clone());
-                for (result, song) in results.iter_mut().zip(&plan.songs) {
-                    if song.action == SongAction::ImportThenCopy && !song.already_in_playlist {
-                        result.code = Some("live_on_screen".into());
-                        result.text = failure.text.clone();
-                    }
-                }
-                return Ok(done(
-                    report,
-                    results,
-                    ApplyOutcome::LiveOnScreen,
-                    format!("{} Nothing was changed.", failure.text),
-                ));
+            .any(|s| s.action == SongAction::ImportThenCopy && !s.already_in_playlist)
+        {
+            if let Some(block) = self.screen_problem().await {
+                run.say(None, Step::Check, StepState::Failed, block.text.clone());
+                screen_block = Some(block);
             }
+        }
+        // The songs that go on: not left out, not stuck, not in the playlist, not waiting for their default.
+        let mut work: Vec<&SongPlan> = Vec::new();
+        for song in &active {
+            if song.already_in_playlist {
+                continue;
+            }
+            let at = results
+                .iter()
+                .position(|r| r.ref_id == song.ref_id)
+                .unwrap_or(0);
+            if song.action == SongAction::NeedsFallback {
+                let why = song.reason.clone().unwrap_or_default();
+                park(
+                    &mut results[at],
+                    song,
+                    &run,
+                    Failure {
+                        code: "no_import",
+                        text: why,
+                        do_this: Some(NO_IMPORT_DO.to_string()),
+                    },
+                );
+                continue;
+            }
+            if let (Some(block), SongAction::ImportThenCopy) = (&screen_block, song.action) {
+                park(&mut results[at], song, &run, block.failure());
+                continue;
+            }
+            work.push(song);
+        }
+        if work.is_empty() {
+            return Ok(self.conclude(report, results, false));
         }
 
         // 2. the backup
@@ -498,9 +735,7 @@ impl AddSongs {
         }
 
         // 3. the Playback library (left alone when every song goes in as it is)
-        let makes_copies = active
-            .iter()
-            .any(|s| s.action != SongAction::AsIs && !s.already_in_playlist);
+        let makes_copies = work.iter().any(|s| s.action != SongAction::AsIs);
         if makes_copies {
             run.say(
                 None,
@@ -538,20 +773,16 @@ impl AddSongs {
             );
         }
 
-        // 4. the files, in order
+        // 4. the files, in order. A song that cannot be done is parked with its reason and its offered default; the others go on.
         let mut stems: HashMap<String, String> = HashMap::new();
         // The arrangement a song in the playlist is expected to read back with: the one the file has selected for a song that goes
         // in as it is, `Playback` for a copy.
         let mut arrangements: HashMap<String, String> = HashMap::new();
-        let mut stopped = false;
-        for song in &active {
+        for song in &work {
             let at = results
                 .iter()
                 .position(|r| r.ref_id == song.ref_id)
                 .unwrap_or(0);
-            if song.already_in_playlist {
-                continue;
-            }
             if let Err(why) = guard.check() {
                 run.say(
                     Some(&song.ref_id),
@@ -565,6 +796,11 @@ impl AddSongs {
                     ApplyOutcome::SongPlaying,
                     format!("{why} The playlist was not changed."),
                 ));
+            }
+            // A reason that holds for every screen step (the screen locked, nothing allowed, something live): said once for the rest.
+            if let (Some(block), SongAction::ImportThenCopy) = (&screen_block, song.action) {
+                park(&mut results[at], song, &run, block.failure());
+                continue;
             }
             let wanted = request.songs.iter().find(|w| w.ref_id == song.ref_id);
             let result = match (wanted, song.action) {
@@ -594,7 +830,10 @@ impl AddSongs {
                         .insert(song.ref_id.clone(), self.selected_arrangement(&stem).await);
                     Ok((stem, Vec::new()))
                 }
-                (Some(wanted), SongAction::Copy | SongAction::ImportThenCopy) => {
+                (
+                    Some(wanted),
+                    SongAction::Copy | SongAction::ImportThenCopy | SongAction::Skeleton,
+                ) => {
                     self.make_song(
                         &run,
                         wanted,
@@ -610,66 +849,44 @@ impl AddSongs {
             match result {
                 Ok((stem, guesses)) => {
                     results[at].file = Some(stem.clone());
-                    results[at].text = if song.action == SongAction::AsIs {
-                        "Found in the Songs library; it goes in as it is.".into()
-                    } else {
-                        "The copy is ready.".into()
+                    results[at].text = match (song.action, song.via) {
+                        (SongAction::AsIs, _) => {
+                            "Found in the Songs library; it goes in as it is.".into()
+                        }
+                        (_, Some(_)) => song.notes.first().cloned().unwrap_or_default(),
+                        _ => "The copy is ready.".into(),
                     };
+                    results[at].via = song.via;
                     if !guesses.is_empty() {
                         results[at].guesses = guesses;
                     }
                     stems.insert(song.ref_id.clone(), stem);
                 }
-                Err(Failure {
-                    code: "live_on_screen",
-                    text,
-                }) => {
+                Err(failed) => {
+                    let shared = matches!(
+                        failed.code,
+                        "live_on_screen" | "screen_locked" | "no_access" | "not_running"
+                    );
+                    if shared && song.action == SongAction::ImportThenCopy {
+                        screen_block = Some(Block::of(&failed));
+                    }
                     run.say(
                         Some(&song.ref_id),
-                        Step::Import,
+                        if song.action == SongAction::ImportThenCopy {
+                            Step::Import
+                        } else {
+                            Step::Copy
+                        },
                         StepState::Failed,
-                        text.clone(),
+                        failed.text.clone(),
                     );
-                    results[at].code = Some("live_on_screen".into());
-                    results[at].text = text.clone();
-                    return Ok(done(
-                        report,
-                        results,
-                        ApplyOutcome::LiveOnScreen,
-                        format!("{text} The playlist was not changed. Files already made are kept and used next time."),
-                    ));
-                }
-                Err(Failure { code, text }) => {
-                    run.say(
-                        Some(&song.ref_id),
-                        Step::Copy,
-                        StepState::Failed,
-                        text.clone(),
-                    );
-                    results[at].status = SongStatus::Failed;
-                    results[at].text = text;
-                    results[at].code = Some(code.to_string());
-                    stopped = true;
-                    break;
+                    park(&mut results[at], song, &run, failed);
                 }
             }
         }
-        if stopped {
-            let why = results
-                .iter()
-                .find(|r| r.status == SongStatus::Failed)
-                .map(|r| format!("{}: {}", r.title, r.text))
-                .unwrap_or_default();
-            return Ok(done(
-                report,
-                results,
-                ApplyOutcome::Stopped,
-                format!("{why} The playlist was not changed. Files already made are kept and used next time."),
-            ));
-        }
 
         // 5. ProPresenter loads the new files
-        let wait_for: Vec<(String, String)> = active
+        let wait_for: Vec<(String, String)> = work
             .iter()
             .filter(|s| needs_entry(s) && s.action != SongAction::AsIs)
             .filter_map(|s| {
@@ -698,7 +915,8 @@ impl AddSongs {
                     format!("{text} The playlist was not changed; the copies that were made are kept and used next time."),
                 ));
             }
-            Err(Waited::Missing(missing)) => {
+            Err(Waited::Missing { found, missing }) => {
+                // The songs ProPresenter has not loaded wait; the loaded ones are still written.
                 for result in &mut results {
                     if missing.contains(&result.ref_id) {
                         result.status = SongStatus::NotLoaded;
@@ -706,21 +924,15 @@ impl AddSongs {
                         result.text = "ProPresenter has not loaded this song's copy yet.".into();
                     }
                 }
-                let text = "Open the Playback library in ProPresenter once, then press Try again.";
-                run.say(None, Step::Load, StepState::Failed, text);
-                return Ok(done(
-                    report,
-                    results,
-                    ApplyOutcome::NeedsLibraryOpen,
-                    format!("{text} The playlist was not changed; the copies that were made are kept and used next time."),
-                ));
+                run.say(None, Step::Load, StepState::Failed, OPEN_LIBRARY_ONCE);
+                found
             }
         };
 
         // 5b. the songs that go in as they are are already in ProPresenter's Songs library: their ids are read, nothing is waited for
-        let as_is: Vec<(String, String)> = active
+        let as_is: Vec<(String, String)> = work
             .iter()
-            .filter(|s| s.action == SongAction::AsIs && !s.already_in_playlist)
+            .filter(|s| s.action == SongAction::AsIs)
             .filter_map(|s| {
                 stems
                     .get(&s.ref_id)
@@ -747,14 +959,12 @@ impl AddSongs {
                                 result.text = "ProPresenter does not list this song in its Songs library now.".into();
                             }
                         }
-                        let text = "ProPresenter does not list a song in its Songs library any more. Open the Songs library in ProPresenter once, then press Try again.";
-                        run.say(None, Step::Load, StepState::Failed, text);
-                        return Ok(done(
-                            report,
-                            results,
-                            ApplyOutcome::Stopped,
-                            format!("{text} The playlist was not changed."),
-                        ));
+                        run.say(
+                            None,
+                            Step::Load,
+                            StepState::Failed,
+                            "ProPresenter does not list a song in its Songs library any more. Open the Songs library in ProPresenter once, then press Try again.",
+                        );
                     }
                 }
                 Err(error) => {
@@ -837,6 +1047,25 @@ impl AddSongs {
                 results[slot].text = "Already in the playlist; left as it is.".into();
                 continue;
             }
+            // ProPresenter answers 403 for a file MultiTracks has not authorised: a warning for the song, never a reason not to add it.
+            // The first 403 is never a failure: MultiTracks usually authorises it a moment later, so it is asked again, a few seconds apart.
+            let asked = retry_while_unauthorised(
+                self.timing.authorise_tries,
+                self.timing.authorise_wait,
+                |_| {
+                    run.say(
+                        Some(&song.ref_id),
+                        Step::Load,
+                        StepState::Note,
+                        format!("Waiting for MultiTracks to authorise {}...", song.title),
+                    );
+                },
+                || self.api.presentation_opened(uuid),
+            )
+            .await;
+            if matches!(asked, Err(ApiError::Status(403))) {
+                results[slot].warning = Some(NOT_AUTHORISED_WORDS.to_string());
+            }
             let arrangement = arrangements
                 .get(&song.ref_id)
                 .cloned()
@@ -857,14 +1086,9 @@ impl AddSongs {
                 None,
                 Step::Playlist,
                 StepState::Done,
-                "Every song is already in the playlist.",
+                "Nothing is left to write to the playlist.",
             );
-            return Ok(done(
-                report,
-                results,
-                ApplyOutcome::NothingToDo,
-                "Every song is already in the playlist, so it was not changed.".into(),
-            ));
+            return Ok(self.conclude(report, results, true));
         }
         let mut list: Vec<Value> = items[..at.min(items.len())].to_vec();
         let new_from = list.len();
@@ -876,7 +1100,21 @@ impl AddSongs {
             }
         }
         let new_count = added.len();
-        if let Err(error) = self.api.put_playlist(&plan.playlist.id, &list).await {
+        let put = retry_while_unauthorised(
+            self.timing.authorise_tries,
+            self.timing.authorise_wait,
+            |_| {
+                run.say(
+                    None,
+                    Step::Playlist,
+                    StepState::Note,
+                    "Waiting for MultiTracks to authorise the new songs...",
+                );
+            },
+            || self.api.put_playlist(&plan.playlist.id, &list),
+        )
+        .await;
+        if let Err(error) = put {
             let backup = report.backup.clone().unwrap_or_default();
             run.say(None, Step::Playlist, StepState::Failed, error.words());
             // The write was refused as a whole: which copies does ProPresenter list but has not opened?
@@ -963,7 +1201,7 @@ impl AddSongs {
             );
             (
                 ApplyOutcome::Done,
-                format!("Added {new_count} song(s) to the playlist \"{}\" and read it back: all as planned.", plan.playlist.name),
+                format!("{}Added {new_count} song(s) to the playlist \"{}\" and read it back: all as planned.", counts_prefix(&results), plan.playlist.name),
             )
         } else {
             run.say(
@@ -974,7 +1212,7 @@ impl AddSongs {
             );
             (
                 ApplyOutcome::DoneWithDifferences,
-                format!("Added {new_count} song(s) to the playlist \"{}\", but ProPresenter shows {} difference(s) from the plan.", plan.playlist.name, differences.len()),
+                format!("{}Added {new_count} song(s) to the playlist \"{}\", but ProPresenter shows {} difference(s) from the plan.", counts_prefix(&results), plan.playlist.name, differences.len()),
             )
         };
         Ok(done(report, results, outcome, message))
@@ -1008,7 +1246,8 @@ impl AddSongs {
         out
     }
 
-    /// Imports (when the song is not in ProPresenter), then makes the copy. Returns the new file's name without `.pro`.
+    /// Imports (when the song is not in ProPresenter), then makes the copy (or, for a way out the person chose, the copy of another
+    /// file or a skeleton). Returns the new file's name without `.pro`.
     async fn make_song(
         &self,
         run: &Run<'_>,
@@ -1025,99 +1264,135 @@ impl AddSongs {
             )
         })?;
         let ref_id = Some(song.ref_id.as_str());
-        let (library, file) = if song.action == SongAction::ImportThenCopy {
-            let name = song.import_as.clone().unwrap_or_default();
-            run.say(ref_id, Step::Import, StepState::Running, format!("Importing the song through ProPresenter's Search as \"{name}\". This takes a few seconds."));
-            // Right before the screen is touched, ask again: something may have gone live since the check at the start.
-            self.screen_is_free().await?;
-            let imported = self.host.search_import(&id.to_string(), &name, None).await;
-            // The import is made with Playlist "None": whatever it did, the playlist must have the items it had.
-            if let Some(difference) = self.playlist_unchanged(playlist_id, items_before).await {
-                run.say(ref_id, Step::Import, StepState::Note, difference.clone());
-                differences.push(difference);
-            }
-            let made = imported.map_err(|e| link_failure("The import", &e))?;
-            let index = self
-                .host
-                .song_index()
-                .await
-                .map_err(|e| link_failure("Looking at the imported song", &e))?;
-            let found = index
-                .iter()
-                .find(|e| e.library == SONGS_LIBRARY && e.file == made);
-            match found {
-                Some(entry) if entry.multitracks_id == Some(id) => {
-                    run.say(ref_id, Step::Import, StepState::Done, format!("Imported \"{}\".", made.trim_end_matches(".pro")));
-                    (entry.library.clone(), entry.file.clone())
-                }
-                Some(entry) => {
-                    return Err(failure(
-                        "wrong_song",
-                        format!(
-                            "ProPresenter imported a different song (number {}) than the one asked for ({id}). It was not used.",
-                            entry.multitracks_id.map_or_else(|| "unknown".to_string(), |n| n.to_string())
-                        ),
-                    ))
-                }
-                None => {
-                    return Err(failure(
-                        "wrong_song",
-                        "The imported song did not show up in the Songs library, so it cannot be checked.",
-                    ))
-                }
-            }
-        } else {
-            song.source_file
-                .clone()
-                .ok_or_else(|| failure("no_source", "The song to copy from is not known."))?
+        let mut next = {
+            let gen = self.new_uuid.clone();
+            move || gen()
         };
-        run.say(
-            ref_id,
-            Step::Copy,
-            StepState::Running,
-            format!("Making the copy from \"{library} / {file}\"."),
-        );
-        let source = self
-            .host
-            .read_file(&library, &file)
-            .await
-            .map_err(|e| link_failure("Reading the song", &e))?;
-        let gen = self.new_uuid.clone();
-        let mut next = move || gen();
-        let copy = build_copy(
-            &source,
-            &CopyRequest {
-                sections: &wanted.sections,
-                key: wanted.key.as_deref(),
-                arrangement_name: PLAYBACK_ARRANGEMENT,
-                now: (self.now)(),
-            },
-            &mut next,
-        )
-        .map_err(|e| match e {
-            ProError::Unmapped(_) => failure(
-                "unmapped",
-                format!("{} Nothing was added for this song.", e.words()),
-            ),
-            other => failure("copy_failed", other.words()),
-        })?;
-        let guesses = guesses_of(&copy.mapping);
-        let digest = sha256_hex(&copy.bytes);
+        let now = (self.now)();
+        let (bytes, mapping, key) = if song.action == SongAction::Skeleton {
+            let (library, file) = song.template_file.clone().ok_or_else(|| {
+                failure("no_source", "The song to use as a pattern is not known.")
+            })?;
+            run.say(
+                ref_id,
+                Step::Copy,
+                StepState::Running,
+                format!("Making a copy with no lyrics yet, using \"{library} / {file}\" as the pattern for its look."),
+            );
+            let pattern = self
+                .host
+                .read_file(&library, &file)
+                .await
+                .map_err(|e| link_failure("Reading the pattern song", &e))?;
+            let name = super::fallback::skeleton_base_text(wanted);
+            let made = build_skeleton(
+                &pattern,
+                &SkeletonRequest {
+                    sections: &wanted.sections,
+                    key: wanted.key.as_deref(),
+                    arrangement_name: PLAYBACK_ARRANGEMENT,
+                    name: &name,
+                    multitracks_id: id,
+                    now,
+                },
+                &mut next,
+            )
+            .map_err(|e| failure("copy_failed", e.words()))?;
+            (made.bytes, made.mapping, made.key)
+        } else {
+            let (library, file) = if song.action == SongAction::ImportThenCopy {
+                let name = song.import_as.clone().unwrap_or_default();
+                run.say(ref_id, Step::Import, StepState::Running, format!("Importing the song through ProPresenter's Search as \"{name}\". This takes a few seconds."));
+                // Right before the screen is touched, ask again: something may have gone live since the check at the start.
+                self.screen_is_free().await?;
+                let imported = self.host.search_import(&id.to_string(), &name, None).await;
+                // The import is made with Playlist "None": whatever it did, the playlist must have the items it had.
+                if let Some(difference) = self.playlist_unchanged(playlist_id, items_before).await {
+                    run.say(ref_id, Step::Import, StepState::Note, difference.clone());
+                    differences.push(difference);
+                }
+                let made = imported.map_err(|e| explain_import(&e, id))?;
+                let index = self
+                    .host
+                    .song_index()
+                    .await
+                    .map_err(|e| link_failure("Looking at the imported song", &e))?;
+                let found = index
+                    .iter()
+                    .find(|e| e.library == SONGS_LIBRARY && e.file == made);
+                match found {
+                    Some(entry) if entry.multitracks_id == Some(id) => {
+                        run.say(ref_id, Step::Import, StepState::Done, format!("Imported \"{}\".", made.trim_end_matches(".pro")));
+                        (entry.library.clone(), entry.file.clone())
+                    }
+                    Some(entry) => {
+                        return Err(Failure {
+                            code: "wrong_song",
+                            text: format!(
+                                "ProPresenter imported a different song (number {}) than the one asked for ({id}). It was not used.",
+                                entry.multitracks_id.map_or_else(|| "unknown".to_string(), |n| n.to_string())
+                            ),
+                            do_this: Some("Press Continue to use the default; the song that was imported stays in ProPresenter's Songs library.".to_string()),
+                        })
+                    }
+                    None => {
+                        return Err(Failure {
+                            code: "wrong_song",
+                            text: "The imported song did not show up in the Songs library, so it cannot be checked.".into(),
+                            do_this: Some("Look in ProPresenter's Songs library, or press Continue to use the default.".to_string()),
+                        })
+                    }
+                }
+            } else {
+                song.source_file
+                    .clone()
+                    .ok_or_else(|| failure("no_source", "The song to copy from is not known."))?
+            };
+            run.say(
+                ref_id,
+                Step::Copy,
+                StepState::Running,
+                format!("Making the copy from \"{library} / {file}\"."),
+            );
+            let source = self
+                .host
+                .read_file(&library, &file)
+                .await
+                .map_err(|e| link_failure("Reading the song", &e))?;
+            // A copy made by a way out carries Playback's number, so the Auto-Presenter finds it by the exact Playback song.
+            let licence = song.via.map(|_| id);
+            let copy = build_copy_for(
+                &source,
+                &CopyRequest {
+                    sections: &wanted.sections,
+                    key: wanted.key.as_deref(),
+                    arrangement_name: PLAYBACK_ARRANGEMENT,
+                    now,
+                },
+                licence,
+                &mut next,
+            )
+            .map_err(|e| match e {
+                ProError::Unmapped(_) => failure(
+                    "unmapped",
+                    format!("{} Nothing was added for this song.", e.words()),
+                ),
+                other => failure("copy_failed", other.words()),
+            })?;
+            (copy.bytes, copy.mapping, copy.key)
+        };
+        let guesses = guesses_of(&mapping);
+        let digest = sha256_hex(&bytes);
         let mut name = song.file.clone().unwrap_or_default();
         let base = super::plan::clean_name(&strip_n(&name));
         for attempt in 0..6u32 {
             match self
                 .host
-                .create_file(
-                    PLAYBACK_LIBRARY,
-                    &format!("{name}.pro"),
-                    &copy.bytes,
-                    &digest,
-                )
+                .create_file(PLAYBACK_LIBRARY, &format!("{name}.pro"), &bytes, &digest)
                 .await
             {
                 Ok(()) => {
-                    let key = match &copy.key {
+                    let key = match &key {
                         KeyOutcome::Written(k) => format!(" The key {k} is saved in it."),
                         KeyOutcome::Unknown(k) => format!(" Playback's key \"{k}\" is not one StagePilot knows, so the song's own key stays."),
                         KeyOutcome::NotGiven => String::new(),
@@ -1152,6 +1427,94 @@ impl AddSongs {
             "name_taken",
             "No free name was found for the copy.",
         ))
+    }
+
+    /// Why the screen cannot be used now, when it cannot: locked, StagePilot not allowed to control ProPresenter, or something live.
+    async fn screen_problem(&self) -> Option<Block> {
+        if self.host.screen_locked().await == Some(true) {
+            return Some(Block {
+                code: "screen_locked",
+                text: "The screen of the ProPresenter computer is locked.".into(),
+                do_this: "Unlock the ProPresenter computer's screen, then press Continue.".into(),
+            });
+        }
+        if let Ok(info) = self.host.info().await {
+            if !info.can_import {
+                return Some(Block {
+                    code: "no_access",
+                    text: info.import_blocker.unwrap_or_else(|| {
+                        "StagePilot is not allowed to control ProPresenter on screen.".into()
+                    }),
+                    do_this: "On the ProPresenter computer allow StagePilot in System Settings > Privacy & Security > Accessibility, then press Continue.".into(),
+                });
+            }
+        }
+        match self.screen_is_free().await {
+            Ok(()) => None,
+            Err(failed) => Some(Block {
+                code: "live_on_screen",
+                text: failed.text,
+                do_this: "Clear what ProPresenter shows, or wait until the song has ended, then press Continue.".into(),
+            }),
+        }
+    }
+
+    /// The report when no playlist write happened: what that was for, as an outcome and one message.
+    fn conclude(
+        &self,
+        mut report: ApplyReport,
+        results: Vec<SongResult>,
+        touched: bool,
+    ) -> ApplyReport {
+        let count = |status: SongStatus| results.iter().filter(|r| r.status == status).count();
+        let choose = count(SongStatus::NeedsChoice);
+        let failed = count(SongStatus::Failed);
+        let waiting = count(SongStatus::NotLoaded);
+        let unchanged = if touched {
+            "The playlist was not changed; the copies that were made are kept and used next time."
+        } else {
+            "Nothing was changed."
+        };
+        let live_only = choose > 0
+            && failed == 0
+            && results
+                .iter()
+                .filter(|r| r.status == SongStatus::NeedsChoice)
+                .all(|r| r.code.as_deref() == Some("live_on_screen"));
+        let (outcome, message) = if waiting > 0 {
+            (
+                ApplyOutcome::NeedsLibraryOpen,
+                format!("{OPEN_LIBRARY_ONCE} {unchanged}"),
+            )
+        } else if live_only {
+            let text = results
+                .iter()
+                .find(|r| r.status == SongStatus::NeedsChoice)
+                .map(|r| r.text.clone())
+                .unwrap_or_default();
+            (ApplyOutcome::LiveOnScreen, format!("{text} {unchanged}"))
+        } else if choose > 0 {
+            (
+                ApplyOutcome::NeedsChoice,
+                format!("{}. {unchanged}", counts_words(&results)),
+            )
+        } else if failed > 0 {
+            let why = results
+                .iter()
+                .find(|r| r.status == SongStatus::Failed)
+                .map(|r| format!("{}: {}", r.title, r.text))
+                .unwrap_or_default();
+            (ApplyOutcome::Stopped, format!("{why} {unchanged}"))
+        } else {
+            (
+                ApplyOutcome::NothingToDo,
+                "Every song is already in the playlist, so it was not changed.".to_string(),
+            )
+        };
+        report.outcome = outcome;
+        report.message = message;
+        report.songs = results;
+        report
     }
 
     /// `Ok` only when ProPresenter's layers say nothing is on screen (`slide`, `media`, `announcements`, `props`, `messages`
@@ -1296,13 +1659,12 @@ impl AddSongs {
                 return Err(Waited::Api(error));
             }
         }
-        Err(Waited::Missing(
-            wanted
-                .iter()
-                .filter(|(r, _)| !found.contains_key(r))
-                .map(|(r, _)| r.clone())
-                .collect(),
-        ))
+        let missing = wanted
+            .iter()
+            .filter(|(r, _)| !found.contains_key(r))
+            .map(|(r, _)| r.clone())
+            .collect();
+        Err(Waited::Missing { found, missing })
     }
 
     /// `propresenter-playlist-backups/<playlist>-<time>.json`, the newest [`KEEP_BACKUPS`] kept.
@@ -1362,7 +1724,11 @@ impl AddSongs {
 }
 
 enum Waited {
-    Missing(Vec<String>),
+    /// ProPresenter loaded `found` and has not loaded `missing`: the first are still written.
+    Missing {
+        found: HashMap<String, String>,
+        missing: Vec<String>,
+    },
     Api(ApiError),
     /// ProPresenter is showing something (or would not say): the screen was not touched. The words for the person.
     Live(String),
