@@ -7,7 +7,8 @@ database and the waveform pictures) and serves it as JSON to other computers on 
 songs, key, BPM, length, sections in the order they are played, beats, tempo changes, stems, cues, and the
 waveform as plain numbers re-timed to the arranged song. It never sends audio, never reads the song audio
 files and never changes anything in Playback's data. The song and setlist list is only what Playback itself holds. (0.5.0: when a
-request arrives and Playback's Remote Connections is off, it presses that one switch by itself; see docs/api.md.)
+request arrives and Playback's Remote Connections is off, it presses that one switch by itself; 0.5.1: it can ask macOS for the
+permission that needs, as a real "Allow" window; see docs/api.md.)
 
 With a key in config.json (0.3.0), every request except the bare /health must be signed with it (docs/api.md, "Key"); any network
 path then works. Without a key it behaves as 0.2.0.
@@ -23,6 +24,7 @@ Commands:
 """
 import base64
 import collections
+import ctypes
 import hashlib
 import hmac
 import itertools
@@ -44,7 +46,7 @@ import urllib.parse
 import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-__version__ = "0.5.0"
+__version__ = "0.5.1"
 
 HOME = os.path.expanduser("~")
 BUNDLE_ID = "com.multitracks.custommixplayer"
@@ -81,6 +83,7 @@ DEFAULTS = {
     "remote_close_names": ["Close", "Close Menu", "Dismiss"],                     # names of the control that closes the menu
     "remote_point_recipe": {"screen": [1512, 982], "hamburger": [1463, 96], "close": [1248, 83]},   # fallback clicks; null = never click a point
     "osascript": "/usr/bin/osascript",
+    "open": "/usr/bin/open",         # opens the Accessibility pane of System Settings when the macOS window cannot be shown
     "log_file": os.path.join(HOME, "Library", "Logs", "playback-library.log"),
 }
 CFG = dict(DEFAULTS)
@@ -1499,7 +1502,7 @@ REMOTE_MESSAGES = {
     "off": "Remote Connections is off in Playback; the Library Link switches it on at the next request.",
     "switching": "The Library Link is switching Remote Connections on in Playback.",
     "playback_not_running": "Playback is not running on this Mac.",
-    "needs_permission": "macOS has not allowed the Library Link to control Playback yet. Open System Settings > Privacy & Security > Accessibility and enable Playback Library; if macOS asks whether Playback Library may control System Events, choose Allow.",
+    "needs_permission": "Click Allow in the macOS window, or open System Settings > Privacy & Security > Accessibility and switch on Playback Library.",
     "idle": "Someone is using this Mac, so the Library Link waits before touching Playback.",
     "edit_mode": "Playback is in Edit mode, so the Library Link leaves it alone.",
     "dialog_open": "A window or dialog is open in Playback, so the Library Link leaves it alone.",
@@ -1609,11 +1612,14 @@ class RemoteSwitch:
             state, key = "off", "auto_off"
         elif state in (None, "on"):
             state, key = "off", "off"
+        permission = PERMISSION.state()
+        if state == "needs_permission" and permission == "granted":
+            state, key = "off", "off"                   # the person said yes: the next request switches it on
         message = REMOTE_MESSAGES.get(key) if state != "on" else None
         if state == "failed" and message and detail == "blocked":
             message += " It stops trying for %d minutes." % minutes
         return {"listening": listening, "auto": auto, "state": state, "message": message,
-                "last_attempt_utc": iso_utc(last) if last is not None else None}
+                "last_attempt_utc": iso_utc(last) if last is not None else None, "permission": permission}
 
     # -- the work
     def kick(self):
@@ -1653,6 +1659,9 @@ class RemoteSwitch:
             return self._set("on")
         if listening is None:
             return None
+        if self.state == "needs_permission" and now < self.permission_wait_until and PERMISSION.trusted() is True:
+            with self.guard:
+                self.permission_wait_until = 0.0    # the person has just allowed it: no need to wait out the 10 minutes
         if now < self.blocked_until or now < self.permission_wait_until:
             return None
         running = self.playback_running()
@@ -1718,6 +1727,151 @@ class RemoteSwitch:
             log.warning("remote switch: could not run the menu-closing step")
             return False
         return (done.stdout or "").strip().endswith("closed")
+
+
+# ---------------------------------------------------------------- permission: ask macOS for the Accessibility permission
+# Switching Remote Connections on drives Playback's window through System Events, which macOS allows only after the person says
+# yes. macOS shows its "Allow" window only when the process that needs it ASKS, so this block asks, the documented way:
+# AXIsProcessTrustedWithOptions with the "prompt" option, plus one harmless Apple event to System Events so the Automation question
+# ("Playback Library wants to control System Events") appears as well. It never grants anything, and nothing here runs by itself:
+# it asks only when the installer or POST /permission/request says so (no prompt storms).
+AX_FRAMEWORK = "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices"
+CF_FRAMEWORK = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
+ACCESSIBILITY_PANE = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+SYSTEM_EVENTS_PROBE = 'tell application "System Events" to count processes'      # constant text: nothing is built into it
+PERMISSION_MIN_INTERVAL_S = 60.0         # one ask in this time
+PERMISSION_ASKED_S = 600.0               # /health says "asked" for this long after an ask
+PERMISSION_EVENT_WAIT_S = 120.0          # how long the Apple event may wait for the person's answer
+PERMISSION_STATES = ("granted", "not_granted", "asked", "unknown")
+PERMISSION_MESSAGES = {
+    "granted": "Playback Library is allowed to control this Mac.",
+    "window": "A macOS window should be asking to allow Playback Library. Click Allow.",
+    "pane": "System Settings was opened: switch on Playback Library under Privacy & Security > Accessibility.",
+    "rate": "macOS was asked a moment ago. Look for its window and click Allow.",
+}
+
+
+class AccessibilityAPI:
+    """The two macOS calls, through ctypes (no dependency). `trusted()` is True/False, or None when this is not a Mac or the call
+    cannot be made. `ask()` makes macOS show its window (it returns at once; the window stays until the person answers)."""
+
+    def __init__(self, loader=None):
+        self.load = loader or ctypes.CDLL
+
+    def trusted(self):
+        try:
+            if sys.platform != "darwin":
+                return None
+            fn = self.load(AX_FRAMEWORK).AXIsProcessTrusted
+            fn.restype, fn.argtypes = ctypes.c_bool, []
+            return bool(fn())
+        except Exception:
+            return None
+
+    def ask(self):
+        """AXIsProcessTrustedWithOptions({kAXTrustedCheckOptionPrompt: True}). Returns the trust it reports; raises when the call cannot be made."""
+        if sys.platform != "darwin":
+            raise OSError("not macOS")
+        ax, cf = self.load(AX_FRAMEWORK), self.load(CF_FRAMEWORK)
+        key = ctypes.c_void_p.in_dll(ax, "kAXTrustedCheckOptionPrompt")
+        yes = ctypes.c_void_p.in_dll(cf, "kCFBooleanTrue")
+        cf.CFDictionaryCreate.restype = ctypes.c_void_p
+        cf.CFDictionaryCreate.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_void_p), ctypes.c_long,
+                                          ctypes.c_void_p, ctypes.c_void_p]
+        cf.CFRelease.argtypes = [ctypes.c_void_p]
+        keys, values = (ctypes.c_void_p * 1)(key.value), (ctypes.c_void_p * 1)(yes.value)
+        options = cf.CFDictionaryCreate(None, keys, values, 1, ctypes.addressof(ctypes.c_char.in_dll(cf, "kCFTypeDictionaryKeyCallBacks")),
+                                        ctypes.addressof(ctypes.c_char.in_dll(cf, "kCFTypeDictionaryValueCallBacks")))
+        if not options:
+            raise OSError("could not build the options")
+        try:
+            ax.AXIsProcessTrustedWithOptions.restype, ax.AXIsProcessTrustedWithOptions.argtypes = ctypes.c_bool, [ctypes.c_void_p]
+            return bool(ax.AXIsProcessTrustedWithOptions(options))
+        finally:
+            cf.CFRelease(options)
+
+
+class Permission:
+    """What the agent knows about the Accessibility permission, and the one way it asks for it (`request`). The clock is injectable."""
+
+    def __init__(self, clock=None, api=None):
+        self.clock = clock or time.time
+        self.api = api or AccessibilityAPI()
+        self.guard = threading.Lock()
+        self.last_request = None         # unix seconds of the last ask that was made
+        self.event_thread = None
+
+    def trusted(self):
+        return self.api.trusted()
+
+    def state(self):
+        """granted | not_granted | asked | unknown"""
+        trusted = self.api.trusted()
+        if trusted is True:
+            return "granted"
+        with self.guard:
+            last = self.last_request
+        if last is not None and 0 <= self.clock() - last < PERMISSION_ASKED_S:
+            return "asked"
+        return "not_granted" if trusted is False else "unknown"
+
+    def _event(self):
+        """The harmless Apple event that makes macOS ask whether Playback Library may control System Events. It waits for the person
+        in a background thread, so the answer to the request never waits for it."""
+        def run():
+            try:
+                subprocess.run([str(remote_opt("osascript")), "-e", SYSTEM_EVENTS_PROBE], capture_output=True, timeout=PERMISSION_EVENT_WAIT_S)
+            except Exception:
+                log.info("permission: the System Events question could not be asked")
+        self.event_thread = threading.Thread(target=run, name="permission-event", daemon=True)
+        self.event_thread.start()
+
+    def open_pane(self):
+        """Opens System Settings at the Accessibility pane. True when it was opened."""
+        try:
+            return subprocess.run([str(remote_opt("open")), ACCESSIBILITY_PANE], capture_output=True, timeout=10).returncode == 0
+        except Exception:
+            return False
+
+    def _answer(self, state, asked, pane, message, code=200, retry=None):
+        body = {"permission": state, "asked": asked, "pane_opened": pane, "message": message}
+        if retry is not None:
+            body["retry_after_s"] = int(retry)
+        return code, body
+
+    def request(self):
+        """Ask macOS now. Returns (http status, body). Nothing to ask when the permission is already there (200, asked false); a second
+        ask inside 60 seconds is refused (429). The macOS window comes from this process, so it names the app that runs the agent
+        (Playback Library); when that cannot be the case (not started through the launcher app, the call failed) or the person already
+        saw the window in the last 10 minutes and it did not help, the Accessibility pane of System Settings is opened instead."""
+        if self.api.trusted() is True:
+            return self._answer("granted", False, False, PERMISSION_MESSAGES["granted"])
+        now = self.clock()
+        with self.guard:
+            if self.last_request is not None and 0 <= now - self.last_request < PERMISSION_MIN_INTERVAL_S:
+                return self._answer("asked", False, False, PERMISSION_MESSAGES["rate"], 429, PERMISSION_MIN_INTERVAL_S - (now - self.last_request) + 1)
+            repeat = self.last_request is not None and 0 <= now - self.last_request < PERMISSION_ASKED_S
+            self.last_request = now
+        asked = False
+        try:
+            self.api.ask()
+            asked = True
+        except Exception:
+            log.warning("permission: macOS could not be asked for the window")
+        self._event()
+        launcher = os.environ.get("PLAYBACK_LIBRARY_LAUNCHER") == "1"
+        pane = False
+        if not (asked and launcher) or repeat:
+            pane = self.open_pane()
+        log.info("permission: asked (window %s, pane %s)", "yes" if asked else "no", "opened" if pane else "no")
+        state = self.state()
+        answer = self._answer(state, asked, pane, PERMISSION_MESSAGES["pane" if pane else "window"], 200, PERMISSION_MIN_INTERVAL_S)
+        if state == "unknown":
+            answer[1]["permission"] = "asked"           # we did ask, even where macOS cannot tell us the result
+        return answer
+
+
+PERMISSION = Permission()
 
 
 REMOTE = RemoteSwitch()
@@ -1848,6 +2002,7 @@ INDEX = {
         "/songs/{id}/artwork": "the song's cover picture (JPEG or PNG bytes, cacheable by its ETag)",
         "/library": "every song Playback holds (?q=title text)", "/outputs": "sound card and how the stems are routed",
         "/history": "recorded changes of key/arrangement for this week's songs (?setlist=&song=)",
+        "POST /permission/request": "ask macOS to show its Allow window for the Accessibility permission (signed; once a minute)",
         "POST /update": "install a new version of this script that the StagePilot project signed (docs/api.md, \"Updates\")"}}
 
 
@@ -1897,8 +2052,11 @@ class Handler(BaseHTTPRequestHandler):
         return True
 
     def do_POST(self):
-        if self.path.partition("?")[0].rstrip("/") == "/update":
+        route = self.path.partition("?")[0].rstrip("/")
+        if route == "/update":
             return self._update()
+        if route == "/permission/request":
+            return self._permission_request()
         self._json({"error": "read-only"}, 405)
 
     def do_PUT(self):
@@ -1906,9 +2064,10 @@ class Handler(BaseHTTPRequestHandler):
 
     do_DELETE = do_PUT
 
-    def _authorized_update(self, body):
-        """Key mode gate for POST /update: the signature must cover the method, the target, the time and the body. True: carry on.
-        False: the answer (401 or 429) has been sent. A helper without a usable key takes no updates."""
+    def _authorized_update(self, body, loopback_ok=False):
+        """Key mode gate for a POST: the signature must cover the method, the target, the time and the body. True: carry on.
+        False: the answer (401 or 429) has been sent. A helper without a usable key takes no updates; `loopback_ok` lets a helper
+        without a key answer a request from this Mac itself (the installer) and nobody else."""
         addr = self.client_address[0]
         left = THROTTLE.blocked_for(addr)
         if left:
@@ -1917,8 +2076,10 @@ class Handler(BaseHTTPRequestHandler):
         stamp, sig = self.headers.get("X-PBL-Time"), self.headers.get("X-PBL-Sig")
         if auth_mode() == "key" and stamp is not None and sig is not None and signature_ok(CFG["key"], self._target(), stamp, sig, _now(), "POST", body):
             return True
+        if loopback_ok and auth_mode() == "none" and addr == "127.0.0.1":
+            return True
         if THROTTLE.failed(addr):
-            log.warning("rejected update request from %s: bad signature", addr)
+            log.warning("rejected POST request from %s: bad signature", addr)
         self._json({"error": "key required"}, 401, {"Connection": "close"})
         return False
 
@@ -1968,6 +2129,32 @@ class Handler(BaseHTTPRequestHandler):
         log.info("update %s -> %s installed; stopping so the new version starts", __version__, version)
         self._json({"updating": True, "from": __version__, "to": version}, 200, close)
         schedule_restart(self.server)
+
+    def _permission_request(self):
+        """POST /permission/request: make macOS show its Allow window for the Accessibility permission (and the System Events question),
+        once a minute at most. Signed like every other request (over the method, the target, the time and the body, which is empty); a
+        helper without a key answers only a request from this Mac itself. The answer is the new state. It grants nothing and changes
+        nothing in Playback."""
+        if not self._permitted():
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or "0")
+        except ValueError:
+            return self._json({"error": "bad Content-Length"}, 400, {"Connection": "close"})
+        if length < 0 or length > 1024:
+            self.close_connection = True
+            return self._json({"error": "this request carries no data"}, 413, {"Connection": "close"})
+        body = self.rfile.read(length)
+        if len(body) != length:
+            return self._json({"error": "the request ended early"}, 400, {"Connection": "close"})
+        if not self._authorized_update(body, loopback_ok=True):
+            return
+        try:
+            code, answer = PERMISSION.request()
+        except Exception:
+            log.exception("permission request")
+            return self._json({"error": "internal error, see the agent log"}, 500)
+        self._json(answer, code, {"Retry-After": str(answer["retry_after_s"])} if code == 429 else None)
 
     def _target(self):
         """The request target exactly as the client sent it (path and query), which is what it signed."""

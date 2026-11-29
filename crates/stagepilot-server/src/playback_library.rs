@@ -51,7 +51,7 @@ use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, put};
+use axum::routing::{get, post, put};
 use axum::Router;
 use chrono::{DateTime, SecondsFormat, Utc};
 use futures_util::StreamExt;
@@ -67,10 +67,11 @@ use stagepilot_core::state::{ServicePlan, Song};
 use stagepilot_playback::helper_assets::BUNDLED_HELPER_VERSION;
 use stagepilot_playback::library::{
     apply_detail, health_words, helper_state_for, helper_words, match_plan, match_setlist,
-    normalise_title, parse_health, parse_setlist, parse_setlist_list, HandPair, HelperState,
-    HelperStatus, LibraryArtwork, LibraryPlan, LibraryPlanSong, LibrarySection, LibrarySetlist,
-    LibraryState, LibraryStatus, LyricCue, MatchConfidence, ParsedSetlist, PlanMatch, PlanTitle,
-    RemoteState, MAX_ARTWORK_BYTES, MAX_SETLISTS,
+    normalise_title, parse_health, parse_permission_answer, parse_setlist, parse_setlist_list,
+    HandPair, HelperState, HelperStatus, LibraryArtwork, LibraryPlan, LibraryPlanSong,
+    LibrarySection, LibrarySetlist, LibraryState, LibraryStatus, LyricCue, MatchConfidence,
+    ParsedSetlist, PermissionAnswer, PermissionState, PlanMatch, PlanTitle, RemoteState,
+    MAX_ARTWORK_BYTES, MAX_SETLISTS,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -89,6 +90,8 @@ pub const KEEP_GOOD: Duration = Duration::from_secs(60);
 const HEALTH_CAP: usize = 16 * 1024;
 /// One update request: the whole bundle (a few hundred KB at most) goes to the helper, which checks it before it answers.
 const UPDATE_TIMEOUT: Duration = Duration::from_secs(20);
+/// One ask for the macOS window: the helper answers at once (the window waits for the person in macOS, not here).
+const PERMISSION_TIMEOUT: Duration = Duration::from_secs(8);
 const BODY_CAP: usize = 256 * 1024;
 /// Songs whose own answer (section count) is read for one setlist, and how many are read at once.
 const DETAIL_SONGS: usize = 30;
@@ -151,6 +154,27 @@ impl Failure {
             Failure::Status(403) => BLOCKED.to_string(),
             Failure::Status(503) => NOT_READY.to_string(),
             Failure::Status(_) | Failure::Unreadable => NOT_UNDERSTOOD.to_string(),
+        }
+    }
+}
+
+/// Why asking macOS for the permission did not work, each with one sentence for the window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PermissionFailure {
+    /// StagePilot has no key for the Library Link yet (nothing to sign with).
+    NoKey,
+    /// A helper before 0.5.1: it has no way to ask macOS.
+    Older,
+    Failed(Failure),
+}
+
+impl PermissionFailure {
+    pub fn words(&self) -> String {
+        match self {
+            PermissionFailure::NoKey => "The Library Link is not set up with StagePilot yet, so it cannot be asked.".to_string(),
+            PermissionFailure::Older => "This Library Link is older and cannot ask macOS. At the Playback computer open System Settings > Privacy & Security > Accessibility and turn on \"Playback Library\".".to_string(),
+            PermissionFailure::Failed(Failure::Status(401)) => "The Library Link did not accept StagePilot's key. Run the setup command on the Playback computer again.".to_string(),
+            PermissionFailure::Failed(failure) => failure.words(),
         }
     }
 }
@@ -852,6 +876,59 @@ impl PlaybackLibrary {
             status,
             serde_json::from_slice(&answer).unwrap_or(Value::Null),
         ))
+    }
+
+    /// `POST /permission/request` (helper 0.5.1 and newer): the person pressed *Ask macOS to allow it*, so the helper makes macOS show its
+    /// Allow window on the Playback computer. Signed like every request (over the method, the target, the time and the empty body). The
+    /// helper allows one ask a minute and answers a second with 429 and the same kind of body, which is still "asked". Nothing here grants
+    /// anything. The held `/health` answer is dropped, so the next status shows what the helper says now.
+    pub async fn ask_permission(&self, base: &str) -> Result<PermissionAnswer, PermissionFailure> {
+        let key = self.key().ok_or(PermissionFailure::NoKey)?;
+        let time = self.wall_seconds();
+        let mut response = self
+            .http
+            .post(format!("{base}/permission/request"))
+            .header("accept", "application/json")
+            .header("X-PBL-Time", time.to_string())
+            .header(
+                "X-PBL-Sig",
+                sign_post(&key, "/permission/request", time, b""),
+            )
+            .timeout(PERMISSION_TIMEOUT)
+            .body(Vec::<u8>::new())
+            .send()
+            .await
+            .map_err(|_| PermissionFailure::Failed(Failure::NoAnswer))?;
+        let status = response.status().as_u16();
+        let mut body: Vec<u8> = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| PermissionFailure::Failed(Failure::NoAnswer))?
+        {
+            if body.len() + chunk.len() > HEALTH_CAP {
+                return Err(PermissionFailure::Failed(Failure::Unreadable));
+            }
+            body.extend_from_slice(&chunk);
+        }
+        // Whatever it said, what /health says may have changed: look again at the next status.
+        self.inner.lock().await.health.asked = None;
+        match status {
+            200 | 429 => serde_json::from_slice::<Value>(&body)
+                .ok()
+                .as_ref()
+                .and_then(parse_permission_answer)
+                .map(|mut answer| {
+                    if status == 429 && answer.permission != PermissionState::Granted {
+                        answer.permission = PermissionState::Asked;
+                    }
+                    answer
+                })
+                .ok_or(PermissionFailure::Failed(Failure::Unreadable)),
+            // A helper before 0.5.1 has no such route (its POST answers 405).
+            404 | 405 => Err(PermissionFailure::Older),
+            other => Err(PermissionFailure::Failed(Failure::Status(other))),
+        }
     }
 
     /// `GET base+path`, JSON, at most `cap` bytes, 3 s in all. Only a 200 is an answer.
@@ -1905,6 +1982,7 @@ pub fn routes() -> Router<Rt> {
             put(confirm_pair).delete(undo_pair),
         )
         .route("/api/v1/playback-library/settings", put(settings))
+        .route("/api/v1/playback-library/permission", post(ask_permission))
 }
 
 fn to_json<T: serde::Serialize>(value: &T) -> Value {
@@ -2199,6 +2277,26 @@ async fn settings(State(rt): State<Rt>, body: Bytes) -> Json {
     let settings = effective_settings(&rt);
     let status = rt.playback_library.status(&settings, false).await;
     ok(status_json(&rt, status))
+}
+
+/// `POST /api/v1/playback-library/permission`: the person pressed *Ask macOS to allow it*. The Library Link on the Playback computer
+/// makes macOS show its Allow window (helper 0.5.1 and newer); the answer is where the permission stands (`permission`, `asked`,
+/// `pane_opened`). It changes nothing in StagePilot's settings and grants nothing; only the person at that computer can.
+async fn ask_permission(State(rt): State<Rt>) -> Json {
+    let settings = effective_settings(&rt);
+    let Some(base) = base_url(&settings.address) else {
+        return http_error(409, NO_ADDRESS);
+    };
+    match rt.playback_library.ask_permission(&base).await {
+        Ok(answer) => ok(to_json(&answer)),
+        Err(failure) => http_error(
+            match failure {
+                PermissionFailure::NoKey | PermissionFailure::Older => 409,
+                PermissionFailure::Failed(_) => 502,
+            },
+            &failure.words(),
+        ),
+    }
 }
 
 /// The cover of one song of the current paired plan, for the window. The window never calls the

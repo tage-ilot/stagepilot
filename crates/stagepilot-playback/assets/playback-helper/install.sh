@@ -472,5 +472,53 @@ elif ! grep -q allow_interfaces "$APP/config.json"; then
   echo "  --key-file <file> (recommended), or --allow <interface> or --allow-for <ip of that computer>."
 fi
 echo
-echo "The Library Link can also switch Playback's Remote Connections on by itself when StagePilot asks for data, so nobody has to do it by hand after Playback starts. For that, once, open System Settings > Privacy & Security > Accessibility and enable \"Playback Library\". macOS may also ask once whether \"Playback Library\" may control \"System Events\": choose Allow. It only presses that one switch, and only when nobody is using the Mac. Without this permission everything else keeps working; /health then says what is missing. To turn it off, set \"auto_remote\": false in config.json."
+echo "The Library Link can also switch Playback's Remote Connections on by itself when StagePilot asks for data, so nobody has to do it by hand after Playback starts. For that macOS needs your permission once, and the installer asks for it just below: click Allow in the macOS window. If no window appears, open System Settings > Privacy & Security > Accessibility and enable \"Playback Library\". macOS may also ask once whether \"Playback Library\" may control \"System Events\": choose Allow. It only presses that one switch, and only when nobody is using the Mac. Without this permission everything else keeps working; /health then says what is missing. To turn it off, set \"auto_remote\": false in config.json."
+
+# 5. Ask macOS for the Accessibility permission once, from this session, so its Allow window appears while the person watches.
+#    The running agent asks (not this shell), so macOS names "Playback Library" in the window. Nothing is granted here, and
+#    nothing in this step can fail the install: a helper that is not up, an older one, or a Mac that cannot show it just skip it.
+ask_permission() {
+  [ "$UP" = yes ] || return 0
+  PERM=$(signed_health 2>/dev/null | $PY -c '
+import json, sys
+try:
+    print(json.load(sys.stdin)["playback_remote"]["permission"])
+except Exception:
+    print("unknown")' 2>/dev/null || echo unknown)
+  case "$PERM" in
+    granted) echo "  Accessibility: Playback Library is already allowed."; return 0 ;;
+    asked) echo "  Accessibility: macOS was already asked a moment ago. Click Allow in its window."; return 0 ;;
+  esac
+  $PY - "$APP/config.json" "$TMP/permission.hdr" <<'PYEOF'
+import hashlib, hmac, json, os, sys, time
+path, out = sys.argv[1], sys.argv[2]
+try:
+    with open(path) as f:
+        key = json.load(f).get("key")
+except Exception:
+    key = None
+with os.fdopen(os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+    if isinstance(key, str) and len(key) >= 32:
+        stamp = str(int(time.time()))
+        message = "POST\n/permission/request\n" + stamp + "\n" + hashlib.sha256(b"").hexdigest()
+        f.write("X-PBL-Time: %s\nX-PBL-Sig: %s\n" % (stamp, hmac.new(key.encode(), message.encode(), hashlib.sha256).hexdigest()))
+PYEOF
+  if [ -s "$TMP/permission.hdr" ]; then
+    ANSWER=$(curl -fsS -m 5 -X POST -d "" -H @"$TMP/permission.hdr" "http://127.0.0.1:$PORT/permission/request" 2>/dev/null) || ANSWER=""
+  else
+    ANSWER=$(curl -fsS -m 5 -X POST -d "" "http://127.0.0.1:$PORT/permission/request" 2>/dev/null) || ANSWER=""
+  fi
+  if [ -z "$ANSWER" ]; then
+    echo "  Accessibility: could not ask macOS from here. Open System Settings > Privacy & Security > Accessibility and switch on Playback Library."
+    return 0
+  fi
+  echo "  Accessibility: asked macOS. $(echo "$ANSWER" | $PY -c '
+import json, sys
+try:
+    print(json.load(sys.stdin).get("message") or "Click Allow in the macOS window.")
+except Exception:
+    print("Click Allow in the macOS window.")' 2>/dev/null || echo "Click Allow in the macOS window.")"
+}
+ask_permission || true
+
 [ "$UP" = yes ] || { echo "  It did not answer. See ~/Library/Logs/playback-library.log"; exit 1; }

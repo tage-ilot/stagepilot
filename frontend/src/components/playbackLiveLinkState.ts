@@ -1,4 +1,4 @@
-import type { PlaybackConnection, PlaybackRemote, PlaybackStatusResponse } from "../types";
+import type { PermissionAnswer, PlaybackConnection, PlaybackRemote, PlaybackStatusResponse } from "../types";
 import type { HelperState, LibraryStatus } from "../types";
 import { playbackWords } from "./playbackStatus";
 import type { Tone } from "./ui/types";
@@ -29,6 +29,15 @@ export function apiLine(status: Pick<PlaybackConnection, "reason" | "active_sour
 
 export const REMOTE_SWITCHING = "The Library Link is switching on Playback's Remote Connections. This takes a few seconds.";
 export const REMOTE_NEEDS_PERMISSION = "The Library Link can switch on Playback's Remote Connections by itself once this Mac allows it. At the Playback computer open System Settings > Privacy & Security > Accessibility and turn on \"Playback Library\". Until then turn on Playback > menu > Playback Remote > Allow Remote Connections by hand.";
+export const PERMISSION_BUTTON = "Ask macOS to allow it";
+export const PERMISSION_ASKED = "Look for the macOS window on the Playback computer and click Allow.";
+export const PERMISSION_GRANTED = "Allowed.";
+export const PERMISSION_NOT_YET = "Not allowed yet.";
+const SETTINGS_PATH = "At the Playback computer open System Settings > Privacy & Security > Accessibility and turn on \"Playback Library\".";
+/** The helper allows one ask a minute; within that time after an answer of "asked" the window is still the one to look for. */
+export const PERMISSION_ASK_GAP_MS = 60_000;
+/** "Allowed." stays this long after the press that found it allowed, unless Remote Connections come on first. */
+export const PERMISSION_ALLOWED_SHOWN_MS = 5 * 60_000;
 export const REMOTE_USER_BUSY = "Playback is being used; the Library Link will switch on Remote Connections when it is quiet.";
 export const REMOTE_NOT_RUNNING = "Playback is not open on its computer.";
 const REMOTE_BY_HAND = "Turn on Allow Remote Connections in Playback by hand.";
@@ -38,7 +47,8 @@ export function remoteWords(remote: PlaybackRemote): string | null {
   switch (remote.state) {
     case "switching":
     case "off": return remote.auto ? REMOTE_SWITCHING : null;
-    case "needs_permission": return REMOTE_NEEDS_PERMISSION;
+    // A Library Link that can ask macOS has its own words and button under the status row (`permissionAsk`); only an older one, which cannot, has the by-hand sentence here.
+    case "needs_permission": return remote.permission === undefined ? REMOTE_NEEDS_PERMISSION : null;
     case "user_busy": return REMOTE_USER_BUSY;
     case "playback_not_running": return REMOTE_NOT_RUNNING;
     case "failed": {
@@ -121,4 +131,31 @@ export function pillParts(api: { good: boolean; line: LiveLinkLine }, status: Li
 export function scriptNote(status: LibraryStatus | null): string | null {
   if (!status?.active) return null;
   return status.state === "waiting" || status.state === "problem" ? status.message : null;
+}
+
+export interface PermissionAsk {
+  /** `info`: the window is waiting; `warning`: not allowed yet; `success`: allowed. */
+  tone: "info" | "warning" | "success";
+  text: string;
+  /** The button is offered (never once it is allowed). */
+  button: boolean;
+}
+
+/**
+ * The one-click path for the macOS permission, from what the Library Link says (`playback_remote.permission`, helper 0.5.1 and newer) and
+ * the answer to the last press. `null` when there is nothing to say or to ask: a Library Link before 0.5.1 (it has no way to ask macOS, so
+ * only the by-hand sentence of the Playback API line stands), a Remote switch that is on, or a Library Link that needs nothing.
+ * `now` is a parameter so the time the answer counts as fresh can be tested.
+ */
+export function permissionAsk(remote: PlaybackRemote | undefined, answer: { value: PermissionAnswer; at: number } | null, now: number): PermissionAsk | null {
+  if (!remote || remote.permission === undefined) return null;
+  const said = answer?.value.permission;
+  if (remote.state !== "needs_permission" || remote.permission === "granted") {
+    // Allowed a moment ago: say so until the Library Link has switched Remote Connections on (or a few minutes have gone).
+    return said === "granted" && answer !== null && now - answer.at < PERMISSION_ALLOWED_SHOWN_MS && remote.state !== "on" ? { tone: "success", text: PERMISSION_GRANTED, button: false } : null;
+  }
+  const waiting = remote.permission === "asked" || (said === "asked" && answer !== null && now - answer.at < PERMISSION_ASK_GAP_MS);
+  if (waiting) return { tone: "info", text: PERMISSION_ASKED, button: true };
+  const opened = answer?.value.pane_opened ? " System Settings was opened on the Playback computer." : "";
+  return { tone: "warning", text: `${PERMISSION_NOT_YET}${opened} ${SETTINGS_PATH}`, button: true };
 }

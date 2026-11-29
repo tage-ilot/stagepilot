@@ -600,6 +600,20 @@ async fn remote_retry_and_viewer_policy() {
         );
     }
 
+    // Asking macOS for the Library Link's permission makes a window appear on the Playback computer: not for a viewer.
+    assert_eq!(
+        edge(
+            &e.router,
+            "POST",
+            "/api/v1/playback-library/permission",
+            None,
+            &viewer
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+
     // An operator cannot bootstrap from remote, and keyed actions replay.
     let (token, csrf) = session_for(&e, "operator@example.test");
     let operator = ingress_headers(&[

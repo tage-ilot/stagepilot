@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { choosePlaybackLibrarySetlist, getPlaybackLibraryPlan, getPlaybackLibraryStatus, getSettings, pairPlaybackLibrarySong, unpairPlaybackLibrarySong, updatePlaybackLibrarySettings } from "../api";
+import { askPlaybackLibraryPermission, choosePlaybackLibrarySetlist, getPlaybackLibraryPlan, getPlaybackLibraryStatus, getSettings, pairPlaybackLibrarySong, unpairPlaybackLibrarySong, updatePlaybackLibrarySettings } from "../api";
 import { describeError } from "../errorText";
-import type { LibraryPlan, LibraryStatus, SettingsResponse } from "../types";
+import type { LibraryPlan, LibraryStatus, PermissionAnswer, SettingsResponse } from "../types";
 
 /** How often an open window asks again. The backend asks the helper at most this often however many windows there are. */
 export const LIBRARY_REFRESH_MS = 30_000;
@@ -17,7 +17,9 @@ export interface PlaybackLibraryController {
   status: LibraryStatus | null;
   plan: LibraryPlan | null;
   error: string | null;
-  pending: "save" | "check" | "setlist" | "pair" | null;
+  pending: "save" | "check" | "setlist" | "pair" | "permission" | null;
+  /** The Library Link's answer to the last press of "Ask macOS to allow it" (and when it came, in ms); null before one and when another computer is chosen. */
+  permissionAnswer: { value: PermissionAnswer; at: number } | null;
   /** Whether this window may change settings: a remote viewer may look but never pair. */
   canPair: boolean;
   /** Saves the override of the helper's computer (empty: the Playback host). */
@@ -28,6 +30,8 @@ export interface PlaybackLibraryController {
   pairSong: (key: string, setlistSongId: number) => Promise<boolean>;
   /** Undoes the pair a person made for that plan song. */
   unpairSong: (key: string) => Promise<boolean>;
+  /** "Ask macOS to allow it": the Library Link makes macOS show its Allow window on the Playback computer (helper 0.5.1 and newer). Grants nothing itself. */
+  askPermission: () => Promise<boolean>;
   /** The Check button: reads the helper's health now. */
   check: () => void;
   /** A setup box is waiting for the script: look every few seconds instead of every 30. */
@@ -47,7 +51,8 @@ export function usePlaybackLibrary(canConfigure: boolean, settings: SettingsResp
   const [status, setStatus] = useState<LibraryStatus | null>(null);
   const [plan, setPlan] = useState<LibraryPlan | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [pending, setPending] = useState<"save" | "check" | "setlist" | "pair" | null>(null);
+  const [pending, setPending] = useState<"save" | "check" | "setlist" | "pair" | "permission" | null>(null);
+  const [permissionAnswer, setPermissionAnswer] = useState<{ value: PermissionAnswer; at: number } | null>(null);
   const [watching, setWatching] = useState(false);
   const generation = useRef(0);
   // A background read clears the error a read left, never the one an action (save) left: that one stays until the next action.
@@ -69,6 +74,7 @@ export function usePlaybackLibrary(canConfigure: boolean, settings: SettingsResp
   useEffect(() => {
     setStatus(null);
     setPlan(null);
+    setPermissionAnswer(null);
     errorFrom.current = null;
     setError(null);
   }, [enabled, target]);
@@ -144,6 +150,25 @@ export function usePlaybackLibrary(canConfigure: boolean, settings: SettingsResp
   const pairSong = useCallback((key: string, setlistSongId: number) => changePair(() => pairPlaybackLibrarySong(key, setlistSongId), "StagePilot could not pair these two songs."), [changePair]);
   const unpairSong = useCallback((key: string) => changePair(() => unpairPlaybackLibrarySong(key), "StagePilot could not undo the pair."), [changePair]);
 
+  const askPermission = useCallback(async (): Promise<boolean> => {
+    if (!canConfigure) return false;
+    setPending("permission");
+    errorFrom.current = null;
+    setError(null);
+    try {
+      setPermissionAnswer({ value: await askPlaybackLibraryPermission(), at: Date.now() });
+      // The Library Link's health says it now (the backend dropped the held copy); look at once instead of in 30 s.
+      await read(true, generation.current);
+      return true;
+    } catch (cause) {
+      errorFrom.current = "action";
+      setError(describeError(cause, "StagePilot could not ask macOS to allow the Library Link."));
+      return false;
+    } finally {
+      setPending(null);
+    }
+  }, [canConfigure, read]);
+
   const check = useCallback(() => {
     if (!enabled) return;
     setPending("check");
@@ -152,5 +177,5 @@ export function usePlaybackLibrary(canConfigure: boolean, settings: SettingsResp
 
   const watch = useCallback((on: boolean) => setWatching(on), []);
 
-  return { target, address, status, plan, error, pending, canPair: canConfigure, saveAddress, chooseSetlist, pairSong, unpairSong, check, watch };
+  return { target, address, status, plan, error, pending, permissionAnswer, canPair: canConfigure, saveAddress, chooseSetlist, pairSong, unpairSong, askPermission, check, watch };
 }
