@@ -191,7 +191,9 @@ impl AddSongs {
                     Fallback::Pick(picked) => world
                         .index
                         .iter()
-                        .find(|e| e.library == SONGS_LIBRARY && label(&e.library, &e.file) == *picked)
+                        .find(|e| {
+                            e.library == SONGS_LIBRARY && label(&e.library, &e.file) == *picked
+                        })
                         .cloned(),
                     Fallback::Skeleton => None,
                 };

@@ -101,7 +101,9 @@ struct State {
     unopened_copies: bool,
     opened: BTreeSet<(String, String)>,
     /// Files ProPresenter answers 403 for (MultiTracks has not authorised them), as (library, file).
-    forbidden: BTreeSet<(String, String)>,
+    forbidden: BTreeMap<(String, String), u32>,
+    /// The next triggers that answer 403 (MultiTracks has not authorised the song yet).
+    forbid_triggers: u32,
 }
 
 pub struct FakeApi {
@@ -159,7 +161,8 @@ impl FakeApi {
                 switching: None,
                 delay: Duration::ZERO,
                 unopened_copies: false,
-                forbidden: BTreeSet::new(),
+                forbidden: BTreeMap::new(),
+                forbid_triggers: 0,
                 opened: BTreeSet::new(),
             }),
         }
@@ -398,9 +401,30 @@ impl FakeApi {
 
     /// `GET /v1/presentation/{uuid}` answers 403 for this file (`Alpha`, without `.pro`): MultiTracks has not authorised it.
     pub fn forbid_presentation(&self, library: &str, stem: &str) {
+        self.forbid_presentation_times(library, stem, u32::MAX);
+    }
+
+    /// ... only for the next `times` asks (MultiTracks authorises it a moment later), then it answers as any other file.
+    pub fn forbid_presentation_times(&self, library: &str, stem: &str, times: u32) {
         self.lock()
             .forbidden
-            .insert((library.to_string(), format!("{stem}.pro")));
+            .insert((library.to_string(), format!("{stem}.pro")), times);
+    }
+
+    /// The next `times` triggers (an item or a slide) answer 403, then they work.
+    pub fn forbid_triggers(&self, times: u32) {
+        self.lock().forbid_triggers = times;
+    }
+
+    /// Takes one of the 403s that are left for a trigger.
+    fn take_trigger_403(s: &mut State) -> bool {
+        if s.forbid_triggers == 0 {
+            return false;
+        }
+        if s.forbid_triggers != u32::MAX {
+            s.forbid_triggers -= 1;
+        }
+        true
     }
 
     /// A person opened the file (`Alpha (1)`, without `.pro`) in the library: ProPresenter knows it now.
@@ -749,6 +773,9 @@ impl ProPresenterApi for FakeApi {
             playlist: playlist_id.to_string(),
             index,
         });
+        if Self::take_trigger_403(&mut s) {
+            return Err(ApiError::Status(403));
+        }
         if let Some(error) = s.fail_triggers.clone() {
             return Err(error);
         }
@@ -783,6 +810,9 @@ impl ProPresenterApi for FakeApi {
         self.pause().await;
         let mut s = self.up(format!("trigger_slide({index})"))?;
         s.triggers.push(Trigger::Slide(index));
+        if Self::take_trigger_403(&mut s) {
+            return Err(ApiError::Status(403));
+        }
         if let Some(error) = s.fail_triggers.clone() {
             return Err(error);
         }
@@ -811,8 +841,14 @@ impl ProPresenterApi for FakeApi {
         let s = self.up(format!("presentation({uuid})"))?;
         Ok(match self.song_by_uuid(&s, uuid) {
             Some((library, file)) => {
-                if s.forbidden.contains(&(library.clone(), file.clone())) {
-                    return Err(ApiError::Status(403));
+                let mut s = s;
+                if let Some(left) = s.forbidden.get_mut(&(library.clone(), file.clone())) {
+                    if *left > 0 {
+                        if *left != u32::MAX {
+                            *left -= 1;
+                        }
+                        return Err(ApiError::Status(403));
+                    }
                 }
                 !self.is_unopened(&s, &library, &file)
             }

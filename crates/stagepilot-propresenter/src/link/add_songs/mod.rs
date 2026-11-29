@@ -23,8 +23,8 @@ pub use apply::{
     ApplyOutcome, ApplyRefusal, ApplyReport, Event, Guard, Prepared, Progress, SongResult,
     SongStatus, Step, StepState, Timing, NOT_AUTHORISED_WORDS,
 };
-pub use fallback::{CheckState, Preflight, PreflightCheck};
 pub use as_is::{TitleFound, TitleMatch};
+pub use fallback::{CheckState, Preflight, PreflightCheck};
 pub use plan::{clean_name, copy_file_name, PlanError};
 
 use super::api::ProPresenterApi;

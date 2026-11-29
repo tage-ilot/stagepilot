@@ -1,7 +1,8 @@
 import type { FollowLock, FollowSong } from "../presenterFollow";
 import { hasFix, songChipWords, songPhrase, templateFix } from "../presenterFollow";
 import type { AddSongsRow } from "./addSongsSongs";
-import { NO_PLAN_SONGS, unpairedSentence } from "./addSongsWording";
+import { NOT_AUTHORISED } from "./addSongsStatus";
+import { NO_PLAN_SONGS, NOT_AUTHORISED_WORDS, unpairedSentence } from "./addSongsWording";
 import { CoverSlot } from "./CoverSlot";
 import { librarySongCover } from "./playbackLibrary";
 import { StatusChip } from "./StatusChips";
@@ -31,6 +32,12 @@ function SongRow({ row, song, locked }: { row: AddSongsRow; song: FollowSong | u
             {phrase && <span className="text-sm text-ink" data-testid="follow-song-phrase">{phrase}</span>}
           </span>
           {song && fix && <span className="block text-sm text-ink" data-testid="follow-song-fix">{templateFix(song)}</span>}
+          {song?.not_authorised && (
+            <span className="flex min-w-0 max-w-full flex-wrap items-start gap-1.5" data-testid="follow-song-not-authorised">
+              <StatusChip {...NOT_AUTHORISED} title={NOT_AUTHORISED_WORDS} />
+              <span className="min-w-0 break-words text-sm text-ink">{NOT_AUTHORISED_WORDS}</span>
+            </span>
+          )}
         </span>
       )}
     </li>

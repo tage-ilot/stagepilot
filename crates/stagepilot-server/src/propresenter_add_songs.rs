@@ -561,7 +561,9 @@ fn parse_fallbacks(value: Option<&Value>) -> BTreeMap<String, Fallback> {
             let chosen = match kind {
                 "same_title" => Fallback::SameTitle,
                 "skeleton" => Fallback::Skeleton,
-                "pick" => Fallback::Pick(how.get("file")?.as_str().filter(|f| plain(f))?.to_string()),
+                "pick" => {
+                    Fallback::Pick(how.get("file")?.as_str().filter(|f| plain(f))?.to_string())
+                }
                 _ => return None,
             };
             plain(ref_id).then(|| (ref_id.clone(), chosen))
@@ -900,7 +902,9 @@ async fn songs_files(State(rt): State<Rt>) -> Json {
         Err(error) => return error,
     };
     match engine.songs_files().await {
-        Ok(files) => ok(json!({"files": files.into_iter().take(MAX_SONG_FILES).collect::<Vec<_>>()})),
+        Ok(files) => {
+            ok(json!({"files": files.into_iter().take(MAX_SONG_FILES).collect::<Vec<_>>()}))
+        }
         Err(error) => plan_error(&error),
     }
 }
@@ -1104,7 +1108,10 @@ pub fn routes() -> Router<Rt> {
     Router::new()
         .route("/api/v1/propresenter-link/playlists", get(playlists))
         .route("/api/v1/propresenter-link/add-songs/titles", post(titles))
-        .route("/api/v1/propresenter-link/add-songs/songs", get(songs_files))
+        .route(
+            "/api/v1/propresenter-link/add-songs/songs",
+            get(songs_files),
+        )
         .route("/api/v1/propresenter-link/add-songs/preview", post(preview))
         .route("/api/v1/propresenter-link/add-songs/apply", post(apply))
         .route("/api/v1/propresenter-link/add-songs/jobs/{id}", get(job))

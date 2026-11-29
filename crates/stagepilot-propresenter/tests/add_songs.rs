@@ -1091,7 +1091,11 @@ async fn a_wrong_song_from_the_import_stops_that_song_and_the_playlist_stays() {
     assert_eq!(report.songs[0].status, SongStatus::Added);
     assert_eq!(report.songs[2].status, SongStatus::Added);
     assert_eq!(rig.api.puts().len(), 1);
-    assert!(report.message.starts_with("2 added, 1 needs your choice."), "{}", report.message);
+    assert!(
+        report.message.starts_with("2 added, 1 needs your choice."),
+        "{}",
+        report.message
+    );
     assert!(report.backup.is_some());
 }
 
@@ -1923,7 +1927,11 @@ async fn it_is_asked_again_right_before_the_import_and_files_already_made_are_ke
     assert_eq!(report.songs[1].code.as_deref(), Some("live_on_screen"));
     assert_eq!(report.songs[0].status, SongStatus::Added);
     assert_eq!(screen_calls(&rig.host), Vec::<String>::new());
-    assert_eq!(rig.api.puts().len(), 1, "the playlist was written for the song that was ready");
+    assert_eq!(
+        rig.api.puts().len(),
+        1,
+        "the playlist was written for the song that was ready"
+    );
     assert_eq!(rig.host.files_of("Playback").len(), 1);
     // Clear: try again. The song in the playlist stays as it is, the import runs, the playlist is written once more.
     rig.api.queue_layers(Vec::new());

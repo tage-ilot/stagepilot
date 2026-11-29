@@ -270,6 +270,8 @@ fn timing() -> Timing {
         select_after: Duration::from_millis(400),
         give_up: Duration::from_secs(4),
         read_back: Duration::from_millis(50),
+        authorise_tries: 3,
+        authorise_wait: Duration::from_millis(5),
     }
 }
 

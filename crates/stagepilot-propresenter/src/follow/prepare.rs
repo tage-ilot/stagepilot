@@ -429,8 +429,15 @@ impl Preparer {
     /// minutes for one presentation: the answer is a big one and does not change by itself. An answer that is not a clear 403 says no.
     async fn not_authorised(&self, api: &dyn ProPresenterApi, uuid: &str) -> bool {
         const KEEP: std::time::Duration = std::time::Duration::from_secs(300);
+        // A 403 may be the one MultiTracks answers before it authorises the song: it is looked at again soon.
         if let Some((at, said)) = lock_map(&self.authorised).get(uuid) {
-            if at.elapsed() < KEEP {
+            if at.elapsed()
+                < if *said {
+                    std::time::Duration::from_secs(20)
+                } else {
+                    KEEP
+                }
+            {
                 return *said;
             }
         }

@@ -5,7 +5,7 @@ use super::{
     guesses_of, AddSongs, FallbackKind, FallbackOffer, Plan, PlanError, PlanRequest, SongAction,
     SongGuess, SongPlan, WantedSong, PLAYBACK_ARRANGEMENT,
 };
-use crate::link::api::{ApiError, LibraryEntry};
+use crate::link::api::{retry_while_unauthorised, ApiError, LibraryEntry};
 use crate::link::{LinkError, PLAYBACK_LIBRARY, SONGS_LIBRARY};
 use crate::pro_file::{
     build_copy_for, build_skeleton, CopyRequest, KeyOutcome, ProError, SkeletonRequest,
@@ -32,6 +32,11 @@ pub struct Timing {
     pub give_up: Duration,
     /// How long ProPresenter is given before the playlist is read back.
     pub read_back: Duration,
+    /// ProPresenter answers 403 for a song until MultiTracks has authorised it (usually the second attempt): a 403 is asked again,
+    /// this many tries in all ...
+    pub authorise_tries: u32,
+    /// ... this long apart.
+    pub authorise_wait: Duration,
 }
 
 impl Default for Timing {
@@ -41,6 +46,8 @@ impl Default for Timing {
             select_after: Duration::from_secs(10),
             give_up: Duration::from_secs(30),
             read_back: Duration::from_secs(10),
+            authorise_tries: 3,
+            authorise_wait: Duration::from_secs(3),
         }
     }
 }
@@ -53,6 +60,8 @@ impl Timing {
             select_after: Duration::from_millis(25),
             give_up: Duration::from_millis(80),
             read_back: Duration::from_millis(1),
+            authorise_tries: 3,
+            authorise_wait: Duration::from_millis(2),
         }
     }
 }
@@ -250,7 +259,8 @@ impl std::error::Error for ApplyRefusal {}
 /// What a person is told when ProPresenter says a song is not authorised by MultiTracks.
 pub const NOT_AUTHORISED_WORDS: &str =
     "ProPresenter says this song is not authorised by MultiTracks; it may refuse to show.";
-const OPEN_LIBRARY_ONCE: &str = "Open the Playback library in ProPresenter once, then press Try again.";
+const OPEN_LIBRARY_ONCE: &str =
+    "Open the Playback library in ProPresenter once, then press Try again.";
 const NO_IMPORT_DO: &str = "Press Continue to use the default, or fix the import and try it again.";
 
 /// A song that cannot go on: a code, the real reason in a sentence and one line that says what to do.
@@ -284,7 +294,10 @@ impl Block {
         Self {
             code: failed.code,
             text: failed.text.clone(),
-            do_this: failed.do_this.clone().unwrap_or_else(|| NO_IMPORT_DO.to_string()),
+            do_this: failed
+                .do_this
+                .clone()
+                .unwrap_or_else(|| NO_IMPORT_DO.to_string()),
         }
     }
 
@@ -307,7 +320,11 @@ fn explain_import(error: &LinkError, id: u64) -> Failure {
     };
     let shown = error.words();
     let lower = shown.to_lowercase();
-    let access = lower.contains("assistive") || lower.contains("not allowed") || lower.contains("accessibility") || lower.contains("-25211") || lower.contains("-1719");
+    let access = lower.contains("assistive")
+        || lower.contains("not allowed")
+        || lower.contains("accessibility")
+        || lower.contains("-25211")
+        || lower.contains("-1719");
     let locked = lower.contains("locked") || lower.contains("login window");
     match error {
         LinkError::CannotImport(_) if access => make(
@@ -424,10 +441,12 @@ pub fn counts_words(results: &[SongResult]) -> String {
 
 /// The counts and a full stop, only when a song needs more than the playlist got.
 fn counts_prefix(results: &[SongResult]) -> String {
-    if results
-        .iter()
-        .any(|r| matches!(r.status, SongStatus::NeedsChoice | SongStatus::Failed | SongStatus::NotLoaded))
-    {
+    if results.iter().any(|r| {
+        matches!(
+            r.status,
+            SongStatus::NeedsChoice | SongStatus::Failed | SongStatus::NotLoaded
+        )
+    }) {
         format!("{}. ", counts_words(results))
     } else {
         String::new()
@@ -512,16 +531,12 @@ impl AddSongs {
         if !stuck.is_empty() {
             return Err(ApplyRefusal::StuckNotSkipped(stuck));
         }
-        if !plan
-            .songs
-            .iter()
-            .any(|s| {
-                !skip.contains(&s.ref_id)
-                    && !s.action.is_stuck()
-                    && s.action != SongAction::NeedsFallback
-                    && !s.already_in_playlist
-            })
-        {
+        if !plan.songs.iter().any(|s| {
+            !skip.contains(&s.ref_id)
+                && !s.action.is_stuck()
+                && s.action != SongAction::NeedsFallback
+                && !s.already_in_playlist
+        }) {
             return Err(ApplyRefusal::NothingToAdd);
         }
         guard.check().map_err(ApplyRefusal::SongPlaying)?;
@@ -1033,10 +1048,22 @@ impl AddSongs {
                 continue;
             }
             // ProPresenter answers 403 for a file MultiTracks has not authorised: a warning for the song, never a reason not to add it.
-            if matches!(
-                self.api.presentation_opened(uuid).await,
-                Err(ApiError::Status(403))
-            ) {
+            // The first 403 is never a failure: MultiTracks usually authorises it a moment later, so it is asked again, a few seconds apart.
+            let asked = retry_while_unauthorised(
+                self.timing.authorise_tries,
+                self.timing.authorise_wait,
+                |_| {
+                    run.say(
+                        Some(&song.ref_id),
+                        Step::Load,
+                        StepState::Note,
+                        format!("Waiting for MultiTracks to authorise {}...", song.title),
+                    );
+                },
+                || self.api.presentation_opened(uuid),
+            )
+            .await;
+            if matches!(asked, Err(ApiError::Status(403))) {
                 results[slot].warning = Some(NOT_AUTHORISED_WORDS.to_string());
             }
             let arrangement = arrangements
@@ -1073,7 +1100,21 @@ impl AddSongs {
             }
         }
         let new_count = added.len();
-        if let Err(error) = self.api.put_playlist(&plan.playlist.id, &list).await {
+        let put = retry_while_unauthorised(
+            self.timing.authorise_tries,
+            self.timing.authorise_wait,
+            |_| {
+                run.say(
+                    None,
+                    Step::Playlist,
+                    StepState::Note,
+                    "Waiting for MultiTracks to authorise the new songs...",
+                );
+            },
+            || self.api.put_playlist(&plan.playlist.id, &list),
+        )
+        .await;
+        if let Err(error) = put {
             let backup = report.backup.clone().unwrap_or_default();
             run.say(None, Step::Playlist, StepState::Failed, error.words());
             // The write was refused as a whole: which copies does ProPresenter list but has not opened?
@@ -1419,7 +1460,12 @@ impl AddSongs {
     }
 
     /// The report when no playlist write happened: what that was for, as an outcome and one message.
-    fn conclude(&self, mut report: ApplyReport, results: Vec<SongResult>, touched: bool) -> ApplyReport {
+    fn conclude(
+        &self,
+        mut report: ApplyReport,
+        results: Vec<SongResult>,
+        touched: bool,
+    ) -> ApplyReport {
         let count = |status: SongStatus| results.iter().filter(|r| r.status == status).count();
         let choose = count(SongStatus::NeedsChoice);
         let failed = count(SongStatus::Failed);
@@ -1458,10 +1504,7 @@ impl AddSongs {
                 .find(|r| r.status == SongStatus::Failed)
                 .map(|r| format!("{}: {}", r.title, r.text))
                 .unwrap_or_default();
-            (
-                ApplyOutcome::Stopped,
-                format!("{why} {unchanged}"),
-            )
+            (ApplyOutcome::Stopped, format!("{why} {unchanged}"))
         } else {
             (
                 ApplyOutcome::NothingToDo,

@@ -1371,7 +1371,6 @@ pub fn build_copy_for(
     })
 }
 
-
 /// How a skeleton (a song with Playback's sections and no lyrics yet) is asked for.
 #[derive(Debug, Clone)]
 pub struct SkeletonRequest<'a> {
@@ -1407,7 +1406,9 @@ pub fn build_skeleton(
     new_uuid: &mut dyn FnMut() -> String,
 ) -> Result<Copy, ProError> {
     if request.sections.is_empty() {
-        return Err(ProError::CopyCheckFailed("Playback gave no sections".into()));
+        return Err(ProError::CopyCheckFailed(
+            "Playback gave no sections".into(),
+        ));
     }
     let pattern = Song::read(template)?;
     if pattern.groups.is_empty() {

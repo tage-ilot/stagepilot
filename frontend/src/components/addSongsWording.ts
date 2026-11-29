@@ -157,6 +157,10 @@ export function songSentence(song: AddSongsSong, library: Pick<LibrarySong, "sec
       return `New copy ${quoted(file)} with Playback's order (${orderWords(song, library)}).${inList}`;
     case "import_then_copy":
       return `Will be loaded from ProPresenter search first${song.import_as ? ` (as ${quoted(song.import_as)})` : ""}, then a new copy ${quoted(file)} with Playback's order (${orderWords(song, library)}).`;
+    case "needs_fallback":
+      return `${song.reason ?? "ProPresenter has no file with this song's MultiTracks number and cannot import it now."} ${song.offer?.default ? `Default: ${song.offer.text}` : "Pick another song or skip it."}`;
+    case "skeleton":
+      return `New copy ${quoted(file)} with Playback's sections and no lyrics yet. ${song.notes[0] ?? ""}`.trim();
     case "needs_choice":
       return `Needs a choice: ${song.reason ?? "ProPresenter has more than one file that could be this song. StagePilot does not guess."}${song.choices.length ? ` Files: ${song.choices.map(quoted).join(", ")}.` : ""}`;
     default:
@@ -249,6 +253,7 @@ export const SONG_STATUS: Record<AddSongsSongStatus, { word: string; mark: strin
   failed: { word: "Failed", mark: "\u2715", tone: "danger" },
   not_tried: { word: "Not tried", mark: "\u2212", tone: "idle" },
   not_loaded: { word: "Not loaded", mark: "!", tone: "warning" },
+  needs_choice: { word: "Needs your choice", mark: "?", tone: "warning" },
 };
 
 export interface OutcomeWords {
@@ -263,6 +268,7 @@ export const OUTCOME: Record<AddSongsOutcome, OutcomeWords> = {
   done_with_differences: { heading: "Differs", tone: "warning", mark: "!" },
   needs_library_open: { heading: "Not loaded yet", tone: "warning", mark: "!" },
   stopped: { heading: "Stopped", tone: "warning", mark: "!" },
+  needs_choice: { heading: "Needs your choice", tone: "warning", mark: "?" },
   song_playing: { heading: PLAYING_WORDS, tone: "warning", mark: "!" },
   live_on_screen: { heading: LIVE_ON_SCREEN_WORDS, tone: "warning", mark: "!" },
   playlist_refused: { heading: "ProPresenter refused it", tone: "danger", mark: "\u2715" },
@@ -289,6 +295,7 @@ export function resultCounts(report: Pick<AddSongsReport, "songs">): string {
     count("already_there") ? `${count("already_there")} in playlist` : null,
     count("skipped") ? `${count("skipped")} skipped` : null,
     count("failed") ? `${count("failed")} failed` : null,
+    count("needs_choice") ? `${count("needs_choice")} ${count("needs_choice") === 1 ? "needs" : "need"} your choice` : null,
     count("not_loaded") ? `${count("not_loaded")} not loaded` : null,
     count("not_tried") ? `${count("not_tried")} not tried` : null,
   ].filter(Boolean).join(" \u00B7 ");
@@ -302,3 +309,48 @@ export function guessAnnouncement(report: Pick<AddSongsReport, "songs"> | null):
   });
   return notes.length ? `${CHECK_IN_PROPRESENTER} ${notes.join(" ")}` : "";
 }
+
+// ---- a song that needs a choice: its default and the ways out ----------------------------------------------------------------
+
+/** The button that applies the pre-selected default (and, with a picked song, the pick) through a second apply. */
+export const CONTINUE = "Continue";
+export const TRY_IMPORT_AGAIN = "Try the import again";
+export const TRY_AGAIN_SONG = "Try again";
+export const PICK_ANOTHER = "Pick another ProPresenter song";
+export const SKIP_THIS = "Skip this song";
+/** What a skipped song says: it is not in the playlist and never blocks anything. */
+export const SKIPPED_BY_HAND = "Add it by hand in ProPresenter.";
+/** The label of the line that says what to do. */
+export const DO_THIS = "Do this";
+/** The one sentence of a song that has no default at all (ProPresenter has no song to use as a pattern). */
+export const NO_DEFAULT = "No default can be made now.";
+export const PICK_A_SONG = "Which song of ProPresenter's Songs library?";
+export const USE_THIS_SONG = "Use this song";
+export const CANCEL_PICK = "Cancel";
+export const NO_SONGS_LISTED = "ProPresenter's Songs library has no song to pick.";
+export const SONGS_NOT_LISTED = "StagePilot could not read ProPresenter's Songs library.";
+/** The one short phrase of a copy made by a way out the person chose. */
+export const VIA_PHRASE: Record<"same_title" | "skeleton" | "pick", string> = { same_title: "Same title, other number", skeleton: "No lyrics yet", pick: "The song you picked" };
+/** The warning chip on a song ProPresenter answers 403 for (MultiTracks has not authorised it), and its one sentence. */
+export const NOT_AUTHORISED_WORD = "Not authorised";
+export const NOT_AUTHORISED_WORDS = "ProPresenter says this song is not authorised by MultiTracks; it may refuse to show.";
+/** Codes of a result that come from the import on screen: their alternative is `Try the import again`. */
+export const IMPORT_CODES: ReadonlySet<string> = new Set(["no_access", "screen_locked", "live_on_screen", "not_running", "search_closed", "login_needed", "search_empty", "import_timeout", "import_failed", "wrong_song", "no_import", "unmapped"]);
+/** The words of the default's button hint: what Continue will do. */
+export const defaultWords = (offer: { default: "same_title" | "skeleton" | "pick" | null; text: string }): string => (offer.default ? offer.text : offer.text || NO_DEFAULT);
+
+// ---- the checks before a screen step (the preview) ---------------------------------------------------------------------------------
+
+export const PREFLIGHT_TITLE = "Before the import uses the screen";
+/** Said once under the checks when one is not ready: it never stops the import. */
+export const PREFLIGHT_GOES_ON = "Songs that need the screen go to their default; the others are added.";
+export const PREFLIGHT_TITLES: Record<string, string> = {
+  screen_unlocked: "Screen unlocked",
+  may_control: "StagePilot may control ProPresenter",
+  search_reachable: "ProPresenter Search reachable",
+};
+export const PREFLIGHT_STATE: Record<"ready" | "not_ready" | "unknown", { word: string; mark: string; tone: Tone }> = {
+  ready: { word: "Ready", mark: "\u2713", tone: "success" },
+  not_ready: { word: "Not ready", mark: "!", tone: "warning" },
+  unknown: { word: "Not checked", mark: "?", tone: "idle" },
+};

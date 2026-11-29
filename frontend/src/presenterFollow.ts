@@ -25,6 +25,8 @@ export interface FollowSong {
   lines_per_slide: number | null;
   /** Playback's own lines per slide (its Lyrics Bus template: 1, 2 or 4) as its cues say; null while it has none or they do not say. */
   playback_lines: number | null;
+  /** ProPresenter answers 403 for the song's file: MultiTracks has not authorised it, so ProPresenter may refuse to show it. A warning chip; the song is still followed. */
+  not_authorised?: boolean;
   /** The Playback Lyrics Bus template that fits the file (`ProPresenter 2 Line Template`), when the file's lines per slide is 1, 2 or 4. */
   template: string | null;
 }

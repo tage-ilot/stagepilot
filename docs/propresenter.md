@@ -256,6 +256,43 @@ write route; a remote viewer cannot use them; ids are numbers or plain text, nev
   `playlist_failed`, `backup_failed`, `not_reachable`, `nothing_to_do`, `live_on_screen`), `message`, `version`, `backup`,
   `differences` and one result per song (with its `guesses`, also for a song that was imported first).
 
+### A song can never get stuck (item 12)
+
+The Playback song's **MultiTracks number decides**. The plan, the Auto-Presenter's binding, Song order and the Presenter Link all
+find a ProPresenter file by that number (the licence record's id) and by nothing else: a file of the same title with another number
+is never used by the normal path (test `a_file_of_the_same_title_with_another_number_is_never_used_by_the_normal_path`).
+
+**No song stops the run.** A song that cannot be done (no file has its number and the import failed, or cannot be tried) becomes
+`needs_choice`, every other song goes on, and the playlist write holds only the songs that worked. The report reads
+`2 added, 1 needs your choice`. A reason that holds for every screen step (screen locked, StagePilot not allowed to control
+ProPresenter, something live) is said once for the songs that need the screen; songs that need no screen are not touched by it.
+
+**The way out.** The preview and the result's row of a song with no usable file carry `offer`: the pre-selected `default` and its
+words. `POST add-songs/preview` takes `fallbacks: {ref_id: {kind: "same_title" | "skeleton"}  or  {kind: "pick", file: "Songs / X.pro"}}`
+(read only for a song whose number no file has; anything else is ignored). The `Continue` button sends the chosen way in a second
+preview and apply (the playlist backup is made again, nothing else changes). `Try the import again` sends no fallback; `Skip this
+song` sends nothing at all and the song is left out of the apply by name (the row says `Add it by hand in ProPresenter.`).
+`GET add-songs/songs` lists the Songs library for `Pick another ProPresenter song` (`Songs / <name>.pro`; no other library).
+
+- *Default 1, same title, other number:* a copy of the file of the same title, only when every section of Playback's arrangement maps
+  `full` by name (the existing mapping). The copy's licence record is rewritten to Playback's number (the way key and arrangement
+  already are), so the Auto-Presenter finds it by id afterwards. A same-title file that does not map fully is never the default.
+- *Default 2, skeleton:* a copy of any existing song file (the pattern), with Playback's sections as named groups, no slides and no
+  lyrics, named `<title> - no lyrics yet (n)` and carrying Playback's number. Written by the same copy machinery (`build_skeleton`
+  in `pro_file.rs`): nothing is written from nothing. If ProPresenter has no song at all there is no default and the row says so.
+
+**Reasons and checks.** A failed step's own words reach the row (`code`, `text`) with one `do_this` line. The preview's `preflight`
+(`screen_unlocked`, `may_control`, `search_reachable`; each `ready`, `not_ready` with a do-this, or `unknown`) is shown before the
+apply and never blocks it. Locked-screen detection is macOS only (`ioreg`); elsewhere it says `unknown`.
+
+**MultiTracks 403.** ProPresenter answers 403 for a song until MultiTracks has authorised it ("usually on the second attempt").
+Every place StagePilot opens or reads a song through the API asks again (3 tries, 3 s apart; `Waiting for MultiTracks to authorise
+<song>...` in the step text): reading a new copy, the playlist write, and the Auto-Presenter's item and slide triggers. A song that
+still answers 403 gets `warning` on its result row and `not_authorised` in the Auto-Presenter's status: a warning chip, never an error.
+
+**What only the rig proves:** the Search import on the real screen, the section mapping of the real *I Thank God* file, that
+ProPresenter accepts a skeleton copy, and the timing of MultiTracks' authorisation.
+
 To try it without ProPresenter: `tools/fake_propresenter_api.py --folder <the fake helper's folder> --lazy select` is
 ProPresenter's API reading the same folder as `tools/fake_propresenter_link.py` (a new file gets its id only after the library
 was selected, like the real lazy loading; a song item reads back the arrangement its file has selected; a wrong name or id makes

@@ -21,7 +21,14 @@ describe("the Auto-Presenter states", { timeout: 120000 }, () => {
   it("lists every state, as the task names them", () => {
     draw();
     const ids = Array.from(document.querySelectorAll('[data-group="auto-presenter"] [data-sample]')).map((node) => node.getAttribute("data-sample")?.replace("auto-presenter-", ""));
-    expect(ids).toEqual(["off", "starts-folded", "following", "folded", "held", "paused", "no-cues", "mismatch", "aligned", "not-followed", "locked-library", "locked-keychain", "locked-link", "waiting", "timing-changed", "timing", "timing-error"]);
+    expect(ids).toEqual(["off", "starts-folded", "following", "folded", "held", "paused", "no-cues", "mismatch", "aligned", "not-authorised", "not-followed", "locked-library", "locked-keychain", "locked-link", "waiting", "timing-changed", "timing", "timing-error"]);
+  });
+
+  it("a song MultiTracks has not authorised: a warning chip and one sentence on its row, the song still followed", async () => {
+    draw();
+    await waitFor(() => expect(within(sample("not-authorised")).getAllByTestId("follow-song-not-authorised")).toHaveLength(1), WAIT);
+    expect(within(sample("not-authorised")).getByTestId("follow-song-not-authorised")).toHaveTextContent("ProPresenter says this song is not authorised by MultiTracks; it may refuse to show.");
+    expect(chips("not-authorised")[1]).toBe("Following by Playback cues");
   });
 
   it("off: Off, every row says the switch is off, nothing to press but the switch; a new install starts folded", async () => {

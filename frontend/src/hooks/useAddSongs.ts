@@ -4,7 +4,7 @@ import { presenterLinkReady, type AddSongsRow } from "../components/addSongsSong
 import { resultHeading } from "../components/addSongsStatus";
 import { fileWords, guessAnnouncement, IMPORTING, isStuck, liveText, LINK_NOT_READY_WORDS, PLAYING_WORDS, stuckReason } from "../components/addSongsWording";
 import { describeError } from "../errorText";
-import type { AddSongsJob, AddSongsPlan, AddSongsPreviewRequest, ProPresenterPlaylist } from "../propresenterLink";
+import type { AddSongsFallbackRequest, AddSongsJob, AddSongsPlan, AddSongsPreviewRequest, ProPresenterPlaylist } from "../propresenterLink";
 import type { ProPresenterLinkController } from "./useProPresenterLink";
 import { usePresenterApi } from "./presenterApi";
 import { forgetFile, rememberedFile, rememberFile } from "./songFilePicks";
@@ -109,6 +109,10 @@ export function useAddSongs({ rows, link, playing }: { rows: AddSongsRow[]; link
   const [lostContact, setLostContact] = useState(false);
   // The file the person picked for a song that has more than one, by row: kept here while the section is open, and in this browser by the song's MultiTracks number.
   const picks = useRef(new Map<string, string>());
+  // The way out chosen for a song with no usable file (Continue), by the preview's name for the song; sent with every preview until a fresh run.
+  const fallbacks = useRef(new Map<string, AddSongsFallbackRequest>());
+  // The songs the person skipped from a result row (by the preview's name for the song): left out of every later apply, and said so in the result.
+  const [skippedRefs, setSkippedRefs] = useState<ReadonlySet<string>>(() => new Set());
   // The pick being asked about (its button shows the loading sweep), the row whose card just changed, and what a screen reader hears for it.
   const [picking, setPicking] = useState<{ row: string; file: string } | null>(null);
   const [pickedRow, setPickedRow] = useState<string | null>(null);
@@ -193,8 +197,10 @@ export function useAddSongs({ rows, link, playing }: { rows: AddSongsRow[]; link
       if (file) sources[ref] = file;
     }
     const withFiles = Object.keys(sources).length > 0 ? { sources } : {};
+    const chosen = Object.fromEntries([...fallbacks.current].filter(([ref]) => refs.has(ref)));
+    const withWays = fromPlayback && Object.keys(chosen).length > 0 ? { fallbacks: chosen } : {};
     const request: AddSongsPreviewRequest = fromPlayback
-      ? { setlist_song_ids: picked.map((row) => Number(row.ref)), playlist_id: playlistId, ...where, ...withFiles }
+      ? { setlist_song_ids: picked.map((row) => Number(row.ref)), playlist_id: playlistId, ...where, ...withFiles, ...withWays }
       : { titles: picked.map((row) => row.title), playlist_id: playlistId, ...where, ...withFiles };
     try {
       const made = await stagepilot.preview(request);
@@ -245,7 +251,9 @@ export function useAddSongs({ rows, link, playing }: { rows: AddSongsRow[]; link
     setSkipBlocked(skip);
     setPhase("applying");
     try {
-      const started = await stagepilot.apply(made.plan_id, skip ? made.songs.filter(isStuck).map((song) => song.ref_id) : []);
+      // Left out by name: the songs the preview called stuck (when asked), and the songs the person skipped from a result row.
+      const left = new Set<string>([...(skip ? made.songs.filter(isStuck).map((song) => song.ref_id) : []), ...made.songs.map((song) => song.ref_id).filter((ref) => skippedRefs.has(ref))]);
+      const started = await stagepilot.apply(made.plan_id, [...left]);
       // The import started: this playlist's section is the one the Section box offers first next time.
       const where = previewWhere.current;
       if (where?.playlist) remember({ places: { ...remembered().places, [where.playlist]: where.place } });
@@ -259,16 +267,42 @@ export function useAddSongs({ rows, link, playing }: { rows: AddSongsRow[]; link
       if (found.code === "plan_changed" || found.code === "unknown_plan" || found.code === "songs_blocked") setGone(true);
       setPhase("previewed");
     }
-  }, [stagepilot]);
+  }, [skippedRefs, stagepilot]);
 
-  /** The button: the preview, then (when nothing is blocked and no song is playing) the add, in one go. */
-  const run = useCallback(async () => {
+  /** The preview, then (when nothing is blocked and no song is playing) the add, in one go. */
+  const runPreview = useCallback(async () => {
     if (blockedBy) return;
     const made = await makePreview();
     if (!made) return;
     if (playing || stuckReason(made, false) !== null) { setPhase("previewed"); return; }
     await start(made, false);
   }, [blockedBy, makePreview, playing, start]);
+
+  /** The button: a fresh run. What was chosen or skipped for a song of an earlier run is forgotten. */
+  const run = useCallback(async () => {
+    fallbacks.current.clear();
+    setSkippedRefs(new Set());
+    await runPreview();
+  }, [runPreview]);
+
+  /**
+   * **Continue** on a song that needs a choice: the same songs again with the way out asked for (the pre-selected default, or a song picked from
+   * ProPresenter's Songs library), as a second preview and apply. The songs already in the playlist stay as they are; the playlist is saved again first.
+   */
+  const continueSong = useCallback(async (ref: string, how: AddSongsFallbackRequest) => {
+    if (phase !== "finished") return;
+    fallbacks.current.set(ref, how);
+    setJob(null);
+    setJobId(null);
+    await runPreview();
+  }, [phase, runPreview]);
+
+  /** **Skip this song** on a result row: it is left out of every later apply and never blocks anything; the row says to add it by hand. */
+  const skipSong = useCallback((ref: string) => setSkippedRefs((current) => new Set(current).add(ref)), []);
+  /** **Try the import again** on a result row: the same run once more (files made before are reused); what was skipped stays skipped. */
+  const retrySong = useCallback(() => { setJob(null); setJobId(null); void runPreview(); }, [runPreview]);
+  /** The files of ProPresenter's Songs library (the chooser of **Pick another ProPresenter song**). */
+  const songFiles = useCallback(async (): Promise<string[]> => (await stagepilot.songFiles()).files, [stagepilot]);
 
   /** **Skip those and import the rest**: only on a preview that stopped for blocked songs and is still true. */
   const canSkip = phase === "previewed" && plan !== null && !stale && !playing && linkReady && plan.stuck > 0 && !plan.playlist.blocked && plan.to_add > 0;
@@ -302,8 +336,8 @@ export function useAddSongs({ rows, link, playing }: { rows: AddSongsRow[]; link
   const tryAgain = useCallback(() => {
     setJob(null);
     setJobId(null);
-    void run();
-  }, [run]);
+    void runPreview();
+  }, [runPreview]);
 
   // Why the one button stopped after the preview (in words), while that preview is still true.
   const stopped = phase === "previewed" && plan && !stale ? (playing ? PLAYING_WORDS : stuckReason(plan, true)) : null;
@@ -330,6 +364,7 @@ export function useAddSongs({ rows, link, playing }: { rows: AddSongsRow[]; link
     phase, plan, stale, skipBlocked, problem, blockedBy, stopped, canSkip,
     pickFile, picking, pickedRow,
     run, skipAndAdd, tryAgain, job, report, lostContact, announcement, linkReady,
+    continueSong, skipSong, retrySong, songFiles, skippedRefs,
   };
 }
 

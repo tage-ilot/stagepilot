@@ -130,3 +130,14 @@ describe("the Presenter Link's song cards", () => {
     expect(screen.queryByRole("switch")).toBeNull();
   });
 });
+
+describe("a song ProPresenter says MultiTracks has not authorised", () => {
+  it("has a warning chip and one sentence on its row, and is still followed", () => {
+    draw(followController({ status: followStatus({ songs: followSongs({ not_authorised: true }, {}, {}, {}) }) }));
+    const warned = within(row("Holy Forever")).getByTestId("follow-song-not-authorised");
+    expect(warned).toHaveTextContent("Not authorised");
+    expect(warned).toHaveTextContent("ProPresenter says this song is not authorised by MultiTracks; it may refuse to show.");
+    expect(chip("Holy Forever")).not.toHaveTextContent(/Not authorised/);
+    expect(within(row("Battle Belongs")).queryByTestId("follow-song-not-authorised")).toBeNull();
+  });
+});

@@ -1690,3 +1690,51 @@ async fn a_403_from_propresenter_is_a_warning_on_the_song_and_it_is_still_follow
     assert!(statuses[1].prepared.is_some());
     assert_eq!(statuses[1].readiness.following(), Some("bars"));
 }
+
+// ---- MultiTracks authorisation: the first 403 is never a failure ---------------------------------------------------------
+
+fn quick_authorise() -> Timing {
+    Timing {
+        authorise_wait_s: 0.01,
+        ..Timing::default()
+    }
+}
+
+#[tokio::test]
+async fn a_403_on_the_first_trigger_is_asked_again_quietly_and_following_goes_on() {
+    for forbidden in [1u32, 2] {
+        let rig = rig();
+        let all = songs(&rig, true).await;
+        let mut follower = Follower::new(quick_authorise());
+        let mut clock = Clock::start(0.0);
+        // MultiTracks has not authorised the song yet: the first one or two answers are 403.
+        rig.api.forbid_triggers(forbidden);
+        advance(&mut follower, &rig.api, &all[0], &mut clock, 4.0, true, 0).await;
+        let status = follower.handle().status();
+        assert_eq!(
+            status.state,
+            FollowState::Following,
+            "{forbidden}: {}",
+            status.message
+        );
+        assert_eq!(rig.api.slides_triggered().last(), Some(&1), "{forbidden}");
+        let records = follower.handle().recent_triggers();
+        assert!(records.iter().all(|r| r.ok), "{forbidden}: {records:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_song_that_stays_403_after_the_tries_does_not_stop_the_next_song() {
+    let rig = rig();
+    let all = songs(&rig, true).await;
+    let mut follower = Follower::new(quick_authorise());
+    let mut clock = Clock::start(0.0);
+    rig.api.forbid_triggers(u32::MAX);
+    advance(&mut follower, &rig.api, &all[0], &mut clock, 12.0, true, 0).await;
+    // Three tries in all for each trigger, then it counts as one failed trigger, and five of those pause THIS song only.
+    assert_ne!(follower.handle().status().state, FollowState::Following);
+    rig.api.forbid_triggers(0);
+    let mut clock = Clock::start(0.0);
+    advance(&mut follower, &rig.api, &all[1], &mut clock, 0.3, true, 0).await;
+    assert_eq!(follower.handle().status().state, FollowState::Following);
+}

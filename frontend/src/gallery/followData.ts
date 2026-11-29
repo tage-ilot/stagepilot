@@ -24,6 +24,8 @@ const MISMATCH: Verdict = { code: "cues_do_not_match", text: "Cues do not match 
 const ALIGNED: Verdict = { code: "cues_aligned", text: "Following by Playback cues, aligned with extra slides (check the first slide of Verse 1)", following: "cues" };
 /** Playback counts 2 lines per slide, the file 1: followed by lines, a Check with the tip to match the template. */
 const BY_LINES: Verdict = { code: "cues_by_lines", text: "Aligned by lines (Playback 2 per slide, the file 1 per slide)", following: "cues", advice: "Matching the template is still best: in Playback choose a ProPresenter 1 Line Template for this song", lines_per_slide: 1, playback_lines: 2, template: "ProPresenter 1 Line Template" };
+/** MultiTracks has not authorised the file: ProPresenter answers 403. A warning on the row; the song is still followed by cues. */
+const NOT_AUTHORISED: Verdict = { ...CUES, not_authorised: true };
 const CHANGED: Verdict = { code: "arrangement_changed", text: "Arrangement was changed in ProPresenter" };
 const NOT_IN_LIST: Verdict = { code: "not_in_playlist", text: "Not in the ProPresenter playlist" };
 const SWITCH_OFF: Verdict = { code: CUES_OFF, text: "Switch is off" };
@@ -45,6 +47,7 @@ export const FOLLOW_STATUS = {
     songs: songs(CUES, CUES, CUES, NO_CUES),
   }),
   noCues: status({ state: "ready", message: "Nothing to follow", songs: songs(NO_CUES, NO_CUES_TWO, CUES, NO_CUES_ODD) }),
+  notAuthorised: status({ ...playing, state: "following", message: "Following by Playback cues", slide: 2, songs: songs(CUES, NOT_AUTHORISED, CUES, NO_CUES) }),
   aligned: status({ ...playing, state: "following", message: "Following by Playback cues", slide: 2, songs: songs(CUES, ALIGNED, BY_LINES, CUES) }),
   mismatch: status({ state: "idle", songs: songs(MISMATCH, CHANGED, NOT_IN_LIST, CUES) }),
   notFollowed: status({ state: "not_followed", message: "Arrangement was changed in ProPresenter", song: { key: "k2", title: "Battle Belongs" }, songs: songs(CUES, CHANGED, CUES, NO_CUES) }),

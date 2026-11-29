@@ -82,7 +82,7 @@ export const playlists = (): ProPresenterPlaylist[] => [
 
 export const addSong = (over: Partial<AddSongsSong> & Pick<AddSongsSong, "ref_id" | "title">): AddSongsSong => ({
   position: 1, content_id: 23_126, action: "copy", file: `${over.title} (1)`, source: `Songs / ${over.title}.pro`, import_as: null, reason: null,
-  choices: [], chosen_by: null, chosen_file: null, notes: [], mapping: [], guesses: [], sections: 9, key: "G", already_in_playlist: false, ...over,
+  choices: [], offer: null, via: null, chosen_by: null, chosen_file: null, notes: [], mapping: [], guesses: [], sections: 9, key: "G", already_in_playlist: false, ...over,
 });
 
 export const addPlan = (songs: AddSongsSong[], over: Partial<AddSongsPlan> = {}): AddSongsPlan => {
@@ -96,6 +96,8 @@ export const addPlan = (songs: AddSongsSong[], over: Partial<AddSongsPlan> = {})
     songs,
     to_add: songs.length - stuck,
     stuck,
+    needs_choice: 0,
+    preflight: null,
     can_apply: songs.length - stuck > 0,
     propresenter: "ProPresenter 19.0.1 (API v1)",
     can_import: true,
@@ -107,7 +109,7 @@ export const addPlan = (songs: AddSongsSong[], over: Partial<AddSongsPlan> = {})
 export const step = (name: AddSongsJobStep["step"], state: AddSongsJobStep["state"], text = "", notes: string[] = []): AddSongsJobStep => ({ step: name, state, text, notes });
 
 export const result = (ref_id: string, title: string, status: AddSongsSongResult["status"], text = "Added to the playlist."): AddSongsSongResult => ({
-  ref_id, title, status, file: `${title} (1)`, text, code: null, guesses: [],
+  ref_id, title, status, file: `${title} (1)`, text, code: null, guesses: [], do_this: null, offer: null, warning: null, via: null,
 });
 
 /** A guess as the backend sends it (the 3rd use of a name when the song has two groups with it). */

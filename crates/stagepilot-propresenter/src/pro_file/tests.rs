@@ -973,10 +973,19 @@ fn a_copy_can_say_playbacks_number_and_changes_nothing_else_than_that_number() {
     let plain = build_copy(&source, &request, &mut ids()).unwrap();
     let carried = build_copy_for(&source, &request, Some(28_708), &mut ids()).unwrap();
     // Without a number asked for the copy keeps the song's own, as ever.
-    assert_eq!(Song::read(&plain.bytes).unwrap().multitracks_id, Some(18885));
-    assert_eq!(Song::read(&carried.bytes).unwrap().multitracks_id, Some(28_708));
+    assert_eq!(
+        Song::read(&plain.bytes).unwrap().multitracks_id,
+        Some(18885)
+    );
+    assert_eq!(
+        Song::read(&carried.bytes).unwrap().multitracks_id,
+        Some(28_708)
+    );
     // Everything else read from the file is the same: names, groups, arrangements, key.
-    let (a, mut b) = (Song::read(&plain.bytes).unwrap(), Song::read(&carried.bytes).unwrap());
+    let (a, mut b) = (
+        Song::read(&plain.bytes).unwrap(),
+        Song::read(&carried.bytes).unwrap(),
+    );
     b.multitracks_id = a.multitracks_id;
     assert_eq!(a, b);
     // The number it already has is not "changed": the bytes are the plain copy's.
@@ -986,14 +995,26 @@ fn a_copy_can_say_playbacks_number_and_changes_nothing_else_than_that_number() {
     let bare = song_with_full().build();
     let bare_song = Song::read(&bare).unwrap();
     let made = build_copy_for(&bare, &request, Some(28_708), &mut ids()).unwrap();
-    assert_eq!(Song::read(&made.bytes).unwrap().multitracks_id, Some(28_708));
+    assert_eq!(
+        Song::read(&made.bytes).unwrap().multitracks_id,
+        Some(28_708)
+    );
     assert_ne!(bare_song.multitracks_id, Some(28_708));
 }
 
 #[test]
 fn a_skeleton_has_playbacks_sections_as_groups_with_no_slides_and_none_of_the_patterns_words() {
     let pattern = song_with_full().id(18885).build();
-    let sections = s(&["Count Off", "Intro", "Verse 1", "Chorus", "Verse 1", "Chorus", "Bridge", "Chorus"]);
+    let sections = s(&[
+        "Count Off",
+        "Intro",
+        "Verse 1",
+        "Chorus",
+        "Verse 1",
+        "Chorus",
+        "Bridge",
+        "Chorus",
+    ]);
     let made = build_skeleton(
         &pattern,
         &SkeletonRequest {

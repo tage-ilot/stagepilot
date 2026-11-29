@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **A song can never get stuck going from Playback into ProPresenter.** The Playback song's MultiTracks number decides which ProPresenter file is used, as before: a ProPresenter song with the same name but another number (Playback's *I Thank God* is 28708, ProPresenter's file says 18885) is never picked by name in the normal run. When a song cannot be done, the run no longer stops: every other song is added, the playlist is written with the ones that worked, and the one that could not be done says `Needs your choice`. The result reads `2 added, 1 needs your choice`.
+- **Every song that needs a choice has one ready answer and one button.** The row says the real reason in words (the screen of the ProPresenter computer is locked, StagePilot is not allowed to control ProPresenter, ProPresenter's Search found nothing, the wrong song came up, the MultiTracks login is missing) with one `Do this` line, never only `Can't import`. The answer that is already selected is: a copy of the ProPresenter song with the same name, only when every section of Playback's arrangement is found in it by name (it says `Same title, different MultiTracks number (18885, Playback has 28708). Mapped by section names.`); else a copy with Playback's sections and no lyrics yet, named `no lyrics yet`. The copy carries Playback's number, so the Auto-Presenter still follows the exact Playback song. The other ways out are `Try the import again`, `Pick another ProPresenter song` (only songs of ProPresenter's Songs library) and `Skip this song` (`Add it by hand in ProPresenter.`). `Continue` does the selected one, the playlist is saved again first and nothing else changes.
+- **StagePilot checks the screen before it uses it.** The preview shows whether the screen is unlocked, whether StagePilot may control ProPresenter and whether ProPresenter's Search can be reached, each as ready or not ready with what to do. A check that is not ready does not stop anything: the songs that need the screen go to their ready answer and the others carry on.
+- **MultiTracks is given a moment to authorise a song.** ProPresenter answers 403 for a song until MultiTracks has authorised it, usually until the second try. StagePilot now waits and asks again (3 tries, 3 seconds apart, saying `Waiting for MultiTracks to authorise <song>...`) when it opens or adds a copy, and when the Auto-Presenter shows a song's first slide. A song that stays 403 gets a warning, `ProPresenter says this song is not authorised by MultiTracks; it may refuse to show.`, on its row in the result and in the Auto-Presenter, and is never an error that stops the others.
+
 ## [2.46.0-rc.3] - 2026-11-28
 
 ### Fixed

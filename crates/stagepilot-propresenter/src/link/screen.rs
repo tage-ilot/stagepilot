@@ -276,7 +276,8 @@ pub fn parse_import_answer(line: &str) -> Result<(), LinkError> {
 pub fn screen_is_locked(ioreg: &str) -> bool {
     ioreg.lines().any(|line| {
         let line = line.replace(' ', "");
-        line.contains("\"CGSSessionScreenIsLocked\"=Yes") || line.contains("\"CGSSessionScreenIsLocked\"=true")
+        line.contains("\"CGSSessionScreenIsLocked\"=Yes")
+            || line.contains("\"CGSSessionScreenIsLocked\"=true")
     })
 }
 
