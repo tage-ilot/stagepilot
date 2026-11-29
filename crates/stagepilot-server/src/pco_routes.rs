@@ -264,9 +264,7 @@ pub async fn status(State(rt): State<Rt>) -> Response {
     let effective = rt.pco.effective();
     let method = rt
         .settings_service
-        .effective_snapshot()
-        .planning_center
-        .connection_method;
+        .with_persistent(|p| p.planning_center.connection_method);
     let oauth = rt.pco.oauth.status(method);
     let body = PlanningCenterStatusResponse {
         connection_status: state.planning_center_status,
@@ -410,9 +408,7 @@ pub async fn oauth_callback(State(rt): State<Rt>, body: Bytes) -> Response {
 pub async fn oauth_status(State(rt): State<Rt>) -> Response {
     let method = rt
         .settings_service
-        .effective_snapshot()
-        .planning_center
-        .connection_method;
+        .with_persistent(|p| p.planning_center.connection_method);
     respond(ok(status_body(&rt, method)))
 }
 

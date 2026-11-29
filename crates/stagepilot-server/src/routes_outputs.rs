@@ -387,10 +387,7 @@ async fn midi_cue_simulation(State(rt): State<Rt>, raw: Bytes) -> Json {
 // ---- ProPresenter ------------------------------------------------------------------------------
 
 fn disabled_status(rt: &Runtime) -> ProPresenterStatusResponse {
-    let settings = rt
-        .settings_service
-        .effective_runtime_settings()
-        .propresenter;
+    let settings = rt.settings_service.effective_propresenter_settings();
     ProPresenterStatusResponse {
         enabled: false,
         host: settings.host,

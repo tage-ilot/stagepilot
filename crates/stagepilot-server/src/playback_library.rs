@@ -2029,7 +2029,12 @@ pub fn settings_from(settings_service: &SettingsService) -> PlaybackLibrarySetti
 /// "has been in use" (`enabled: true`): that is what lets a later silence be told apart from a computer that
 /// never had the Library Link. It is the only thing a status check ever writes.
 pub async fn note_in_use(rt: &Runtime, active: bool) {
-    if !active || rt.settings_service.snapshot().playback_library.enabled == Some(true) {
+    if !active
+        || rt
+            .settings_service
+            .with_persistent(|p| p.playback_library.enabled)
+            == Some(true)
+    {
         return;
     }
     let _serialised = rt.reconcile.lock().await;
@@ -2250,7 +2255,9 @@ async fn settings(State(rt): State<Rt>, body: Bytes) -> Json {
             "type": "value_error", "loc": ["body", field], "msg": message, "input": input
         })])
     };
-    let current = rt.settings_service.snapshot().playback_library;
+    let current = rt
+        .settings_service
+        .with_persistent(|p| p.playback_library.clone());
     let address = match map.get("address") {
         None => current.address.clone(),
         Some(Value::String(text)) if text.chars().count() <= 300 => {

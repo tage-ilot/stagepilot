@@ -77,7 +77,7 @@ pub fn apply_environment(
 
 /// The effective settings from the settings service. `access_token` is only used for OAuth.
 pub fn effective(service: &SettingsService, access_token: Option<String>) -> PcoSettings {
-    let persistent = service.snapshot().planning_center;
+    let persistent = service.with_persistent(|p| p.planning_center.clone());
     let token = (persistent.connection_method == ConnectionMethod::Oauth)
         .then_some(access_token)
         .flatten();

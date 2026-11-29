@@ -228,7 +228,9 @@ async fn dashboard_guard(State(rt): State<Rt>, request: Request, next: Next) -> 
         && !desktop_origin(request.headers(), peer_of(&request));
     if !protected
         || !rt.dashboard_auth_enforced
-        || !rt.settings_service.snapshot().web_dashboard_pin_enabled
+        || !rt
+            .settings_service
+            .with_persistent(|p| p.web_dashboard_pin_enabled)
         || rt
             .sessions
             .valid(cookie_value(request.headers(), COOKIE_NAME).as_deref())
@@ -496,7 +498,9 @@ async fn put_settings(State(rt): State<Rt>, body: Bytes) -> Json {
             "Wait for Discover Song Order before changing settings.",
         );
     }
-    let saved = rt.settings_service.snapshot().playback_api;
+    let saved = rt
+        .settings_service
+        .with_persistent(|p| p.playback_api.clone());
     if requested.playback_api.song_order != saved.song_order
         || requested.playback_api.captured_version != saved.captured_version
         || requested.playback_api.captured_at != saved.captured_at
@@ -564,7 +568,9 @@ fn pinned(pin: &str) -> Json {
 // ---- dashboard auth ---------------------------------------------------------------------------
 
 fn auth_status(rt: &Runtime, headers: &HeaderMap, peer: Option<SocketAddr>) -> (bool, bool) {
-    let required = rt.settings_service.snapshot().web_dashboard_pin_enabled;
+    let required = rt
+        .settings_service
+        .with_persistent(|p| p.web_dashboard_pin_enabled);
     let authenticated = !required
         || desktop_origin(headers, peer)
         || rt

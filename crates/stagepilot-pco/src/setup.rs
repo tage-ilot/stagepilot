@@ -55,7 +55,11 @@ impl SetupService {
     /// earlier can have expired: refresh first (a no-op while it is still valid) so this request
     /// never fires with a stale Bearer token when a valid refresh token could have avoided a 401.
     pub async fn list_service_types(&self) -> Result<Vec<ServiceType>, PcoError> {
-        if self.settings.snapshot().planning_center.connection_method == ConnectionMethod::Oauth {
+        if self
+            .settings
+            .with_persistent(|p| p.planning_center.connection_method)
+            == ConnectionMethod::Oauth
+        {
             if let Some(oauth) = &self.oauth {
                 // Failures are ignored on purpose: the request below reports what matters.
                 let _ = oauth.valid_access_token().await;
@@ -92,7 +96,8 @@ impl SetupService {
 /// Effective settings plus the stored OAuth access token (never the refresh token).
 pub fn current_settings(settings: &SettingsService, oauth: Option<&OAuthService>) -> PcoSettings {
     // The keychain is only read when OAuth is the selected connection method.
-    let token = (settings.snapshot().planning_center.connection_method == ConnectionMethod::Oauth)
+    let token = settings
+        .with_persistent(|p| p.planning_center.connection_method == ConnectionMethod::Oauth)
         .then(|| oauth.and_then(|o| o.stored().ok().flatten()))
         .flatten()
         .filter(|t| !t.needs_reconnect)
@@ -108,7 +113,8 @@ pub fn current_settings(settings: &SettingsService, oauth: Option<&OAuthService>
 fn credential_issue(settings: &SettingsService, oauth: Option<&OAuthService>) -> Option<String> {
     use stagepilot_core::credential_guard::{KEYCHAIN_REFUSED, KEYCHAIN_WAITING};
     use stagepilot_core::settings::CredentialAccess;
-    let access = if settings.snapshot().planning_center.connection_method == ConnectionMethod::Oauth
+    let access = if settings.with_persistent(|p| p.planning_center.connection_method)
+        == ConnectionMethod::Oauth
     {
         oauth?.credential_access()
     } else {
