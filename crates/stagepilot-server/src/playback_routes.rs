@@ -645,7 +645,13 @@ fn status_json(rt: &Runtime) -> Value {
     let state = rt.store.snapshot();
     let status = rt.playback.status();
     let config = rt.playback.config();
-    let persistent = rt.settings_service.snapshot();
+    // Read in place: only the two things this answer needs are copied, never every song's rows.
+    let (saved_service_type, undo_available) = rt.settings_service.with_persistent(|p| {
+        (
+            p.planning_center.service_type_id.clone(),
+            !p.planning_center_length_undo.is_empty(),
+        )
+    });
     let connection = rt.playback.connection();
     let scan = rt.playback.scan_snapshot();
     let discovery = rt.playback.discovery_snapshot();
@@ -693,10 +699,10 @@ fn status_json(rt: &Runtime) -> Value {
     let update_service_type = config
         .planning_center_update_service_type_id
         .clone()
-        .or_else(|| persistent.planning_center.service_type_id.clone());
+        .or(saved_service_type);
     let response = PlaybackStatusResponse {
         planning_center_lengths: lengths_result(rt),
-        planning_center_undo_available: !persistent.planning_center_length_undo.is_empty(),
+        planning_center_undo_available: undo_available,
         planning_center_connected: state.planning_center_status == ConnectionStatus::Connected,
         planning_center_update_reason: update_reason(rt),
         planning_center_update_service_type_id: update_service_type,

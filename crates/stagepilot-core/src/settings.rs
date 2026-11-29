@@ -1370,18 +1370,41 @@ impl SettingsService {
         read(&self.lock().persistent)
     }
 
+    /// The Playback API section and the MIDI source the effective settings give it (what the Playback plugin asks for on
+    /// every check): only those two are copied, never every song's rows.
+    pub fn effective_playback_api(&self) -> (MidiSource, PlaybackApiSettings) {
+        let s = self.lock();
+        let source = match &s.runtime {
+            Some(runtime) => runtime.integration_modes.midi_source,
+            None => s.persistent.integration_modes.midi_source,
+        };
+        (source, s.persistent.playback_api.clone())
+    }
+
     /// Only the ProPresenter section of the effective runtime settings: a copy of the section, not of every song's rows.
     pub fn effective_propresenter_settings(&self) -> ProPresenterSettings {
         let mut s = self.lock();
         if s.runtime.is_none() {
-            let r = self.resolve(&s.persistent.clone());
-            self.copies.fetch_add(1, Ordering::Relaxed);
+            let r = self.resolve(&s.persistent);
             s.runtime = Some(r);
         }
         s.runtime.as_ref().map_or_else(
             || RuntimeSettings::demo().propresenter,
             |r| r.propresenter.clone(),
         )
+    }
+
+    /// The `propresenter` section exactly as `effective_snapshot` gives it (the output switch from the integration modes
+    /// layered in), without a copy of everything else.
+    pub fn effective_snapshot_propresenter(&self) -> ProPresenterSettings {
+        let s = self.lock();
+        match &s.runtime {
+            None => s.persistent.propresenter.clone(),
+            Some(runtime) => ProPresenterSettings {
+                enabled: runtime.integration_modes.timer_output == TimerOutput::Propresenter,
+                ..runtime.propresenter.clone()
+            },
+        }
     }
 
     /// Persisted settings with the environment's effective values layered in (`effective_snapshot`).
@@ -1409,6 +1432,18 @@ impl SettingsService {
             ..runtime.propresenter.clone()
         };
         out
+    }
+
+    /// Only the time zone of the effective runtime settings (a copy of one string, not of the whole runtime).
+    pub fn effective_timezone(&self) -> String {
+        let mut s = self.lock();
+        if s.runtime.is_none() {
+            let r = self.resolve(&s.persistent);
+            s.runtime = Some(r);
+        }
+        s.runtime
+            .as_ref()
+            .map_or_else(|| RuntimeSettings::demo().timezone, |r| r.timezone.clone())
     }
 
     pub fn effective_runtime_settings(&self) -> RuntimeSettings {
@@ -1654,6 +1689,39 @@ mod keychain_tests {
         assert_eq!(fake.reads(), 0);
         service.load();
         assert_eq!(fake.reads(), 0);
+    }
+
+    /// The narrow reads the windows' checks use must give exactly what the whole-copy reads give, and copy nothing whole.
+    #[test]
+    fn narrow_effective_reads_match_the_whole_copies_and_make_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = FakeKeychain::new(None);
+        let service = service(&fake, &dir);
+        for loaded in [false, true] {
+            if loaded {
+                service.load();
+            }
+            let whole = service.effective_snapshot();
+            let whole_runtime = service.effective_runtime_settings();
+            let before = service.copies();
+            assert_eq!(
+                service.effective_snapshot_propresenter(),
+                whole.propresenter
+            );
+            assert_eq!(
+                service.effective_playback_api(),
+                (
+                    whole.integration_modes.midi_source,
+                    whole.playback_api.clone()
+                )
+            );
+            assert_eq!(service.effective_timezone(), whole_runtime.timezone);
+            assert_eq!(
+                service.effective_propresenter_settings(),
+                whole_runtime.propresenter
+            );
+            assert_eq!(service.copies(), before, "a narrow read made a whole copy");
+        }
     }
 
     #[test]

@@ -1219,8 +1219,7 @@ impl Inner {
     }
 
     fn effective(&self) -> (MidiSource, PlaybackApiSettings) {
-        let s = self.settings.effective_snapshot();
-        (s.integration_modes.midi_source, s.playback_api)
+        self.settings.effective_playback_api()
     }
 
     fn status(&self) -> PlaybackStatus {
@@ -1261,9 +1260,7 @@ impl Inner {
             .filter(|s| !s.is_empty())
             .or_else(|| {
                 self.settings
-                    .effective_snapshot()
-                    .planning_center
-                    .service_type_id
+                    .with_persistent(|p| p.planning_center.service_type_id.clone())
                     .filter(|s| !s.is_empty())
             });
         Some(py_dumps(&json!([category, plan_key(plan)])))

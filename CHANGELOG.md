@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **StagePilot no longer works hard while it sits idle, and its memory no longer creeps up.** Two causes, both found on a copy of the rig's 49 MB settings file (every song's lighting data) with the Playback, ProPresenter and Library Link fakes. (1) Almost every check the window and the follower repeat (the header, Playback status twice a second, ProPresenter, Presenter Link, Library Link, Planning Center status, the dashboard PIN check) made a whole copy of the saved settings, about 15 ms and 50 MB of memory churn each time, which kept the process busy all day and fragmented its memory. Those checks now read the one or two values they need in place; nothing else changes. On the test copy the backend went from 29 % CPU to 2 % at idle and its memory stopped growing (+33 MB in 30 minutes before, +2 MB after). (2) The dashboard rewrote its layout and saved it again about 2.5 times a second for as long as the window was open (in a browser: 10 layouts and 25 style recalculations a second doing nothing), so the window process was busy too. It now stops once the layout has settled and saves nothing while nothing moves.
+
 ## [2.46.0-rc.3] - 2026-11-28
 
 ### Fixed

@@ -148,7 +148,7 @@ pub struct LiveEnvironment {
 #[async_trait]
 impl UpdateEnvironment for LiveEnvironment {
     fn auto_update(&self) -> bool {
-        self.settings.snapshot().helper_auto_update
+        self.settings.with_persistent(|p| p.helper_auto_update)
     }
 
     fn playback_settings(&self) -> PlaybackLibrarySettings {

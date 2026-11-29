@@ -349,7 +349,7 @@ impl ProPresenterLink {
 
     /// The saved ProPresenter host while the ProPresenter output is in use; `None` when none is saved.
     pub fn saved_host(&self) -> Option<String> {
-        let saved = self.settings.effective_snapshot().propresenter;
+        let saved = self.settings.effective_snapshot_propresenter();
         (saved.enabled).then(|| host_part(&saved.host)).flatten()
     }
 
@@ -367,7 +367,8 @@ impl ProPresenterLink {
     }
 
     fn data_folder(&self) -> Option<String> {
-        self.settings.snapshot().propresenter.link.data_folder
+        self.settings
+            .with_persistent(|p| p.propresenter.link.data_folder.clone())
     }
 
     fn local_host(&self) -> Arc<dyn ProPresenterHost> {

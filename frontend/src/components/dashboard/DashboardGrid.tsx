@@ -76,6 +76,9 @@ const activeItems = (
   return layout[mode];
 };
 
+const sameItems = (a: DashboardLayoutItem[], b: DashboardLayoutItem[]) =>
+  a.length === b.length && a.every((item, index) => JSON.stringify(item) === JSON.stringify(b[index]));
+
 const itemAttributes = (item: DashboardLayoutItem) => ({
   "gs-id": item.id,
   "gs-x": item.x,
@@ -166,6 +169,10 @@ export function DashboardGrid({
     if (currentMode === "mobile") return;
     const nextItems = readGridItems();
     const current = layoutRef.current;
+    // Nothing moved: do not make a new layout object. A new object makes new `items`, which re-applies every item to the grid
+    // (and its content-fit pass runs again 400 ms later), so a pass that finds the same answer would never stop: the grid was
+    // rewritten and the layout saved about 2.5 times a second for as long as the window was open.
+    if (sameItems(current[currentMode], nextItems)) return;
     commitLayout({ ...current, [currentMode]: nextItems });
   }, [commitLayout, readGridItems]);
 

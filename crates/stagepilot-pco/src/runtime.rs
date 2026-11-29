@@ -132,7 +132,7 @@ impl PcoRuntime {
     }
 
     pub fn build_plugin(&self, bus: EventBus, store: StateStore) -> Result<PcoPlugin, PcoError> {
-        let timezone = self.settings.effective_runtime_settings().timezone;
+        let timezone = self.settings.effective_timezone();
         let plugin = PcoPlugin::new(
             bus,
             store,
