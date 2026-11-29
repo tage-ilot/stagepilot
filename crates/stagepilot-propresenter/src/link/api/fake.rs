@@ -100,6 +100,8 @@ struct State {
     /// ([`FakeApi::add_by_hand`]) or opens it ([`FakeApi::open_in_library`]).
     unopened_copies: bool,
     opened: BTreeSet<(String, String)>,
+    /// Files ProPresenter answers 403 for (MultiTracks has not authorised them), as (library, file).
+    forbidden: BTreeSet<(String, String)>,
 }
 
 pub struct FakeApi {
@@ -157,6 +159,7 @@ impl FakeApi {
                 switching: None,
                 delay: Duration::ZERO,
                 unopened_copies: false,
+                forbidden: BTreeSet::new(),
                 opened: BTreeSet::new(),
             }),
         }
@@ -391,6 +394,13 @@ impl FakeApi {
     /// does with a copy it has not opened).
     pub fn set_unopened_copies(&self, on: bool) {
         self.lock().unopened_copies = on;
+    }
+
+    /// `GET /v1/presentation/{uuid}` answers 403 for this file (`Alpha`, without `.pro`): MultiTracks has not authorised it.
+    pub fn forbid_presentation(&self, library: &str, stem: &str) {
+        self.lock()
+            .forbidden
+            .insert((library.to_string(), format!("{stem}.pro")));
     }
 
     /// A person opened the file (`Alpha (1)`, without `.pro`) in the library: ProPresenter knows it now.
@@ -800,7 +810,12 @@ impl ProPresenterApi for FakeApi {
         super::plain_id(uuid)?;
         let s = self.up(format!("presentation({uuid})"))?;
         Ok(match self.song_by_uuid(&s, uuid) {
-            Some((library, file)) => !self.is_unopened(&s, &library, &file),
+            Some((library, file)) => {
+                if s.forbidden.contains(&(library.clone(), file.clone())) {
+                    return Err(ApiError::Status(403));
+                }
+                !self.is_unopened(&s, &library, &file)
+            }
             None => false,
         })
     }

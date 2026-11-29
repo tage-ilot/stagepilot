@@ -24,8 +24,8 @@ use serde_json::{json, Map, Value};
 use stagepilot_core::state::TimerStatus;
 use stagepilot_playback::library::{LibraryPlan, LibrarySong, LibraryState, MatchConfidence};
 use stagepilot_propresenter::link::add_songs::{
-    AddSongs, ApplyRefusal, ApplyReport, Event, Guard, Place, PlanError, PlanRequest, Prepared,
-    Progress, Step, StepState, Timing, TitleFound, WantedSong, MAX_SONGS,
+    AddSongs, ApplyRefusal, ApplyReport, Event, Fallback, Guard, Place, PlanError, PlanRequest,
+    Prepared, Progress, Step, StepState, Timing, TitleFound, WantedSong, MAX_SONGS,
 };
 use stagepilot_propresenter::link::api::{ApiError, HttpApi, ProPresenterApi};
 use stagepilot_propresenter::link::status::LinkState;
@@ -45,6 +45,8 @@ const MAX_JOBS: usize = 5;
 const MAX_EVENTS: usize = 400;
 const MAX_BODY: usize = 16 * 1024;
 const MAX_PLAYLISTS_LISTED: usize = 80;
+/// The most files of the Songs library the chooser lists.
+const MAX_SONG_FILES: usize = 3000;
 
 /// Which songs were asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +64,8 @@ struct Stored {
     place: Place,
     /// The files the person picked, by the song's `ref_id`.
     sources: BTreeMap<String, String>,
+    /// The way out the person chose for a song with no usable file, by the song's `ref_id`.
+    fallbacks: BTreeMap<String, Fallback>,
     at: Instant,
 }
 
@@ -517,6 +521,7 @@ struct PreviewBody {
     playlist_id: String,
     place: Place,
     sources: BTreeMap<String, String>,
+    fallbacks: BTreeMap<String, Fallback>,
 }
 
 /// The longest file text a pick may have (`Songs / <name>.pro`).
@@ -540,6 +545,31 @@ fn parse_sources(value: Option<&Value>) -> BTreeMap<String, String> {
         .collect()
 }
 
+/// The ways out of a preview request: song `ref_id` to `{kind: "same_title" | "skeleton"}` or `{kind: "pick", file: "Songs / X.pro"}`.
+/// Never an error: what is not one of these is left out (the song is asked about as before), and the engine only reads a way out
+/// for a song that has no file of its number.
+fn parse_fallbacks(value: Option<&Value>) -> BTreeMap<String, Fallback> {
+    let Some(Value::Object(map)) = value else {
+        return BTreeMap::new();
+    };
+    let plain = |t: &str| {
+        !t.is_empty() && t.chars().count() <= MAX_PICK && !t.chars().any(char::is_control)
+    };
+    map.iter()
+        .filter_map(|(ref_id, how)| {
+            let kind = how.get("kind")?.as_str()?;
+            let chosen = match kind {
+                "same_title" => Fallback::SameTitle,
+                "skeleton" => Fallback::Skeleton,
+                "pick" => Fallback::Pick(how.get("file")?.as_str().filter(|f| plain(f))?.to_string()),
+                _ => return None,
+            };
+            plain(ref_id).then(|| (ref_id.clone(), chosen))
+        })
+        .take(MAX_SONGS)
+        .collect()
+}
+
 fn parse_preview(body: &Bytes) -> Result<PreviewBody, Json> {
     let map = parse_object(
         body,
@@ -551,6 +581,7 @@ fn parse_preview(body: &Bytes) -> Result<PreviewBody, Json> {
             "after_header",
             "place",
             "sources",
+            "fallbacks",
         ],
     )?;
     let selection = match (
@@ -593,6 +624,7 @@ fn parse_preview(body: &Bytes) -> Result<PreviewBody, Json> {
         playlist_id,
         place,
         sources: parse_sources(map.get("sources")),
+        fallbacks: parse_fallbacks(map.get("fallbacks")),
     })
 }
 
@@ -860,6 +892,19 @@ async fn titles(State(rt): State<Rt>, body: Bytes) -> Json {
     }
 }
 
+/// `GET /api/v1/propresenter-link/add-songs/songs`: the files of ProPresenter's Songs library (`Songs / Firm Foundation.pro`), for the
+/// chooser of "Pick another ProPresenter song". Reads file names only.
+async fn songs_files(State(rt): State<Rt>) -> Json {
+    let engine = match engine(&rt).await {
+        Ok(engine) => engine,
+        Err(error) => return error,
+    };
+    match engine.songs_files().await {
+        Ok(files) => ok(json!({"files": files.into_iter().take(MAX_SONG_FILES).collect::<Vec<_>>()})),
+        Err(error) => plan_error(&error),
+    }
+}
+
 /// `POST /api/v1/propresenter-link/add-songs/preview`.
 async fn preview(State(rt): State<Rt>, body: Bytes) -> Json {
     let asked = match parse_preview(&body) {
@@ -879,6 +924,7 @@ async fn preview(State(rt): State<Rt>, body: Bytes) -> Json {
         playlist_id: asked.playlist_id.clone(),
         place: asked.place.clone(),
         sources: asked.sources.clone(),
+        fallbacks: asked.fallbacks.clone(),
     };
     match engine.preview(&request).await {
         Ok(made) => {
@@ -889,6 +935,7 @@ async fn preview(State(rt): State<Rt>, body: Bytes) -> Json {
                     playlist_id: asked.playlist_id,
                     place: asked.place,
                     sources: asked.sources,
+                    fallbacks: asked.fallbacks,
                     at: Instant::now(),
                 },
             );
@@ -1032,6 +1079,7 @@ async fn prepare(
         playlist_id: stored.playlist_id.clone(),
         place: stored.place.clone(),
         sources: stored.sources.clone(),
+        fallbacks: stored.fallbacks.clone(),
     };
     let guard = PlayingGuard(rt.clone());
     let prepared = engine
@@ -1056,6 +1104,7 @@ pub fn routes() -> Router<Rt> {
     Router::new()
         .route("/api/v1/propresenter-link/playlists", get(playlists))
         .route("/api/v1/propresenter-link/add-songs/titles", post(titles))
+        .route("/api/v1/propresenter-link/add-songs/songs", get(songs_files))
         .route("/api/v1/propresenter-link/add-songs/preview", post(preview))
         .route("/api/v1/propresenter-link/add-songs/apply", post(apply))
         .route("/api/v1/propresenter-link/add-songs/jobs/{id}", get(job))

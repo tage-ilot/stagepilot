@@ -1295,3 +1295,60 @@ async fn a_pick_goes_in_the_preview_is_part_of_the_plan_and_is_what_apply_does()
     // The old id of another pick still refers to ITS pick only; the plan without a pick is another plan again.
     assert_ne!(plain["plan_id"], preview["plan_id"]);
 }
+
+const SONGS: &str = "/api/v1/propresenter-link/add-songs/songs";
+
+#[tokio::test]
+async fn a_song_that_needs_a_choice_is_continued_through_a_second_preview_and_apply_and_the_chooser_lists_songs() {
+    let w = world(Loading::Immediately).await;
+    // Delta (2002) has no file in ProPresenter and the import fails: the other song is added, Delta waits for its choice.
+    w.host.fail_imports(Some(stagepilot_propresenter::link::LinkError::Screen {
+        step: "read the search result".into(),
+        message: "The search found no song with this number.".into(),
+    }));
+    let (status, preview) = call(&w.app, "POST", PREVIEW, Some(ask(&w, &[11, 12], worship()))).await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(preview["songs"][1]["action"], "import_then_copy");
+    assert_eq!(preview["songs"][1]["offer"]["default"], "skeleton");
+    assert_eq!(preview["preflight"]["checks"].as_array().unwrap().len(), 3);
+    let (status, started) = call(&w.app, "POST", APPLY, Some(json!({"plan_id": preview["plan_id"]}))).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{started}");
+    let done = finished(&w.app, started["job_id"].as_str().unwrap()).await;
+    let report = &done["report"];
+    assert_eq!(report["outcome"], "done", "{done}");
+    assert_eq!(report["songs"][0]["status"], "added");
+    assert_eq!(report["songs"][1]["status"], "needs_choice");
+    assert_eq!(report["songs"][1]["code"], "search_empty");
+    assert!(report["songs"][1]["do_this"].as_str().unwrap().contains("MultiTracks"));
+    assert!(report["message"].as_str().unwrap().starts_with("1 added, 1 needs your choice."));
+
+    // Continue: the same songs again with the default, a second apply on the second plan.
+    let mut again = ask(&w, &[11, 12], worship());
+    again["fallbacks"] = json!({"12": {"kind": "skeleton"}});
+    let (status, second) = call(&w.app, "POST", PREVIEW, Some(again.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    assert_ne!(second["plan_id"], preview["plan_id"]);
+    assert_eq!(second["songs"][1]["action"], "skeleton");
+    assert_eq!(second["songs"][1]["via"], "skeleton");
+    assert_eq!(second["songs"][0]["already_in_playlist"], true);
+    let (_, started) = call(&w.app, "POST", APPLY, Some(json!({"plan_id": second["plan_id"]}))).await;
+    let done = finished(&w.app, started["job_id"].as_str().unwrap()).await;
+    assert_eq!(done["report"]["outcome"], "done", "{done}");
+    assert_eq!(done["report"]["songs"][1]["status"], "added");
+    let made: Vec<String> = w.host.files_of("Playback").into_iter().map(|(n, _)| n).collect();
+    assert!(made.contains(&"Delta - no lyrics yet (1).pro".to_string()), "{made:?}");
+
+    // What does not fit is ignored, never an error.
+    for junk in [json!("skeleton"), json!({"12": "skeleton"}), json!({"12": {"kind": "other"}}), json!({"12": {"kind": "pick"}}), json!({"12": {"kind": "pick", "file": 7}}), json!({"": {"kind": "skeleton"}})] {
+        let mut body = ask(&w, &[12], worship());
+        body["fallbacks"] = junk.clone();
+        let (status, answer) = call(&w.app, "POST", PREVIEW, Some(body)).await;
+        assert_eq!(status, StatusCode::OK, "{junk}: {answer}");
+    }
+
+    // The chooser: the files of the Songs library, nothing else.
+    let (status, list) = call(&w.app, "GET", SONGS, None).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let files: Vec<&str> = list["files"].as_array().unwrap().iter().map(|f| f.as_str().unwrap()).collect();
+    assert!(files.contains(&"Songs / Alpha.pro") && files.iter().all(|f| f.starts_with("Songs / ")), "{files:?}");
+}

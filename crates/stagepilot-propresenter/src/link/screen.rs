@@ -43,6 +43,10 @@ pub trait Screen: Send + Sync {
     ) -> Result<(), LinkError>;
     /// Best effort selection of a library row.
     async fn select_library(&self, name: &str) -> SelectOutcome;
+    /// Whether this computer's screen is locked; `None` when that cannot be told.
+    async fn locked(&self) -> Option<bool> {
+        None
+    }
 }
 
 /// The real screen of this computer.
@@ -183,6 +187,25 @@ impl Screen for MacScreen {
         parse_import_answer(&line)
     }
 
+    async fn locked(&self) -> Option<bool> {
+        if !cfg!(target_os = "macos") {
+            return None;
+        }
+        let run = tokio::process::Command::new("/usr/sbin/ioreg")
+            .args(["-n", "Root", "-d1"])
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .output();
+        let output = tokio::time::timeout(Duration::from_secs(5), run)
+            .await
+            .ok()?
+            .ok()?;
+        output
+            .status
+            .success()
+            .then(|| screen_is_locked(&String::from_utf8_lossy(&output.stdout)))
+    }
+
     async fn select_library(&self, name: &str) -> SelectOutcome {
         let untried = |detail: &str| SelectOutcome {
             tried: false,
@@ -245,6 +268,15 @@ pub fn parse_import_answer(line: &str) -> Result<(), LinkError> {
     Err(LinkError::Screen {
         step: "answer".into(),
         message: "The screen script gave an answer that was not understood.".into(),
+    })
+}
+
+/// Whether the text `ioreg -n Root -d1` printed says the login session's screen is locked (`"CGSSessionScreenIsLocked" = Yes`;
+/// the key is only there while it is). Nothing else in that text is read.
+pub fn screen_is_locked(ioreg: &str) -> bool {
+    ioreg.lines().any(|line| {
+        let line = line.replace(' ', "");
+        line.contains("\"CGSSessionScreenIsLocked\"=Yes") || line.contains("\"CGSSessionScreenIsLocked\"=true")
     })
 }
 
@@ -363,5 +395,20 @@ mod tests {
             "a.applescript",
             "two"
         ));
+    }
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::screen_is_locked;
+
+    #[test]
+    fn a_locked_session_says_so_in_the_console_users_and_an_unlocked_one_says_nothing() {
+        let locked = "  | |   \"IOConsoleUsers\" = ({\"kCGSSessionUserNameKey\"=\"jpl\",\"CGSSessionScreenIsLocked\"=Yes,\"kCGSSessionOnConsoleKey\"=Yes})";
+        assert!(screen_is_locked(locked));
+        assert!(screen_is_locked("\"CGSSessionScreenIsLocked\" = Yes"));
+        let open = "  | |   \"IOConsoleUsers\" = ({\"kCGSSessionUserNameKey\"=\"jpl\",\"kCGSSessionOnConsoleKey\"=Yes})";
+        assert!(!screen_is_locked(open));
+        assert!(!screen_is_locked(""));
     }
 }

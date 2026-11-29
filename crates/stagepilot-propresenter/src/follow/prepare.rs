@@ -216,6 +216,9 @@ pub struct SongStatus {
     pub readiness: Readiness,
     /// Present when the song is followed.
     pub prepared: Option<Arc<Prepared>>,
+    /// ProPresenter answers 403 for the song's file: MultiTracks has not authorised it, so ProPresenter may refuse to show it. A
+    /// warning only: the song is followed as before.
+    pub not_authorised: bool,
 }
 
 impl SongStatus {
@@ -239,6 +242,12 @@ impl SongStatus {
 pub struct Preparer {
     store: Arc<dyn BindingStore>,
     cache: tokio::sync::Mutex<FileCache>,
+    /// What ProPresenter answered about each presentation's authorisation, and when.
+    authorised: std::sync::Mutex<HashMap<String, (std::time::Instant, bool)>>,
+}
+
+fn lock_map<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 /// What one pass has already read, so each playlist is read once however many songs ask.
@@ -260,6 +269,7 @@ impl Preparer {
         Self {
             store,
             cache: tokio::sync::Mutex::new(FileCache::default()),
+            authorised: std::sync::Mutex::new(HashMap::new()),
         }
     }
 
@@ -310,6 +320,7 @@ impl Preparer {
                     why.clone()
                 },
                 prepared: None,
+                not_authorised: false,
             })
             .collect()
     }
@@ -328,6 +339,7 @@ impl Preparer {
             playback_song_id: song.playback_song_id,
             readiness,
             prepared: None,
+            not_authorised: false,
         };
         if !link_ready {
             return Self::unavailable(songs, Readiness::LinkNotReady);
@@ -372,8 +384,10 @@ impl Preparer {
                     continue;
                 }
             };
+            let uuid = binding.presentation_uuid.clone();
             match self.judge(host, song, binding, &mut cache).await {
                 Ok(prepared) => {
+                    let not_authorised = self.not_authorised(api, &uuid).await;
                     let readiness = match prepared.schedule.source {
                         Source::Cues => match &prepared.schedule.alignment {
                             None => Readiness::Cues,
@@ -402,12 +416,30 @@ impl Preparer {
                         playback_song_id: song.playback_song_id,
                         readiness,
                         prepared: Some(Arc::new(prepared)),
+                        not_authorised,
                     });
                 }
                 Err(readiness) => out.push(verdict(song, readiness)),
             }
         }
         out
+    }
+
+    /// Whether ProPresenter answers 403 for this presentation (MultiTracks has not authorised the file). Asked at most once in five
+    /// minutes for one presentation: the answer is a big one and does not change by itself. An answer that is not a clear 403 says no.
+    async fn not_authorised(&self, api: &dyn ProPresenterApi, uuid: &str) -> bool {
+        const KEEP: std::time::Duration = std::time::Duration::from_secs(300);
+        if let Some((at, said)) = lock_map(&self.authorised).get(uuid) {
+            if at.elapsed() < KEEP {
+                return *said;
+            }
+        }
+        let said = matches!(
+            api.presentation_opened(uuid).await,
+            Err(ApiError::Status(403))
+        );
+        lock_map(&self.authorised).insert(uuid.to_string(), (std::time::Instant::now(), said));
+        said
     }
 
     /// The song's binding: the remembered one while its item is still in its playlist, else the one found in the active playlist

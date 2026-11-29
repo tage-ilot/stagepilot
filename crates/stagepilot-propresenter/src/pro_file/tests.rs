@@ -958,3 +958,113 @@ fn ordinals_read_naturally() {
         ]
     );
 }
+
+// ---- a copy under Playback's number, and a skeleton ----------------------------------------------------------------------------
+
+#[test]
+fn a_copy_can_say_playbacks_number_and_changes_nothing_else_than_that_number() {
+    let source = song_with_full().id(18885).build();
+    let request = CopyRequest {
+        sections: &s(&["Intro", "Verse 1", "Chorus"]),
+        key: Some("Eb"),
+        arrangement_name: "Playback",
+        now: 5,
+    };
+    let plain = build_copy(&source, &request, &mut ids()).unwrap();
+    let carried = build_copy_for(&source, &request, Some(28_708), &mut ids()).unwrap();
+    // Without a number asked for the copy keeps the song's own, as ever.
+    assert_eq!(Song::read(&plain.bytes).unwrap().multitracks_id, Some(18885));
+    assert_eq!(Song::read(&carried.bytes).unwrap().multitracks_id, Some(28_708));
+    // Everything else read from the file is the same: names, groups, arrangements, key.
+    let (a, mut b) = (Song::read(&plain.bytes).unwrap(), Song::read(&carried.bytes).unwrap());
+    b.multitracks_id = a.multitracks_id;
+    assert_eq!(a, b);
+    // The number it already has is not "changed": the bytes are the plain copy's.
+    let same = build_copy_for(&source, &request, Some(18885), &mut ids()).unwrap();
+    assert_eq!(same.bytes, plain.bytes);
+    // A song with no licence record at all gets one.
+    let bare = song_with_full().build();
+    let bare_song = Song::read(&bare).unwrap();
+    let made = build_copy_for(&bare, &request, Some(28_708), &mut ids()).unwrap();
+    assert_eq!(Song::read(&made.bytes).unwrap().multitracks_id, Some(28_708));
+    assert_ne!(bare_song.multitracks_id, Some(28_708));
+}
+
+#[test]
+fn a_skeleton_has_playbacks_sections_as_groups_with_no_slides_and_none_of_the_patterns_words() {
+    let pattern = song_with_full().id(18885).build();
+    let sections = s(&["Count Off", "Intro", "Verse 1", "Chorus", "Verse 1", "Chorus", "Bridge", "Chorus"]);
+    let made = build_skeleton(
+        &pattern,
+        &SkeletonRequest {
+            sections: &sections,
+            key: Some("Eb"),
+            arrangement_name: "Playback",
+            name: "Brand New - no lyrics yet",
+            multitracks_id: 28_708,
+            now: 9,
+        },
+        &mut ids(),
+    )
+    .unwrap();
+    let song = Song::read(&made.bytes).unwrap();
+    assert_eq!(song.name, "Brand New - no lyrics yet");
+    assert_eq!(song.multitracks_id, Some(28_708));
+    // One group per distinct section in the order Playback first plays them; Count Off is the blank group; no slide in any.
+    let names: Vec<&str> = song.groups.iter().map(|g| g.name.as_str()).collect();
+    assert_eq!(names, ["", "Intro", "Verse 1", "Chorus", "Bridge"]);
+    assert!(song.groups.iter().all(|g| g.cue_ids.is_empty()));
+    assert_eq!(song.arrangements.len(), 1);
+    assert!(song.already_plays(&sections, Some("Eb")));
+    assert!(resolve(&song, &sections).iter().all(Mapped::is_mapped));
+    // Every uuid is new (none of the pattern's) and nothing of its words, notes or key is there.
+    let pattern_song = Song::read(&pattern).unwrap();
+    for g in &song.groups {
+        assert!(pattern_song.groups.iter().all(|p| p.uuid != g.uuid));
+    }
+    assert_ne!(song.uuid, pattern_song.uuid);
+    assert!(!made.bytes.windows(6).any(|w| w == b"chorus"));
+    assert_eq!(made.key, KeyOutcome::Written("Eb".into()));
+    // The same input gives the same bytes.
+    let again = build_skeleton(
+        &pattern,
+        &SkeletonRequest {
+            sections: &sections,
+            key: Some("Eb"),
+            arrangement_name: "Playback",
+            name: "Brand New - no lyrics yet",
+            multitracks_id: 28_708,
+            now: 9,
+        },
+        &mut ids(),
+    )
+    .unwrap();
+    assert_eq!(again.bytes, made.bytes);
+}
+
+#[test]
+fn a_skeleton_needs_a_pattern_with_a_group_and_sections() {
+    let request = |sections: &'static [String]| SkeletonRequest {
+        sections,
+        key: None,
+        arrangement_name: "Playback",
+        name: "X - no lyrics yet",
+        multitracks_id: 1,
+        now: 1,
+    };
+    let no_groups = SyntheticSong::new("Empty").id(5).build();
+    let some = Box::leak(Box::new(s(&["Intro"])));
+    assert!(matches!(
+        build_skeleton(&no_groups, &request(some), &mut ids()),
+        Err(ProError::CopyCheckFailed(_))
+    ));
+    let none = Box::leak(Box::new(Vec::<String>::new()));
+    assert!(matches!(
+        build_skeleton(&song_with_full().build(), &request(none), &mut ids()),
+        Err(ProError::CopyCheckFailed(_))
+    ));
+    assert!(matches!(
+        build_skeleton(b"not a song", &request(some), &mut ids()),
+        Err(ProError::NotASong)
+    ));
+}

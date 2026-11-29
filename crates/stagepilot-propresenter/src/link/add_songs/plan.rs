@@ -1,8 +1,8 @@
 //! The preview: what would be done, decided from what ProPresenter has now. Reads only.
 
 use super::{
-    guesses_of, AddSongs, ChosenBy, MappingLine, Place, Plan, PlanRequest, PlaylistPlan,
-    SongAction, SongPlan, WantedSong, MAX_SONGS,
+    guesses_of, AddSongs, ChosenBy, Fallback, MappingLine, Place, Plan, PlanRequest,
+    PlaylistPlan, SongAction, SongPlan, WantedSong, MAX_SONGS,
 };
 use crate::link::api::{ApiError, LibraryEntry, PlaylistRef};
 use crate::link::{HostInfo, IndexEntry, LibraryFile, LinkError, PLAYBACK_LIBRARY, SONGS_LIBRARY};
@@ -100,7 +100,7 @@ fn lower(name: &str) -> String {
 }
 
 /// A title or a file name to compare: lower case, trimmed, single spaces.
-fn same_key(text: &str) -> String {
+pub(super) fn same_key(text: &str) -> String {
     text.split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
@@ -144,6 +144,22 @@ pub(super) fn used_note(by: ChosenBy, file: &str, playback_title: bool) -> Strin
         }
         ChosenBy::Title => format!("Used \"{name}\": its name matches the title."),
     }
+}
+
+/// The name `claim_copy_name` would give, without taking it.
+pub(super) fn peek_copy_name(base: &str, taken: &BTreeSet<String>) -> String {
+    let mut n = 1u32;
+    loop {
+        let name = copy_file_name(base, n);
+        if !taken.contains(&lower(&name)) {
+            return name;
+        }
+        n += 1;
+    }
+}
+
+pub(super) fn claim_copy_name_pub(base: &str, taken: &mut BTreeSet<String>) -> String {
+    claim_copy_name(base, taken)
 }
 
 /// The lowest `n` from 1 for which `<base> (n)` is not taken; the name is taken then.
@@ -330,7 +346,7 @@ impl AddSongs {
         }
     }
 
-    async fn song_of(&self, library: &str, file: &str) -> Option<Song> {
+    pub(super) async fn song_of(&self, library: &str, file: &str) -> Option<Song> {
         let bytes = self.host.read_file(library, file).await.ok()?;
         Song::read(&bytes).ok()
     }
@@ -360,8 +376,15 @@ impl AddSongs {
         ordered.sort_by_key(|w| w.position);
         for wanted in ordered {
             songs.push(
-                self.plan_song(wanted, &world, &mut taken, &in_playlist, &request.sources)
-                    .await,
+                self.plan_song(
+                    wanted,
+                    &world,
+                    &mut taken,
+                    &in_playlist,
+                    &request.sources,
+                    &request.fallbacks,
+                )
+                .await,
             );
         }
         let (insert_at, blocked) = match insert_position(&items, &request.place) {
@@ -369,10 +392,29 @@ impl AddSongs {
             Err(why) => (items.len(), Some(why)),
         };
         let stuck = songs.iter().filter(|s| s.action.is_stuck()).count();
+        let needs_choice = songs
+            .iter()
+            .filter(|s| s.action == SongAction::NeedsFallback)
+            .count();
         let to_add = songs
             .iter()
-            .filter(|s| !s.action.is_stuck() && !s.already_in_playlist)
+            .filter(|s| {
+                !s.action.is_stuck()
+                    && s.action != SongAction::NeedsFallback
+                    && !s.already_in_playlist
+            })
             .count();
+        // What a screen step needs, asked only when a song will use the screen (or would have, had the screen been usable).
+        let preflight = if songs.iter().any(|s| {
+            matches!(
+                s.action,
+                SongAction::ImportThenCopy | SongAction::NeedsFallback
+            ) && !s.already_in_playlist
+        }) {
+            Some(self.preflight().await)
+        } else {
+            None
+        };
         let mut warnings = Vec::new();
         let already = songs.iter().filter(|s| s.already_in_playlist).count();
         if already > 0 {
@@ -402,6 +444,8 @@ impl AddSongs {
             playlist,
             to_add: u32::try_from(to_add).unwrap_or(u32::MAX),
             stuck: u32::try_from(stuck).unwrap_or(u32::MAX),
+            needs_choice: u32::try_from(needs_choice).unwrap_or(u32::MAX),
+            preflight,
             songs,
             propresenter: None,
             can_import: world.info.can_import,
@@ -419,6 +463,7 @@ impl AddSongs {
         taken: &mut BTreeSet<String>,
         in_playlist: &HashSet<String>,
         sources: &BTreeMap<String, String>,
+        fallbacks: &BTreeMap<String, Fallback>,
     ) -> SongPlan {
         let pick = sources.get(&wanted.ref_id);
         let mut plan = SongPlan {
@@ -436,6 +481,9 @@ impl AddSongs {
             import_as: None,
             reason: None,
             choices: Vec::new(),
+            offer: None,
+            via: None,
+            template_file: None,
             chosen_by: None,
             chosen_file: None,
             notes: Vec::new(),
@@ -532,7 +580,17 @@ impl AddSongs {
                     .plan_copy(plan, wanted, &[(*newest).clone()], taken, true, pick)
                     .await;
             }
-            return self.plan_import(plan, wanted, world, taken);
+            // No file of this number: the number decides, so no file is picked by its title. The import is planned (or, when it cannot
+            // be tried, the song waits for its offered default); the offer is read before the import claims its names.
+            if let Some(chosen) = fallbacks.get(&wanted.ref_id) {
+                return self
+                    .plan_fallback(plan, wanted, id, world, taken, chosen)
+                    .await;
+            }
+            let offer = self.offer_for(wanted, id, world, taken).await;
+            let mut plan = self.plan_import(plan, wanted, world, taken);
+            plan.offer = Some(offer);
+            return plan;
         }
         let candidates: Vec<IndexEntry> = sources
             .into_iter()
@@ -551,6 +609,8 @@ impl AddSongs {
         taken: &mut BTreeSet<String>,
     ) -> SongPlan {
         if !world.info.can_import {
+            // Not stuck: the song is not added by this change and waits for its offered default (Continue).
+            plan.action = SongAction::NeedsFallback;
             plan.reason = Some(format!(
                 "ProPresenter does not have this song and it cannot be imported from here. {}",
                 world.info.import_blocker.clone().unwrap_or_else(|| {
@@ -784,6 +844,7 @@ fn plan_id(plan: &Plan, sources: &BTreeMap<String, String>) -> String {
     let mut copy = plan.clone();
     copy.plan_id = String::new();
     copy.propresenter = None;
+    copy.preflight = None;
     let bytes = serde_json::to_vec(&copy).unwrap_or_default();
     let mut digest = Sha256::new();
     digest.update(&bytes);

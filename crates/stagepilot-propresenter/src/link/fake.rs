@@ -29,6 +29,9 @@ struct State {
     imports: Vec<(String, String, Option<String>)>,
     selected: Vec<String>,
     select_tries: bool,
+    /// Every import fails with this (until it is cleared), the way a locked screen or a missing permission would.
+    import_error: Option<LinkError>,
+    locked: Option<bool>,
 }
 
 /// A ProPresenter computer in memory.
@@ -99,6 +102,16 @@ impl FakeHost {
         self.lock()
             .import_by_id
             .insert(multitracks_id.to_string(), bytes.to_vec());
+    }
+
+    /// Every import fails with this error from now on (`None` clears it); the call is still logged.
+    pub fn fail_imports(&self, error: Option<LinkError>) {
+        self.lock().import_error = error;
+    }
+
+    /// What `screen_locked` answers (`None`: the host cannot tell).
+    pub fn set_locked(&self, locked: Option<bool>) {
+        self.lock().locked = locked;
     }
 
     /// The next call (whatever it is) fails with this error.
@@ -279,6 +292,9 @@ impl ProPresenterHost for FakeHost {
         if let Some(playlist) = &playlist {
             playlist_name(playlist)?;
         }
+        if let Some(error) = s.import_error.clone() {
+            return Err(error);
+        }
         if !s.can_import {
             return Err(LinkError::CannotImport(s.blocker.clone().unwrap_or_else(
                 || "A song cannot be imported from this computer.".into(),
@@ -299,6 +315,10 @@ impl ProPresenterHost for FakeHost {
         songs.insert(file.clone(), bytes);
         s.imports.push((id, name, playlist));
         Ok(file)
+    }
+
+    async fn screen_locked(&self) -> Option<bool> {
+        self.lock().locked
     }
 
     async fn select_library(&self, name: &str) -> Result<SelectOutcome, LinkError> {

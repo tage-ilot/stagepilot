@@ -16,12 +16,14 @@
 
 mod apply;
 mod as_is;
+mod fallback;
 mod plan;
 
 pub use apply::{
     ApplyOutcome, ApplyRefusal, ApplyReport, Event, Guard, Prepared, Progress, SongResult,
-    SongStatus, Step, StepState, Timing,
+    SongStatus, Step, StepState, Timing, NOT_AUTHORISED_WORDS,
 };
+pub use fallback::{CheckState, Preflight, PreflightCheck};
 pub use as_is::{TitleFound, TitleMatch};
 pub use plan::{clean_name, copy_file_name, PlanError};
 
@@ -84,6 +86,48 @@ pub struct PlanRequest {
     /// (`Songs / Firm Foundation.pro`). A key that is no song of this request or a file that is none of THAT song's
     /// candidates is ignored (the song is asked about as before), never an error.
     pub sources: BTreeMap<String, String>,
+    /// What the person chose for a song that has no usable ProPresenter file (the song's `ref_id` to the way out). Only read
+    /// for a song whose MultiTracks number no file in ProPresenter has: a song that has a file is never changed by it.
+    pub fallbacks: BTreeMap<String, Fallback>,
+}
+
+/// The way out a person chose for a song whose MultiTracks number has no usable file in ProPresenter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fallback {
+    /// Copy the file of the same title that has another MultiTracks number, sections mapped by name.
+    SameTitle,
+    /// A copy with Playback's sections and no lyrics yet.
+    Skeleton,
+    /// Copy this file of the Songs library (written as `choices` lists it: `Songs / Firm Foundation.pro`).
+    Pick(String),
+}
+
+/// Which way out a copy was made by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export, rename = "AddSongsFallbackKind")]
+pub enum FallbackKind {
+    SameTitle,
+    Skeleton,
+    Pick,
+}
+
+/// What is offered for a song that has no usable file: ONE pre-selected default, applied by a Continue that asks for it. The
+/// other ways out (try the import again, pick another song, skip) are always there and need nothing from the engine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export, rename = "AddSongsOffer")]
+pub struct FallbackOffer {
+    /// The default: `same_title` or `skeleton`; `None` when neither can be made (ProPresenter has no song to use as a pattern).
+    pub default: Option<FallbackKind>,
+    /// The plain sentence of the default: `Same title, different MultiTracks number (18885, Playback has 28708). Mapped by section names.`
+    pub text: String,
+    /// The file the default copies from, `Songs / I Thank God.pro`.
+    pub source: Option<String>,
+    /// The other file's MultiTracks number (`same_title`).
+    #[ts(type = "number | null")]
+    pub other_id: Option<u64>,
+    /// What the copy will be called, without `.pro`.
+    pub file: Option<String>,
 }
 
 /// How the file of a song with more than one candidate was settled.
@@ -113,6 +157,12 @@ pub enum SongAction {
     AsIs,
     /// More than one file in ProPresenter could be this song and StagePilot does not guess which.
     NeedsChoice,
+    /// No file in ProPresenter has this song's MultiTracks number and the import cannot be tried now (`reason` says why): the
+    /// song is not added by this change and goes to its offered default when the person says Continue. Never stuck.
+    NeedsFallback,
+    /// A new file made from an existing song used as a pattern: Playback's sections as groups with no slides, named `no lyrics yet`.
+    /// Only the person's Continue asks for it.
+    Skeleton,
     /// Nothing can be done for this song, and `reason` says why.
     Blocked,
 }
@@ -205,6 +255,13 @@ pub struct SongPlan {
     /// The files that could be this song, as `Songs / Firm Foundation.pro`: for `needs_choice` the ones to pick from; for a
     /// song settled by a pick or by the title rule the same list, so the person can pick another.
     pub choices: Vec<String>,
+    /// What is offered when no file has this song's number (the import is planned or cannot be tried).
+    pub offer: Option<FallbackOffer>,
+    /// The way out this copy is made by (the person asked for it).
+    pub via: Option<FallbackKind>,
+    #[serde(skip)]
+    #[ts(skip)]
+    pub template_file: Option<(String, String)>,
     /// Set when `choices` had more than one file and one was used: by the person's pick or by the title rule.
     pub chosen_by: Option<ChosenBy>,
     /// The file used, written as in `choices`, when `chosen_by` is set.
@@ -253,6 +310,10 @@ pub struct Plan {
     pub to_add: u32,
     /// Songs that are `blocked` or `needs_choice`.
     pub stuck: u32,
+    /// Songs that go to their offered default only when the person says Continue (`needs_fallback`).
+    pub needs_choice: u32,
+    /// Before any screen step: what is ready for it and what is not. Not part of the plan's identity.
+    pub preflight: Option<Preflight>,
     /// The playlist side is fine and at least one song can be added.
     pub can_apply: bool,
     /// ProPresenter's own words (`ProPresenter 19.0.1 (API v1)`), not part of the plan's identity.

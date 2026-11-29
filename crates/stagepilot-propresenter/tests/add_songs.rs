@@ -211,6 +211,7 @@ fn request(rig: &Rig, songs: Vec<WantedSong>, place: Place) -> PlanRequest {
         playlist_id: rig.playlist.clone(),
         place,
         sources: Default::default(),
+        fallbacks: Default::default(),
     }
 }
 
@@ -372,7 +373,8 @@ async fn every_reason_a_song_is_blocked_is_said_in_plain_words() {
     assert!(reason(1).contains("Instrumental"));
     assert!(reason(2).contains("rental"), "{}", reason(2));
     assert!(reason(3).contains("no sections"), "{}", reason(3));
-    assert_eq!(plan.songs[4].action, SongAction::Blocked);
+    // The import cannot be tried: not stuck, the song waits for its offered default (Continue).
+    assert_eq!(plan.songs[4].action, SongAction::NeedsFallback);
     assert!(
         reason(4).contains("cannot be imported from here"),
         "{}",
@@ -380,7 +382,8 @@ async fn every_reason_a_song_is_blocked_is_said_in_plain_words() {
     );
     assert!(reason(4).contains("Allow Accessibility"));
     assert_eq!(plan.songs[5].action, SongAction::Copy);
-    assert_eq!(plan.stuck, 5);
+    assert_eq!(plan.stuck, 4);
+    assert_eq!(plan.needs_choice, 1);
     assert_eq!(plan.to_add, 1);
     assert!(plan.can_apply);
     assert!(!plan.can_import);
@@ -545,6 +548,7 @@ async fn several_files_for_one_song_take_the_one_that_works_or_ask() {
         playlist_id: playlist.clone(),
         place: Place::End,
         sources: Default::default(),
+        fallbacks: Default::default(),
     };
     let plan = engine.preview(&ask(&["Intro", "Chorus"])).await.unwrap();
     assert_eq!(
@@ -586,6 +590,7 @@ async fn several_files_for_one_song_take_the_one_that_works_or_ask() {
             playlist_id: playlist2,
             place: Place::End,
             sources: Default::default(),
+            fallbacks: Default::default(),
         })
         .await
         .unwrap();
@@ -915,6 +920,7 @@ async fn a_song_from_the_playback_library_alone_is_copied_from_its_newest_copy()
             playlist_id: playlist,
             place: Place::End,
             sources: Default::default(),
+            fallbacks: Default::default(),
         })
         .await
         .unwrap();
@@ -1075,12 +1081,17 @@ async fn a_wrong_song_from_the_import_stops_that_song_and_the_playlist_stays() {
         .apply(&req, &plan.plan_id, &[], &Quiet, &Log::default())
         .await
         .unwrap();
-    assert_eq!(report.outcome, ApplyOutcome::Stopped, "{report:#?}");
+    // The middle song went wrong; the others are in the playlist (one write) and the wrong one says what to do.
+    assert_eq!(report.outcome, ApplyOutcome::Done, "{report:#?}");
     let delta = &report.songs[1];
-    assert_eq!(delta.status, SongStatus::Failed);
+    assert_eq!(delta.status, SongStatus::NeedsChoice);
     assert_eq!(delta.code.as_deref(), Some("wrong_song"));
-    assert_eq!(report.songs[2].status, SongStatus::NotTried);
-    assert!(rig.api.puts().is_empty());
+    assert!(delta.do_this.is_some());
+    assert!(delta.offer.is_some());
+    assert_eq!(report.songs[0].status, SongStatus::Added);
+    assert_eq!(report.songs[2].status, SongStatus::Added);
+    assert_eq!(rig.api.puts().len(), 1);
+    assert!(report.message.starts_with("2 added, 1 needs your choice."), "{}", report.message);
     assert!(report.backup.is_some());
 }
 
@@ -1100,7 +1111,8 @@ async fn sections_that_do_not_match_after_an_import_fail_that_song_in_plain_word
         .apply(&req, &plan.plan_id, &[], &Quiet, &Log::default())
         .await
         .unwrap();
-    assert_eq!(report.outcome, ApplyOutcome::Stopped);
+    assert_eq!(report.outcome, ApplyOutcome::NeedsChoice);
+    assert_eq!(report.songs[0].status, SongStatus::NeedsChoice);
     assert_eq!(report.songs[0].code.as_deref(), Some("unmapped"));
     assert!(
         report.songs[0]
@@ -1809,7 +1821,7 @@ async fn each_layer_that_shows_something_stops_the_import_before_anything_is_typ
             report.message
         );
         assert_eq!(report.songs[0].code.as_deref(), Some("live_on_screen"));
-        assert_eq!(report.songs[0].status, SongStatus::NotTried);
+        assert_eq!(report.songs[0].status, SongStatus::NeedsChoice);
         assert!(!report.playlist_changed);
         assert!(rig.api.puts().is_empty());
         assert_eq!(
@@ -1905,16 +1917,15 @@ async fn it_is_asked_again_right_before_the_import_and_files_already_made_are_ke
         .apply(&req, &plan.plan_id, &[], &Quiet, &Log::default())
         .await
         .unwrap();
-    assert_eq!(report.outcome, ApplyOutcome::LiveOnScreen, "{report:#?}");
+    // The song on screen waits for its choice; the one that needs no screen is written.
+    assert_eq!(report.outcome, ApplyOutcome::Done, "{report:#?}");
+    assert_eq!(report.songs[1].status, SongStatus::NeedsChoice);
     assert_eq!(report.songs[1].code.as_deref(), Some("live_on_screen"));
+    assert_eq!(report.songs[0].status, SongStatus::Added);
     assert_eq!(screen_calls(&rig.host), Vec::<String>::new());
-    assert!(rig.api.puts().is_empty(), "the playlist was not written");
-    assert_eq!(
-        rig.host.files_of("Playback").len(),
-        1,
-        "the copy made before is kept"
-    );
-    // Clear: try again. The copy that was made is used, the import runs, the playlist is written once.
+    assert_eq!(rig.api.puts().len(), 1, "the playlist was written for the song that was ready");
+    assert_eq!(rig.host.files_of("Playback").len(), 1);
+    // Clear: try again. The song in the playlist stays as it is, the import runs, the playlist is written once more.
     rig.api.queue_layers(Vec::new());
     let plan2 = rig.engine.preview(&req).await.unwrap();
     let report = rig
@@ -1924,7 +1935,7 @@ async fn it_is_asked_again_right_before_the_import_and_files_already_made_are_ke
         .unwrap();
     assert_eq!(report.outcome, ApplyOutcome::Done, "{report:#?}");
     assert_eq!(screen_calls(&rig.host).len(), 1);
-    assert_eq!(rig.api.puts().len(), 1);
+    assert_eq!(rig.api.puts().len(), 2);
 }
 
 #[tokio::test]
@@ -2434,6 +2445,7 @@ async fn songs_land_at_the_end_of_the_chosen_section_or_the_end_of_the_playlist(
             playlist_id: playlist.clone(),
             place: place.clone(),
             sources: Default::default(),
+            fallbacks: Default::default(),
         };
         let plan = rig.engine.preview(&req).await.unwrap();
         assert!(plan.can_apply, "{place:?}: {:?}", plan.playlist.blocked);
@@ -2465,6 +2477,7 @@ async fn a_header_name_the_playlist_has_twice_is_refused_with_a_plain_line() {
         playlist_id: playlist,
         place: Place::AfterHeader("Worship".into()),
         sources: Default::default(),
+        fallbacks: Default::default(),
     };
     let plan = rig.engine.preview(&req).await.unwrap();
     assert_eq!(

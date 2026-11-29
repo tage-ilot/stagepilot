@@ -1672,3 +1672,21 @@ async fn the_position_moves_on_by_itself_so_a_slide_never_waits_for_a_heartbeat(
         assert!(r.late_ms.unwrap() <= 100.0, "{r:?}");
     }
 }
+
+#[tokio::test]
+async fn a_403_from_propresenter_is_a_warning_on_the_song_and_it_is_still_followed() {
+    let rig = rig();
+    rig.api.focus_playlist(&rig.playlist, 0);
+    // MultiTracks has not authorised Second Song's file: ProPresenter answers 403 for it.
+    rig.api.forbid_presentation("Playback", "Second Song");
+    let statuses = rig
+        .preparer
+        .prepare(&*rig.host, &*rig.api, &inputs(true), true)
+        .await;
+    assert!(!statuses[0].not_authorised);
+    assert!(statuses[1].not_authorised);
+    assert!(!statuses[2].not_authorised);
+    // Nothing else changes: the song is judged and followed as before.
+    assert!(statuses[1].prepared.is_some());
+    assert_eq!(statuses[1].readiness.following(), Some("bars"));
+}
