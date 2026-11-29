@@ -53,7 +53,7 @@ export const libraryPlan = (songs: LibraryPlanSong[], over: Partial<LibraryPlan>
 export const libraryController = (state: HelperState = "ready", over: Partial<PlaybackLibraryController> = {}): PlaybackLibraryController => {
   const status = libraryStatus(state);
   return {
-    target: "10.30.0.141", address: "", status, plan: status.active ? libraryPlan([librarySongOf("Song One", 1)]) : null, error: null, pending: null,
-    canPair: true, saveAddress: vi.fn().mockResolvedValue(true), chooseSetlist: vi.fn().mockResolvedValue(true), pairSong: vi.fn().mockResolvedValue(true), unpairSong: vi.fn().mockResolvedValue(true), check: vi.fn(), watch: vi.fn(), ...over,
+    target: "10.30.0.141", address: "", status, plan: status.active ? libraryPlan([librarySongOf("Song One", 1)]) : null, error: null, pending: null, permissionAnswer: null,
+    canPair: true, saveAddress: vi.fn().mockResolvedValue(true), chooseSetlist: vi.fn().mockResolvedValue(true), pairSong: vi.fn().mockResolvedValue(true), unpairSong: vi.fn().mockResolvedValue(true), askPermission: vi.fn().mockResolvedValue(true), check: vi.fn(), watch: vi.fn(), ...over,
   };
 };

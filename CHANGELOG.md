@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **"Ask macOS to allow it": the Library Link's permission is a real macOS window.** Switching on Playback's Remote Connections by itself needs a one-time macOS Accessibility permission for Playback Library on the Playback computer, and until now you had to find it in System Settings and add it by hand. Library Link 0.5.1 asks macOS the proper way, so the Allow window appears on the Playback computer: when its installer finishes, and whenever you press **Ask macOS to allow it** under the Playback status in Configuration > Playback. The line says `Look for the macOS window on the Playback computer and click Allow.` while the window waits, `Not allowed yet.` (with the System Settings path as the fallback) if you have not allowed it, and `Allowed.` when you have; the Remote Connections switch then works without anyone going to that computer. Only a person at the Playback computer can click Allow; StagePilot and the Library Link grant nothing. A Library Link before 0.5.1 keeps today's by-hand sentence and has no button; this StagePilot carries Library Link 0.5.1.
+
 ## [2.46.0-rc.3] - 2026-11-28
 
 ### Fixed

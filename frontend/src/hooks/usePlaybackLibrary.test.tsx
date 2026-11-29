@@ -13,6 +13,7 @@ vi.mock("../api", () => ({
   choosePlaybackLibrarySetlist: vi.fn(),
   pairPlaybackLibrarySong: vi.fn(),
   unpairPlaybackLibrarySong: vi.fn(),
+  askPlaybackLibraryPermission: vi.fn(),
   getSettings: vi.fn(),
 }));
 
@@ -200,5 +201,36 @@ describe("usePlaybackLibrary", () => {
     expect(done).toBe(false);
     expect(api.pairPlaybackLibrarySong).not.toHaveBeenCalled();
     expect(api.unpairPlaybackLibrarySong).not.toHaveBeenCalled();
+  });
+  it("asking macOS for the permission sends one request, keeps the answer and looks at the Library Link at once", async () => {
+    vi.mocked(api.askPlaybackLibraryPermission).mockResolvedValue({ permission: "asked", asked: true, pane_opened: false, message: null, retry_after_s: 60 });
+    const { result } = renderHook(() => usePlaybackLibrary(true, settings("10.30.0.141"), vi.fn()));
+    await waitFor(() => expect(result.current.status).not.toBeNull());
+    const reads = vi.mocked(api.getPlaybackLibraryStatus).mock.calls.length;
+    let done: boolean | undefined;
+    await act(async () => { done = await result.current.askPermission(); });
+    expect(done).toBe(true);
+    expect(api.askPlaybackLibraryPermission).toHaveBeenCalledTimes(1);
+    expect(result.current.permissionAnswer?.value.permission).toBe("asked");
+    expect(vi.mocked(api.getPlaybackLibraryStatus).mock.calls.length).toBeGreaterThan(reads);
+    expect(vi.mocked(api.getPlaybackLibraryStatus).mock.calls.at(-1)?.[0]).toBe(true);
+    expect(result.current.pending).toBeNull();
+    expect(result.current.error).toBeNull();
+  });
+
+  it("a refusal is said in words, the answer stays what it was, and a remote viewer asks nothing", async () => {
+    vi.mocked(api.askPlaybackLibraryPermission).mockRejectedValue(new Error("This Library Link is older and cannot ask macOS."));
+    const { result } = renderHook(() => usePlaybackLibrary(true, settings("10.30.0.141"), vi.fn()));
+    await waitFor(() => expect(result.current.status).not.toBeNull());
+    let done: boolean | undefined;
+    await act(async () => { done = await result.current.askPermission(); });
+    expect(done).toBe(false);
+    expect(result.current.error).toContain("older");
+    expect(result.current.permissionAnswer).toBeNull();
+    vi.mocked(api.askPlaybackLibraryPermission).mockClear();
+    const viewer = renderHook(() => usePlaybackLibrary(false, settings("10.30.0.141"), vi.fn()));
+    await act(async () => { done = await viewer.result.current.askPermission(); });
+    expect(done).toBe(false);
+    expect(api.askPlaybackLibraryPermission).not.toHaveBeenCalled();
   });
 });

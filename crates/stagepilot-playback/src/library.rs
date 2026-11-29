@@ -83,6 +83,68 @@ pub enum RemoteState {
     Failed,
 }
 
+/// Whether macOS has let the helper operate Playback's window (`playback_remote.permission` of `GET /health`, helper 0.5.1 and
+/// newer): the Accessibility permission, which only the person at that computer can grant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum PermissionState {
+    Granted,
+    NotGranted,
+    /// The helper asked macOS a moment ago; its window is waiting for the person.
+    Asked,
+    Unknown,
+}
+
+fn permission_of(value: Option<&Value>) -> Option<PermissionState> {
+    match value?.as_str()? {
+        "granted" => Some(PermissionState::Granted),
+        "not_granted" => Some(PermissionState::NotGranted),
+        "asked" => Some(PermissionState::Asked),
+        "unknown" => Some(PermissionState::Unknown),
+        _ => None,
+    }
+}
+
+/// What the helper answers to `POST /permission/request` (helper 0.5.1 and newer): where the permission stands after it asked macOS.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export)]
+pub struct PermissionAnswer {
+    pub permission: PermissionState,
+    /// macOS was asked for its window in this request (false: nothing to ask, or it was asked a moment ago).
+    pub asked: bool,
+    /// The helper opened System Settings at the Accessibility pane because the window could not come from it.
+    pub pane_opened: bool,
+    /// The helper's own plain sentence.
+    pub message: Option<String>,
+    /// When another ask is accepted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional, as = "Option<u32>")]
+    pub retry_after_s: Option<u32>,
+}
+
+/// Reads the helper's answer; anything without a known `permission` is not an answer.
+pub fn parse_permission_answer(value: &Value) -> Option<PermissionAnswer> {
+    let object = value.as_object()?;
+    let object = Value::Object(object.clone());
+    Some(PermissionAnswer {
+        permission: permission_of(object.get("permission"))?,
+        asked: object
+            .get("asked")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        pane_opened: object
+            .get("pane_opened")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        message: text_of(&object, "message").map(|m| m.chars().take(200).collect()),
+        retry_after_s: object
+            .get("retry_after_s")
+            .and_then(Value::as_u64)
+            .map(|n| n.min(3600) as u32),
+    })
+}
+
 /// `playback_remote` of `GET /health`: absent on helpers older than 0.5.0 (and then nothing about it is said).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[ts(export)]
@@ -95,6 +157,11 @@ pub struct PlaybackRemote {
     /// The helper's own plain sentence (for `failed`), when it has one.
     pub message: Option<String>,
     pub last_attempt_utc: Option<String>,
+    /// Whether macOS has allowed the helper to operate Playback's window (helper 0.5.1 and newer; absent on an older one, which has no
+    /// way to ask macOS for it either).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional, as = "Option<PermissionState>")]
+    pub permission: Option<PermissionState>,
 }
 
 /// Reads `playback_remote`. Anything that is not an object with a known `state` is left out, as if the helper were older
@@ -119,6 +186,7 @@ pub fn parse_playback_remote(value: &Value) -> Option<PlaybackRemote> {
         message: text_of(&object, "message").map(|m| m.chars().take(200).collect()),
         last_attempt_utc: text_of(&object, "last_attempt_utc")
             .map(|m| m.chars().take(40).collect()),
+        permission: permission_of(object.get("permission")),
     })
 }
 
@@ -2169,6 +2237,91 @@ mod tests {
             health_words(&parse_health(&plain)),
             health_words(&parse_health(&with))
         );
+    }
+
+    #[test]
+    fn health_reads_the_permission_of_helper_0_5_1_and_leaves_it_out_for_older_ones() {
+        for (word, state) in [
+            ("granted", PermissionState::Granted),
+            ("not_granted", PermissionState::NotGranted),
+            ("asked", PermissionState::Asked),
+            ("unknown", PermissionState::Unknown),
+        ] {
+            let health = parse_health(&json!({
+                "playback_remote": {"state": "needs_permission", "permission": word}
+            }));
+            assert_eq!(
+                health.playback_remote.unwrap().permission,
+                Some(state),
+                "{word}"
+            );
+        }
+        // 0.5.0 says nothing, and a word this StagePilot does not know is as if it said nothing.
+        for said in [
+            json!({}),
+            json!({"permission": "maybe"}),
+            json!({"permission": 3}),
+            json!({"permission": null}),
+        ] {
+            let mut remote = json!({"state": "needs_permission"});
+            remote
+                .as_object_mut()
+                .unwrap()
+                .extend(said.as_object().unwrap().clone());
+            let health = parse_health(&json!({"playback_remote": remote}));
+            let remote = health.playback_remote.unwrap();
+            assert_eq!(remote.permission, None, "{said}");
+            // Nothing new reaches the window for a helper that does not say it (no button there).
+            assert!(serde_json::to_value(&remote)
+                .unwrap()
+                .get("permission")
+                .is_none());
+        }
+    }
+
+    #[test]
+    fn the_helpers_answer_to_a_permission_request_is_read_as_far_as_it_is_known() {
+        let answer = parse_permission_answer(&json!({
+            "permission": "asked", "asked": true, "pane_opened": false,
+            "message": " A macOS window should be asking. ", "retry_after_s": 60, "extra": 1
+        }))
+        .unwrap();
+        assert_eq!(
+            (
+                answer.permission,
+                answer.asked,
+                answer.pane_opened,
+                answer.message.as_deref(),
+                answer.retry_after_s
+            ),
+            (
+                PermissionState::Asked,
+                true,
+                false,
+                Some("A macOS window should be asking."),
+                Some(60)
+            )
+        );
+        let granted = parse_permission_answer(&json!({"permission": "granted"})).unwrap();
+        assert_eq!(
+            (granted.asked, granted.pane_opened, granted.retry_after_s),
+            (false, false, None)
+        );
+        assert_eq!(
+            parse_permission_answer(&json!({"permission": "asked", "retry_after_s": 999999}))
+                .unwrap()
+                .retry_after_s,
+            Some(3600)
+        );
+        for no in [
+            json!(null),
+            json!("asked"),
+            json!({}),
+            json!({"permission": "maybe"}),
+            json!({"error": "key required"}),
+        ] {
+            assert_eq!(parse_permission_answer(&no), None, "{no}");
+        }
     }
 
     fn found(

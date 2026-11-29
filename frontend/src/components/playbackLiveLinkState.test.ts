@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import { helperOf, libraryStatus } from "../test/libraryFixtures";
 import { playbackStatus } from "../test/playbackFixtures";
-import type { HelperState, PlaybackRemote } from "../types";
-import { REMOTE_NEEDS_PERMISSION, REMOTE_NOT_RUNNING, REMOTE_SWITCHING, REMOTE_USER_BUSY, apiGood, apiLine, pillParts, remoteWords, scriptActive, scriptLine, scriptNote, withRemoteWords } from "./playbackLiveLinkState";
+import type { HelperState, PermissionAnswer, PlaybackRemote } from "../types";
+import { PERMISSION_ALLOWED_SHOWN_MS, PERMISSION_ASKED, PERMISSION_ASK_GAP_MS, PERMISSION_GRANTED, PERMISSION_NOT_YET, REMOTE_NEEDS_PERMISSION, REMOTE_NOT_RUNNING, REMOTE_SWITCHING, REMOTE_USER_BUSY, apiGood, apiLine, permissionAsk, pillParts, remoteWords, scriptActive, scriptLine, scriptNote, withRemoteWords } from "./playbackLiveLinkState";
 
 describe("the Playback API line: the backend's own sentence, with a tone", () => {
   it("connected, MIDI, searching and not connected", () => {
@@ -147,5 +147,59 @@ describe("Library Link switching on Playback's Remote Connections: the words", (
     const before = pillParts({ good: apiGood(status), line: apiLine(status, "x") }, status2, true);
     const after = pillParts({ good: apiGood(status), line: withRemoteWords(apiLine(status, "x"), status, status2) }, status2, true);
     expect(after).toEqual(before);
+  });
+});
+
+describe("the macOS permission: one click for a Library Link that can ask (helper 0.5.1)", () => {
+  const remote = (over: Partial<PlaybackRemote> = {}): PlaybackRemote => ({ listening: false, auto: true, state: "needs_permission", message: null, last_attempt_utc: null, permission: "not_granted", ...over });
+  const answer = (over: Partial<PermissionAnswer> = {}, at = 1_000): { value: PermissionAnswer; at: number } => ({ value: { permission: "asked", asked: true, pane_opened: false, message: null, ...over }, at });
+  const SETTINGS = "At the Playback computer open System Settings > Privacy & Security > Accessibility and turn on \"Playback Library\".";
+
+  it("an older Library Link (no permission field) keeps the by-hand sentence and gets no button", () => {
+    expect(permissionAsk(remote({ permission: undefined }), null, 0)).toBeNull();
+    expect(permissionAsk(remote({ permission: undefined }), answer(), 0)).toBeNull();
+    expect(remoteWords(remote({ permission: undefined }))).toBe(REMOTE_NEEDS_PERMISSION);
+    expect(permissionAsk(undefined, null, 0)).toBeNull();
+  });
+
+  it("a Library Link that can ask has its words and button under the status row, not the by-hand sentence in the Playback API line", () => {
+    expect(remoteWords(remote())).toBeNull();
+    expect(remoteWords(remote({ permission: "asked" }))).toBeNull();
+    expect(remoteWords(remote({ state: "user_busy" }))).toBe(REMOTE_USER_BUSY);
+  });
+
+  it("not allowed yet: says so with the System Settings path and offers the button", () => {
+    for (const permission of ["not_granted", "unknown"] as const) {
+      expect(permissionAsk(remote({ permission }), null, 0)).toEqual({ tone: "warning", text: `${PERMISSION_NOT_YET} ${SETTINGS}`, button: true });
+    }
+    expect(PERMISSION_NOT_YET).toBe("Not allowed yet.");
+  });
+
+  it("asked: look for the macOS window, from what the Library Link says or from the answer to the press for a minute", () => {
+    const asked = { tone: "info", text: "Look for the macOS window on the Playback computer and click Allow.", button: true };
+    expect(PERMISSION_ASKED).toBe(asked.text);
+    expect(permissionAsk(remote({ permission: "asked" }), null, 0)).toEqual(asked);
+    expect(permissionAsk(remote(), answer({}, 1_000), 1_000 + PERMISSION_ASK_GAP_MS - 1)).toEqual(asked);
+    expect(permissionAsk(remote(), answer({}, 1_000), 1_000 + PERMISSION_ASK_GAP_MS)?.text).toContain(PERMISSION_NOT_YET);
+  });
+
+  it("says when the Library Link opened System Settings for the person", () => {
+    const text = permissionAsk(remote(), answer({ permission: "not_granted", asked: false, pane_opened: true }, 0), PERMISSION_ASK_GAP_MS * 2)?.text;
+    expect(text).toBe(`${PERMISSION_NOT_YET} System Settings was opened on the Playback computer. ${SETTINGS}`);
+  });
+
+  it("allowed: says Allowed, no button, until Remote Connections are on or a few minutes have gone; nothing for a helper that was allowed all along", () => {
+    const granted = answer({ permission: "granted", asked: false }, 5_000);
+    expect(PERMISSION_GRANTED).toBe("Allowed.");
+    expect(permissionAsk(remote({ state: "off", permission: "granted" }), granted, 6_000)).toEqual({ tone: "success", text: "Allowed.", button: false });
+    expect(permissionAsk(remote(), granted, 6_000)?.text).toContain(PERMISSION_NOT_YET);   // the Library Link still says not allowed: believe it
+    expect(permissionAsk(remote({ state: "on", permission: "granted" }), granted, 6_000)).toBeNull();
+    expect(permissionAsk(remote({ state: "off", permission: "granted" }), granted, 5_000 + PERMISSION_ALLOWED_SHOWN_MS)).toBeNull();
+    expect(permissionAsk(remote({ state: "off", permission: "granted" }), null, 0)).toBeNull();
+    expect(permissionAsk(remote({ state: "switching", permission: "granted" }), null, 0)).toBeNull();
+  });
+
+  it("says nothing about the permission while the Library Link has another reason to wait", () => {
+    for (const state of ["user_busy", "playback_not_running", "failed", "switching"] as const) expect(permissionAsk(remote({ state, permission: "not_granted" }), null, 0)).toBeNull();
   });
 });

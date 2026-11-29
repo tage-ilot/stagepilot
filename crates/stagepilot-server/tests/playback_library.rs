@@ -5,7 +5,7 @@
 
 use axum::body::Body;
 use axum::extract::{ConnectInfo, State};
-use axum::http::{header, HeaderMap, Request, StatusCode, Uri};
+use axum::http::{header, HeaderMap, Method, Request, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::Router;
 use chrono::NaiveDate;
@@ -17,7 +17,7 @@ use stagepilot_core::state::{ServicePlan, Song};
 use stagepilot_playback::library::{
     HelperState, LengthSource, LibraryPlan, LibraryState, MatchConfidence, PlanMatch,
 };
-use stagepilot_server::playback_library::{base_url, sign, PlaybackLibrary};
+use stagepilot_server::playback_library::{base_url, sign, sign_post, PlaybackLibrary};
 use stagepilot_server::{build_app, AppOptions, OutputBackends, Runtime};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -76,6 +76,10 @@ struct Behaviour {
     clock: u64,
     /// Each request's `X-PBL-Time`, `X-PBL-Sig` and request target (path and query) as the helper saw them.
     signed: Vec<(Option<String>, Option<String>, String)>,
+    /// What a helper 0.5.1 answers to `POST /permission/request` (status and body); `None`: an older helper, which answers 405.
+    permission_reply: Option<(u16, Value)>,
+    /// Every POST the helper saw (its path).
+    posts: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -167,10 +171,18 @@ impl Helper {
     }
 }
 
-async fn answer(State(helper): State<Helper>, uri: Uri, headers: HeaderMap) -> Response {
+async fn answer(
+    State(helper): State<Helper>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
     let (delay, broken, redirect) = {
         let mut b = helper.inner.lock().unwrap();
         b.hits.push(uri.path().to_string());
+        if method == Method::POST {
+            b.posts.push(uri.path().to_string());
+        }
         let text = |name: &str| {
             headers
                 .get(name)
@@ -222,7 +234,12 @@ async fn answer(State(helper): State<Helper>, uri: Uri, headers: HeaderMap) -> R
         let (stamp, sig, target) = b.signed.last().cloned().unwrap();
         let valid = match (&stamp, &sig) {
             (Some(stamp), Some(sig)) => stamp.parse::<u64>().is_ok_and(|time| {
-                time.abs_diff(b.clock) <= 120 && sign(key, &target, time) == *sig
+                time.abs_diff(b.clock) <= 120
+                    && (if method == Method::POST {
+                        sign_post(key, &target, time, b"")
+                    } else {
+                        sign(key, &target, time)
+                    }) == *sig
             }),
             _ => false,
         };
@@ -247,6 +264,17 @@ async fn answer(State(helper): State<Helper>, uri: Uri, headers: HeaderMap) -> R
         )
             .into_response()
     };
+    if method == Method::POST {
+        return match (&b.permission_reply, path) {
+            (Some((status, body)), "/permission/request") => (
+                StatusCode::from_u16(*status).unwrap(),
+                [(header::CONTENT_TYPE, "application/json")],
+                body.to_string(),
+            )
+                .into_response(),
+            _ => (StatusCode::METHOD_NOT_ALLOWED, "{\"error\": \"read-only\"}").into_response(),
+        };
+    }
     if path == "/health" {
         if b.huge_health {
             return (StatusCode::OK, "x".repeat(300 * 1024)).into_response();
@@ -3882,4 +3910,197 @@ async fn remote_connections_going_on_after_switching_is_seen_within_seconds_and_
     library.advance_clock(Duration::from_secs(31));
     library.status(&settings_for(&address), false).await;
     assert!(!library.take_remote_came_on().await);
+}
+
+// ---- asking macOS for the Accessibility permission (helper 0.5.1) -------------------------------------
+
+/// A router whose Library Link is at `address`, with the key and the clock the fake helper wants.
+async fn keyed_router(address: &str) -> (axum::Router, Arc<Runtime>) {
+    let (router, runtime) = app().await;
+    route_helper_settings(&runtime, None, &format!("http://{address}"));
+    runtime.playback_library.set_key_for_test(KEY);
+    runtime.playback_library.set_wall_clock(Box::new(|| NOW));
+    (router, runtime)
+}
+
+fn permission_helper(reply: Option<(u16, Value)>) -> Helper {
+    let helper = Helper::new();
+    helper.set(|b| {
+        b.key = Some(KEY.to_string());
+        b.clock = NOW;
+        let mut health = ok_health();
+        health["version"] = json!(BUNDLED);
+        health["playback_remote"] = json!({"listening": false, "auto": true, "state": "needs_permission", "message": null, "last_attempt_utc": null, "permission": "not_granted"});
+        b.health = Some(health);
+        b.permission_reply = reply;
+    });
+    helper
+}
+
+#[tokio::test]
+async fn the_button_asks_the_helper_signed_and_answers_where_the_permission_stands() {
+    let asked = json!({"permission": "asked", "asked": true, "pane_opened": false, "message": "A macOS window should be asking to allow Playback Library. Click Allow.", "retry_after_s": 60});
+    let helper = permission_helper(Some((200, asked)));
+    let address = helper.serve().await;
+    let (router, _runtime) = keyed_router(&address).await;
+    let (status, body) = call(&router, "POST", "/api/v1/playback-library/permission", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        json!({"permission": "asked", "asked": true, "pane_opened": false, "message": "A macOS window should be asking to allow Playback Library. Click Allow.", "retry_after_s": 60})
+    );
+    // One POST, to the one route; the fake checked the signature over POST, the target, the time and the empty body (a wrong one is a 401).
+    assert_eq!(
+        helper.inner.lock().unwrap().posts,
+        vec!["/permission/request".to_string()]
+    );
+    let signed = helper.inner.lock().unwrap().signed.last().cloned().unwrap();
+    assert!(signed.0.is_some() && signed.1.is_some());
+    assert_eq!(signed.2, "/permission/request");
+    // The key is nowhere in the answer.
+    assert!(!body.to_string().contains(KEY));
+}
+
+#[tokio::test]
+async fn a_second_ask_inside_the_helpers_minute_is_still_asked_and_a_granted_answer_stays_granted()
+{
+    let helper = permission_helper(Some((
+        429,
+        json!({"permission": "asked", "asked": false, "pane_opened": false, "message": "macOS was asked a moment ago. Look for its window and click Allow.", "retry_after_s": 42}),
+    )));
+    let address = helper.serve().await;
+    let (router, _runtime) = keyed_router(&address).await;
+    let (status, body) = call(&router, "POST", "/api/v1/playback-library/permission", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        (
+            body["permission"].clone(),
+            body["asked"].clone(),
+            body["retry_after_s"].clone()
+        ),
+        (json!("asked"), json!(false), json!(42))
+    );
+    helper.set(|b| b.permission_reply = Some((200, json!({"permission": "granted", "asked": false, "pane_opened": false, "message": "Playback Library is allowed to control this Mac."}))));
+    let (_, body) = call(&router, "POST", "/api/v1/playback-library/permission", None).await;
+    assert_eq!(body["permission"], json!("granted"));
+    assert!(body.get("retry_after_s").is_none());
+}
+
+#[tokio::test]
+async fn the_pane_the_helper_opened_is_reported() {
+    let helper = permission_helper(Some((
+        200,
+        json!({"permission": "asked", "asked": false, "pane_opened": true, "message": "System Settings was opened: switch on Playback Library under Privacy & Security > Accessibility.", "retry_after_s": 60}),
+    )));
+    let address = helper.serve().await;
+    let (router, _runtime) = keyed_router(&address).await;
+    let (_, body) = call(&router, "POST", "/api/v1/playback-library/permission", None).await;
+    assert_eq!(body["pane_opened"], json!(true));
+}
+
+#[tokio::test]
+async fn an_older_helper_has_no_route_and_is_told_so_in_words() {
+    let helper = permission_helper(None);
+    let address = helper.serve().await;
+    let (router, _runtime) = keyed_router(&address).await;
+    let (status, body) = call(&router, "POST", "/api/v1/playback-library/permission", None).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body["detail"]
+            .as_str()
+            .unwrap()
+            .contains("System Settings > Privacy & Security > Accessibility"),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn nothing_is_asked_without_a_computer_or_a_key_and_failures_have_words() {
+    // No Playback computer chosen.
+    let (router, _runtime) = app().await;
+    let (status, body) = call(&router, "POST", "/api/v1/playback-library/permission", None).await;
+    assert_eq!(
+        (status, body["detail"].clone()),
+        (
+            StatusCode::CONFLICT,
+            json!("Choose the Playback computer first.")
+        )
+    );
+    // A computer, but StagePilot holds no key for it.
+    let helper = permission_helper(Some((200, json!({"permission": "asked"}))));
+    let address = helper.serve().await;
+    let (router, runtime) = app().await;
+    route_helper_settings(&runtime, None, &format!("http://{address}"));
+    let (status, _) = call(&router, "POST", "/api/v1/playback-library/permission", None).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(helper.inner.lock().unwrap().posts.is_empty());
+    // A helper that does not accept the key, one that is gone, and one that answers nonsense.
+    helper.set(|b| b.key = Some("ANOTHER-key-ANOTHER-key-ANOTHER-key-0123".into()));
+    let (router, _runtime) = keyed_router(&address).await;
+    let (status, body) = call(&router, "POST", "/api/v1/playback-library/permission", None).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+    assert!(body["detail"].as_str().unwrap().contains("key"), "{body}");
+    let (router, _runtime) = keyed_router("127.0.0.1:9").await;
+    let (status, body) = call(&router, "POST", "/api/v1/playback-library/permission", None).await;
+    assert_eq!(
+        (status, body["detail"].clone()),
+        (
+            StatusCode::BAD_GATEWAY,
+            json!("The Playback computer did not answer.")
+        )
+    );
+    let helper = permission_helper(Some((200, json!({"unexpected": true}))));
+    let address = helper.serve().await;
+    let (router, _runtime) = keyed_router(&address).await;
+    let (status, _) = call(&router, "POST", "/api/v1/playback-library/permission", None).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+}
+
+#[tokio::test]
+async fn the_status_afterwards_shows_what_the_helper_says_now_and_the_permission_only_when_it_says_it(
+) {
+    let helper = permission_helper(Some((
+        200,
+        json!({"permission": "asked", "asked": true, "pane_opened": false}),
+    )));
+    let address = helper.serve().await;
+    let (router, _runtime) = keyed_router(&address).await;
+    let (_, body) = call(&router, "GET", "/api/v1/playback-library/status", None).await;
+    assert_eq!(
+        body["helper"]["playback_remote"]["permission"],
+        json!("not_granted")
+    );
+    // The person clicked Allow; the helper's health says so at once, and the ask drops the held answer instead of the 30 s wait.
+    helper.set(|b| {
+        let mut health = ok_health();
+        health["version"] = json!(BUNDLED);
+        health["playback_remote"] =
+            json!({"listening": false, "auto": true, "state": "off", "permission": "granted"});
+        b.health = Some(health);
+    });
+    let (_, held) = call(&router, "GET", "/api/v1/playback-library/status", None).await;
+    assert_eq!(
+        held["helper"]["playback_remote"]["permission"],
+        json!("not_granted"),
+        "still the held answer"
+    );
+    call(&router, "POST", "/api/v1/playback-library/permission", None).await;
+    let (_, body) = call(&router, "GET", "/api/v1/playback-library/status", None).await;
+    assert_eq!(
+        body["helper"]["playback_remote"]["permission"],
+        json!("granted")
+    );
+    assert_eq!(body["helper"]["playback_remote"]["state"], json!("off"));
+}
+
+#[tokio::test]
+async fn only_a_post_asks_and_a_get_or_a_put_on_that_route_does_nothing() {
+    let helper = permission_helper(Some((200, json!({"permission": "asked"}))));
+    let address = helper.serve().await;
+    let (router, _runtime) = keyed_router(&address).await;
+    for method in ["GET", "PUT", "DELETE"] {
+        let (status, _) = call(&router, method, "/api/v1/playback-library/permission", None).await;
+        assert!(status.is_client_error(), "{method} {status}");
+    }
+    assert!(helper.inner.lock().unwrap().posts.is_empty());
 }

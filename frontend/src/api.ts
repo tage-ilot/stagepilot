@@ -10,6 +10,7 @@ import type {
   LengthPreview,
   LibraryPlan,
   LibraryStatus,
+  PermissionAnswer,
   PlaybackHelperInstall,
   SongWaveform,
   LightingCaptureResponse,
@@ -498,6 +499,9 @@ export const unpairPlaybackLibrarySong = (key: string) =>
   requestJson<LibraryPlan>("/api/v1/playback-library/pairs", {
     method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key }),
   });
+/** Asks the Library Link to make macOS show its Allow window on the Playback computer (helper 0.5.1 and newer). Answers where the permission stands. */
+export const askPlaybackLibraryPermission = () =>
+  requestJson<PermissionAnswer>("/api/v1/playback-library/permission", { method: "POST" });
 /** Saves the optional override of the helper's computer (empty: the saved Playback host). */
 export const updatePlaybackLibrarySettings = (address: string) =>
   requestJson<LibraryStatus>("/api/v1/playback-library/settings", {

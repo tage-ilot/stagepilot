@@ -5,9 +5,10 @@ import type { PlaybackController } from "../hooks/usePlaybackInput";
 import { helperUpdateLine, updatesItself } from "./lightkeyProject";
 import { playbackBoxProps } from "./helperBoxProps";
 import { PLAYBACK_SCAN_WORDS, playbackScanState } from "./playbackScan";
+import { Button } from "./ui/Button";
 import { NO_SCAN, AddressBox, ConnectionRow, ConnectionSection, HelperSetupBox, LiveLinkField, LiveLinkPill, ScanArea, ScanChooser, ScanHelp, ScanProgress, SectionNotice, scannedAddresses } from "./sections";
 import { useRecheckNote } from "./useRecheckNote";
-import { apiGood, apiLine, pillParts, scriptLine, scriptNote, withRemoteWords } from "./playbackLiveLinkState";
+import { PERMISSION_BUTTON, apiGood, apiLine, permissionAsk, pillParts, scriptLine, scriptNote, withRemoteWords } from "./playbackLiveLinkState";
 import { validPlaybackHost } from "./playbackStatus";
 
 const SCAN_CANCEL_GUARD_MS = 600;
@@ -91,6 +92,8 @@ export function PlaybackLiveLink({ playback, library }: { playback?: PlaybackCon
   const setupLabel = scriptState === "outdated" && !updatesBySelf ? "Update the Library Link" : "Library Link setup";
   const updateLine = helperUpdateLine(library?.status?.helper.update);
   const note = scriptNote(library?.status ?? null);
+  // The Library Link can ask macOS for the permission itself (helper 0.5.1 and newer): the words and the one button, under the status row.
+  const ask = library?.status?.active ? permissionAsk(library.status.helper.playback_remote, library.permissionAnswer, Date.now()) : null;
 
   return (
     <ConnectionSection
@@ -136,6 +139,14 @@ export function PlaybackLiveLink({ playback, library }: { playback?: PlaybackCon
       ) : undefined}
       detailsLabel={setupLabel}
       footer={library?.error ? <SectionNotice className="mt-2" role="alert" tone="danger" variant="line">{library.error}</SectionNotice> : undefined}
+      panels={library && ask ? (
+        <SectionNotice
+          actions={ask.button && library.canPair ? (
+            <Button loading={library.pending === "permission"} loadingLabel="Asking…" onClick={() => void library.askPermission()} size="control" tone="playback" type="button" variant="tinted">{PERMISSION_BUTTON}</Button>
+          ) : undefined}
+          className="mt-2" live role="status" size="xs" testId="library-link-permission" tone={ask.tone} variant="line"
+        >{ask.text}</SectionNotice>
+      ) : undefined}
       pills={(
         <>
           <LiveLinkPill detail={api.text} name="" testId="playback-api-pill" text={`${PLAYBACK_API_NAME}: ${parts.api.word}`} tone={parts.api.tone} />

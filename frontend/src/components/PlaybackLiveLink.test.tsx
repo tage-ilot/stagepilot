@@ -344,3 +344,70 @@ describe("Playback Live Link: the Library Link switches Playback's Remote Connec
     expect(line("playback-banner").textContent).toBe("Playback API: The Allow Remote Connections switch was not found. Turn on Allow Remote Connections in Playback by hand.");
   });
 });
+
+describe("Playback Live Link: asking macOS for the permission (helper 0.5.1)", () => {
+  const refusedController = () => controller({
+    status: playbackStatus({
+      connected: false, active_source: "none", reason: "Disconnected. Looking for Playback…", last_error: "Playback refused the connection; remote connections may be off",
+      sources: { playback_api: { connected: false, reason: "Playback refused the connection." }, midi: { connected: false, reason: "MIDI is disconnected." } },
+      settings: { enabled: true, host: "10.30.0.141", port: 8080, auto_scan: true, fast_transport: true },
+    }),
+  });
+  const withPermission = (permission: PlaybackRemote["permission"], over: Partial<PlaybackRemote> = {}, extra: Partial<PlaybackLibraryController> = {}) => ({
+    ...libraryController("ready"),
+    status: libraryStatus("ready", { helper: helperOf("ready", { playback_remote: { listening: false, auto: true, state: "needs_permission", message: null, last_attempt_utc: null, permission, ...over } }) }),
+    ...extra,
+  });
+  const note = () => within(block()).queryByTestId("library-link-permission");
+
+  it("offers Ask macOS to allow it, says Not allowed yet with the System Settings path, and one press asks once", async () => {
+    const library = withPermission("not_granted");
+    render(<PlaybackLiveLink library={library} playback={refusedController()} />);
+    expect(note()).toHaveTextContent(/^Not allowed yet\. At the Playback computer open System Settings > Privacy & Security > Accessibility and turn on "Playback Library"\./);
+    await userEvent.click(within(note()!).getByRole("button", { name: "Ask macOS to allow it" }));
+    expect(library.askPermission).toHaveBeenCalledTimes(1);
+    // The Playback API line does not repeat it with the by-hand sentence.
+    expect(line("playback-banner").textContent).not.toContain("System Settings");
+  });
+
+  it("says to look for the macOS window while it is asked, and keeps the button for asking again", () => {
+    render(<PlaybackLiveLink library={withPermission("asked")} playback={refusedController()} />);
+    expect(note()).toHaveTextContent("Look for the macOS window on the Playback computer and click Allow.");
+    expect(within(note()!).getByRole("button", { name: "Ask macOS to allow it" })).toBeEnabled();
+  });
+
+  it("says Allowed after the press found it allowed, without the button; nothing once Remote Connections are on", () => {
+    const answer = { value: { permission: "granted" as const, asked: false, pane_opened: false, message: null }, at: Date.now() };
+    const { rerender } = render(<PlaybackLiveLink library={withPermission("granted", { state: "off" }, { permissionAnswer: answer })} playback={refusedController()} />);
+    expect(note()).toHaveTextContent("Allowed.");
+    expect(within(note()!).queryByRole("button")).toBeNull();
+    rerender(<PlaybackLiveLink library={withPermission("granted", { state: "on", listening: true }, { permissionAnswer: answer })} playback={refusedController()} />);
+    expect(note()).toBeNull();
+  });
+
+  it("shows the busy button while asking", () => {
+    render(<PlaybackLiveLink library={withPermission("not_granted", {}, { pending: "permission" })} playback={refusedController()} />);
+    expect(within(note()!).getByRole("button")).toHaveAttribute("aria-busy", "true");
+  });
+
+  it("an older Library Link (no permission field) shows the by-hand sentence only: no button", () => {
+    render(<PlaybackLiveLink library={withPermission(undefined)} playback={refusedController()} />);
+    expect(note()).toBeNull();
+    expect(screen.queryByRole("button", { name: "Ask macOS to allow it" })).toBeNull();
+    expect(line("playback-banner").textContent).toContain("turn on \"Playback Library\". Until then turn on Playback > menu > Playback Remote > Allow Remote Connections by hand.");
+  });
+
+  it("a remote viewer sees the words but no button", () => {
+    render(<PlaybackLiveLink library={withPermission("not_granted", {}, { canPair: false })} playback={refusedController()} />);
+    expect(note()).toHaveTextContent("Not allowed yet.");
+    expect(within(note()!).queryByRole("button")).toBeNull();
+  });
+
+  it("says nothing when Remote Connections are on, or the Library Link waits for another reason", () => {
+    for (const state of ["on", "user_busy", "playback_not_running"] as const) {
+      const { unmount } = render(<PlaybackLiveLink library={withPermission("not_granted", { state })} playback={refusedController()} />);
+      expect(note()).toBeNull();
+      unmount();
+    }
+  });
+});

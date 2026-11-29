@@ -1068,6 +1068,21 @@ export interface LibraryHelper {
   update?: HelperUpdateStatus;
 }
 
+/** Whether macOS has allowed the Library Link to operate Playback's window (helper 0.5.1 and newer). */
+export type PermissionState = "granted" | "not_granted" | "asked" | "unknown";
+
+/** What the Library Link answers when asked to make macOS show its Allow window (`POST /api/v1/playback-library/permission`). */
+export interface PermissionAnswer {
+  permission: PermissionState;
+  /** macOS was asked for its window in this request. */
+  asked: boolean;
+  /** The Library Link opened System Settings at the Accessibility pane because the window could not come from it. */
+  pane_opened: boolean;
+  message: string | null;
+  /** Seconds until another ask is accepted. */
+  retry_after_s?: number;
+}
+
 export type RemoteState = "on" | "switching" | "off" | "needs_permission" | "playback_not_running" | "user_busy" | "failed";
 
 /** `playback_remote` of the Library Link's health: the Library Link switches Playback's Remote Connections on by itself. */
@@ -1080,6 +1095,8 @@ export interface PlaybackRemote {
   /** The helper's own plain sentence (for `failed`). */
   message: string | null;
   last_attempt_utc: string | null;
+  /** Whether macOS has allowed it to operate Playback's window. Absent on a helper before 0.5.1, which cannot ask macOS (no button there). */
+  permission?: PermissionState;
 }
 
 export interface LibraryStatus {
