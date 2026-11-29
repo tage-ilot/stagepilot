@@ -1,5 +1,7 @@
 import type { BackendSupervisorStatus } from "../desktop";
 
+const DEFAULT_SLOW_AFTER_MS = 8_000;
+
 export type StartupPhase =
   | "initializing"
   | "starting-backend"
@@ -29,24 +31,7 @@ export type StartupProgressView = {
   complete: boolean;
 };
 
-export const STARTUP_PROGRESS_MINIMUM = 1;
-
-export const STARTUP_PHASE_CEILINGS: Readonly<Record<StartupPhase, number>> = {
-  initializing: 10,
-  "starting-backend": 88,
-  "backend-ready": 92,
-  "loading-state": 94,
-  "preparing-dashboard": 100,
-  complete: 100,
-  failed: 99,
-};
-
-const PHASE_TIME_CONSTANTS_MS: Readonly<Partial<Record<StartupPhase, number>>> = {
-  initializing: 650,
-  "starting-backend": 16_000,
-  "backend-ready": 700,
-  "loading-state": 600,
-};
+export { STARTUP_PROGRESS_MINIMUM } from "./startupPacer";
 
 export const deriveStartupPhase = (
   input: StartupProgressInput,
@@ -67,42 +52,17 @@ export const deriveStartupPhase = (
   return totalElapsedMs < 400 ? "initializing" : "starting-backend";
 };
 
-export const timeBasedProgress = ({
-  phase,
-  elapsedMs,
-  startingValue,
-}: {
-  phase: StartupPhase;
-  elapsedMs: number;
-  startingValue: number;
-}): number => {
-  const safeElapsed = Number.isFinite(elapsedMs) ? Math.max(0, elapsedMs) : 0;
-  const safeStart = Number.isFinite(startingValue)
-    ? Math.max(STARTUP_PROGRESS_MINIMUM, Math.min(100, startingValue))
-    : STARTUP_PROGRESS_MINIMUM;
-  const ceiling = STARTUP_PHASE_CEILINGS[phase];
-  if (phase === "failed") return Math.min(safeStart, ceiling);
-  if (phase === "complete") return 100;
-  if (phase === "preparing-dashboard") {
-    const duration = 480;
-    const portion = Math.min(1, safeElapsed / duration);
-    const eased = 1 - (1 - portion) ** 3;
-    return Math.min(100, safeStart + (100 - safeStart) * eased);
-  }
-  if (safeStart >= ceiling) return safeStart;
-  const timeConstant = PHASE_TIME_CONSTANTS_MS[phase] ?? 1_000;
-  const portion = 1 - Math.exp(-safeElapsed / timeConstant);
-  return Math.min(ceiling, safeStart + (ceiling - safeStart) * portion);
-};
-
 export const startupPresentation = ({
   phase,
   totalElapsedMs,
   retrying,
+  slowAfterMs = DEFAULT_SLOW_AFTER_MS,
 }: {
   phase: StartupPhase;
   totalElapsedMs: number;
   retrying: boolean;
+  /** From what this device expects (`slowStartupThresholdMs`): twice the expected time, at least 8 s. */
+  slowAfterMs?: number;
 }): Pick<StartupProgressView, "tone" | "headline" | "valueText" | "moving"> => {
   switch (phase) {
     case "failed":
@@ -141,7 +101,7 @@ export const startupPresentation = ({
         moving: true,
       };
     case "starting-backend": {
-      const delayed = totalElapsedMs >= 8_000;
+      const delayed = totalElapsedMs >= slowAfterMs;
       return {
         tone: delayed ? "delayed" : "normal",
         headline: retrying

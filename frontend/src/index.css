@@ -155,7 +155,7 @@ body {
     inset 0 -3px 0 rgb(3 105 161 / 75%);
   clip-path: inset(0 calc((1 - var(--progress, 1)) * 100%) 0 0);
   image-rendering: pixelated;
-  transition: clip-path 140ms linear;
+  transition: clip-path 70ms linear;
 }
 
 /* Small circular loading spinner, shown instead of the bar on phone/tablet

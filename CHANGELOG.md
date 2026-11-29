@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **The startup loading bar is smooth from 0 to 100 on a normal start.** It was tuned for the old Python engine (several seconds to 16 s), so with the Rust engine it sat at a few percent and then jumped to 100 in about a second. The bar now paces itself to what your computer did on its last startups: it remembers the last five real startups of each kind (reopening the same version, and the first start after a download or an update, which takes longer), and starts from about 1.2 s and 6.5 s the first time. It moves all the time, never faster than 2.5 % per frame at 60 Hz, never backwards, and never stands still for long. When the engine is faster than expected the bar speeds up smoothly, and when it is slower the bar slows to a crawl and waits below the next stage. It reaches 100 only after StagePilot has really loaded, within about half a second after the last real step, and the bar is on screen for about a second even when everything is ready at once, and the logo glide into the header starts at 100 as before. The bar turns red after twice the usual time (never before 8 s), a failure still stops it red, and with reduced motion it still steps every 200 ms. The section gallery has a new group, **Startup timelines**, that replays the bar at 0.9 s, 2 s, 6.5 s, 16 s, a stall and a failure.
+
 ## [2.46.0-rc.3] - 2026-11-28
 
 ### Fixed
