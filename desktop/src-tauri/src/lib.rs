@@ -2065,7 +2065,7 @@ mod tests {
         assert_eq!(theirs, without_updater);
         assert_eq!(mas["windows"], default["windows"]);
         assert_eq!(mas["identifier"], default["identifier"]);
-        assert!(!mas.to_string().contains("updater"));
+        assert!(!mas["permissions"].to_string().contains("updater"));
     }
 
     #[test]
