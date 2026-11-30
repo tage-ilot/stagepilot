@@ -18,6 +18,7 @@ mod apply;
 mod as_is;
 mod fallback;
 mod plan;
+mod screen_add;
 
 pub use apply::{
     ApplyOutcome, ApplyRefusal, ApplyReport, Event, Guard, Prepared, Progress, SongResult,
@@ -65,6 +66,9 @@ pub struct WantedSong {
     /// A copy StagePilot makes for it (and so its playlist entry) is named after this, not after the Playback title; every
     /// other rule, the title rule included, still reads `title`. `None` for every song matched by name.
     pub plan_name: Option<String>,
+    /// Playback's Lyrics Bus lines per slide for this song (1, 2 or 4): the Import dialog's "Lines Per Slide" is set to it so the
+    /// imported file's slides match Playback's cue numbers. `None` (not known) leaves ProPresenter's 1.
+    pub lines_per_slide: Option<u8>,
 }
 
 /// Where in the playlist the songs go.
@@ -96,8 +100,6 @@ pub struct PlanRequest {
 pub enum Fallback {
     /// Copy the file of the same title that has another MultiTracks number, sections mapped by name.
     SameTitle,
-    /// A copy with Playback's sections and no lyrics yet.
-    Skeleton,
     /// Copy this file of the Songs library (written as `choices` lists it: `Songs / Firm Foundation.pro`).
     Pick(String),
 }
@@ -108,7 +110,6 @@ pub enum Fallback {
 #[ts(export, rename = "AddSongsFallbackKind")]
 pub enum FallbackKind {
     SameTitle,
-    Skeleton,
     Pick,
 }
 
@@ -117,7 +118,7 @@ pub enum FallbackKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[ts(export, rename = "AddSongsOffer")]
 pub struct FallbackOffer {
-    /// The default: `same_title` or `skeleton`; `None` when neither can be made (ProPresenter has no song to use as a pattern).
+    /// The default: `same_title`; `None` when no other song maps every section by name (the person then tries again, picks another song or skips).
     pub default: Option<FallbackKind>,
     /// The plain sentence of the default: `Same title, different MultiTracks number (18885, Playback has 28708). Mapped by section names.`
     pub text: String,
@@ -160,9 +161,6 @@ pub enum SongAction {
     /// No file in ProPresenter has this song's MultiTracks number and the import cannot be tried now (`reason` says why): the
     /// song is not added by this change and goes to its offered default when the person says Continue. Never stuck.
     NeedsFallback,
-    /// A new file made from an existing song used as a pattern: Playback's sections as groups with no slides, named `no lyrics yet`.
-    /// Only the person's Continue asks for it.
-    Skeleton,
     /// Nothing can be done for this song, and `reason` says why.
     Blocked,
 }

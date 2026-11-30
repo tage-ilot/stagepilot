@@ -61,10 +61,10 @@ export type AddSongsPreviewRequest = (
 
 /**
  * What a person chose for a song that has no usable file in ProPresenter (the song's `ref_id` to the way out): the pre-selected default
- * (`same_title`, `skeleton`) or another song of ProPresenter's Songs library (`pick`, written as `AddSongsSong.choices` lists a file).
+ * (`same_title`) or another song of ProPresenter's Songs library (`pick`, written as `AddSongsSong.choices` lists a file).
  * The backend only reads it for a song whose MultiTracks number no file has: a song that has a file is never changed by it.
  */
-export type AddSongsFallbackRequest = { kind: "same_title" } | { kind: "skeleton" } | { kind: "pick"; file: string };
+export type AddSongsFallbackRequest = { kind: "same_title" } | { kind: "pick"; file: string };
 
 /** `GET add-songs/songs`: the files of ProPresenter's Songs library, as `Songs / Firm Foundation.pro`. */
 export interface AddSongsSongFiles { files: string[] }

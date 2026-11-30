@@ -1,8 +1,9 @@
 -- ProPresenter Link: import ONE song through ProPresenter's own Search (MultiTracks source) on screen.
 -- Arguments: 1 the song's MultiTracks number (digits only), 2 the name to give the song (no dots), 3 the playlist
--- to add it to ("" for none). The values are only ever typed into ProPresenter's own fields.
+-- to add it to ("" for none), 4 the song's title as Playback has it ("" or missing: not checked), 5 Playback's lines per
+-- slide for the song (1, 2 or 4; "" or missing: 1). The values are only ever typed into ProPresenter's own fields.
 -- It touches only: the Search button, the Search panel (its MultiTracks choice, its text field, its one result row,
--- its close button) and the Import dialog (Name, Library read only, Playlist, Import, Cancel). Nothing else.
+-- its close button) and the Import dialog (Name, Library (set to Songs), Playlist, Lines Per Slide, Import, Cancel). Nothing else.
 -- At any unexpected thing it stops, presses Cancel on an Import dialog if one is open, closes the Search panel
 -- and prints ERR|<step>|<reason>. On success it prints OK|<name>.pro once the Import dialog has gone.
 -- Nothing is typed blind: before EVERY keystroke the script checks that ProPresenter is the front app and that the
@@ -13,14 +14,53 @@
 
 on nameOf(e)
 	set t to ""
-	repeat with a in {"AXTitle", "AXDescription", "AXLabel", "AXValue"}
+	tell application "System Events"
 		try
-			set v to (value of attribute (a as text) of e) as text
+			set v to (title of e) as text
 			if v is not "" and v is not "missing value" then set t to t & "|" & v
 		end try
-	end repeat
+		try
+			set v to (description of e) as text
+			if v is not "" and v is not "missing value" and v is not "text" and v is not "button" then set t to t & "|" & v
+		end try
+		try
+			set v to (name of e) as text
+			if v is not "" and v is not "missing value" then set t to t & "|" & v
+		end try
+		try
+			set v to (value of e) as text
+			if v is not "" and v is not "missing value" then set t to t & "|" & v
+		end try
+	end tell
 	return t
 end nameOf
+
+-- The label of a field or pop-up: the static text on the same row, to its left (ProPresenter 19.0.1 gives its fields no name).
+on labelOf(e, els)
+	set best to ""
+	set bestX to -1
+	tell application "System Events"
+		try
+			set p to position of e
+			set ex to item 1 of p
+			set ey to item 2 of p
+			repeat with o in els
+				try
+					if (role of o) is "AXStaticText" then
+						set q to position of o
+						set dy to (item 2 of q) - ey
+						if dy < 0 then set dy to -dy
+						if dy <= 12 and (item 1 of q) < ex and (item 1 of q) > bestX then
+							set best to (value of o) as text
+							set bestX to item 1 of q
+						end if
+					end if
+				end try
+			end repeat
+		end try
+	end tell
+	return best
+end labelOf
 
 -- The text of a field (its value), "" when it has none.
 on textOf(e)
@@ -105,8 +145,8 @@ on findWindow(procName, wantedSubrole)
 	return missing value
 end findWindow
 
-on waitForWindow(procName, wantedSubrole, seconds)
-	repeat (seconds * 4) times
+on waitForWindow(procName, wantedSubrole, waitSecs)
+	repeat (waitSecs * 4) times
 		set w to my findWindow(procName, wantedSubrole)
 		if w is not missing value then return w
 		delay 0.25
@@ -129,6 +169,23 @@ on resultTable(fw)
 	end tell
 	return missing value
 end resultTable
+
+-- All the text shown in the Search panel (title and "artist • album" of each result row, and the Import hint), joined.
+on resultTexts(fw)
+	set out to ""
+	tell application "System Events"
+		try
+			set els to entire contents of fw
+			repeat with k from 1 to (count of els)
+				try
+					set o to item k of els
+					if (role of o) is "AXStaticText" then set out to out & " / " & ((value of o) as text)
+				end try
+			end repeat
+		end try
+	end tell
+	return out
+end resultTexts
 
 on closeEverything(procName)
 	tell application "System Events"
@@ -155,11 +212,60 @@ on closeEverything(procName)
 	end tell
 end closeEverything
 
+-- The Import dialog's Lines Per Slide slider reads exactly `wantN` (1, 2 or 4).
+on sliderIs(sl, wantN)
+	try
+		tell application "System Events" to set v to value of sl
+		if v is missing value then return false
+		return ((v as real) is equal to (wantN as real))
+	on error
+		return false
+	end try
+end sliderIs
+
+-- Sets the slider: its value first, then its own increment / decrement steps; an error when it will not read `wantN`.
+on setSlider(sl, wantN)
+	if my sliderIs(sl, wantN) then return
+	try
+		tell application "System Events" to set value of sl to (wantN as real)
+	end try
+	delay 0.4
+	if my sliderIs(sl, wantN) then return
+	repeat 4 times
+		set cur to 0
+		try
+			tell application "System Events" to set cur to (value of sl) as real
+		end try
+		try
+			tell application "System Events"
+				if cur < wantN then
+					perform action "AXIncrement" of sl
+				else
+					perform action "AXDecrement" of sl
+				end if
+			end tell
+		end try
+		delay 0.4
+		if my sliderIs(sl, wantN) then return
+	end repeat
+	error "The Lines Per Slide could not be set to " & wantN & ". Nothing was imported."
+end setSlider
+
 on run argv
 	set procName to "ProPresenter"
 	set stepName to "start"
 	try
-		if (count of argv) is not 3 then error "The script needs the song number, the name and the playlist."
+		if (count of argv) < 3 or (count of argv) > 5 then error "The script needs the song number, the name and the playlist (and the song's title and the lines per slide)."
+		set expectTitle to ""
+		if (count of argv) >= 4 then set expectTitle to item 4 of argv
+		set wantLines to 1
+		if (count of argv) is 5 and (item 5 of argv) is not "" then
+			if (item 5 of argv) is "1" or (item 5 of argv) is "2" or (item 5 of argv) is "4" then
+				set wantLines to (item 5 of argv) as integer
+			else
+				error "The lines per slide must be 1, 2 or 4."
+			end if
+		end if
 		set songId to item 1 of argv
 		set songName to item 2 of argv
 		set playlistName to item 3 of argv
@@ -175,13 +281,17 @@ on run argv
 		end tell
 
 		set stepName to "open the Search panel"
+		-- The Search button toggles the panel: when one is already open, it is used as it is (a click would close it).
+		set alreadyOpen to (my findWindow(procName, "AXFloatingWindow") is not missing value)
 		tell application "System Events"
 			tell process procName
-				set clicked to false
-				try
-					click button "Search" of toolbar 1 of window "ProPresenter"
-					set clicked to true
-				end try
+				set clicked to alreadyOpen
+				if not clicked then
+					try
+						click button "Search" of toolbar 1 of window "ProPresenter"
+						set clicked to true
+					end try
+				end if
 				if not clicked then
 					set els to entire contents of window "ProPresenter"
 					repeat with idx from 1 to (count of els)
@@ -226,6 +336,24 @@ on run argv
 					end try
 				end repeat
 				if not chosen then
+					-- ProPresenter 19.0.1: the three sources (Library, SongSelect, MultiTracks) are unnamed radio-like check boxes; MultiTracks is the last.
+					set els to entire contents of fw
+					set cbIdx to {}
+					repeat with idx from 1 to (count of els)
+						try
+							if role of (item idx of els) is "AXCheckBox" then set end of cbIdx to idx
+						end try
+					end repeat
+					if (count of cbIdx) is 3 then
+						set lastBox to item (item 3 of cbIdx) of els
+						if (value of lastBox) is not 1 then
+							click lastBox
+							delay 0.5
+						end if
+						if (value of lastBox) is 1 then set chosen to true
+					end if
+				end if
+				if not chosen then
 					set els to entire contents of fw
 					repeat with idx from 1 to (count of els)
 						set e to item idx of els
@@ -265,7 +393,13 @@ on run argv
 				my assertFocus(procName, field, "Search field")
 				keystroke "a" using command down
 				my assertFocus(procName, field, "Search field")
-				keystroke songId
+				-- One digit at a time: typed all at once, ProPresenter can search for the number WITHOUT its last digit and show that
+				-- song (the field then reads right while the list belongs to another number).
+				repeat with ch in (characters of songId)
+					my assertFocus(procName, field, "Search field")
+					keystroke (ch as text)
+					delay 0.35
+				end repeat
 				delay 0.3
 				set held to my textOf(field)
 				if not my sameText(held, songId) then error "The Search field held \"" & my shortText(held) & "\" instead of the song number. Nothing else was typed or pressed."
@@ -273,10 +407,13 @@ on run argv
 		end tell
 
 		set stepName to "read the search result"
+		-- ProPresenter searches while the number is being typed: a short prefix can show ONE other song for a moment. Wait until the
+		-- results have settled for the whole number (several seconds, then the same count for 6 looks in a row).
+		delay 3
 		set rowCount to 0
 		set stable to 0
-		repeat 24 times
-			delay 0.5
+		repeat 40 times
+			delay 0.6
 			set t to my resultTable(fw)
 			if t is not missing value then
 				tell application "System Events" to set n to count of (rows of t)
@@ -286,22 +423,41 @@ on run argv
 					set stable to 0
 				end if
 				set rowCount to n
-				if stable >= 3 then exit repeat
+				if stable >= 6 then exit repeat
 			end if
 		end repeat
 		if rowCount is 0 then error "The search found no song with this number."
 		if rowCount is not 1 then error "The search found " & rowCount & " songs for this number, not exactly one."
 
+		set stepName to "check the search result"
+		-- ProPresenter can show the result of the number typed one digit earlier (answers arrive out of order): the one row must be
+		-- the song asked for. When the title is known and not shown, the last digit is typed again and the list read again.
+		if expectTitle is not "" then
+			repeat 3 times
+				if (my resultTexts(fw)) contains expectTitle then exit repeat
+				tell application "System Events"
+					tell process procName
+						my assertFocus(procName, field, "Search field")
+						key code 51
+						delay 1.2
+						my assertFocus(procName, field, "Search field")
+						keystroke (last character of songId)
+					end tell
+				end tell
+				delay 4
+			end repeat
+			if not ((my resultTexts(fw)) contains expectTitle) then error "The search shows another song (" & my shortText(my resultTexts(fw)) & "), not \"" & expectTitle & "\". Nothing was imported."
+		end if
+
 		set stepName to "open the Import dialog"
 		tell application "System Events"
 			tell process procName
-				select row 1 of (my resultTable(fw))
-				delay 0.6
-				try
-					set focused of (my resultTable(fw)) to true
-				end try
-				delay 0.2
-				my assertFocus(procName, (my resultTable(fw)), "results list")
+				-- ProPresenter 19.0.1 keeps the keyboard in the Search field: Down moves to the one result, Return opens its Import dialog.
+				delay 0.3
+				my assertFocus(procName, field, "Search field")
+				key code 125
+				delay 0.5
+				my assertFocus(procName, field, "Search field")
 				key code 36
 			end tell
 		end tell
@@ -315,6 +471,8 @@ on run argv
 				set firstField to missing value
 				set libraryPopup to missing value
 				set playlistPopup to missing value
+				set lineSlider to missing value
+				set sliderCount to 0
 				set textFields to {}
 				set nameIndex to 0
 				set els to entire contents of dlg
@@ -322,17 +480,20 @@ on run argv
 					set e to item idx of els
 					try
 						set r to role of e
-						set n to my nameOf(e)
+						set n to my labelOf(e, els)
 						if r is "AXTextField" then
 							set end of textFields to e
 							if firstField is missing value then set firstField to e
-							if nameField is missing value and (n contains "|Name") then
+							if nameField is missing value and (n is "Name") then
 								set nameField to e
 								set nameIndex to count of textFields
 							end if
 						else if r is "AXPopUpButton" then
-							if libraryPopup is missing value and (n contains "Library") then set libraryPopup to e
-							if playlistPopup is missing value and (n contains "Playlist") then set playlistPopup to e
+							if libraryPopup is missing value and (n is "Library") then set libraryPopup to e
+							if playlistPopup is missing value and (n is "Playlist") then set playlistPopup to e
+						else if r is "AXSlider" then
+							set sliderCount to sliderCount + 1
+							if lineSlider is missing value then set lineSlider to e
 						end if
 					end try
 				end repeat
@@ -342,6 +503,13 @@ on run argv
 				end if
 				if nameField is missing value then error "The Import dialog has no Name field."
 				if libraryPopup is missing value then error "The Import dialog has no Library choice."
+				if (value of libraryPopup as text) is not "Songs" then
+					-- ProPresenter remembers the last Library chosen; StagePilot imports into Songs and copies from there.
+					click libraryPopup
+					delay 0.5
+					click (first menu item of menu 1 of libraryPopup whose name is "Songs")
+					delay 0.5
+				end if
 				if (value of libraryPopup as text) is not "Songs" then error "The Import dialog's Library is not Songs."
 				-- What every text field holds before anything is typed.
 				set heldBefore to {}
@@ -372,6 +540,14 @@ on run argv
 						end if
 					end try
 				end if
+				-- Lines Per Slide: Playback's, so the file's slides are numbered as Playback's cues are (1 when it is not known).
+				-- ProPresenter may remember the last value, so 1 is set too.
+				if lineSlider is not missing value then
+					if sliderCount is not 1 then error "The Import dialog has more than one slider, so the Lines Per Slide cannot be told apart. Nothing was imported."
+					my setSlider(lineSlider, wantLines)
+				else if wantLines is not 1 then
+					error "The Import dialog has no Lines Per Slide slider. Nothing was imported."
+				end if
 			end tell
 		end tell
 
@@ -380,6 +556,9 @@ on run argv
 			tell process procName
 				-- Once more, after the Playlist choice: what is about to be imported is what was asked for.
 				my verifyDialog(textFields, heldBefore, nameIndex, songName, libraryPopup)
+				if lineSlider is not missing value then
+					if not my sliderIs(lineSlider, wantLines) then error "The Lines Per Slide no longer reads " & wantLines & ". Nothing was imported."
+				end if
 				click button "Import" of dlg
 			end tell
 		end tell

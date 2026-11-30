@@ -159,8 +159,6 @@ export function songSentence(song: AddSongsSong, library: Pick<LibrarySong, "sec
       return `Will be loaded from ProPresenter search first${song.import_as ? ` (as ${quoted(song.import_as)})` : ""}, then a new copy ${quoted(file)} with Playback's order (${orderWords(song, library)}).`;
     case "needs_fallback":
       return `${song.reason ?? "ProPresenter has no file with this song's MultiTracks number and cannot import it now."} ${song.offer?.default ? `Default: ${song.offer.text}` : "Pick another song or skip it."}`;
-    case "skeleton":
-      return `New copy ${quoted(file)} with Playback's sections and no lyrics yet. ${song.notes[0] ?? ""}`.trim();
     case "needs_choice":
       return `Needs a choice: ${song.reason ?? "ProPresenter has more than one file that could be this song. StagePilot does not guess."}${song.choices.length ? ` Files: ${song.choices.map(quoted).join(", ")}.` : ""}`;
     default:
@@ -322,7 +320,7 @@ export const SKIP_THIS = "Skip this song";
 export const SKIPPED_BY_HAND = "Add it by hand in ProPresenter.";
 /** The label of the line that says what to do. */
 export const DO_THIS = "Do this";
-/** The one sentence of a song that has no default at all (ProPresenter has no song to use as a pattern). */
+/** The one sentence of a song that has no default at all (no other song maps every section; a song with no lyrics is never made). */
 export const NO_DEFAULT = "No default can be made now.";
 export const PICK_A_SONG = "Which song of ProPresenter's Songs library?";
 export const USE_THIS_SONG = "Use this song";
@@ -330,14 +328,14 @@ export const CANCEL_PICK = "Cancel";
 export const NO_SONGS_LISTED = "ProPresenter's Songs library has no song to pick.";
 export const SONGS_NOT_LISTED = "StagePilot could not read ProPresenter's Songs library.";
 /** The one short phrase of a copy made by a way out the person chose. */
-export const VIA_PHRASE: Record<"same_title" | "skeleton" | "pick", string> = { same_title: "Same title, other number", skeleton: "No lyrics yet", pick: "The song you picked" };
+export const VIA_PHRASE: Record<"same_title" | "pick", string> = { same_title: "Same title, other number", pick: "The song you picked" };
 /** The warning chip on a song ProPresenter answers 403 for (MultiTracks has not authorised it), and its one sentence. */
 export const NOT_AUTHORISED_WORD = "Not authorised";
 export const NOT_AUTHORISED_WORDS = "ProPresenter says this song is not authorised by MultiTracks; it may refuse to show.";
 /** Codes of a result that come from the import on screen: their alternative is `Try the import again`. */
 export const IMPORT_CODES: ReadonlySet<string> = new Set(["no_access", "screen_locked", "live_on_screen", "not_running", "search_closed", "login_needed", "search_empty", "import_timeout", "import_failed", "wrong_song", "no_import", "unmapped"]);
 /** The words of the default's button hint: what Continue will do. */
-export const defaultWords = (offer: { default: "same_title" | "skeleton" | "pick" | null; text: string }): string => (offer.default ? offer.text : offer.text || NO_DEFAULT);
+export const defaultWords = (offer: { default: "same_title" | "pick" | null; text: string }): string => (offer.default ? offer.text : offer.text || NO_DEFAULT);
 
 // ---- the checks before a screen step (the preview) ---------------------------------------------------------------------------------
 

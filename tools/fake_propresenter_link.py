@@ -71,11 +71,13 @@ def configure(helper, args, key, folder):
     helper.accessibility = lambda: (True, None)
     helper.app_version = lambda: "19.0.1"
 
-    def import_song(song_id, name, playlist):
+    def import_song(song_id, name, playlist, title=None, lines=None):
         # What the helper checks before it touches the screen, then what the screen would have produced.
         if not isinstance(song_id, str) or not song_id.isdigit() or len(song_id) > 18:
             raise helper.Refused(400, "bad_id", "The song number must be digits only.")
         name = helper.import_name(name)
+        helper.song_title(title)
+        helper.lines_per_slide(lines)
         target = os.path.join(helper.FOLDER.library_path(helper.SONGS_LIBRARY), name + ".pro")
         if os.path.lexists(target):
             raise helper.Refused(409, "exists", "A song with that name is already in the Songs library.")

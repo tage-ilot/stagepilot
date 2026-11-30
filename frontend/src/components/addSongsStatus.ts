@@ -114,7 +114,6 @@ export function songStatus(song: AddSongsSong, skipped = false): SongStatus {
   if (song.guesses.length > 0 || song.mapping.some((m) => m.how === "guessed")) return make("check", guessesPhrase(song.guesses));
   // A song that used a file without being asked (the person's pick, or the name rule) says which, in place of its usual phrase.
   const using = song.chosen_by && song.chosen_file ? usingPhrase(song.chosen_file) : null;
-  if (song.via === "skeleton") return make("new_copy", "No lyrics yet");
   if (song.via === "same_title") return make("new_copy", "Same title, other number");
   if (song.via === "pick") return make("new_copy", "The song you picked");
   switch (song.action) {

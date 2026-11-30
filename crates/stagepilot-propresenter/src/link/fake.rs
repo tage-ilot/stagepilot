@@ -3,12 +3,13 @@
 //! the next call or to refuse imports. Nothing here touches a disk or the network.
 
 use super::paths::{
-    ensure_name, import_name, library_name, playlist_name, sha256_hex, song_file_name, song_number,
+    ensure_name, import_name, library_name, lines_per_slide, playlist_name, screen_name,
+    sha256_hex, song_file_name, song_number, song_title,
 };
 use super::protobuf::multitracks_id;
 use super::{
-    HostInfo, IndexEntry, LibraryFile, LinkError, ProPresenterHost, SelectOutcome, MAX_FILE_BYTES,
-    PLAYBACK_LIBRARY, SONGS_LIBRARY,
+    HostInfo, ImportRequest, IndexEntry, LibraryFile, LinkError, ProPresenterHost, ScreenAdd,
+    SelectOutcome, MAX_FILE_BYTES, PLAYBACK_LIBRARY, SONGS_LIBRARY,
 };
 use async_trait::async_trait;
 use sha2::{Digest, Sha256};
@@ -27,6 +28,17 @@ struct State {
     import_bytes: Vec<u8>,
     import_by_id: BTreeMap<String, Vec<u8>>,
     imports: Vec<(String, String, Option<String>)>,
+    /// The operating system the host says it has (`macOS` unless a test says another).
+    os: Option<String>,
+    /// Every import as it was asked (with the title and the lines per slide).
+    import_requests: Vec<ImportRequest>,
+    /// Every add to a playlist on screen as it was asked, and what it answers (`None`: it works).
+    screen_adds: Vec<ScreenAdd>,
+    screen_add_error: Option<LinkError>,
+    /// What a screen add does in the world of the test (the fake API's playlist), when a test says.
+    #[allow(clippy::type_complexity)]
+    screen_add_effect:
+        Option<std::sync::Arc<dyn Fn(&ScreenAdd) -> Result<(), LinkError> + Send + Sync>>,
     selected: Vec<String>,
     select_tries: bool,
     /// Every import fails with this (until it is cleared), the way a locked screen or a missing permission would.
@@ -109,6 +121,11 @@ impl FakeHost {
         self.lock().import_error = error;
     }
 
+    /// The operating system the host says it has in `info` (`Windows`: no screen step of any kind is tried).
+    pub fn set_os(&self, os: &str) {
+        self.lock().os = Some(os.to_string());
+    }
+
     /// What `screen_locked` answers (`None`: the host cannot tell).
     pub fn set_locked(&self, locked: Option<bool>) {
         self.lock().locked = locked;
@@ -132,6 +149,29 @@ impl FakeHost {
     /// The imports asked for: (song number, name, playlist).
     pub fn imports(&self) -> Vec<(String, String, Option<String>)> {
         self.lock().imports.clone()
+    }
+
+    /// The imports as they were asked, with the title and the lines per slide.
+    pub fn import_requests(&self) -> Vec<ImportRequest> {
+        self.lock().import_requests.clone()
+    }
+
+    /// The adds to a playlist on screen, as they were asked.
+    pub fn screen_adds(&self) -> Vec<ScreenAdd> {
+        self.lock().screen_adds.clone()
+    }
+
+    /// Every add to a playlist on screen fails with this (`None` clears it).
+    pub fn fail_screen_adds(&self, error: Option<LinkError>) {
+        self.lock().screen_add_error = error;
+    }
+
+    /// What an add to a playlist on screen does to the test's world (the fake API's playlist). Without it nothing happens.
+    pub fn on_screen_add(
+        &self,
+        effect: impl Fn(&ScreenAdd) -> Result<(), LinkError> + Send + Sync + 'static,
+    ) {
+        self.lock().screen_add_effect = Some(std::sync::Arc::new(effect));
     }
 
     /// The libraries `select_library` was asked for.
@@ -175,7 +215,7 @@ impl ProPresenterHost for FakeHost {
         Ok(HostInfo {
             version: crate::helper_assets::BUNDLED_HELPER_VERSION.to_string(),
             propresenter_version: Some("19.0.1".to_string()),
-            os: "macOS".to_string(),
+            os: s.os.clone().unwrap_or_else(|| "macOS".to_string()),
             data_folder: "/fake/ProPresenter".to_string(),
             data_folder_exists: true,
             libraries: s.libraries.keys().cloned().collect(),
@@ -286,7 +326,30 @@ impl ProPresenterHost for FakeHost {
         name: &str,
         playlist: Option<String>,
     ) -> Result<String, LinkError> {
+        self.import_song(&ImportRequest {
+            multitracks_id: multitracks_id.to_string(),
+            name: name.to_string(),
+            playlist,
+            title: None,
+            lines_per_slide: None,
+        })
+        .await
+    }
+
+    async fn import_song(&self, request: &ImportRequest) -> Result<String, LinkError> {
+        let (multitracks_id, name, playlist) = (
+            request.multitracks_id.as_str(),
+            request.name.as_str(),
+            request.playlist.clone(),
+        );
         let mut s = self.begin(format!("search_import({multitracks_id},{name})"))?;
+        if let Some(title) = &request.title {
+            song_title(title)?;
+        }
+        if let Some(lines) = request.lines_per_slide {
+            lines_per_slide(lines)?;
+        }
+        s.import_requests.push(request.clone());
         let id = song_number(multitracks_id)?.to_string();
         let name = import_name(name)?;
         if let Some(playlist) = &playlist {
@@ -315,6 +378,31 @@ impl ProPresenterHost for FakeHost {
         songs.insert(file.clone(), bytes);
         s.imports.push((id, name, playlist));
         Ok(file)
+    }
+
+    async fn playlist_add_by_screen(&self, request: &ScreenAdd) -> Result<(), LinkError> {
+        let mut s = self.begin(format!(
+            "playlist_add_by_screen({},{},{})",
+            request.library, request.item, request.playlist
+        ))?;
+        library_name(&request.library)?;
+        screen_name(&request.item)?;
+        screen_name(&request.playlist)?;
+        if let Some(error) = s.screen_add_error.clone() {
+            return Err(error);
+        }
+        if !s.can_import {
+            return Err(LinkError::CannotImport(s.blocker.clone().unwrap_or_else(
+                || "StagePilot may not control ProPresenter on screen.".into(),
+            )));
+        }
+        s.screen_adds.push(request.clone());
+        let effect = s.screen_add_effect.clone();
+        drop(s);
+        match effect {
+            Some(effect) => effect(request),
+            None => Ok(()),
+        }
     }
 
     async fn screen_locked(&self) -> Option<bool> {

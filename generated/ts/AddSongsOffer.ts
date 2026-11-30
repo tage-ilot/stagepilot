@@ -7,7 +7,7 @@ import type { AddSongsFallbackKind } from "./AddSongsFallbackKind";
  */
 export type AddSongsOffer = { 
 /**
- * The default: `same_title` or `skeleton`; `None` when neither can be made (ProPresenter has no song to use as a pattern).
+ * The default: `same_title`; `None` when no other song maps every section by name (the person then tries again, picks another song or skips).
  */
 default: AddSongsFallbackKind | null, 
 /**

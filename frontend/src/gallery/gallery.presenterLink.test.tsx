@@ -18,7 +18,7 @@ describe("the Presenter Link states", { timeout: 200000 }, () => {
   it("lists every state, as the task names them", () => {
     draw();
     const ids = Array.from(document.querySelectorAll('[data-group="presenter-link"] [data-sample]')).map((node) => node.getAttribute("data-sample")?.replace("presenter-link-", ""));
-    expect(ids).toEqual(["closed-ready", "closed-some", "closed-none", "closed-playing", "closed-no-songs", "open", "forced-preview", "forced-importing", "forced-finished", "no-playlists", "options", "end-of-playlist", "no-sections", "two-headers", "names", "playback", "mixed", "no-songs", "playback-stopped", "pick-one", "picked", "picked-by-name", "statuses", "playing", "swap", "previewing", "progress", "result", "result-differs", "result-stopped", "result-names", "choice", "choice-skeleton", "choice-no-default", "choice-pick", "choice-skipped", "choice-continued", "choice-reasons", "preflight", "preflight-ready", "not-authorised", "live", "library", "try-again", "this-computer", "not-ready"]);
+    expect(ids).toEqual(["closed-ready", "closed-some", "closed-none", "closed-playing", "closed-no-songs", "open", "forced-preview", "forced-importing", "forced-finished", "no-playlists", "options", "end-of-playlist", "no-sections", "two-headers", "names", "playback", "mixed", "no-songs", "playback-stopped", "pick-one", "picked", "picked-by-name", "statuses", "playing", "swap", "previewing", "progress", "result", "result-differs", "result-stopped", "result-names", "choice", "choice-no-default", "choice-pick", "choice-skipped", "choice-continued", "choice-reasons", "preflight", "preflight-ready", "not-authorised", "live", "library", "try-again", "this-computer", "not-ready"]);
   });
 
   it("the fold: every closed state is folded and says whether the songs can be imported; the others are open for what they show", async () => {
@@ -249,8 +249,7 @@ describe("the Presenter Link states", { timeout: 200000 }, () => {
     expect(within(choice).getAllByRole("radio").map((r) => (r as HTMLInputElement).value)).toEqual(["default", "retry", "pick", "skip"]);
     expect(within(choice).getByTestId("add-songs-way-default-hint")).toHaveTextContent("Same title, different MultiTracks number (18885, Playback has 28708). Mapped by section names.");
     expect(result.textContent).not.toMatch(/Stopped|Can't import/);
-    await waitFor(() => expect(within(sample("choice-skeleton")).getByTestId("add-songs-way-default-hint")).toHaveTextContent("No lyrics yet"), WAIT);
-    await waitFor(() => expect(within(sample("choice-no-default")).getByTestId("add-songs-no-default")).toHaveTextContent("no song StagePilot can use as a pattern"), WAIT);
+    await waitFor(() => expect(within(sample("choice-no-default")).getByTestId("add-songs-no-default")).toHaveTextContent("No other ProPresenter song maps every section"), WAIT);
   });
 
   it("pick another opens the chooser of the Songs library; skip says add it by hand; continue runs a second apply", async () => {

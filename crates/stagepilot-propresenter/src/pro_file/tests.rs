@@ -200,7 +200,7 @@ fn count_off_is_the_group_with_a_blank_name() {
     let map = resolve(&song, &s(&["Count Off", "Intro", "Verse 1"]));
     assert_eq!(map[0].group_name.as_deref(), Some(""));
     assert!(map.iter().all(Mapped::is_mapped), "{map:?}");
-    // Nothing blank in the song: the section is missing.
+    // Nothing blank in the song: the copy makes the blank group (the first section only).
     let without = SyntheticSong::new("No Count")
         .group("Intro", &["a"])
         .arrangement("Full", &[0])
@@ -208,7 +208,9 @@ fn count_off_is_the_group_with_a_blank_name() {
         .build();
     let song = Song::read(&without).unwrap();
     let map = resolve(&song, &s(&["Count Off", "Intro"]));
-    assert_eq!(map[0].how, How::Missing);
+    assert_eq!(map[0].how, How::AddedCountOff);
+    assert_eq!(map[0].group_name.as_deref(), Some(""));
+    assert_eq!(map[0].group_uuid, None);
     assert_eq!(map[1].how, How::Full);
 }
 
@@ -1002,9 +1004,20 @@ fn a_copy_can_say_playbacks_number_and_changes_nothing_else_than_that_number() {
     assert_ne!(bare_song.multitracks_id, Some(28_708));
 }
 
+/// A song as ProPresenter's own MultiTracks import makes it: no blank Count Off group in front.
+fn imported_song() -> SyntheticSong {
+    SyntheticSong::new("Imported")
+        .id(28_708)
+        .group("Intro", &["intro text"])
+        .group("Verse 1", &["v1 a", "v1 b"])
+        .group("Chorus", &["chorus a", "chorus b"])
+        .arrangement("Full", &[0, 1, 2, 1, 2])
+        .selected(0)
+}
+
 #[test]
-fn a_skeleton_has_playbacks_sections_as_groups_with_no_slides_and_none_of_the_patterns_words() {
-    let pattern = song_with_full().id(18885).build();
+fn a_song_with_no_blank_group_gets_one_blank_slide_in_front_for_count_off() {
+    let source = imported_song().build();
     let sections = s(&[
         "Count Off",
         "Intro",
@@ -1012,80 +1025,91 @@ fn a_skeleton_has_playbacks_sections_as_groups_with_no_slides_and_none_of_the_pa
         "Chorus",
         "Verse 1",
         "Chorus",
-        "Bridge",
-        "Chorus",
     ]);
-    let made = build_skeleton(
-        &pattern,
-        &SkeletonRequest {
+    // The mapping says it: Count Off is made, the others map by name.
+    let map = resolve(&Song::read(&source).unwrap(), &sections);
+    assert_eq!(map[0].how, How::AddedCountOff);
+    assert!(map.iter().all(Mapped::is_mapped));
+    assert!(map[1..].iter().all(|m| m.how == How::Full));
+    let copy = build_copy_for(
+        &source,
+        &CopyRequest {
             sections: &sections,
-            key: Some("Eb"),
+            key: None,
             arrangement_name: "Playback",
-            name: "Brand New - no lyrics yet",
-            multitracks_id: 28_708,
             now: 9,
         },
+        Some(28_708),
         &mut ids(),
     )
     .unwrap();
-    let song = Song::read(&made.bytes).unwrap();
-    assert_eq!(song.name, "Brand New - no lyrics yet");
-    assert_eq!(song.multitracks_id, Some(28_708));
-    // One group per distinct section in the order Playback first plays them; Count Off is the blank group; no slide in any.
+    assert!(copy.added_count_off);
+    let song = Song::read(&copy.bytes).unwrap();
+    // The blank group is the FIRST group, with no name and exactly one slide that has no text; the others are as they were.
     let names: Vec<&str> = song.groups.iter().map(|g| g.name.as_str()).collect();
-    assert_eq!(names, ["", "Intro", "Verse 1", "Chorus", "Bridge"]);
-    assert!(song.groups.iter().all(|g| g.cue_ids.is_empty()));
-    assert_eq!(song.arrangements.len(), 1);
-    assert!(song.already_plays(&sections, Some("Eb")));
-    assert!(resolve(&song, &sections).iter().all(Mapped::is_mapped));
-    // Every uuid is new (none of the pattern's) and nothing of its words, notes or key is there.
-    let pattern_song = Song::read(&pattern).unwrap();
-    for g in &song.groups {
-        assert!(pattern_song.groups.iter().all(|p| p.uuid != g.uuid));
-    }
-    assert_ne!(song.uuid, pattern_song.uuid);
-    assert!(!made.bytes.windows(6).any(|w| w == b"chorus"));
-    assert_eq!(made.key, KeyOutcome::Written("Eb".into()));
-    // The same input gives the same bytes.
-    let again = build_skeleton(
-        &pattern,
-        &SkeletonRequest {
-            sections: &sections,
-            key: Some("Eb"),
-            arrangement_name: "Playback",
-            name: "Brand New - no lyrics yet",
-            multitracks_id: 28_708,
-            now: 9,
-        },
-        &mut ids(),
-    )
-    .unwrap();
-    assert_eq!(again.bytes, made.bytes);
+    assert_eq!(names, ["", "Intro", "Verse 1", "Chorus"]);
+    assert_eq!(song.groups[0].cue_ids.len(), 1);
+    assert_eq!(song.groups[0].cue_has_text, [false]);
+    assert_eq!(song.groups[2].cue_ids.len(), 2);
+    // Playback's order: Count Off first, then by name, and the copy reads as "plays what Playback plays".
+    let selected = song.selected_arrangement().unwrap();
+    assert_eq!(selected.name, "Playback");
+    assert_eq!(
+        song.arrangement_group_names(selected),
+        ["", "Intro", "Verse 1", "Chorus", "Verse 1", "Chorus"]
+    );
+    assert!(song.already_plays(&sections, None));
+    // Every uuid is new and the new group's slide has its own uuid.
+    let mut cue_ids: Vec<&String> = song.groups.iter().flat_map(|g| &g.cue_ids).collect();
+    let all = cue_ids.len();
+    cue_ids.sort();
+    cue_ids.dedup();
+    assert_eq!(cue_ids.len(), all);
+    // The source is not changed (a copy is always new bytes).
+    assert_eq!(Song::read(&source).unwrap().groups.len(), 3);
 }
 
 #[test]
-fn a_skeleton_needs_a_pattern_with_a_group_and_sections() {
-    let request = |sections: &'static [String]| SkeletonRequest {
-        sections,
-        key: None,
-        arrangement_name: "Playback",
-        name: "X - no lyrics yet",
-        multitracks_id: 1,
-        now: 1,
-    };
-    let no_groups = SyntheticSong::new("Empty").id(5).build();
-    let some = Box::leak(Box::new(s(&["Intro"])));
+fn a_song_that_has_a_blank_group_keeps_it_and_adds_none() {
+    let source = song_with_full().build();
+    let sections = s(&["Count Off", "Intro", "Verse 1", "Chorus"]);
+    let map = resolve(&Song::read(&source).unwrap(), &sections);
+    assert!(map.iter().all(|m| m.how != How::AddedCountOff));
+    let copy = build_copy_for(
+        &source,
+        &CopyRequest {
+            sections: &sections,
+            key: None,
+            arrangement_name: "Playback",
+            now: 9,
+        },
+        None,
+        &mut ids(),
+    )
+    .unwrap();
+    assert!(!copy.added_count_off);
+    assert_eq!(Song::read(&copy.bytes).unwrap().groups.len(), 6);
+}
+
+#[test]
+fn count_off_in_the_middle_of_the_list_is_not_made_up() {
+    // Only the first section may be Count Off that the song lacks; elsewhere it stays a section no group has.
+    let source = imported_song().build();
+    let sections = s(&["Intro", "Count Off", "Verse 1"]);
+    let map = resolve(&Song::read(&source).unwrap(), &sections);
+    assert_eq!(map[1].how, How::Missing);
     assert!(matches!(
-        build_skeleton(&no_groups, &request(some), &mut ids()),
-        Err(ProError::CopyCheckFailed(_))
-    ));
-    let none = Box::leak(Box::new(Vec::<String>::new()));
-    assert!(matches!(
-        build_skeleton(&song_with_full().build(), &request(none), &mut ids()),
-        Err(ProError::CopyCheckFailed(_))
-    ));
-    assert!(matches!(
-        build_skeleton(b"not a song", &request(some), &mut ids()),
-        Err(ProError::NotASong)
+        build_copy_for(
+            &source,
+            &CopyRequest {
+                sections: &sections,
+                key: None,
+                arrangement_name: "Playback",
+                now: 9,
+            },
+            None,
+            &mut ids(),
+        ),
+        Err(ProError::Unmapped(_))
     ));
 }
