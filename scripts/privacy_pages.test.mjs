@@ -116,16 +116,15 @@ for (const page of PAGES) {
   });
 }
 
-test("the privacy policy covers the required sections and carries the placeholders", () => {
+test("the privacy policy covers the required sections and has the contact and no placeholders", () => {
   const html = readFileSync(join(docs, "privacy/index.html"), "utf8");
   for (const id of ["who", "local", "leaves", "third", "keep", "choices", "children", "changes", "contact"]) {
     assert.ok(html.includes(`id="${id}"`), `section #${id}`);
   }
-  assert.ok(html.includes("JPL Bible Church Ministries, Inc."), "the responsible organization is named");
+  assert.ok(html.includes("JPL Church"), "the responsible organization is named");
   assert.ok(html.includes("https://github.com/tage-ilot/stagepilot/issues"), "the issues link");
-  // Placeholders for the owner. They may be filled in later; report what is still open.
-  const open = ["EFFECTIVE-DATE-TODO", "CONTACT-EMAIL-TODO", "CONFIRM-RETENTION-TODO"].filter((marker) => html.includes(marker));
-  if (open.length) console.log(`# still to fill in by the owner: ${open.join(", ")}`);
+  assert.ok(html.includes("mailto:jplmediaarts@gmail.com"), "the contact email");
+  assert.ok(!/TODO/.test(html), "no placeholder is left in the policy");
 });
 
 test("the checker itself rejects what it must", () => {
