@@ -96,7 +96,7 @@ test("the App Store capability file is the default one without the updater", () 
 test("build_mas.sh: universal, no updater, cloudflared signed with the child entitlements before the app, nothing fetched but cloudflared", () => {
   const file = path.join(root, "scripts/build_mas.sh");
   assert.equal(spawnSync("bash", ["-n", file]).status, 0, "valid bash");
-  assert.ok(fs.statSync(file).mode & 0o111, "executable");
+  if (process.platform !== "win32") assert.ok(fs.statSync(file).mode & 0o111, "executable");
   const script = read("scripts/build_mas.sh");
   assert.match(script, /--target universal-apple-darwin/);
   assert.match(script, /--features mas -- --no-default-features/);
@@ -107,8 +107,10 @@ test("build_mas.sh: universal, no updater, cloudflared signed with the child ent
   assert.match(script, /Delete :NSAppleEventsUsageDescription/);
   assert.ok(script.indexOf("entitlements.child.plist") < script.indexOf("Xcode signs the main app"), "the child is signed first");
   assert.doesNotMatch(script.replace(/^#.*$/gm, ""), /\b(curl|wget|npm (ci|install)|cargo (install|update)|pip install)\b/);
-  const checked = spawnSync("bash", [file, "--check"], { encoding: "utf8" });
-  assert.equal(checked.status, 0, checked.stderr);
+  if (process.platform !== "win32") {
+    const checked = spawnSync("bash", [file, "--check"], { encoding: "utf8" });
+    assert.equal(checked.status, 0, checked.stderr);
+  }
 });
 
 test("the pieces are documented and wired into CI and the release tests", () => {
