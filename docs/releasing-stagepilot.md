@@ -6,9 +6,73 @@ historical filename is retained to avoid creating a competing pipeline. It
 publishes `latest.json` only after every referenced updater artifact and
 signature is available.
 
-The macOS community release is ad-hoc signed without Hardened Runtime; it does
-not require Apple Developer ID or notarization. See
-[macOS ad-hoc signing](macos-adhoc-signing.md).
+The macOS release has two signing paths, chosen by which secrets exist (see
+[macOS Developer ID signing and notarization](#macos-developer-id-signing-and-notarization)):
+the Developer ID path (Hardened Runtime, notarized and stapled app and DMG) and the older
+self-signed path without notarization. See also
+[macOS ad-hoc signing](macos-adhoc-signing.md) for the self-signed identity.
+
+## macOS Developer ID signing and notarization
+
+The macOS build signs `StagePilot.app` with `Developer ID Application: JPL Bible Church Ministries,
+Inc. (GGJT6738MD)`, the Hardened Runtime and a secure timestamp, has Apple notarize the app and the DMG,
+and staples the tickets, so a download opens with no Gatekeeper warning and the signature identity is
+stable. The steps live in `scripts/resign_macos_release.sh` (keychain import, path choice),
+`scripts/sign_macos_bundle.sh --hardened --entitlements desktop/src-tauri/entitlements.plist`
+(inside-out signing: `cloudflared` and any other helper binary first, then the app) and
+`scripts/notarize_macos_release.sh` (zip, submit, staple, rebuild the updater archive from the
+STAPLED app and minisign it, rebuild the DMG with the stapled app and the uninstaller, sign, notarize and
+staple the DMG, then `spctl` and `stapler validate` on both).
+
+**Secrets** (repository or `stagepilot-control-plane` environment; never printed, never committed):
+
+| Secret | What it is |
+| --- | --- |
+| `MACOS_DEVELOPER_ID_P12_BASE64` | base64 of the `.p12` with the Developer ID Application certificate and its private key (include the Developer ID intermediate if `codesign` cannot build the chain) |
+| `MACOS_DEVELOPER_ID_P12_PASSWORD` | the `.p12` password |
+| `APPLE_NOTARY_KEY_P8_BASE64` | base64 of the App Store Connect API key `AuthKey_XXXX.p8` (Developer access or higher) |
+| `APPLE_NOTARY_KEY_ID` | that key's Key ID |
+| `APPLE_NOTARY_ISSUER_ID` | the issuer ID shown on the App Store Connect API keys page |
+| `APPLE_TEAM_ID` | `GGJT6738MD` |
+
+`scripts/macos_release_secrets.sh` picks the path and the build log names it
+(`== macOS signing path: developer-id ... ==`). All six set: Developer ID. None set: the self-signed
+path with `MACOS_SIGNING_P12_BASE64` / `MACOS_SIGNING_P12_PASSWORD` as before. Some set and some
+missing: the build fails and names the missing secrets; it never drops to self-signed or ad-hoc.
+`TAURI_SIGNING_PRIVATE_KEY` (the updater minisign key) is needed on both paths.
+
+**Entitlements.** `desktop/src-tauri/entitlements.plist` holds exactly
+`com.apple.security.device.audio-input` (microphone, recording lights) and
+`com.apple.security.automation.apple-events` (`osascript` control of ProPresenter); `Info.plist` has the
+matching `NSMicrophoneUsageDescription` and `NSAppleEventsUsageDescription`. Add nothing (JIT, unsigned
+memory, disabled library validation) unless a test of the app under the Hardened Runtime shows it is
+needed. The final-artifact check (`STAGEPILOT_EXPECT_DEVELOPER_ID=1`) requires the runtime flag, a
+designated requirement anchored in Apple's CA and pinned to the team, and a valid stapled ticket.
+
+**Test recipe on the MacBook** (needs the Xcode command line tools, the Developer ID certificate in the
+login keychain and the three notary variables exported from the files, never typed into a shell history):
+
+```sh
+scripts/notarize_macos_release.sh --dry-run          # prints the plan and which secret names are set; calls nothing
+scripts/sign_macos_bundle.sh --app StagePilot.app --identity "Developer ID Application: ..." \
+    --hardened --entitlements desktop/src-tauri/entitlements.plist
+scripts/notarize_macos_release.sh --app StagePilot.app --dmg StagePilot.dmg \
+    --archive StagePilot.app.tar.gz --identity "Developer ID Application: ..."
+spctl -a -vv -t exec StagePilot.app && xcrun stapler validate StagePilot.app
+codesign --verify --deep --strict --verbose=2 StagePilot.app
+```
+
+The notarize step needs `APPLE_NOTARY_KEY_P8_BASE64`, `APPLE_NOTARY_KEY_ID`, `APPLE_NOTARY_ISSUER_ID` and
+`TAURI_SIGNING_PRIVATE_KEY` in the environment. It waits up to 30 minutes per submission
+(`STAGEPILOT_NOTARY_TIMEOUT` changes that); on a rejection it prints Apple's reasons from
+`notarytool log`. The script tests (`npm --prefix desktop run release:test`) use a fake `xcrun`, `codesign`,
+`security` and `spctl` and make no Apple call.
+
+**Cutover.** The first notarized release changes the app's code identity, so existing installs ask again
+once for the keychain, microphone and local network permissions after the update (the Library Link helper
+and ProPresenter grants are separate and stay). Do not ship it the week of a service. The updater
+(minisign) keeps working. A notarized, stapled app keeps the quarantine flag Gatekeeper put on it; the
+app clears its own quarantine flag only when its bundle has no stapled ticket.
 
 ## Release channel
 

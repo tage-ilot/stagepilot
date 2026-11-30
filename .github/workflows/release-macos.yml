@@ -119,15 +119,24 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         run: bash scripts/test_macos_uninstaller.sh
-      - name: Require macOS signing identity
+      - name: Choose the macOS signing path
         if: runner.os == 'macOS'
         shell: bash
         env:
-          P12: ${{ secrets.MACOS_SIGNING_P12_BASE64 }}
-          P12_PASSWORD: ${{ secrets.MACOS_SIGNING_P12_PASSWORD }}
+          MACOS_SIGNING_P12_BASE64: ${{ secrets.MACOS_SIGNING_P12_BASE64 }}
+          MACOS_SIGNING_P12_PASSWORD: ${{ secrets.MACOS_SIGNING_P12_PASSWORD }}
+          MACOS_DEVELOPER_ID_P12_BASE64: ${{ secrets.MACOS_DEVELOPER_ID_P12_BASE64 }}
+          MACOS_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_P12_PASSWORD }}
+          APPLE_NOTARY_KEY_P8_BASE64: ${{ secrets.APPLE_NOTARY_KEY_P8_BASE64 }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
-          test -n "$P12" || { echo "::error::MACOS_SIGNING_P12_BASE64 is not configured; refusing an ad-hoc release."; exit 1; }
-          test -n "$P12_PASSWORD" || { echo "::error::MACOS_SIGNING_P12_PASSWORD is not configured."; exit 1; }
+          # All six Developer ID secrets: Developer ID + Hardened Runtime + notarization.
+          # None of them: the self-signed path. Some of them: fail (never a silent downgrade).
+          SIGNING_PATH="$(bash scripts/macos_release_secrets.sh)"
+          echo "STAGEPILOT_SIGNING_PATH=$SIGNING_PATH" >> "$GITHUB_ENV"
+          echo "macOS signing path for this build: $SIGNING_PATH"
       - name: Verify Planning Center OAuth client ID is resolved
         shell: bash
         env:
@@ -146,14 +155,26 @@ jobs:
           STAGEPILOT_RELEASE_BUILD: "1"
           MACOS_SIGNING_P12_BASE64: ${{ secrets.MACOS_SIGNING_P12_BASE64 }}
           MACOS_SIGNING_P12_PASSWORD: ${{ secrets.MACOS_SIGNING_P12_PASSWORD }}
+          MACOS_DEVELOPER_ID_P12_BASE64: ${{ secrets.MACOS_DEVELOPER_ID_P12_BASE64 }}
+          MACOS_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_P12_PASSWORD }}
+          APPLE_NOTARY_KEY_P8_BASE64: ${{ secrets.APPLE_NOTARY_KEY_P8_BASE64 }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         shell: bash
         run: npm --prefix desktop run ${{ matrix.command }}
       - name: Verify final macOS application, DMG, and updater archive
         if: runner.os == 'macOS'
         shell: bash
         env:
-          STAGEPILOT_EXPECT_STABLE_SIGNING: "1"
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
+          # The path chosen before the build decides what the final artifacts must look like.
+          if [[ "$STAGEPILOT_SIGNING_PATH" == "developer-id" ]]; then
+            export STAGEPILOT_EXPECT_DEVELOPER_ID=1
+          else
+            export STAGEPILOT_EXPECT_STABLE_SIGNING=1
+          fi
           if [[ "${{ matrix.platform }}" == "darwin-aarch64" ]]; then
             EXPECTED_ARCH="arm64"
           else

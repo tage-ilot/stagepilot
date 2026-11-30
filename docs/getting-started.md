@@ -20,7 +20,7 @@ Get the installer for your computer from the **[latest StagePilot release](https
 
 On **Windows**, run the installer and open StagePilot from the Start menu.
 
-On **macOS**, open the DMG and drag StagePilot to Applications. The app is not Apple-notarized, so the first time, right-click StagePilot and select **Open** (or use **System Settings → Privacy & Security → Open Anyway**). See [macOS ad-hoc signing](macos-adhoc-signing.md).
+On **macOS**, open the DMG and drag StagePilot to Applications. A release signed with the JPL Bible Church Ministries Developer ID and notarized by Apple opens with no warning. An older, self-signed release is not Apple-notarized, so the first time, right-click StagePilot and select **Open** (or use **System Settings → Privacy & Security → Open Anyway**). See [macOS ad-hoc signing](macos-adhoc-signing.md).
 
 ## Connect your tools
 

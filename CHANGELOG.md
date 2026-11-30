@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- The app is signed with the JPL Bible Church Ministries Developer ID and notarized by Apple; the first update to this version asks again for the keychain, microphone and local network permissions once.
+
 ## [2.46.0] - 2026-11-28
 
 StagePilot 2.46.0 adds the Auto-Presenter: while Playback plays a song, StagePilot shows the matching lyric slide in ProPresenter. It also makes the Presenter Link robust (a song can no longer get stuck), lets you allow the Library Link's macOS permission with one click, and uses less CPU while idle.

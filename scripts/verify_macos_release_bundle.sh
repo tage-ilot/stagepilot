@@ -109,12 +109,37 @@ if [[ "${STAGEPILOT_EXPECT_STABLE_SIGNING:-}" == "1" ]]; then
   }
   check_dr "$APP" "org.stagepilot.desktop"
 fi
+# Developer ID release: Hardened Runtime on, a designated requirement anchored in Apple's CA and
+# pinned to the team, and a notarization ticket stapled to the app (and to the DMG).
+if [[ "${STAGEPILOT_EXPECT_DEVELOPER_ID:-}" == "1" ]]; then
+  DR="$(codesign -d -r- "$APP" 2>&1 | sed -n 's/^designated => //p')"
+  echo "designated (Developer ID): $DR"
+  [[ "$DR" == *'identifier "org.stagepilot.desktop"'* && "$DR" == *"anchor apple generic"* ]] || {
+    echo "Unexpected designated requirement for a Developer ID build: $DR" >&2
+    exit 1
+  }
+  if [[ -n "${APPLE_TEAM_ID:-}" ]]; then
+    [[ "$DR" == *"certificate leaf[subject.OU] = \"$APPLE_TEAM_ID\""* ]] || {
+      echo "The designated requirement is not pinned to team $APPLE_TEAM_ID: $DR" >&2
+      exit 1
+    }
+  fi
+  xcrun stapler validate "$APP"
+  [[ "$MODE" != "dmg" ]] || xcrun stapler validate "$INPUT"
+fi
 SIGNATURE="$(codesign -d --verbose=4 "$MAIN" 2>&1)"
 printf '%s\n' "$SIGNATURE"
-grep -q 'flags=.*runtime' <<<"$SIGNATURE" && {
-  echo "Application unexpectedly has the Hardened Runtime flag." >&2
-  exit 1
-}
+if [[ "${STAGEPILOT_EXPECT_DEVELOPER_ID:-}" == "1" ]]; then
+  grep -q 'flags=.*runtime' <<<"$SIGNATURE" || {
+    echo "A Developer ID build must have the Hardened Runtime flag." >&2
+    exit 1
+  }
+else
+  grep -q 'flags=.*runtime' <<<"$SIGNATURE" && {
+    echo "Application unexpectedly has the Hardened Runtime flag." >&2
+    exit 1
+  }
+fi
 
 verify_minos() {
   local binary="$1"

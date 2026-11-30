@@ -150,7 +150,9 @@ test("release workflow requires secrets and publishes latest.json last", () => {
       workflow.indexOf("Collect macOS release assets"),
   );
   assert.doesNotMatch(workflow, /APPLE_(?:CERTIFICATE|SIGNING_IDENTITY|ID|PASSWORD)/);
-  assert.doesNotMatch(workflow, /notarytool|notariz/);
+  // Notarization runs inside scripts/notarize_macos_release.sh (tested in
+  // notarize_macos_release.test.mjs); the workflow only passes the secrets and names the path.
+  assert.doesNotMatch(workflow, /notarytool/);
   assert.match(workflow, /Copy-Item \$installer\.FullName/);
   assert.match(workflow, /Copy-Item "\$\(\$installer\.FullName\)\.sig"/);
   // The publish job does not depend on the `gh` CLI, so the release is created
