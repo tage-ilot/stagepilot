@@ -90,6 +90,9 @@ jobs:
       - name: Helper signing script tests
         run: node --test scripts/helper_signing.test.mjs
 
+      - name: Privacy pages (well formed, no request to another host)
+        run: node --test scripts/privacy_pages.test.mjs
+
   multitracks-cues:
     name: MultiTracks cues — Node 22
     runs-on: ubuntu-24.04
