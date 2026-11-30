@@ -116,7 +116,7 @@ for (const page of PAGES) {
   });
 }
 
-test("the privacy policy covers the required sections and carries the placeholders", () => {
+test("the privacy policy covers the required sections and has the contact and no placeholders", () => {
   const html = readFileSync(join(docs, "privacy/index.html"), "utf8");
   for (const id of ["who", "local", "leaves", "third", "keep", "choices", "children", "changes", "contact"]) {
     assert.ok(html.includes(`id="${id}"`), `section #${id}`);
