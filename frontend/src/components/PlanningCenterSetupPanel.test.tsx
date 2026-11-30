@@ -1,7 +1,7 @@
 import React from "react";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ApplicationState, PlanningCenterStatusResponse, SettingsResponse } from "../types";
 import { PlanningCenterSetupPanel, TIMEZONE_OPTIONS } from "./PlanningCenterSetupPanel";
@@ -850,6 +850,15 @@ describe("Services hold-until-saved conformance (guard)", () => {
 });
 
 describe("the service date picker in the Services panel", () => {
+  // The fixtures' services are Nov 22 and Nov 29, 2026 (upcoming and next); the picker reads the clock, so it is set to the week
+  // before them. Without this the test fails as soon as the real date passes them.
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-11-20T20:00:00Z"));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
   const choice = { pending: false, error: null, announcement: "", pick: vi.fn(), back: vi.fn() };
   const answer = {
     plans: [
