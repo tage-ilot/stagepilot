@@ -328,3 +328,10 @@ jobs:
 
       - name: Run macOS desktop lifecycle tests
         run: cargo test --manifest-path desktop/src-tauri/Cargo.toml
+
+      # The Mac App Store flavor on a real Mac: its bookmark calls (src/mas_bookmark.rs) are macOS-only code.
+      - name: Compile-check the Mac App Store flavor on macOS
+        run: cargo check --manifest-path desktop/src-tauri/Cargo.toml --no-default-features --features mas
+
+      - name: Run the Mac App Store flavor's desktop tests (bookmark round trip)
+        run: cargo test --manifest-path desktop/src-tauri/Cargo.toml --no-default-features --features mas
