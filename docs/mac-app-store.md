@@ -114,3 +114,4 @@ inside the sandbox and the tunnel connects can only be shown by the sandboxed ap
 The folder bookmark across a restart and after the folder is moved; the Keychain access group; the signed cloudflared starting and the
 tunnel connecting; MIDI, OSC and Playback discovery under the sandbox; the local-network and microphone prompts; Planning Center's sign-in
 callback on 127.0.0.1; the import dialog reading a folder outside the container; Xcode's privacy report and App Store validation.
+The bookmark round-trip unit test (`mas_bookmark.rs`) runs on the Apple Silicon CI Mac; on the Intel one macOS refuses a bookmark to the unsigned test binary (error 256), so the test accepts that refusal there and only a signed Intel run proves it.
