@@ -796,6 +796,7 @@ pub(crate) fn how_word(how: How) -> &'static str {
         How::Only => "only",
         How::Identical => "identical",
         How::Guessed => "guessed",
+        How::AddedCountOff => "added",
         How::Missing => "missing",
     }
 }
@@ -822,6 +823,10 @@ fn confidence_line(m: &Mapped) -> Option<String> {
             .guess
             .as_ref()
             .map(|g| g.words(&m.section, m.group_name.as_deref().unwrap_or_default())),
+        How::AddedCountOff => Some(format!(
+            "\"{}\": the song has no blank Count Off group, so the copy gets one (one blank slide) at its start.",
+            m.section
+        )),
         How::Missing => Some(format!("\"{}\": no group has that name.", m.section)),
     }
 }

@@ -1,0 +1,321 @@
+//! The fallback for a copy ProPresenter lists but has not opened: its API answers 404 for the copy and refuses a playlist that
+//! holds it as a whole (measured on the real iMac, ProPresenter 19.0.1). ProPresenter's OWN screen does take it: right-click the
+//! song's row in the library, Add to > the playlist puts it at the END of the playlist, and dragging its row moves it.
+//!
+//! Only after the normal write answered 404, only on macOS, only with the same safety rules as the Search import (screen unlocked,
+//! StagePilot allowed to control ProPresenter, nothing live on screen, no song playing, one job at a time). Windows keeps its old
+//! message: nothing here is tried there. Nothing is typed; the Add to entries have no names on this ProPresenter, so after every
+//! add the playlist is read back through the API and anything unexpected stops the job with a plain sentence.
+//!
+//! Order: the songs ProPresenter has opened go in with ONE write first (a playlist that holds an unopened copy cannot be written
+//! any more), then the unopened ones one by one through the screen, each moved after the item that comes before it in the plan.
+
+use super::apply::{
+    compare, not_opened_text, ApplyOutcome, ApplyReport, Guard, Run, SongResult, SongStatus, Step,
+    StepState,
+};
+use super::plan::{item_name, items_of};
+use super::{AddSongs, Plan};
+use crate::link::api::retry_while_unauthorised;
+use crate::link::{ScreenAdd, PLAYBACK_LIBRARY};
+use serde_json::Value;
+
+/// Why the screen fallback was not even started. Nothing was touched; the normal refusal stands, with the reason added.
+pub(super) struct Unavailable(pub(super) Option<String>);
+
+/// What the fallback is given: the playlist as it was read just before the write and the new items in song order.
+pub(super) struct ScreenJob<'a> {
+    pub plan: &'a Plan,
+    /// The playlist's items as read just before the write, and where the new songs go among them.
+    pub items: &'a [Value],
+    pub at: usize,
+    /// The new items in song order: (`ref_id`, the item, the arrangement it must read back with).
+    pub added: &'a [(String, Value, String)],
+    /// The songs ProPresenter has not opened: (`ref_id`, the copy's name).
+    pub unopened: &'a [(String, String)],
+}
+
+impl AddSongs {
+    /// Does the fallback. `Err` means it was not started (see [`Unavailable`]). `Ok` is the outcome and the message of the whole job;
+    /// the songs' results and the report's differences are filled in.
+    pub(super) async fn add_by_screen(
+        &self,
+        run: &Run<'_>,
+        job: &ScreenJob<'_>,
+        guard: &dyn Guard,
+        results: &mut [SongResult],
+        report: &mut ApplyReport,
+    ) -> Result<(ApplyOutcome, String), Unavailable> {
+        // 0. can the screen be used at all?
+        let info = self
+            .host
+            .info()
+            .await
+            .map_err(|e| Unavailable(Some(e.words())))?;
+        if !info.os.eq_ignore_ascii_case("macOS") {
+            return Err(Unavailable(None));
+        }
+        if !info.can_import {
+            return Err(Unavailable(Some(info.import_blocker.unwrap_or_else(
+                || "StagePilot is not allowed to control ProPresenter on screen.".into(),
+            ))));
+        }
+        if let Some(block) = self.screen_problem().await {
+            return Err(Unavailable(Some(format!(
+                "{} {}",
+                block.text, block.do_this
+            ))));
+        }
+        let playlists = self
+            .api
+            .playlists()
+            .await
+            .map_err(|e| Unavailable(Some(e.words())))?;
+        let Some(place) = playlists
+            .iter()
+            .position(|p| p.uuid.eq_ignore_ascii_case(&job.plan.playlist.id))
+        else {
+            return Err(Unavailable(Some(
+                "ProPresenter does not list the playlist any more.".into(),
+            )));
+        };
+        let playlist_name = job.plan.playlist.name.clone();
+        let is_unopened = |ref_id: &str| job.unopened.iter().any(|(r, _)| r == ref_id);
+        run.say(
+            None,
+            Step::Playlist,
+            StepState::Note,
+            "ProPresenter's API refuses the copies it has not opened, so they are added through ProPresenter's own screen.",
+        );
+
+        // 1. the songs ProPresenter has opened: one write
+        let opened: Vec<&(String, Value, String)> = job
+            .added
+            .iter()
+            .filter(|(ref_id, _, _)| !is_unopened(ref_id))
+            .collect();
+        if !opened.is_empty() {
+            let at = job.at.min(job.items.len());
+            let mut list: Vec<Value> = job.items[..at].to_vec();
+            list.extend(opened.iter().map(|(_, item, _)| item.clone()));
+            list.extend(job.items[at..].iter().cloned());
+            for (index, item) in list.iter_mut().enumerate() {
+                if item.is_object() {
+                    item["id"]["index"] = serde_json::json!(index);
+                }
+            }
+            let put = retry_while_unauthorised(
+                self.timing.authorise_tries,
+                self.timing.authorise_wait,
+                |_| {},
+                || self.api.put_playlist(&job.plan.playlist.id, &list),
+            )
+            .await;
+            if let Err(error) = put {
+                run.say(None, Step::Playlist, StepState::Failed, error.words());
+                for (ref_id, _, _) in job.added {
+                    if let Some(result) = results.iter_mut().find(|r| &r.ref_id == ref_id) {
+                        result.status = SongStatus::NotLoaded;
+                        result.text =
+                            "Not added: ProPresenter did not take the new playlist.".into();
+                    }
+                }
+                return Ok((
+                    ApplyOutcome::PlaylistFailed,
+                    format!(
+                        "{} Look at the playlist in ProPresenter; it is saved as it was at {}.",
+                        error.words(),
+                        report.backup.clone().unwrap_or_default()
+                    ),
+                ));
+            }
+            report.playlist_changed = true;
+            run.say(
+                None,
+                Step::Playlist,
+                StepState::Done,
+                format!(
+                    "Wrote the playlist with {} song(s) ProPresenter has opened.",
+                    opened.len()
+                ),
+            );
+        }
+        // The names in the playlist before the song being placed, in plan order: what its row is dragged to follow.
+        let mut placed: Vec<String> = job.items[..job.at.min(job.items.len())]
+            .iter()
+            .map(item_name)
+            .collect();
+
+        // 2. the others, one by one
+        let mut stopped: Option<String> = None;
+        let mut screen_done: Vec<(String, String)> = Vec::new();
+        let mut kept: Vec<(String, Value, String)> = Vec::new();
+        for (ref_id, item, arrangement) in job.added {
+            let name = item_name(item);
+            if !is_unopened(ref_id) {
+                placed.push(name);
+                kept.push((ref_id.clone(), item.clone(), arrangement.clone()));
+                continue;
+            }
+            if stopped.is_some() {
+                continue;
+            }
+            if let Err(why) = guard.check() {
+                stopped = Some(why);
+                continue;
+            }
+            if let Err(failed) = self.screen_is_free().await {
+                stopped = Some(failed.text);
+                continue;
+            }
+            // Selecting the library makes ProPresenter list the song's row; best effort, the add checks what it finds.
+            let _ = self.host.select_library(PLAYBACK_LIBRARY).await;
+            tokio::time::sleep(self.timing.read_back).await;
+            let before = match self.api.playlist(&job.plan.playlist.id).await {
+                Ok(value) => items_of(&value),
+                Err(error) => {
+                    stopped = Some(error.words());
+                    continue;
+                }
+            };
+            let after = placed.last().cloned();
+            run.say(
+                Some(ref_id),
+                Step::Playlist,
+                StepState::Running,
+                format!("Adding \"{name}\" through ProPresenter's screen."),
+            );
+            let asked = ScreenAdd {
+                library: PLAYBACK_LIBRARY.to_string(),
+                item: name.clone(),
+                playlist: playlist_name.clone(),
+                playlist_index: u32::try_from(place).unwrap_or(u32::MAX),
+                playlists: u32::try_from(playlists.len()).unwrap_or(u32::MAX),
+                after,
+            };
+            if let Err(error) = self.host.playlist_add_by_screen(&asked).await {
+                stopped = Some(error.words());
+                continue;
+            }
+            tokio::time::sleep(self.timing.read_back).await;
+            let now = match self.api.playlist(&job.plan.playlist.id).await {
+                Ok(value) => items_of(&value),
+                Err(error) => {
+                    stopped = Some(error.words());
+                    continue;
+                }
+            };
+            let count = |items: &[Value]| items.iter().filter(|i| item_name(i) == name).count();
+            if now.len() != before.len() + 1 || count(&now) != count(&before) + 1 {
+                stopped = Some(format!(
+                    "ProPresenter's playlist \"{playlist_name}\" did not get \"{name}\" as one new item (it has {} item(s), it had {}). Look at ProPresenter's playlists; nothing more was done.",
+                    now.len(),
+                    before.len()
+                ));
+                continue;
+            }
+            run.say(
+                Some(ref_id),
+                Step::Playlist,
+                StepState::Done,
+                format!("\"{name}\" is in the playlist."),
+            );
+            placed.push(name);
+            screen_done.push((ref_id.clone(), arrangement.clone()));
+            kept.push((ref_id.clone(), item.clone(), arrangement.clone()));
+            report.playlist_changed = true;
+        }
+
+        // 3. the songs' results
+        for (ref_id, name) in job.unopened {
+            let Some(result) = results.iter_mut().find(|r| &r.ref_id == ref_id) else {
+                continue;
+            };
+            if screen_done.iter().any(|(r, _)| r == ref_id) {
+                result.status = SongStatus::Added;
+                result.code = None;
+                result.text =
+                    "Added to the playlist through ProPresenter's own screen (its API does not take a copy it has not opened).".into();
+            } else {
+                result.status = SongStatus::NotLoaded;
+                result.code = Some("not_opened".into());
+                let why = stopped.clone().unwrap_or_default();
+                result.text = format!("{why} {}", not_opened_text(name, &playlist_name))
+                    .trim()
+                    .to_string();
+            }
+        }
+        for (ref_id, _, _) in job.added {
+            if !is_unopened(ref_id) {
+                if let Some(result) = results.iter_mut().find(|r| &r.ref_id == ref_id) {
+                    result.status = SongStatus::Added;
+                    result.text = "Added to the playlist.".into();
+                }
+            }
+        }
+
+        // 4. read it back and say what differs
+        run.say(
+            None,
+            Step::ReadBack,
+            StepState::Running,
+            "Reading the playlist back from ProPresenter.",
+        );
+        tokio::time::sleep(self.timing.read_back).await;
+        let at = job.at.min(job.items.len());
+        let mut expected_list: Vec<Value> = job.items[..at].to_vec();
+        let mut expected: Vec<String> = Vec::new();
+        for (_, item, arrangement) in &kept {
+            expected_list.push(item.clone());
+            expected.push(arrangement.clone());
+        }
+        expected_list.extend(job.items[at..].iter().cloned());
+        for (index, item) in expected_list.iter_mut().enumerate() {
+            if item.is_object() {
+                item["id"]["index"] = serde_json::json!(index);
+            }
+        }
+        let differences = match self.api.playlist(&job.plan.playlist.id).await {
+            Ok(back) => compare(&expected_list, at, &expected, &items_of(&back)),
+            Err(error) => vec![format!(
+                "The playlist could not be read back: {}",
+                error.words()
+            )],
+        };
+        report.differences.extend(differences);
+        let total = kept.len();
+        let by_screen = screen_done.len();
+        let left = job.unopened.len() - by_screen;
+        let mut message = format!(
+            "Added {total} song(s) to the playlist \"{playlist_name}\" ({by_screen} of them through ProPresenter's own screen)"
+        );
+        if left > 0 {
+            message.push_str(&format!(
+                "; {left} could not be added: {}",
+                stopped.clone().unwrap_or_default()
+            ));
+        }
+        if report.differences.is_empty() {
+            run.say(
+                None,
+                Step::ReadBack,
+                StepState::Done,
+                "The playlist reads back as planned.",
+            );
+            message.push_str(" and read it back: all as planned.");
+            Ok((ApplyOutcome::Done, message))
+        } else {
+            run.say(
+                None,
+                Step::ReadBack,
+                StepState::Failed,
+                format!("{} difference(s) found.", report.differences.len()),
+            );
+            message.push_str(&format!(
+                ", but ProPresenter shows {} difference(s) from the plan.",
+                report.differences.len()
+            ));
+            Ok((ApplyOutcome::DoneWithDifferences, message))
+        }
+    }
+}

@@ -38,7 +38,7 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-__version__ = "0.1.2"
+__version__ = "0.1.3"
 
 HOME = os.path.expanduser("~")
 APP_SUPPORT = os.path.join(HOME, "Library", "Application Support", "ProPresenterLink")
@@ -800,9 +800,10 @@ end run
 '''
 IMPORT_SONG_APPLESCRIPT = r'''-- ProPresenter Link: import ONE song through ProPresenter's own Search (MultiTracks source) on screen.
 -- Arguments: 1 the song's MultiTracks number (digits only), 2 the name to give the song (no dots), 3 the playlist
--- to add it to ("" for none). The values are only ever typed into ProPresenter's own fields.
+-- to add it to ("" for none), 4 the song's title as Playback has it ("" or missing: not checked), 5 Playback's lines per
+-- slide for the song (1, 2 or 4; "" or missing: 1). The values are only ever typed into ProPresenter's own fields.
 -- It touches only: the Search button, the Search panel (its MultiTracks choice, its text field, its one result row,
--- its close button) and the Import dialog (Name, Library read only, Playlist, Import, Cancel). Nothing else.
+-- its close button) and the Import dialog (Name, Library (set to Songs), Playlist, Lines Per Slide, Import, Cancel). Nothing else.
 -- At any unexpected thing it stops, presses Cancel on an Import dialog if one is open, closes the Search panel
 -- and prints ERR|<step>|<reason>. On success it prints OK|<name>.pro once the Import dialog has gone.
 -- Nothing is typed blind: before EVERY keystroke the script checks that ProPresenter is the front app and that the
@@ -813,14 +814,53 @@ IMPORT_SONG_APPLESCRIPT = r'''-- ProPresenter Link: import ONE song through ProP
 
 on nameOf(e)
 	set t to ""
-	repeat with a in {"AXTitle", "AXDescription", "AXLabel", "AXValue"}
+	tell application "System Events"
 		try
-			set v to (value of attribute (a as text) of e) as text
+			set v to (title of e) as text
 			if v is not "" and v is not "missing value" then set t to t & "|" & v
 		end try
-	end repeat
+		try
+			set v to (description of e) as text
+			if v is not "" and v is not "missing value" and v is not "text" and v is not "button" then set t to t & "|" & v
+		end try
+		try
+			set v to (name of e) as text
+			if v is not "" and v is not "missing value" then set t to t & "|" & v
+		end try
+		try
+			set v to (value of e) as text
+			if v is not "" and v is not "missing value" then set t to t & "|" & v
+		end try
+	end tell
 	return t
 end nameOf
+
+-- The label of a field or pop-up: the static text on the same row, to its left (ProPresenter 19.0.1 gives its fields no name).
+on labelOf(e, els)
+	set best to ""
+	set bestX to -1
+	tell application "System Events"
+		try
+			set p to position of e
+			set ex to item 1 of p
+			set ey to item 2 of p
+			repeat with o in els
+				try
+					if (role of o) is "AXStaticText" then
+						set q to position of o
+						set dy to (item 2 of q) - ey
+						if dy < 0 then set dy to -dy
+						if dy <= 12 and (item 1 of q) < ex and (item 1 of q) > bestX then
+							set best to (value of o) as text
+							set bestX to item 1 of q
+						end if
+					end if
+				end try
+			end repeat
+		end try
+	end tell
+	return best
+end labelOf
 
 -- The text of a field (its value), "" when it has none.
 on textOf(e)
@@ -905,8 +945,8 @@ on findWindow(procName, wantedSubrole)
 	return missing value
 end findWindow
 
-on waitForWindow(procName, wantedSubrole, seconds)
-	repeat (seconds * 4) times
+on waitForWindow(procName, wantedSubrole, waitSecs)
+	repeat (waitSecs * 4) times
 		set w to my findWindow(procName, wantedSubrole)
 		if w is not missing value then return w
 		delay 0.25
@@ -929,6 +969,23 @@ on resultTable(fw)
 	end tell
 	return missing value
 end resultTable
+
+-- All the text shown in the Search panel (title and "artist • album" of each result row, and the Import hint), joined.
+on resultTexts(fw)
+	set out to ""
+	tell application "System Events"
+		try
+			set els to entire contents of fw
+			repeat with k from 1 to (count of els)
+				try
+					set o to item k of els
+					if (role of o) is "AXStaticText" then set out to out & " / " & ((value of o) as text)
+				end try
+			end repeat
+		end try
+	end tell
+	return out
+end resultTexts
 
 on closeEverything(procName)
 	tell application "System Events"
@@ -955,11 +1012,60 @@ on closeEverything(procName)
 	end tell
 end closeEverything
 
+-- The Import dialog's Lines Per Slide slider reads exactly `wantN` (1, 2 or 4).
+on sliderIs(sl, wantN)
+	try
+		tell application "System Events" to set v to value of sl
+		if v is missing value then return false
+		return ((v as real) is equal to (wantN as real))
+	on error
+		return false
+	end try
+end sliderIs
+
+-- Sets the slider: its value first, then its own increment / decrement steps; an error when it will not read `wantN`.
+on setSlider(sl, wantN)
+	if my sliderIs(sl, wantN) then return
+	try
+		tell application "System Events" to set value of sl to (wantN as real)
+	end try
+	delay 0.4
+	if my sliderIs(sl, wantN) then return
+	repeat 4 times
+		set cur to 0
+		try
+			tell application "System Events" to set cur to (value of sl) as real
+		end try
+		try
+			tell application "System Events"
+				if cur < wantN then
+					perform action "AXIncrement" of sl
+				else
+					perform action "AXDecrement" of sl
+				end if
+			end tell
+		end try
+		delay 0.4
+		if my sliderIs(sl, wantN) then return
+	end repeat
+	error "The Lines Per Slide could not be set to " & wantN & ". Nothing was imported."
+end setSlider
+
 on run argv
 	set procName to "ProPresenter"
 	set stepName to "start"
 	try
-		if (count of argv) is not 3 then error "The script needs the song number, the name and the playlist."
+		if (count of argv) < 3 or (count of argv) > 5 then error "The script needs the song number, the name and the playlist (and the song's title and the lines per slide)."
+		set expectTitle to ""
+		if (count of argv) >= 4 then set expectTitle to item 4 of argv
+		set wantLines to 1
+		if (count of argv) is 5 and (item 5 of argv) is not "" then
+			if (item 5 of argv) is "1" or (item 5 of argv) is "2" or (item 5 of argv) is "4" then
+				set wantLines to (item 5 of argv) as integer
+			else
+				error "The lines per slide must be 1, 2 or 4."
+			end if
+		end if
 		set songId to item 1 of argv
 		set songName to item 2 of argv
 		set playlistName to item 3 of argv
@@ -975,13 +1081,17 @@ on run argv
 		end tell
 
 		set stepName to "open the Search panel"
+		-- The Search button toggles the panel: when one is already open, it is used as it is (a click would close it).
+		set alreadyOpen to (my findWindow(procName, "AXFloatingWindow") is not missing value)
 		tell application "System Events"
 			tell process procName
-				set clicked to false
-				try
-					click button "Search" of toolbar 1 of window "ProPresenter"
-					set clicked to true
-				end try
+				set clicked to alreadyOpen
+				if not clicked then
+					try
+						click button "Search" of toolbar 1 of window "ProPresenter"
+						set clicked to true
+					end try
+				end if
 				if not clicked then
 					set els to entire contents of window "ProPresenter"
 					repeat with idx from 1 to (count of els)
@@ -1026,6 +1136,24 @@ on run argv
 					end try
 				end repeat
 				if not chosen then
+					-- ProPresenter 19.0.1: the three sources (Library, SongSelect, MultiTracks) are unnamed radio-like check boxes; MultiTracks is the last.
+					set els to entire contents of fw
+					set cbIdx to {}
+					repeat with idx from 1 to (count of els)
+						try
+							if role of (item idx of els) is "AXCheckBox" then set end of cbIdx to idx
+						end try
+					end repeat
+					if (count of cbIdx) is 3 then
+						set lastBox to item (item 3 of cbIdx) of els
+						if (value of lastBox) is not 1 then
+							click lastBox
+							delay 0.5
+						end if
+						if (value of lastBox) is 1 then set chosen to true
+					end if
+				end if
+				if not chosen then
 					set els to entire contents of fw
 					repeat with idx from 1 to (count of els)
 						set e to item idx of els
@@ -1065,7 +1193,13 @@ on run argv
 				my assertFocus(procName, field, "Search field")
 				keystroke "a" using command down
 				my assertFocus(procName, field, "Search field")
-				keystroke songId
+				-- One digit at a time: typed all at once, ProPresenter can search for the number WITHOUT its last digit and show that
+				-- song (the field then reads right while the list belongs to another number).
+				repeat with ch in (characters of songId)
+					my assertFocus(procName, field, "Search field")
+					keystroke (ch as text)
+					delay 0.35
+				end repeat
 				delay 0.3
 				set held to my textOf(field)
 				if not my sameText(held, songId) then error "The Search field held \"" & my shortText(held) & "\" instead of the song number. Nothing else was typed or pressed."
@@ -1073,10 +1207,13 @@ on run argv
 		end tell
 
 		set stepName to "read the search result"
+		-- ProPresenter searches while the number is being typed: a short prefix can show ONE other song for a moment. Wait until the
+		-- results have settled for the whole number (several seconds, then the same count for 6 looks in a row).
+		delay 3
 		set rowCount to 0
 		set stable to 0
-		repeat 24 times
-			delay 0.5
+		repeat 40 times
+			delay 0.6
 			set t to my resultTable(fw)
 			if t is not missing value then
 				tell application "System Events" to set n to count of (rows of t)
@@ -1086,22 +1223,41 @@ on run argv
 					set stable to 0
 				end if
 				set rowCount to n
-				if stable >= 3 then exit repeat
+				if stable >= 6 then exit repeat
 			end if
 		end repeat
 		if rowCount is 0 then error "The search found no song with this number."
 		if rowCount is not 1 then error "The search found " & rowCount & " songs for this number, not exactly one."
 
+		set stepName to "check the search result"
+		-- ProPresenter can show the result of the number typed one digit earlier (answers arrive out of order): the one row must be
+		-- the song asked for. When the title is known and not shown, the last digit is typed again and the list read again.
+		if expectTitle is not "" then
+			repeat 3 times
+				if (my resultTexts(fw)) contains expectTitle then exit repeat
+				tell application "System Events"
+					tell process procName
+						my assertFocus(procName, field, "Search field")
+						key code 51
+						delay 1.2
+						my assertFocus(procName, field, "Search field")
+						keystroke (last character of songId)
+					end tell
+				end tell
+				delay 4
+			end repeat
+			if not ((my resultTexts(fw)) contains expectTitle) then error "The search shows another song (" & my shortText(my resultTexts(fw)) & "), not \"" & expectTitle & "\". Nothing was imported."
+		end if
+
 		set stepName to "open the Import dialog"
 		tell application "System Events"
 			tell process procName
-				select row 1 of (my resultTable(fw))
-				delay 0.6
-				try
-					set focused of (my resultTable(fw)) to true
-				end try
-				delay 0.2
-				my assertFocus(procName, (my resultTable(fw)), "results list")
+				-- ProPresenter 19.0.1 keeps the keyboard in the Search field: Down moves to the one result, Return opens its Import dialog.
+				delay 0.3
+				my assertFocus(procName, field, "Search field")
+				key code 125
+				delay 0.5
+				my assertFocus(procName, field, "Search field")
 				key code 36
 			end tell
 		end tell
@@ -1115,6 +1271,8 @@ on run argv
 				set firstField to missing value
 				set libraryPopup to missing value
 				set playlistPopup to missing value
+				set lineSlider to missing value
+				set sliderCount to 0
 				set textFields to {}
 				set nameIndex to 0
 				set els to entire contents of dlg
@@ -1122,17 +1280,20 @@ on run argv
 					set e to item idx of els
 					try
 						set r to role of e
-						set n to my nameOf(e)
+						set n to my labelOf(e, els)
 						if r is "AXTextField" then
 							set end of textFields to e
 							if firstField is missing value then set firstField to e
-							if nameField is missing value and (n contains "|Name") then
+							if nameField is missing value and (n is "Name") then
 								set nameField to e
 								set nameIndex to count of textFields
 							end if
 						else if r is "AXPopUpButton" then
-							if libraryPopup is missing value and (n contains "Library") then set libraryPopup to e
-							if playlistPopup is missing value and (n contains "Playlist") then set playlistPopup to e
+							if libraryPopup is missing value and (n is "Library") then set libraryPopup to e
+							if playlistPopup is missing value and (n is "Playlist") then set playlistPopup to e
+						else if r is "AXSlider" then
+							set sliderCount to sliderCount + 1
+							if lineSlider is missing value then set lineSlider to e
 						end if
 					end try
 				end repeat
@@ -1142,6 +1303,13 @@ on run argv
 				end if
 				if nameField is missing value then error "The Import dialog has no Name field."
 				if libraryPopup is missing value then error "The Import dialog has no Library choice."
+				if (value of libraryPopup as text) is not "Songs" then
+					-- ProPresenter remembers the last Library chosen; StagePilot imports into Songs and copies from there.
+					click libraryPopup
+					delay 0.5
+					click (first menu item of menu 1 of libraryPopup whose name is "Songs")
+					delay 0.5
+				end if
 				if (value of libraryPopup as text) is not "Songs" then error "The Import dialog's Library is not Songs."
 				-- What every text field holds before anything is typed.
 				set heldBefore to {}
@@ -1172,6 +1340,14 @@ on run argv
 						end if
 					end try
 				end if
+				-- Lines Per Slide: Playback's, so the file's slides are numbered as Playback's cues are (1 when it is not known).
+				-- ProPresenter may remember the last value, so 1 is set too.
+				if lineSlider is not missing value then
+					if sliderCount is not 1 then error "The Import dialog has more than one slider, so the Lines Per Slide cannot be told apart. Nothing was imported."
+					my setSlider(lineSlider, wantLines)
+				else if wantLines is not 1 then
+					error "The Import dialog has no Lines Per Slide slider. Nothing was imported."
+				end if
 			end tell
 		end tell
 
@@ -1180,6 +1356,9 @@ on run argv
 			tell process procName
 				-- Once more, after the Playlist choice: what is about to be imported is what was asked for.
 				my verifyDialog(textFields, heldBefore, nameIndex, songName, libraryPopup)
+				if lineSlider is not missing value then
+					if not my sliderIs(lineSlider, wantLines) then error "The Lines Per Slide no longer reads " & wantLines & ". Nothing was imported."
+				end if
 				click button "Import" of dlg
 			end tell
 		end tell
@@ -1241,6 +1420,302 @@ on run argv
 	end try
 end run
 '''
+PLAYLIST_ADD_APPLESCRIPT = r'''-- ProPresenter Link: add ONE song to a playlist through ProPresenter's own screen, the way a person does it: right-click the song's row
+-- in the library list, choose Add to > the playlist (ProPresenter puts it at the END of the playlist), then say where the song's row
+-- must be dragged so that it sits right after the item it belongs after. It is only used for a copy that ProPresenter lists but has
+-- not opened, which its API refuses in a playlist.
+-- Arguments: 1 the library (it is already selected on screen), 2 the song's row (the file's name without .pro), 3 the playlist's name,
+-- 4 the playlist's place among the playlists from 0, 5 how many playlists ProPresenter lists, 6 the item the song goes right after
+-- ("" leaves it at the end). Values are only ever compared with what is on screen, never typed.
+-- It touches only: the one row named like the song (a right-click menu on it), that menu's Add to entry and ONE entry of its submenu.
+-- It presses Escape to close that menu at an unexpected thing. It types nothing else and clicks nothing else.
+-- The mouse drag itself is made by drag.swift (a real mouse event), from the two points this script prints.
+-- Prints ADDED (the song is in the playlist, nothing to drag), ADDED|<why it could not be moved> (the playlist is read back by the
+-- caller), DRAG|x1|y1|x2|y2 (drag the song's row from the first point to the second) or ERR|<step>|<reason> (nothing was added).
+-- The Add to entries have no names on ProPresenter 19.0.1: when they have none, the entry at the playlist's place is used, and only
+-- when the menu has exactly as many entries as there are playlists. Any other count stops here with nothing added.
+
+-- At most 40 characters, on one line, safe to print: control characters become ? and | becomes /.
+on shortText(v)
+	set t to v as text
+	set out to ""
+	set n to count of characters of t
+	if n > 40 then set n to 40
+	repeat with i from 1 to n
+		set c to character i of t
+		set charCode to id of c
+		if charCode < 32 or charCode is 127 then
+			set out to out & "?"
+		else if c is "|" then
+			set out to out & "/"
+		else
+			set out to out & c
+		end if
+	end repeat
+	if (count of characters of t) > 40 then set out to out & "..."
+	return out
+end shortText
+
+-- Exactly the same text: letters in the same case.
+on sameText(a, b)
+	considering case
+		return ((a as text) is equal to (b as text))
+	end considering
+end sameText
+
+-- The text a row element shows, "" when it has none.
+on textOf(e)
+	try
+		tell application "System Events" to set v to value of e
+		if v is missing value then return ""
+		return v as text
+	on error
+		return ""
+	end try
+end textOf
+
+-- Before every click or key: ProPresenter is the front app. Else an error, so nothing is done anywhere else.
+on assertFront(procName)
+	set isFront to false
+	tell application "System Events"
+		try
+			set isFront to (frontmost of process procName)
+		end try
+	end tell
+	if isFront is not true then error "ProPresenter is not the front app, so nothing was clicked."
+end assertFront
+
+-- Every row element of the main window whose text is exactly `wanted`: a list of {index into els, x, y, width, height}.
+on rowsNamed(els, wanted)
+	set found to {}
+	tell application "System Events"
+		repeat with idx from 1 to (count of els)
+			try
+				set e to item idx of els
+				set r to role of e
+				if r is "AXStaticText" or r is "AXTextField" then
+					if my sameText(my textOf(e), wanted) then
+						set p to position of e
+						set s to size of e
+						set end of found to {idx, (item 1 of p), (item 2 of p), (item 1 of s), (item 2 of s)}
+					end if
+				end if
+			end try
+		end repeat
+	end tell
+	return found
+end rowsNamed
+
+-- Closes a right-click menu that is still open (Escape, at most three times, only while ProPresenter is the front app).
+on closeMenus(procName)
+	repeat 3 times
+		try
+			my assertFront(procName)
+			tell application "System Events" to key code 53
+			delay 0.3
+		end try
+	end repeat
+end closeMenus
+
+-- The titles of a menu's entries, joined, for a sentence that says what was there.
+on titlesOf(theMenu)
+	set out to ""
+	tell application "System Events"
+		try
+			repeat with k from 1 to (count of menu items of theMenu)
+				try
+					set tt to (title of menu item k of theMenu) as text
+					if tt is not "" and tt is not "missing value" then set out to out & " / " & tt
+				end try
+			end repeat
+		end try
+	end tell
+	return my shortText(out)
+end titlesOf
+
+on run argv
+	set procName to "ProPresenter"
+	set stepName to "start"
+	try
+		if (count of argv) is not 6 then error "The script needs the library, the song, the playlist, its place, how many playlists there are and the item to go after."
+		set libraryName to item 1 of argv
+		set itemName to item 2 of argv
+		set playlistName to item 3 of argv
+		set playlistIndex to (item 4 of argv) as integer
+		set playlistCount to (item 5 of argv) as integer
+		set afterName to item 6 of argv
+		if itemName is "" or playlistName is "" then error "The song or the playlist has no name."
+		if playlistIndex < 0 or playlistCount < 1 or playlistIndex >= playlistCount then error "The playlist's place is not valid."
+
+		set stepName to "find ProPresenter"
+		tell application "System Events"
+			if not (exists process procName) then error "ProPresenter is not running."
+		end tell
+		my assertFront(procName)
+
+		set stepName to "find the song's row"
+		tell application "System Events"
+			tell process procName
+				set w to window "ProPresenter"
+				-- The window's elements are read once into a list and taken one by one (see select_library.applescript).
+				set els to entire contents of w
+			end tell
+		end tell
+		set libraryRows to my rowsNamed(els, itemName)
+		if (count of libraryRows) is 0 then error "The song's row \"" & my shortText(itemName) & "\" is not in the list on screen. Select the library " & libraryName & " in ProPresenter."
+		if (count of libraryRows) is not 1 then error "There are " & (count of libraryRows) & " rows named \"" & my shortText(itemName) & "\" on screen, so the right one cannot be told."
+		set libraryRow to item 1 of libraryRows
+
+		set stepName to "open the row's menu"
+		my assertFront(procName)
+		set theMenu to missing value
+		tell application "System Events"
+			tell process procName
+				set target to item (item 1 of libraryRow) of els
+				-- The menu opens on the text element itself or on the row that holds it.
+				try
+					perform action "AXShowMenu" of target
+					delay 0.7
+					set theMenu to menu 1 of target
+					set menuSize to count of menu items of theMenu
+				on error
+					set theMenu to missing value
+				end try
+				if theMenu is missing value then
+					try
+						set holder to value of attribute "AXParent" of target
+						perform action "AXShowMenu" of holder
+						delay 0.7
+						set theMenu to menu 1 of holder
+						set menuSize to count of menu items of theMenu
+					on error
+						set theMenu to missing value
+					end try
+				end if
+			end tell
+		end tell
+		if theMenu is missing value then error "The right-click menu of the song's row did not open."
+
+		set stepName to "choose Add to"
+		my assertFront(procName)
+		set addItem to missing value
+		tell application "System Events"
+			tell process procName
+				repeat with k from 1 to (count of menu items of theMenu)
+					try
+						if ((title of menu item k of theMenu) as text) starts with "Add to" then
+							set addItem to menu item k of theMenu
+							exit repeat
+						end if
+					end try
+				end repeat
+			end tell
+		end tell
+		if addItem is missing value then error "The row's menu has no Add to entry (it has:" & my titlesOf(theMenu) & ")."
+		set subMenu to missing value
+		tell application "System Events"
+			tell process procName
+				try
+					click addItem
+					delay 0.7
+					set subMenu to menu 1 of addItem
+					set subSize to count of menu items of subMenu
+				on error
+					set subMenu to missing value
+				end try
+			end tell
+		end tell
+		if subMenu is missing value then error "The Add to entry did not open its list of playlists."
+
+		set stepName to "choose the playlist"
+		my assertFront(procName)
+		set chosen to 0
+		set nameCount to 0
+		set nameHits to 0
+		tell application "System Events"
+			tell process procName
+				repeat with k from 1 to subSize
+					try
+						set tt to (title of menu item k of subMenu) as text
+						if tt is not "" and tt is not "missing value" then
+							set nameCount to nameCount + 1
+							if my sameText(tt, playlistName) then
+								set nameHits to nameHits + 1
+								set chosen to k
+							end if
+						end if
+					end try
+				end repeat
+			end tell
+		end tell
+		if nameCount > 0 then
+			-- The entries have names: only the one named like the playlist, and only when exactly one is.
+			if nameHits is not 1 then error "The Add to list has " & nameHits & " entries named \"" & my shortText(playlistName) & "\" (it has:" & my titlesOf(subMenu) & ")."
+		else
+			-- No names: by place, and only when the list is exactly as long as the playlists are many.
+			if subSize is not playlistCount then error "The Add to list has " & subSize & " entries but ProPresenter lists " & playlistCount & " playlists, so the playlist cannot be told from its place."
+			set chosen to playlistIndex + 1
+		end if
+		tell application "System Events"
+			tell process procName
+				click menu item chosen of subMenu
+			end tell
+		end tell
+		delay 1.2
+
+		-- From here on the song IS in the playlist: nothing below is an error, it only says why it was not moved.
+		set stepName to "find the song in the playlist"
+		try
+			tell application "System Events"
+				tell process procName
+					set els to entire contents of window "ProPresenter"
+				end tell
+			end tell
+			set seen to my rowsNamed(els, itemName)
+			set playlistRow to missing value
+			repeat with r in seen
+				set dx to (item 2 of r) - (item 2 of libraryRow)
+				set dy to (item 3 of r) - (item 3 of libraryRow)
+				if dx < 0 then set dx to -dx
+				if dy < 0 then set dy to -dy
+				if dx > 4 or dy > 4 then set playlistRow to contents of r
+			end repeat
+			if afterName is "" then return "ADDED"
+			if playlistRow is missing value then return "ADDED|The song's row is not in the playlist panel on screen, so it was not moved."
+			set candidates to my rowsNamed(els, afterName)
+			set afterRow to missing value
+			repeat with c in candidates
+				set cx to (item 2 of c) - (item 2 of playlistRow)
+				if cx < 0 then set cx to -cx
+				set aboveBy to (item 3 of playlistRow) - (item 3 of c)
+				if cx <= 8 and aboveBy > 0 then
+					if afterRow is missing value then
+						set afterRow to contents of c
+					else if (item 3 of c) > (item 3 of afterRow) then
+						set afterRow to contents of c
+					end if
+				end if
+			end repeat
+			if afterRow is missing value then return "ADDED|The item \"" & my shortText(afterName) & "\" is not above the song in the playlist panel, so it was not moved."
+			-- Already right after it: nothing to drag.
+			set gap to (item 3 of playlistRow) - ((item 3 of afterRow) + (item 5 of afterRow))
+			if gap < (item 5 of afterRow) then return "ADDED"
+			my assertFront(procName)
+			set fromX to (item 2 of playlistRow) + 10
+			set fromY to (item 3 of playlistRow) + ((item 5 of playlistRow) div 2)
+			set toY to (item 3 of afterRow) + (item 5 of afterRow) + 2
+			return "DRAG|" & fromX & "|" & fromY & "|" & fromX & "|" & toY
+		on error msg
+			return "ADDED|The song was added, but its place could not be worked out: " & my shortText(msg)
+		end try
+	on error msg
+		try
+			my closeMenus(procName)
+		end try
+		return "ERR|" & stepName & "|" & msg
+	end try
+end run
+'''
 CLICK_SWIFT = r'''// ProPresenter Link: one left click at the screen position given as two numbers (x y), the way a mouse does.
 // AppleScript's own `click at` did not land on ProPresenter's library list; a real mouse event does.
 // Run as `xcrun swift click.swift X Y`. It clicks once and prints "clicked X Y". Nothing else.
@@ -1261,13 +1736,45 @@ for kind in [CGEventType.leftMouseDown, CGEventType.leftMouseUp] {
 }
 print("clicked", x, y)
 '''
+DRAG_SWIFT = r'''// ProPresenter Link: drag with the left mouse button from one screen point to another, the way a hand does: press at the first
+// point, move in 25 small steps over about 0.8 seconds, release at the second. Used to move a playlist row.
+// Run as `xcrun swift drag.swift X1 Y1 X2 Y2`. It drags once and prints "dragged X1 Y1 X2 Y2". Nothing else.
+import Foundation
+import CoreGraphics
+
+let args = CommandLine.arguments
+guard args.count == 5,
+      let x1 = Double(args[1]), let y1 = Double(args[2]), let x2 = Double(args[3]), let y2 = Double(args[4]),
+      [x1, y1, x2, y2].allSatisfy({ $0 >= 0 && $0 < 20000 }) else {
+    print("usage: drag.swift X1 Y1 X2 Y2")
+    exit(2)
+}
+func post(_ type: CGEventType, _ x: Double, _ y: Double) {
+    CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: CGPoint(x: x, y: y), mouseButton: .left)?.post(tap: .cghidEventTap)
+}
+post(.mouseMoved, x1, y1)
+usleep(250_000)
+post(.leftMouseDown, x1, y1)
+usleep(200_000)
+let steps = 25
+for step in 1...steps {
+    let t = Double(step) / Double(steps)
+    post(.leftMouseDragged, x1 + (x2 - x1) * t, y1 + (y2 - y1) * t)
+    usleep(32_000)
+}
+usleep(250_000)
+post(.leftMouseUp, x2, y2)
+print("dragged", x1, y1, x2, y2)
+'''
 # ===== END screen scripts =====
 SCRIPTS = {"check_access.applescript": CHECK_ACCESS_APPLESCRIPT, "import_song.applescript": IMPORT_SONG_APPLESCRIPT,
-           "select_library.applescript": SELECT_LIBRARY_APPLESCRIPT, "click.swift": CLICK_SWIFT}
+           "select_library.applescript": SELECT_LIBRARY_APPLESCRIPT, "playlist_add.applescript": PLAYLIST_ADD_APPLESCRIPT,
+           "click.swift": CLICK_SWIFT, "drag.swift": DRAG_SWIFT}
 SCRIPT_DIR = os.path.join(APP_SUPPORT, "scripts")
 OSASCRIPT = "/usr/bin/osascript"
 SWIFT = ["/usr/bin/xcrun", "swift"]
-IMPORT_TIMEOUT_S = 90
+IMPORT_TIMEOUT_S = 140
+PLAYLIST_ADD_TIMEOUT_S = 90
 NO_MAC = "Importing a song needs a Mac; this computer is not one."
 NO_ACCESS = "Allow the ProPresenter Link in System Settings > Privacy & Security > Accessibility, then try again."
 ACCESS = {"at": 0.0, "ok": False, "blocker": None}
@@ -1333,11 +1840,33 @@ def accessibility():
         return ACCESS["ok"], ACCESS["blocker"]
 
 
-def search_import(song_id, name, playlist):
-    """Import one song through ProPresenter's own Search, into the library Songs. Returns the new file's name."""
+def song_title(title):
+    """The song's title as Playback has it: only compared with what the Search shows, never typed. None or "" when not given."""
+    if title is None or title == "":
+        return ""
+    if not isinstance(title, str) or not title.strip() or len(title) > 120 or any(ord(c) < 32 or ord(c) == 127 for c in title):
+        raise Refused(400, "bad_name", "The song title is not valid.")
+    return title.strip()
+
+
+def lines_per_slide(lines):
+    """The Import dialog's Lines Per Slide: 1, 2 or 4. "" when not given."""
+    if lines is None or lines == "":
+        return ""
+    if isinstance(lines, bool) or not isinstance(lines, int) or lines not in (1, 2, 4):
+        raise Refused(400, "bad_name", "Lines per slide can be 1, 2 or 4.")
+    return str(lines)
+
+
+def search_import(song_id, name, playlist, title=None, lines=None):
+    """Import one song through ProPresenter's own Search, into the library Songs. Returns the new file's name.
+    `title` (the song's title as Playback has it): the screen script imports only when the one result row shows it.
+    `lines` (1, 2 or 4): the Import dialog's Lines Per Slide."""
     if not isinstance(song_id, str) or not re.fullmatch(r"[0-9]{1,18}", song_id):
         raise Refused(400, "bad_id", "The song number must be digits only.")
     name = import_name(name)
+    title = song_title(title)
+    lines = lines_per_slide(lines)
     if playlist is None:
         playlist = ""
     if not isinstance(playlist, str) or len(playlist) > 120 or any(ord(c) < 32 or ord(c) == 127 for c in playlist):
@@ -1354,7 +1883,7 @@ def search_import(song_id, name, playlist):
     if not IMPORT_LOCK.acquire(False):
         raise Refused(409, "busy", "A song is being imported right now.")
     try:
-        line = run_script("import_song.applescript", [song_id, name, playlist], IMPORT_TIMEOUT_S)
+        line = run_script("import_song.applescript", [song_id, name, playlist, title, lines], IMPORT_TIMEOUT_S)
         if line.startswith("ERR|"):
             _, step, message = (line.split("|", 2) + ["", ""])[:3]
             raise Refused(502, "screen", "The import stopped at the step \"%s\": %s" % (step, message))
@@ -1367,6 +1896,52 @@ def search_import(song_id, name, playlist):
                 return {"file": name + ".pro"}
             time.sleep(0.25)
         raise Refused(504, "timeout", "ProPresenter did not write the song within %d seconds." % IMPORT_WAIT_S)
+    finally:
+        IMPORT_LOCK.release()
+
+
+def _screen_text(value, what):
+    if not isinstance(value, str) or not value or len(value) > 120 or any(ord(c) < 32 or ord(c) == 127 for c in value):
+        raise Refused(400, "bad_name", "The %s is not valid." % what)
+    return value
+
+
+def playlist_add(request):
+    """Add one song to a playlist through ProPresenter's own screen (right-click, Add to, the playlist), then drag its row after
+    `after`. Returns {"moved": bool}."""
+    library = library_name(request.get("library"))
+    item = _screen_text(request.get("item"), "song")
+    playlist = _screen_text(request.get("playlist"), "playlist name")
+    index, count = request.get("playlist_index"), request.get("playlists")
+    if any(isinstance(n, bool) or not isinstance(n, int) or n < 0 or n > 10000 for n in (index, count)) or count < 1 or index >= count:
+        raise Refused(400, "bad_name", "The playlist's place is not valid.")
+    after = request.get("after")
+    after = "" if after is None else _screen_text(after, "item to go after")
+    if not is_mac():
+        raise Refused(409, "cannot_import", NO_MAC)
+    ok, blocker = accessibility()
+    if not ok:
+        raise Refused(409, "cannot_import", blocker)
+    if not IMPORT_LOCK.acquire(False):
+        raise Refused(409, "busy", "Another job is using ProPresenter's screen right now.")
+    try:
+        line = run_script("playlist_add.applescript", [library, item, playlist, index, count, after], PLAYLIST_ADD_TIMEOUT_S)
+        if line.startswith("ERR|"):
+            _, step, message = (line.split("|", 2) + ["", ""])[:3]
+            raise Refused(502, "screen", "The add stopped at the step \"%s\": %s" % (step, message))
+        if line == "ADDED" or line.startswith("ADDED|"):
+            return {"moved": False}
+        parts = line.split("|")
+        if parts[0] != "DRAG" or len(parts) != 5 or not all(p.isdigit() and int(p) < 20000 for p in parts[1:]):
+            raise Refused(502, "screen", "The screen script gave an answer that was not understood.")
+        try:
+            done = subprocess.run(SWIFT + [script_path("drag.swift")] + parts[1:], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  timeout=PLAYLIST_ADD_TIMEOUT_S, universal_newlines=True)
+        except (subprocess.TimeoutExpired, OSError):
+            raise Refused(502, "screen", "The song's row could not be dragged to its place.")
+        if done.returncode != 0:
+            raise Refused(502, "screen", "The song's row could not be dragged to its place.")
+        return {"moved": True}
     finally:
         IMPORT_LOCK.release()
 
@@ -1425,7 +2000,8 @@ INDEX = {
         "/index": "every .pro file with its MultiTracks number, when it has one",
         "PUT /libraries/Playback/files/{file}": "add a new file to the library Playback (create-only; header X-Sha256)",
         "POST /libraries/{name}": "make a library folder when it is not there",
-        "POST /import": "import one song through ProPresenter's Search {id, name, playlist}",
+        "POST /import": "import one song through ProPresenter's Search {id, name, playlist, title?, lines_per_slide?}",
+        "POST /playlist-add": "add one song to a playlist on screen {library, item, playlist, playlist_index, playlists, after}",
         "POST /select-library": "select a library row on screen {name}",
         "POST /update": "install a new version of this script that the StagePilot project signed"}}
 SMALL_BODY = 64 * 1024
@@ -1588,7 +2164,10 @@ def route(method, path, query, headers, body, server=None):
             return {"created": FOLDER.ensure_library(parts[1])}
         if parts == ["import"]:
             request = _json_body(body)
-            return search_import(request.get("id"), request.get("name"), request.get("playlist"))
+            return search_import(request.get("id"), request.get("name"), request.get("playlist"), request.get("title"),
+                                 request.get("lines_per_slide"))
+        if parts == ["playlist-add"]:
+            return playlist_add(_json_body(body))
         if parts == ["select-library"]:
             return select_library(_json_body(body).get("name"))
         if parts == ["update"]:

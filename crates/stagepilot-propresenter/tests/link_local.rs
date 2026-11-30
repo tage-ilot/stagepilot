@@ -7,7 +7,8 @@ use sha2::{Digest, Sha256};
 use stagepilot_propresenter::link::local::{resolve_data_folder, LocalHost};
 use stagepilot_propresenter::link::screen::Screen;
 use stagepilot_propresenter::link::{
-    LinkError, ProPresenterHost, SelectOutcome, MAX_FILE_BYTES, PLAYBACK_LIBRARY,
+    ImportRequest, LinkError, ProPresenterHost, ScreenAdd, SelectOutcome, MAX_FILE_BYTES,
+    PLAYBACK_LIBRARY,
 };
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -650,4 +651,140 @@ async fn a_look_that_macos_holds_is_joined_not_repeated_and_giving_up_does_not_s
     screen.answered.notify_waiters();
     assert!(again.await.unwrap().unwrap().can_import);
     assert_eq!(screen.asked.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
+/// A screen that writes what an import writes and keeps every request it was given.
+#[derive(Default)]
+struct RecordingScreen {
+    imports: Mutex<Vec<ImportRequest>>,
+    adds: Mutex<Vec<ScreenAdd>>,
+    target: Mutex<Option<PathBuf>>,
+}
+
+#[async_trait]
+impl Screen for RecordingScreen {
+    async fn access(&self) -> (bool, Option<String>) {
+        (true, None)
+    }
+    async fn import(&self, _: &str, _: &str, _: &str) -> Result<(), LinkError> {
+        Ok(())
+    }
+    async fn import_request(&self, request: &ImportRequest) -> Result<(), LinkError> {
+        self.imports.lock().unwrap().push(request.clone());
+        if let Some(path) = self.target.lock().unwrap().clone() {
+            std::fs::write(
+                path,
+                song(Some(request.multitracks_id.parse().unwrap()), 10),
+            )
+            .unwrap();
+        }
+        Ok(())
+    }
+    async fn playlist_add(&self, request: &ScreenAdd) -> Result<(), LinkError> {
+        self.adds.lock().unwrap().push(request.clone());
+        Ok(())
+    }
+    async fn select_library(&self, _: &str) -> SelectOutcome {
+        SelectOutcome {
+            tried: false,
+            detail: None,
+        }
+    }
+}
+
+fn recording_rig() -> (tempfile::TempDir, LocalHost, Arc<RecordingScreen>) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("ProPresenter");
+    for lib in ["Songs", "Playback"] {
+        std::fs::create_dir_all(root.join("Libraries").join(lib)).unwrap();
+    }
+    let screen = Arc::new(RecordingScreen::default());
+    *screen.target.lock().unwrap() =
+        Some(root.join("Libraries/Songs/I Thank God (MultiTracks).pro"));
+    let host =
+        LocalHost::with_screen(root, screen.clone()).with_import_wait(Duration::from_millis(800));
+    (dir, host, screen)
+}
+
+#[tokio::test]
+async fn the_title_and_the_lines_per_slide_reach_the_screen_and_a_bad_one_never_does() {
+    let (_dir, host, screen) = recording_rig();
+    let asked = ImportRequest {
+        multitracks_id: "28708".into(),
+        name: "I Thank God (MultiTracks)".into(),
+        playlist: None,
+        title: Some(" I Thank God ".into()),
+        lines_per_slide: Some(2),
+    };
+    assert_eq!(
+        host.import_song(&asked).await,
+        Ok("I Thank God (MultiTracks).pro".to_string())
+    );
+    let seen = screen.imports.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(
+        seen[0].title.as_deref(),
+        Some("I Thank God"),
+        "the title is trimmed"
+    );
+    assert_eq!(seen[0].lines_per_slide, Some(2));
+    assert_eq!(
+        seen[0].playlist.as_deref(),
+        Some(""),
+        "no playlist is the empty argument"
+    );
+    // 3 is no choice of the slider; a title with a control character is no title. Neither reaches the screen.
+    for bad in [
+        ImportRequest {
+            lines_per_slide: Some(3),
+            name: "A".into(),
+            ..asked.clone()
+        },
+        ImportRequest {
+            title: Some("a\nb".into()),
+            name: "B".into(),
+            ..asked.clone()
+        },
+    ] {
+        assert!(host.import_song(&bad).await.is_err(), "{bad:?}");
+    }
+    assert_eq!(screen.imports.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn adding_to_a_playlist_on_screen_checks_its_names_and_uses_the_screen_once() {
+    let (_dir, host, screen) = recording_rig();
+    let ask = ScreenAdd {
+        library: "Playback".into(),
+        item: "Song (1)".into(),
+        playlist: "Sunday".into(),
+        playlist_index: 0,
+        playlists: 2,
+        after: Some("Worship".into()),
+    };
+    assert_eq!(host.playlist_add_by_screen(&ask).await, Ok(()));
+    assert_eq!(*screen.adds.lock().unwrap(), vec![ask.clone()]);
+    for bad in [
+        ScreenAdd {
+            item: "a\nb".into(),
+            ..ask.clone()
+        },
+        ScreenAdd {
+            library: "../x".into(),
+            ..ask.clone()
+        },
+        ScreenAdd {
+            after: Some(String::new()),
+            ..ask.clone()
+        },
+    ] {
+        assert!(host.playlist_add_by_screen(&bad).await.is_err(), "{bad:?}");
+    }
+    assert_eq!(screen.adds.lock().unwrap().len(), 1);
+    // Without the permission nothing is tried.
+    let blocked = rig(false);
+    assert!(matches!(
+        blocked.host.playlist_add_by_screen(&ask).await,
+        Err(LinkError::CannotImport(_))
+    ));
 }

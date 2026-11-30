@@ -37,16 +37,8 @@ pub(super) fn same_title_words(other: Option<u64>, playback: u64) -> String {
     }
 }
 
-pub(super) const SKELETON_WORDS: &str = "No lyrics yet: a copy with Playback's sections as groups with no slides, named \"no lyrics yet\". Add the words in ProPresenter later.";
-const NO_PATTERN_WORDS: &str = "ProPresenter has no song StagePilot can use as a pattern for a copy with no lyrics yet. Try the import again, pick another song, or add it by hand in ProPresenter.";
-
-/// What the copy made by a way out is called: the Playback title and what it is.
-pub(super) fn skeleton_base(wanted: &WantedSong) -> String {
-    format!(
-        "{} - no lyrics yet",
-        clean_name(wanted.plan_name.as_deref().unwrap_or(&wanted.title))
-    )
-}
+/// What is said when no file offers itself as a default: a song is never made without its lyrics, so the way out is the person's.
+const NO_DEFAULT_WORDS: &str = "No other ProPresenter song maps every section of Playback by its name. Try the import again, pick another ProPresenter song, or skip this song.";
 
 impl AddSongs {
     /// The files of ProPresenter's Songs library, written as a pick writes them (`Songs / Firm Foundation.pro`), by name. For the
@@ -107,30 +99,8 @@ impl AddSongs {
         None
     }
 
-    /// Any readable song with at least one group, to copy the look of a group from (Songs first).
-    pub(super) async fn pattern_file<'a>(&self, world: &'a World) -> Option<&'a IndexEntry> {
-        let mut files: Vec<&IndexEntry> = world.index.iter().collect();
-        files.sort_by(|a, b| {
-            (a.library != SONGS_LIBRARY, &a.library, &a.file).cmp(&(
-                b.library != SONGS_LIBRARY,
-                &b.library,
-                &b.file,
-            ))
-        });
-        for entry in files.into_iter().take(MAX_LOOKED_AT) {
-            if self
-                .song_of(&entry.library, &entry.file)
-                .await
-                .is_some_and(|song| !song.groups.is_empty())
-            {
-                return Some(entry);
-            }
-        }
-        None
-    }
-
-    /// What is offered for a song with no file of its number: the same-title copy when every section maps by name, else a
-    /// skeleton, else nothing (and the sentence says why).
+    /// What is offered for a song with no file of its number: the same-title copy when every section maps by name, else
+    /// nothing (and the sentence says why). Never a song without its lyrics.
     pub(super) async fn offer_for(
         &self,
         wanted: &WantedSong,
@@ -149,21 +119,9 @@ impl AddSongs {
                 file: Some(super::plan::peek_copy_name(&base, taken)),
             };
         }
-        if self.pattern_file(world).await.is_some() {
-            return FallbackOffer {
-                default: Some(FallbackKind::Skeleton),
-                text: SKELETON_WORDS.to_string(),
-                source: None,
-                other_id: None,
-                file: Some(super::plan::peek_copy_name(
-                    &skeleton_base_text(wanted),
-                    taken,
-                )),
-            };
-        }
         FallbackOffer {
             default: None,
-            text: NO_PATTERN_WORDS.to_string(),
+            text: NO_DEFAULT_WORDS.to_string(),
             source: None,
             other_id: None,
             file: None,
@@ -195,7 +153,6 @@ impl AddSongs {
                             e.library == SONGS_LIBRARY && label(&e.library, &e.file) == *picked
                         })
                         .cloned(),
-                    Fallback::Skeleton => None,
                 };
                 let Some(entry) = entry else {
                     plan.reason = Some(match chosen {
@@ -250,26 +207,6 @@ impl AddSongs {
                 plan.notes.insert(0, words);
                 plan.notes.push(format!(
                     "The copy says MultiTracks number {id} so that StagePilot and the Auto-Presenter find it as Playback's song."
-                ));
-                plan
-            }
-            Fallback::Skeleton => {
-                let Some(pattern) = self.pattern_file(world).await else {
-                    plan.reason = Some(NO_PATTERN_WORDS.into());
-                    return plan;
-                };
-                plan.action = super::SongAction::Skeleton;
-                plan.via = Some(FallbackKind::Skeleton);
-                plan.file = Some(super::plan::claim_copy_name_pub(
-                    &skeleton_base_text(wanted),
-                    taken,
-                ));
-                plan.template_file = Some((pattern.library.clone(), pattern.file.clone()));
-                plan.source = Some(label(&pattern.library, &pattern.file));
-                plan.notes.insert(0, SKELETON_WORDS.to_string());
-                plan.notes.push(format!(
-                    "The copy says MultiTracks number {id}. The pattern \"{}\" gives its look only: none of its words, notes or key are used.",
-                    stem(&pattern.file)
                 ));
                 plan
             }
@@ -371,11 +308,6 @@ impl AddSongs {
         let ready = checks.iter().all(|c| c.state != CheckState::NotReady);
         Preflight { checks, ready }
     }
-}
-
-/// The base name of a skeleton (`<title> - no lyrics yet`), for the name of its file.
-pub(super) fn skeleton_base_text(wanted: &WantedSong) -> String {
-    skeleton_base(wanted)
 }
 
 /// Whether one check is ready, not ready, or cannot be told from here.

@@ -419,7 +419,7 @@ class ScreenTests(Base):
         self.assertEqual(status, 200)
         run = [c for c in self.calls if os.path.basename(c[1]) == "import_song.applescript"][0]
         self.assertEqual(run[0], "/usr/bin/osascript")
-        self.assertEqual(run[2:], ["123", "Evil; rm -rf", "A'B\"C"], "the values are arguments, one each")
+        self.assertEqual(run[2:], ["123", "Evil; rm -rf", "A'B\"C", "", ""], "the values are arguments, one each (title and lines per slide empty when not given)")
         with open(run[1], encoding="utf-8") as f:
             self.assertEqual(f.read(), ppl.SCRIPTS["import_song.applescript"], "the script text holds none of them")
 
