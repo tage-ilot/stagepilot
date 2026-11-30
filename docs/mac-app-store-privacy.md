@@ -135,8 +135,8 @@ its own in these categories.
 
 ## Still open (Hunter)
 
-1. Contact email for the policy and support pages (`CONTACT-EMAIL-TODO`).
-2. Effective date (`EFFECTIVE-DATE-TODO`).
+1. ~~Contact email~~ DONE: jplmediaarts@gmail.com.
+2. ~~Effective date~~ DONE: Last updated November 29, 2026 (update when the policy changes).
 3. Path A, B or C above, in particular whether the check-in should be opt-in.
 4. The retention statement for ordinary installations (`CONFIRM-RETENTION-TODO` in the policy).
 5. Export compliance and France.
