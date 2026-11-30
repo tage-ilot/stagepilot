@@ -4,6 +4,7 @@
 #
 #   notarize_macos_release.sh --app APP --dmg DMG --identity "Developer ID Application: ..." \
 #       [--archive APP.tar.gz] [--keychain KEYCHAIN] [--dry-run]
+#       [--no-updater --dmg-builder CMD]      (the StagePilot Companion: no updater archive; CMD APP DMG rebuilds the DMG)
 #
 # Order of operations (the plan `--dry-run` prints):
 #   1. check the app is Hardened-Runtime signed        5. rebuild the updater archive from the STAPLED app
@@ -21,7 +22,7 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-APP="" DMG="" ARCHIVE="" IDENTITY="${STAGEPILOT_CODESIGN_IDENTITY:-}" KEYCHAIN="" DRY=0
+APP="" DMG="" ARCHIVE="" IDENTITY="${STAGEPILOT_CODESIGN_IDENTITY:-}" KEYCHAIN="" DRY=0 NO_UPDATER=0 DMG_BUILDER=""
 TIMEOUT="${STAGEPILOT_NOTARY_TIMEOUT:-30m}"
 usage() { sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed '$d' | sed 's/^# \{0,1\}//' >&2; exit 2; }
 while (($#)); do
@@ -32,6 +33,8 @@ while (($#)); do
     --identity) IDENTITY="${2:-}"; shift 2 ;;
     --keychain) KEYCHAIN="${2:-}"; shift 2 ;;
     --dry-run) DRY=1; shift ;;
+    --no-updater) NO_UPDATER=1; shift ;;
+    --dmg-builder) DMG_BUILDER="${2:-}"; shift 2 ;;
     -h | --help) usage ;;
     *) echo "Unknown argument: $1" >&2; usage ;;
   esac
@@ -46,7 +49,7 @@ if ((DRY)); then
   echo "== notarize_macos_release.sh plan (dry run: nothing is executed) =="
   echo "app:      $APP"
   echo "dmg:      $DMG"
-  echo "archive:  $ARCHIVE"
+  if ((NO_UPDATER)); then echo "archive:  (none: --no-updater; the DMG is rebuilt by $DMG_BUILDER)"; else echo "archive:  $ARCHIVE"; fi
   echo "identity: $IDENTITY"
   echo "timeout:  $TIMEOUT"
   echo "secrets (names only, values are never printed):"
@@ -78,10 +81,15 @@ fi
 die() { echo "${GITHUB_ACTIONS:+::error::}$*" >&2; exit 1; }
 [[ -d "$APP" ]] || die "Missing app bundle: ${APP:-<--app not given>}"
 [[ -s "$DMG" ]] || die "Missing DMG: ${DMG:-<--dmg not given>}"
-if [[ -z "$ARCHIVE" ]]; then
+if ((NO_UPDATER)); then
+  [[ -z "$ARCHIVE" ]] || die "--no-updater and --archive cannot be used together."
+  [[ -n "$DMG_BUILDER" ]] || die "--no-updater needs --dmg-builder: the DMG must be rebuilt around the stapled app by the program that made it."
+elif [[ -n "$DMG_BUILDER" ]]; then
+  die "--dmg-builder is only for --no-updater."
+elif [[ -z "$ARCHIVE" ]]; then
   ARCHIVE="$(find "$(dirname "$APP")" -maxdepth 1 -type f -name '*.app.tar.gz' -print -quit)"
 fi
-[[ -n "$ARCHIVE" ]] || die "Updater archive not found (pass --archive)."
+((NO_UPDATER)) || [[ -n "$ARCHIVE" ]] || die "Updater archive not found (pass --archive)."
 [[ "$IDENTITY" == "Developer ID Application:"* ]] || die "--identity must be a \"Developer ID Application: ...\" identity (got a different kind; only Developer ID builds can be notarized)."
 missing=()
 for name in "${NOTARY_ENV[@]}"; do [[ -n "${!name:-}" ]] || missing+=("$name"); done
@@ -168,14 +176,20 @@ ditto -c -k --keepParent "$APP" "$WORK/StagePilot-app.zip"
 notarize "$WORK/StagePilot-app.zip" "app"
 xcrun stapler staple "$APP"
 
-# 5. The updater archive is built from the STAPLED app, then minisigned as before.
-rm -f "$ARCHIVE" "$ARCHIVE.sig"
-COPYFILE_DISABLE=1 tar -czf "$ARCHIVE" -C "$(dirname "$APP")" "$(basename "$APP")"
-(cd "$HERE/../desktop" && npx tauri signer sign "$ARCHIVE")
-[[ -s "$ARCHIVE.sig" ]] || die "Updater signature was not regenerated."
+if ((NO_UPDATER)); then
+  # 5-6 (StagePilot Companion). It has no updater archive; its DMG is rebuilt around the STAPLED app by the caller's program.
+  "$DMG_BUILDER" "$APP" "$DMG"
+else
+  # 5. The updater archive is built from the STAPLED app, then minisigned as before.
+  rm -f "$ARCHIVE" "$ARCHIVE.sig"
+  COPYFILE_DISABLE=1 tar -czf "$ARCHIVE" -C "$(dirname "$APP")" "$(basename "$APP")"
+  (cd "$HERE/../desktop" && npx tauri signer sign "$ARCHIVE")
+  [[ -s "$ARCHIVE.sig" ]] || die "Updater signature was not regenerated."
 
-# 6-8. The DMG carries the stapled app and the uninstaller, is signed, notarized and stapled.
-STAGEPILOT_SIGNED_APP="$APP" bash "$HERE/inject_macos_uninstaller.sh" "$DMG"
+  # 6. The DMG carries the stapled app and the uninstaller.
+  STAGEPILOT_SIGNED_APP="$APP" bash "$HERE/inject_macos_uninstaller.sh" "$DMG"
+fi
+# 7-8. The DMG is signed, notarized and stapled.
 DMG_SIGN=(codesign --force --sign "$IDENTITY")
 [[ -z "$KEYCHAIN" ]] || DMG_SIGN+=(--keychain "$KEYCHAIN")
 "${DMG_SIGN[@]}" --timestamp "$DMG"
@@ -187,4 +201,4 @@ spctl -a -vv -t exec "$APP"
 spctl -a -vv -t open --context context:primary-signature "$DMG"
 xcrun stapler validate "$APP"
 xcrun stapler validate "$DMG"
-echo "Notarized and stapled the app and the DMG; the updater archive was rebuilt from the stapled app."
+if ((NO_UPDATER)); then echo "Notarized and stapled the app and the DMG."; else echo "Notarized and stapled the app and the DMG; the updater archive was rebuilt from the stapled app."; fi

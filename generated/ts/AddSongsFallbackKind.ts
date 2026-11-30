@@ -3,4 +3,4 @@
 /**
  * Which way out a copy was made by.
  */
-export type AddSongsFallbackKind = "same_title" | "skeleton" | "pick";
+export type AddSongsFallbackKind = "same_title" | "pick";

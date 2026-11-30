@@ -15,7 +15,7 @@
     "build:cloudflared": "python ../scripts/stage_cloudflared.py",
     "build:runtime": "npm --prefix ../frontend run build && npm run build:cloudflared",
     "release:validate": "node ../scripts/validate_versions.mjs",
-    "release:test": "node --test ../scripts/release_configuration.test.mjs ../scripts/build_macos_help.test.mjs ../scripts/publish_release.test.mjs ../scripts/notarize_macos_release.test.mjs ../scripts/mas_configuration.test.mjs"
+    "release:test": "node --test ../scripts/release_configuration.test.mjs ../scripts/build_macos_help.test.mjs ../scripts/publish_release.test.mjs ../scripts/notarize_macos_release.test.mjs ../scripts/mas_configuration.test.mjs ../scripts/build_companion.test.mjs"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.0.0"

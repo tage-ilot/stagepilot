@@ -9,9 +9,11 @@
 #   sign_macos_bundle.sh --app APP --identity "Developer ID Application: ..." [--keychain KC] \
 #       --hardened --entitlements FILE                                         (Hardened Runtime + secure timestamp)
 #   sign_macos_bundle.sh --app APP --adhoc          (fork PR builds only)
+#   --app-id ID   the bundle identifier to sign with (default org.stagepilot.desktop; the StagePilot Companion
+#                 passes org.stagepilot.companion, so it gets its own stable designated requirement)
 set -euo pipefail
 
-APP="" IDENTITY="" KEYCHAIN="" ADHOC=0 HARDENED=0 ENTITLEMENTS=""
+APP="" IDENTITY="" KEYCHAIN="" ADHOC=0 HARDENED=0 ENTITLEMENTS="" APP_ID="org.stagepilot.desktop"
 while (($#)); do
   case "$1" in
     --app) APP="${2:-}"; shift 2 ;;
@@ -20,10 +22,12 @@ while (($#)); do
     --adhoc) ADHOC=1; shift ;;
     --hardened) HARDENED=1; shift ;;
     --entitlements) ENTITLEMENTS="${2:-}"; shift 2 ;;
+    --app-id) APP_ID="${2:-}"; shift 2 ;;
     *) echo "Unknown argument: $1" >&2; exit 2 ;;
   esac
 done
 [[ -d "$APP" ]] || { echo "Missing app bundle: $APP" >&2; exit 1; }
+[[ "$APP_ID" =~ ^[A-Za-z0-9.-]+$ ]] || { echo "--app-id is not a bundle identifier: $APP_ID" >&2; exit 1; }
 if ((ADHOC && HARDENED)); then
   echo "--hardened needs a real identity; it cannot be combined with --adhoc." >&2; exit 1
 fi
@@ -46,7 +50,6 @@ else
   SIGN=(codesign --force --sign "$IDENTITY" --keychain "$KEYCHAIN" --timestamp=none)
 fi
 
-APP_ID="org.stagepilot.desktop"
 CLOUDFLARED_ID="org.stagepilot.cloudflared"
 
 sign_one() { # file identifier

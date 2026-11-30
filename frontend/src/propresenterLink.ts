@@ -31,6 +31,8 @@ export type { LinkMode } from "../../generated/ts/LinkMode";
 export type { TitleFound } from "../../generated/ts/TitleFound";
 export type { LinkState } from "../../generated/ts/LinkState";
 export type { LinkStatus } from "../../generated/ts/LinkStatus";
+export type { CompanionState } from "../../generated/ts/CompanionState";
+export type { CompanionStatus } from "../../generated/ts/CompanionStatus";
 
 /** One playlist of `GET /api/v1/propresenter-link/playlists`: folders are flattened (`folder` names the one it is in), `headers` are its header items in order. */
 export interface ProPresenterPlaylist {
@@ -61,10 +63,10 @@ export type AddSongsPreviewRequest = (
 
 /**
  * What a person chose for a song that has no usable file in ProPresenter (the song's `ref_id` to the way out): the pre-selected default
- * (`same_title`, `skeleton`) or another song of ProPresenter's Songs library (`pick`, written as `AddSongsSong.choices` lists a file).
+ * (`same_title`) or another song of ProPresenter's Songs library (`pick`, written as `AddSongsSong.choices` lists a file).
  * The backend only reads it for a song whose MultiTracks number no file has: a song that has a file is never changed by it.
  */
-export type AddSongsFallbackRequest = { kind: "same_title" } | { kind: "skeleton" } | { kind: "pick"; file: string };
+export type AddSongsFallbackRequest = { kind: "same_title" } | { kind: "pick"; file: string };
 
 /** `GET add-songs/songs`: the files of ProPresenter's Songs library, as `Songs / Firm Foundation.pro`. */
 export interface AddSongsSongFiles { files: string[] }
