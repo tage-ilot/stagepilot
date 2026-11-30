@@ -3,10 +3,11 @@
 //!
 //! # Why this exists
 //!
-//! StagePilot is ad-hoc signed (no paid Apple Developer identity), so its DMG
-//! cannot be notarized. macOS therefore attaches `com.apple.quarantine` to the
-//! downloaded DMG and to the `StagePilot.app` a user drags out of it. When a
-//! quarantined, non-notarized app bundle is launched, Gatekeeper runs it from a
+//! Builds that are not notarized (the self-signed release flavor, and any build
+//! made without the Developer ID secrets) cannot be notarized. macOS therefore
+//! attaches `com.apple.quarantine` to the downloaded DMG and to the
+//! `StagePilot.app` a user drags out of it. When a quarantined, non-notarized
+//! app bundle is launched, Gatekeeper runs it from a
 //! randomized, **read-only** App Translocation image:
 //!
 //! ```text
@@ -33,6 +34,16 @@
 //!    showing a specific, actionable message instead.
 //! 2. On startup, when NOT translocated, proactively strip the quarantine flag
 //!    from our own bundle so the *next* launch can never be translocated.
+//!
+//! # Notarized builds keep their quarantine flag
+//!
+//! The Developer ID release is notarized by Apple and the ticket is stapled
+//! into the app (`xcrun stapler staple` writes it to `Contents/CodeResources`).
+//! For such a build the quarantine flag from the download is normal and
+//! harmless: Gatekeeper accepts it without a warning, and removing it would
+//! only hide the check. So step 2 runs ONLY when the bundle carries no stapled
+//! ticket ([`should_clear_quarantine`]); the translocation detection in step 1
+//! stays on for every build.
 
 use std::path::{Path, PathBuf};
 
@@ -127,6 +138,34 @@ pub fn bundle_path_for(executable: &Path) -> Option<PathBuf> {
     }
 }
 
+/// Path, inside the app bundle, where `xcrun stapler staple` stores the notarization ticket.
+/// (Not `Contents/_CodeSignature/CodeResources`, which is the code signature's file list.)
+const STAPLED_TICKET_PATH: &str = "Contents/CodeResources";
+
+/// First four bytes of a stapled notarization ticket.
+const STAPLED_TICKET_MAGIC: &[u8; 4] = b"s8ch";
+
+/// True when `bundle` carries a stapled notarization ticket, i.e. it was notarized by Apple
+/// and stapled by the release build. This only looks at the ticket file; Gatekeeper does the
+/// real validation.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn has_stapled_notarization_ticket(bundle: &Path) -> bool {
+    use std::io::Read;
+
+    let mut magic = [0_u8; 4];
+    std::fs::File::open(bundle.join(STAPLED_TICKET_PATH))
+        .and_then(|mut file| file.read_exact(&mut magic))
+        .is_ok()
+        && &magic == STAPLED_TICKET_MAGIC
+}
+
+/// The condition for stripping `com.apple.quarantine` from our own bundle: only for builds that
+/// are NOT notarized. A notarized, stapled app keeps the flag Gatekeeper put there.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn should_clear_quarantine(bundle: &Path) -> bool {
+    !has_stapled_notarization_ticket(bundle)
+}
+
 /// Describes the current install location. Translocation is a macOS-only
 /// mechanism, but the path check is harmless (and always false) elsewhere, so it
 /// runs unconditionally rather than behind `cfg`.
@@ -162,6 +201,10 @@ pub fn clear_own_quarantine_if_possible() {
     let Some(bundle) = bundle_path_for(&executable) else {
         return;
     };
+    if !should_clear_quarantine(&bundle) {
+        // Notarized and stapled: the quarantine flag is fine and stays.
+        return;
+    }
     let quarantined = Command::new("/usr/bin/xattr")
         .args(["-p", "com.apple.quarantine"])
         .arg(&bundle)
@@ -232,6 +275,62 @@ mod tests {
             bundle_path_for(Path::new("/usr/local/bin/stagepilot")),
             None
         );
+    }
+
+    fn temp_bundle(name: &str) -> PathBuf {
+        let bundle = std::env::temp_dir().join(format!(
+            "stagepilot-macos-install-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&bundle);
+        std::fs::create_dir_all(bundle.join("Contents/_CodeSignature")).unwrap();
+        // The code signature's own file list must never be mistaken for a ticket.
+        std::fs::write(
+            bundle.join("Contents/_CodeSignature/CodeResources"),
+            b"s8ch",
+        )
+        .unwrap();
+        bundle
+    }
+
+    #[test]
+    fn quarantine_is_cleared_only_for_builds_that_are_not_notarized() {
+        let plain = temp_bundle("plain");
+        assert!(!has_stapled_notarization_ticket(&plain));
+        assert!(
+            should_clear_quarantine(&plain),
+            "no ticket: not notarized, clear it"
+        );
+
+        let stapled = temp_bundle("stapled");
+        std::fs::write(
+            stapled.join("Contents/CodeResources"),
+            b"s8ch\x00\x01 ticket",
+        )
+        .unwrap();
+        assert!(has_stapled_notarization_ticket(&stapled));
+        assert!(
+            !should_clear_quarantine(&stapled),
+            "stapled: keep the quarantine flag"
+        );
+
+        let junk = temp_bundle("junk");
+        std::fs::write(junk.join("Contents/CodeResources"), b"not a ticket").unwrap();
+        assert!(
+            should_clear_quarantine(&junk),
+            "a file without the ticket magic is not a ticket"
+        );
+
+        let short = temp_bundle("short");
+        std::fs::write(short.join("Contents/CodeResources"), b"s8").unwrap();
+        assert!(should_clear_quarantine(&short));
+
+        for name in ["plain", "stapled", "junk", "short"] {
+            let _ = std::fs::remove_dir_all(std::env::temp_dir().join(format!(
+                "stagepilot-macos-install-{name}-{}",
+                std::process::id()
+            )));
+        }
     }
 
     #[test]

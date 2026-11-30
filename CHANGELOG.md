@@ -11,6 +11,7 @@
 ### Changed
 
 - **A song with no lyrics is never made.** The "no lyrics yet" copy is gone. When no file has the Playback song's number and the import cannot be done, the row keeps its real reason and offers: try again, pick another ProPresenter song, or skip.
+- The app is signed with the JPL Bible Church Ministries Developer ID and notarized by Apple; the first update to this version asks again for the keychain, microphone and local network permissions once.
 
 ## [2.46.0] - 2026-11-28
 

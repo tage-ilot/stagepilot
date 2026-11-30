@@ -1,7 +1,10 @@
 # macOS signing
 
-StagePilot's community macOS release does not use Apple Developer ID or notarization.
-Gatekeeper therefore shows its first-launch warning for a downloaded app: right-click
+This page describes the **self-signed** release path: it is used when the Developer ID secrets are
+not configured (see [Releasing StagePilot](releasing-stagepilot.md#macos-developer-id-signing-and-notarization)
+for the Developer ID path with Hardened Runtime and notarization, which has none of the warnings below).
+With the self-signed path there is no Apple Developer ID or notarization, so
+Gatekeeper shows its first-launch warning for a downloaded app: right-click
 **Open** or approve StagePilot under **System Settings → Privacy & Security** once.
 
 The goal of the signing setup is narrower: approvals that macOS ties to the app's identity
@@ -109,6 +112,8 @@ thread, so it is left as is.
 
 ## Future Developer ID releases
 
-A paid Developer ID build would use a real Developer ID Application identity, Hardened
-Runtime, secure timestamps, narrowly scoped entitlements if needed, and Apple notarization.
-That is a separate release flavor and would be tested as one.
+The Developer ID release flavor (a real Developer ID Application identity, Hardened Runtime, secure
+timestamps, two entitlements and Apple notarization) is implemented by `scripts/sign_macos_bundle.sh
+--hardened` and `scripts/notarize_macos_release.sh`; it is documented in
+[Releasing StagePilot](releasing-stagepilot.md#macos-developer-id-signing-and-notarization). Only a real
+notarization run proves Apple accepts it.
