@@ -1,6 +1,8 @@
 #!/bin/bash
 # Manual Mac App Store signing + export on the MacBook (keychain, profile, archive, export .pkg). Paths assume ~/stagepilot-mas/{notary,tools,sp}.
 # Certificates/keys/profile live in ~/stagepilot-mas/notary (see docs/mac-app-store.md); nothing secret is in this file.
+W=$HOME/stagepilot-mas; N=$W/notary; L=$W/logs/massign.log; : > $L
+say(){ echo "[$(date +%H:%M:%S)] $*" >> $L; }
 KC=$N/mas-signing.keychain-db; KCP=$(cat $N/p12pass.txt)
 cd $N
 curl -sSf -m30 -o AppleWWDRCAG3.cer https://www.apple.com/certificateauthority/AppleWWDRCAG3.cer && say "wwdr fetched"
