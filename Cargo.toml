@@ -10,6 +10,7 @@ members = [
     "crates/stagepilot-osc",
     "crates/stagepilot-lights",
     "crates/stagepilot-propresenter",
+    "crates/stagepilot-companion",
     "crates/stagepilot-remote",
     "crates/midi-probe",
 ]

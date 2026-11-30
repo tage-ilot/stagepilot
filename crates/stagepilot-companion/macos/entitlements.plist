@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Hardened Runtime entitlements of the Developer ID build (scripts/sign_macos_bundle.sh --hardened).
+  One, on purpose: the Companion is NOT sandboxed (that is why it exists) and needs no JIT, no microphone and no network client.
+-->
+<plist version="1.0">
+<dict>
+  <!-- Apple Events: osascript control of ProPresenter and System Events (NSAppleEventsUsageDescription). -->
+  <key>com.apple.security.automation.apple-events</key>
+  <true/>
+</dict>
+</plist>

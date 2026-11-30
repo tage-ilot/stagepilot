@@ -17,16 +17,19 @@
 //!   `stagepilot_propresenter::link`.
 
 use crate::runtime::Runtime;
-use crate::validation::{ok, Json};
+use crate::validation::{http_error, ok, Json};
 use axum::extract::{Query, State};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::Router;
 use serde_json::Value;
 use stagepilot_core::credential_guard::GuardedCredentialStore;
 use stagepilot_core::settings::{CredentialStore, MemoryCredentialStore, SettingsService};
 use stagepilot_propresenter::helper_assets::{is_older_than_bundled, BUNDLED_HELPER_VERSION};
+use stagepilot_propresenter::link::companion::{
+    parse_pairing_code, uses_companion, CompanionScreen, CompanionState, CompanionStatus,
+};
 use stagepilot_propresenter::link::helper::{base_url, usable_key, Health, HelperHost};
-use stagepilot_propresenter::link::local::LocalHost;
+use stagepilot_propresenter::link::local::{resolve_data_folder, LocalHost};
 use stagepilot_propresenter::link::status::{
     state_words, LinkMode, LinkState, LinkStatus, WAITING_FOR_MACOS,
 };
@@ -214,6 +217,12 @@ pub struct ProPresenterLink {
     local: Mutex<Option<(Option<String>, Arc<LocalHost>)>>,
     /// A host that stands in for the real one (tests).
     stand_in: Mutex<Option<Arc<dyn ProPresenterHost>>>,
+    /// The StagePilot Companion's pairing code (`<port>-<key>`), kept apart from the helper's key. Guarded like it.
+    companion_codes: Arc<dyn CredentialStore>,
+    /// The screen of this computer reached through the Companion: what the Mac App Store edition uses instead of `osascript`.
+    companion: Arc<CompanionScreen>,
+    /// The Companion is the screen even where the build is not the Mac App Store one (tests).
+    companion_forced: std::sync::atomic::AtomicBool,
 }
 
 impl ProPresenterLink {
@@ -227,6 +236,9 @@ impl ProPresenterLink {
         settings: Arc<SettingsService>,
         credentials: Arc<dyn CredentialStore>,
     ) -> Self {
+        let companion_codes: Arc<dyn CredentialStore> = Arc::new(GuardedCredentialStore::new(
+            Arc::new(MemoryCredentialStore::default()),
+        ));
         Self {
             settings,
             keys: Arc::new(GuardedCredentialStore::new(credentials)),
@@ -239,7 +251,77 @@ impl ProPresenterLink {
             skew_ms: AtomicU64::new(0),
             local: Mutex::new(None),
             stand_in: Mutex::new(None),
+            companion: Arc::new(CompanionScreen::new(companion_codes.clone())),
+            companion_codes,
+            companion_forced: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// A link whose Companion pairing code lives in `codes` (the OS keychain in the product).
+    #[must_use]
+    pub fn with_companion_credentials(mut self, codes: Arc<dyn CredentialStore>) -> Self {
+        let codes: Arc<dyn CredentialStore> = Arc::new(GuardedCredentialStore::new(codes));
+        self.companion = Arc::new(CompanionScreen::new(codes.clone()));
+        self.companion_codes = codes;
+        self
+    }
+
+    /// Makes the Companion the screen even in the direct-download build (tests).
+    #[doc(hidden)]
+    pub fn force_companion_for_test(&self) {
+        self.companion_forced.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether the screen of this computer is reached through the Companion (the Mac App Store edition).
+    fn companion_in_use(&self) -> bool {
+        uses_companion() || self.companion_forced.load(Ordering::Relaxed)
+    }
+
+    /// Pairs with the Companion: `code` is what its window shows (`<port>-<key>`). The code is kept only when the Companion
+    /// accepts it; otherwise nothing is kept and the answer says what to check, in plain words. Never returns or logs the code.
+    pub async fn pair_companion(&self, code: &str) -> Result<CompanionStatus, String> {
+        let Some((port, key)) = parse_pairing_code(code) else {
+            return Err("That is not the Companion's code. Copy the whole line from the Companion's window.".into());
+        };
+        let before = self.companion_codes.get_secret().ok().flatten();
+        self.companion_codes
+            .set_secret(&format!("{port}-{key}"))
+            .map_err(|_| {
+                "StagePilot could not save the Companion's code in the secure credential store."
+                    .to_string()
+            })?;
+        self.companion.forget_status();
+        let status = self.companion.status().await;
+        match status.state {
+            CompanionState::NeedsPairing | CompanionState::NotAnswering => {
+                // Put back what was there; a wrong code must not end a pairing that worked.
+                let _ = match before {
+                    Some(old) => self.companion_codes.set_secret(&old),
+                    None => self.companion_codes.remove_secret(),
+                };
+                self.companion.forget_status();
+                Err(if status.state == CompanionState::NeedsPairing {
+                    "The Companion did not accept that code. Copy the newest code from its window."
+                        .into()
+                } else {
+                    "StagePilot could not reach the Companion. Open StagePilot Companion, then try again.".into()
+                })
+            }
+            _ => {
+                self.reset();
+                Ok(status)
+            }
+        }
+    }
+
+    /// Forgets the Companion's code: this StagePilot is no longer paired.
+    pub fn unpair_companion(&self) -> Result<(), String> {
+        self.companion_codes
+            .remove_secret()
+            .map_err(|_| "StagePilot could not remove the Companion's code.".to_string())?;
+        self.companion.forget_status();
+        self.reset();
+        Ok(())
     }
 
     /// Replaces the question "is this address one of this computer's" (tests).
@@ -385,7 +467,15 @@ impl ProPresenterLink {
         match held.as_ref() {
             Some((for_folder, host)) if *for_folder == folder => host.clone(),
             _ => {
-                let host = Arc::new(LocalHost::new(folder.as_deref()));
+                // The Mac App Store edition cannot drive ProPresenter's screen itself: the Companion does.
+                let host = Arc::new(if self.companion_in_use() {
+                    LocalHost::with_screen(
+                        resolve_data_folder(folder.as_deref()),
+                        self.companion.clone(),
+                    )
+                } else {
+                    LocalHost::new(folder.as_deref())
+                });
                 *held = Some((folder, host.clone()));
                 host
             }
@@ -477,6 +567,18 @@ impl ProPresenterLink {
 
     /// Where the computer stands. `check` is the Check button: it may ask again 2 s after the last ask instead of 30 s.
     pub async fn status(&self, check: bool) -> LinkStatus {
+        let mut status = self.link_status(check).await;
+        // The Mac App Store edition: how the Companion is doing, beside the Link's own state (only for this computer's own screen).
+        if status.mode == Some(LinkMode::Local) && self.companion_in_use() {
+            if check {
+                self.companion.forget_status();
+            }
+            status.companion = Some(self.companion.status().await);
+        }
+        status
+    }
+
+    async fn link_status(&self, check: bool) -> LinkStatus {
         let choice = self.choose().await;
         let (mode, whom) = match &choice {
             Choice::NoHost => return self.render(None, None, &choice),
@@ -568,6 +670,7 @@ impl ProPresenterLink {
             stale: false,
             last_update_error: None,
             update: None,
+            companion: None,
         };
         let mut message: Option<String> = None;
         match (mode, shown) {
@@ -692,8 +795,44 @@ async fn status(State(rt): State<Rt>, Query(ask): Query<Ask>) -> Json {
     ok(serde_json::to_value(&status).unwrap_or(Value::Null))
 }
 
+/// `POST /api/v1/propresenter-link/companion` `{code}`: pairs with the StagePilot Companion (Mac App Store edition).
+/// `DELETE` forgets the pairing. The answer is the Companion's status; it never holds the code.
+async fn pair_companion(State(rt): State<Rt>, raw: axum::body::Bytes) -> Json {
+    if !rt.propresenter_link.companion_in_use() {
+        return http_error(
+            409,
+            "This StagePilot drives ProPresenter's screen itself and needs no Companion.",
+        );
+    }
+    let code = serde_json::from_slice::<Value>(&raw)
+        .ok()
+        .and_then(|v| v.get("code").and_then(Value::as_str).map(str::to_string));
+    let Some(code) = code else {
+        return http_error(
+            400,
+            "Send the code from the Companion's window as {\"code\": \"...\"}.",
+        );
+    };
+    match rt.propresenter_link.pair_companion(&code).await {
+        Ok(status) => ok(serde_json::to_value(&status).unwrap_or(Value::Null)),
+        Err(words) => http_error(422, &words),
+    }
+}
+
+async fn unpair_companion(State(rt): State<Rt>) -> Json {
+    match rt.propresenter_link.unpair_companion() {
+        Ok(()) => ok(serde_json::json!({ "paired": false })),
+        Err(words) => http_error(500, &words),
+    }
+}
+
 pub fn routes() -> Router<Rt> {
-    Router::new().route("/api/v1/propresenter-link/status", get(status))
+    Router::new()
+        .route("/api/v1/propresenter-link/status", get(status))
+        .route(
+            "/api/v1/propresenter-link/companion",
+            post(pair_companion).delete(unpair_companion),
+        )
 }
 
 #[cfg(test)]

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **StagePilot Companion** (a small separate app, for the Mac App Store edition of StagePilot). The App Store runs StagePilot in a sandbox that cannot be given macOS's Accessibility permission, so the Presenter Link's clicking in ProPresenter (the Search import, adding a song to a playlist, choosing the Playback library) is done by this app instead. Install it once from the release page, open it, copy the code its window shows (once) into StagePilot's Presenter Link (**Pair the Companion**) and allow it in macOS (**Ask macOS to allow it**). Until then the Presenter Link says **The Companion is not installed** (or not running, needs pairing, **Update the Companion**) with the next step, still adds the songs ProPresenter already has, and never blocks the rest of StagePilot. The direct-download StagePilot is unchanged: it still clicks through ProPresenter itself.
+
 ### Fixed
 
 - **The Presenter Link's Search import works on the iMac.** Found by running it there: the script no longer stops at once with "Can't make seconds into type number" and no longer leaves the Search panel open; it uses a panel that is already open, finds its fields by the text beside them, sets the Library to Songs, opens the Import dialog from the Search field, types the song number one digit at a time and imports only when the one result shows the song's title (ProPresenter could show the answer for the number typed before, and the wrong song was imported twice). A file that still comes out with another MultiTracks number is never copied from. The Import dialog's Lines Per Slide is set too (the helper is 0.1.3).

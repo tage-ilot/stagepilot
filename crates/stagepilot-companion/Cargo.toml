@@ -1,0 +1,37 @@
+[package]
+name = "stagepilot-companion"
+# The Companion has its own version: it is a separate app that StagePilot asks for (`MIN_COMPANION_VERSION`).
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "StagePilot Companion: the small non-sandboxed app that drives ProPresenter's screen for the Mac App Store edition of StagePilot"
+
+[lints]
+workspace = true
+
+[lib]
+name = "stagepilot_companion"
+path = "src/lib.rs"
+
+[[bin]]
+name = "stagepilot-companion"
+path = "src/main.rs"
+
+[dependencies]
+stagepilot-core = { path = "../stagepilot-core" }
+stagepilot-propresenter = { path = "../stagepilot-propresenter" }
+async-trait = "0.1.89"
+axum = "0.8.9"
+getrandom = "0.3"
+hex = "0.4"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+tokio = { version = "1.53.3", features = ["rt-multi-thread", "macros", "time", "sync", "net", "io-std", "io-util", "signal"] }
+tracing = "0.1.41"
+
+[dev-dependencies]
+reqwest = { version = "0.13.4", default-features = false }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tempfile = "3.23.1"
