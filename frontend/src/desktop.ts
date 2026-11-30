@@ -1,6 +1,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { describeError } from "./errorText";
 import { openUrl } from "@tauri-apps/plugin-opener";
 
 export type BackendSupervisorStatus = {
@@ -112,6 +113,36 @@ export const restartDesktopBackend = async (): Promise<boolean> => {
   if (!isTauri()) return false;
   await invoke<BackendSupervisorStatus>("restart_managed_backend");
   return true;
+};
+
+/** A command of the desktop shell rejects with the plain sentence it chose (a string, not an Error): show it as it is. */
+export const desktopErrorWords = (cause: unknown, fallback: string): string =>
+  typeof cause === "string" && cause.trim() ? cause.trim() : describeError(cause, fallback);
+
+/** The folder the person chose for ProPresenter and the bookmark that lets the sandbox open it again (App Store edition). */
+export interface ChosenProPresenterFolder {
+  path: string;
+  bookmark: string;
+}
+
+/** The system's open dialog for ProPresenter's folder. `null`: the person closed it, or this is not the desktop app. */
+export const chooseProPresenterFolder = async (): Promise<ChosenProPresenterFolder | null> => {
+  if (!isTauri()) return null;
+  return invoke<ChosenProPresenterFolder | null>("mas_choose_propresenter_folder");
+};
+
+export interface ImportedSettings {
+  copied: string[];
+  backup: string | null;
+}
+
+/**
+ * The open dialog for the settings of the direct-download StagePilot (a folder, or `settings.json` itself when `file` is true);
+ * only what the person chooses is read. `null`: the dialog was closed. Rejects with one plain sentence.
+ */
+export const importDirectSettings = async (file: boolean): Promise<ImportedSettings | null> => {
+  if (!isTauri()) return null;
+  return invoke<ImportedSettings | null>("mas_import_direct_settings", { file });
 };
 
 export const setRemoteAutostart = async (enabled: boolean): Promise<void> => {

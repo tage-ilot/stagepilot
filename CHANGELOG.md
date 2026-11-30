@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **StagePilot is prepared for the Mac App Store.** A sandboxed edition is built from the same code (see `docs/mac-app-store.md`). It is updated by the App Store, asks you once to choose the ProPresenter folder, and can import the settings of the direct-download StagePilot. The direct-download StagePilot is unchanged.
+
 ### Changed
 
 - The app is signed with the JPL Bible Church Ministries Developer ID and notarized by Apple; the first update to this version asks again for the keychain, microphone and local network permissions once.

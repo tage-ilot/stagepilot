@@ -15,7 +15,9 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     Emitter, Manager, RunEvent, WebviewWindow, WebviewWindowBuilder,
 };
+#[cfg(not(feature = "mas"))]
 use tauri_plugin_autostart::ManagerExt;
+#[cfg(feature = "updater")]
 use tauri_plugin_updater::UpdaterExt;
 use tauri_plugin_window_state::{StateFlags, WindowExt};
 
@@ -29,7 +31,20 @@ mod native_credentials;
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 use native_credentials::NativeCredentialBroker;
 
+// The Mac App Store edition: sandboxed, no in-app updater (the App Store updates it), no drag-to-Applications flow. Building it with
+// the updater would put update code into the App Store build; refuse it at compile time.
+#[cfg(all(feature = "mas", feature = "updater"))]
+compile_error!(
+    "the Mac App Store edition is built with `--no-default-features --features mas` (no updater)"
+);
+
+#[cfg(not(feature = "mas"))]
 mod macos_install;
+
+#[cfg(feature = "mas")]
+mod mas;
+#[cfg(all(feature = "mas", target_os = "macos"))]
+mod mas_bookmark;
 
 mod pco_oauth;
 
@@ -1094,13 +1109,25 @@ async fn restart_managed_backend(
     app: tauri::AppHandle,
     supervisor: tauri::State<'_, BackendSupervisor>,
 ) -> Result<BackendSupervisorStatus, String> {
+    restart_backend_around(&app, supervisor.inner(), || Ok(()))
+        .await
+        .map(|(status, ())| status)
+}
+
+/// Stops the engine, runs `between` while it is stopped (nothing owns the files then), and starts it again. `between` runs only
+/// when the engine did stop; its answer comes back with the new status.
+async fn restart_backend_around<T>(
+    app: &tauri::AppHandle,
+    supervisor: &BackendSupervisor,
+    between: impl FnOnce() -> Result<T, String>,
+) -> Result<(BackendSupervisorStatus, T), String> {
     if !supervisor.snapshot().managed {
         return Err(
             "StagePilot is connected to an older external engine. Fully quit StagePilot once, then reopen it."
                 .to_string(),
         );
     }
-    supervisor.update(&app, BackendState::Stopped, "Restarting the engine.", true);
+    supervisor.update(app, BackendState::Stopped, "Restarting the engine.", true);
     supervisor.terminate_child()?;
 
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -1113,8 +1140,11 @@ async fn restart_managed_backend(
         return Err("The previous engine did not stop in time.".to_string());
     }
 
+    // Whatever `between` says, the engine is started again below; its error is given back after that.
+    let between = between();
+
     supervisor.update(
-        &app,
+        app,
         BackendState::Starting,
         format!(
             "Starting the engine on port {}.",
@@ -1122,17 +1152,28 @@ async fn restart_managed_backend(
         ),
         true,
     );
-    start_backend(&app, supervisor.inner().clone())?;
+    start_backend(app, supervisor.clone())?;
     let deadline = Instant::now() + STARTUP_TIMEOUT;
     while Instant::now() < deadline {
         if probe_port(supervisor.snapshot().port) == PortProbe::StagePilot {
-            return Ok(supervisor.snapshot());
+            return between.map(|done| (supervisor.snapshot(), done));
         }
         tokio::time::sleep(PROBE_INTERVAL).await;
     }
     Err("The restarted engine did not become ready.".to_string())
 }
 
+/// The Mac App Store edition is updated by the App Store, never by StagePilot.
+#[cfg(feature = "mas")]
+const UPDATES_BY_APP_STORE: &str = "StagePilot is updated by the Mac App Store.";
+
+#[cfg(feature = "mas")]
+#[tauri::command]
+async fn prepare_for_update() -> Result<(), String> {
+    Err(UPDATES_BY_APP_STORE.to_string())
+}
+
+#[cfg(not(feature = "mas"))]
 #[tauri::command]
 async fn prepare_for_update(
     app: tauri::AppHandle,
@@ -1187,6 +1228,7 @@ async fn prepare_for_update(
 /// resource id.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg(feature = "updater")]
 struct UpdateMetadata {
     rid: tauri::ResourceId,
     current_version: String,
@@ -1202,6 +1244,7 @@ struct UpdateMetadata {
 /// default `check` IPC command uses internally -- so signature verification is
 /// identical to the default path. "No update available" surfaces as `Ok(None)`,
 /// never an error, exactly like the plugin's default check.
+#[cfg(feature = "updater")]
 #[tauri::command]
 async fn check_for_update(webview: tauri::Webview) -> Result<Option<UpdateMetadata>, String> {
     let updater = webview
@@ -1229,13 +1272,36 @@ async fn check_for_update(webview: tauri::Webview) -> Result<Option<UpdateMetada
     }))
 }
 
+/// The Mac App Store edition has no updater: the window never asks, and if it did the answer is "no update".
+#[cfg(not(feature = "updater"))]
+#[tauri::command]
+async fn check_for_update() -> Result<Option<()>, String> {
+    Ok(None)
+}
+
 /// Reports where StagePilot is actually running from so the frontend can block
 /// in-app updates (and explain why) when macOS has translocated the bundle.
+#[cfg(not(feature = "mas"))]
 #[tauri::command]
 fn install_environment() -> macos_install::InstallEnvironment {
     macos_install::describe()
 }
 
+#[cfg(feature = "mas")]
+#[tauri::command]
+fn install_environment() -> Result<(), String> {
+    Err(UPDATES_BY_APP_STORE.to_string())
+}
+
+/// The Mac App Store edition cannot start itself at login (a LaunchAgent is outside the sandbox). Turning Remote on must still
+/// work, so this is a quiet no-op there: Remote starts when the person opens StagePilot.
+#[cfg(feature = "mas")]
+#[tauri::command]
+fn set_remote_autostart(_enabled: bool) -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(not(feature = "mas"))]
 #[tauri::command]
 fn set_remote_autostart(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
     let manager = app.autolaunch();
@@ -1452,6 +1518,9 @@ fn install_tray(app: &tauri::App) -> Result<(), String> {
 /// Starts the StagePilot native shell and supervises its packaged backend.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // The sandbox's bookmark calls must be in place before the engine starts: it opens the saved ProPresenter folder at start.
+    #[cfg(feature = "mas")]
+    mas::install_folder_scope();
     let launch_arguments = env::args().collect::<Vec<_>>();
     let initial_launch_action = stagepilot_launch_action(&launch_arguments);
     let port = configured_port();
@@ -1464,6 +1533,9 @@ pub fn run() {
             NativeCredentialBroker::start().expect("failed to start the native credential broker");
         builder.manage(credential_broker)
     };
+    // The in-app updater exists in the direct-download edition only (the Mac App Store edition is built without it).
+    #[cfg(feature = "updater")]
+    let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
     let app = builder
         .plugin(tauri_plugin_single_instance::init(|app, arguments, _| {
             if let Some(action) = stagepilot_launch_action(&arguments) {
@@ -1478,7 +1550,6 @@ pub fn run() {
             None,
         ))
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_window_state::Builder::default().build())
         .on_menu_event(
@@ -1512,7 +1583,11 @@ pub fn run() {
             install_environment,
             set_remote_autostart,
             hide_application_window,
-            planning_center_sign_in
+            planning_center_sign_in,
+            #[cfg(feature = "mas")]
+            mas::mas_choose_propresenter_folder,
+            #[cfg(feature = "mas")]
+            mas::mas_import_direct_settings
         ])
         .setup(move |app| {
             if initial_launch_action == Some(StagePilotLaunchAction::Quit) {
@@ -1523,6 +1598,7 @@ pub fn run() {
             install_application_menu(app.handle()).map_err(std::io::Error::other)?;
             // Strip our own Gatekeeper quarantine flag (when present and
             // writable) so macOS cannot translocate the next launch.
+            #[cfg(not(feature = "mas"))]
             macos_install::clear_own_quarantine_if_possible();
             #[cfg(target_os = "windows")]
             if let Err(message) = windows_jump_list::install() {
@@ -1968,6 +2044,28 @@ mod tests {
         assert!(has("process:allow-restart"));
         assert!(has("window-state:default"));
         assert!(!has("fs:default"));
+    }
+
+    /// The Mac App Store edition is built without the updater plugin, so its capability file is the same list minus
+    /// `updater:default` and nothing else.
+    #[test]
+    fn the_app_store_capability_is_the_default_one_without_the_updater() {
+        let default: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/default.json")).unwrap();
+        let mas: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities-mas/default.json")).unwrap();
+        let without_updater: Vec<&serde_json::Value> = default["permissions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|permission| permission.as_str() != Some("updater:default"))
+            .collect();
+        let theirs: Vec<&serde_json::Value> =
+            mas["permissions"].as_array().unwrap().iter().collect();
+        assert_eq!(theirs, without_updater);
+        assert_eq!(mas["windows"], default["windows"]);
+        assert_eq!(mas["identifier"], default["identifier"]);
+        assert!(!mas.to_string().contains("updater"));
     }
 
     #[test]

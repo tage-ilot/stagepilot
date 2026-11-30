@@ -433,6 +433,7 @@ fn health_to_info(health: Health) -> Result<HostInfo, LinkError> {
         return Err(LinkError::Refused(401));
     }
     Ok(HostInfo {
+        folder_access: None,
         version: health.version.unwrap_or_default(),
         propresenter_version: health.propresenter_version,
         os: health.os.unwrap_or_default(),

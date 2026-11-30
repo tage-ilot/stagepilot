@@ -19,6 +19,9 @@ path = "src/main.rs"
 midir-backend = ["stagepilot-midi/midir-backend"]
 # Real audio input (room loudness while recording) through cpal. Off by default for the same reason.
 cpal-backend = ["stagepilot-lights/cpal-backend"]
+# The Mac App Store edition (see docs/mac-app-store.md): sandboxed, no code sent to other computers, the ProPresenter folder is the
+# one the person chose. Off for every other build.
+mas = ["stagepilot-core/mas"]
 
 [dependencies]
 stagepilot-core = { path = "../stagepilot-core" }

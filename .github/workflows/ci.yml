@@ -177,6 +177,15 @@ jobs:
       - name: Compile-check desktop shell on Linux
         run: cargo check --manifest-path desktop/src-tauri/Cargo.toml
 
+      - name: Compile-check the Mac App Store flavor (no updater) and lint it
+        run: |
+          cargo check --manifest-path desktop/src-tauri/Cargo.toml --no-default-features --features mas
+          cargo clippy --manifest-path desktop/src-tauri/Cargo.toml --all-targets --no-default-features --features mas -- -D warnings
+          bash scripts/build_mas.sh --check
+
+      - name: Run the Mac App Store flavor's desktop tests
+        run: cargo test --manifest-path desktop/src-tauri/Cargo.toml --no-default-features --features mas
+
       - name: Run Linux-compatible desktop tests
         run: cargo test --manifest-path desktop/src-tauri/Cargo.toml
 

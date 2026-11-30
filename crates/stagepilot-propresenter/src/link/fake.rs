@@ -173,6 +173,7 @@ impl ProPresenterHost for FakeHost {
     async fn info(&self) -> Result<HostInfo, LinkError> {
         let s = self.begin("info()".into())?;
         Ok(HostInfo {
+            folder_access: None,
             version: crate::helper_assets::BUNDLED_HELPER_VERSION.to_string(),
             propresenter_version: Some("19.0.1".to_string()),
             os: "macOS".to_string(),

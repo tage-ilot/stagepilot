@@ -4789,12 +4789,16 @@ dependencies = [
 name = "stagepilot-desktop"
 version = "2.46.0"
 dependencies = [
+ "base64 0.22.1",
  "getrandom 0.2.17",
  "keyring",
+ "objc2",
+ "objc2-foundation",
  "serde",
  "serde_json",
  "stagepilot-core",
  "stagepilot-midi",
+ "stagepilot-propresenter",
  "stagepilot-server",
  "tauri",
  "tauri-build",
@@ -4805,6 +4809,7 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
  "tauri-plugin-window-state",
+ "tempfile",
  "tokio",
  "url",
  "windows 0.61.3",

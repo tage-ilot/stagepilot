@@ -326,13 +326,18 @@ impl FollowService {
             )
         });
         format!(
-            "{}|{}|{}:{}|{}|{}|{}",
+            "{}|{}|{}:{}|{}|{}|{}|{}",
             plan_id,
             songs.join(";"),
             settings.host,
             settings.port,
             settings.enabled,
             settings.link.data_folder.as_deref().unwrap_or(""),
+            settings
+                .link
+                .data_folder_bookmark
+                .as_deref()
+                .map_or(0, str::len),
             self.binding_rev.load(Ordering::SeqCst)
         )
     }
