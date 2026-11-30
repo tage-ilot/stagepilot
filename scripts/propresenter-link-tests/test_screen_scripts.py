@@ -53,7 +53,7 @@ class ImportScript(unittest.TestCase):
 
     def test_every_keystroke_is_right_after_a_focus_check_on_the_field_that_gets_it(self):
         keys = [(n, line) for n, line in self.code if KEYS.match(line)]
-        self.assertEqual(len(keys), 5, "the four keystrokes and the one Return the script has: %r" % [k[1].strip() for k in keys])
+        self.assertEqual(len(keys), 8, "the keystrokes and key codes the script has: %r" % [k[1].strip() for k in keys])
         for index, (number, line) in enumerate(self.code):
             if not KEYS.match(line):
                 continue
@@ -62,7 +62,7 @@ class ImportScript(unittest.TestCase):
         # The check names the right target for each key.
         targets = [self.code[i - 1][1].strip() for i, (_, line) in enumerate(self.code) if KEYS.match(line)]
         self.assertEqual([re.search(r"\"([^\"]+)\"\)$", t).group(1) for t in targets],
-                         ["Search field", "Search field", "results list", "Name field", "Name field"])
+                         ["Search field"] * 6 + ["Name field"] * 2)
 
     def test_the_focus_check_wants_the_front_app_and_the_focused_field_and_stops_otherwise(self):
         body = handler(self.text, "assertFocus")
@@ -73,7 +73,9 @@ class ImportScript(unittest.TestCase):
         self.assertRegex(body, r"if hasFocus is not true then error")
 
     def test_the_song_number_is_read_back_and_must_be_the_number_exactly(self):
-        typed = self.text.index("keystroke songId")
+        # One digit at a time (a whole number typed at once can leave the list at the number without its last digit).
+        self.assertIn("repeat with ch in (characters of songId)", self.text)
+        typed = self.text.index("keystroke (ch as text)")
         after = self.text[typed:typed + 700]
         self.assertIn("set held to my textOf(field)", after)
         self.assertIn("if not my sameText(held, songId) then error", after)
