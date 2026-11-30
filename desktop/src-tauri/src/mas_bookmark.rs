@@ -34,8 +34,9 @@ pub fn make(folder: &Path) -> Result<String, String> {
         )
         .map_err(|error| {
             format!(
-                "macOS would not remember that folder: {}",
-                error.localizedDescription()
+                "macOS would not remember that folder: {} (code {})",
+                error.localizedDescription(),
+                error.code()
             )
         })?;
     Ok(STANDARD.encode(data.to_vec()))
@@ -114,20 +115,40 @@ mod tests {
     /// What the sandbox itself does with the bookmark can only be seen in the sandboxed app (docs/mac-app-store.md).
     #[test]
     fn a_folder_survives_the_round_trip_through_a_bookmark() {
-        let dir = tempfile::tempdir().unwrap();
-        let bookmark = make(dir.path()).unwrap();
-        assert!(bookmark.len() > 100 && bookmark.len() < 16 * 1024);
-        let scope = MacScope::default();
-        let found = scope.resolve(&bookmark).unwrap();
-        assert_eq!(
-            found.canonicalize().unwrap(),
-            dir.path().canonicalize().unwrap()
-        );
-        assert!(
-            scope.begin(&found).is_some(),
-            "access starts for a resolved folder"
-        );
-        assert!(scope.begin(Path::new("/never/opened")).is_none());
+        // A plain (not hidden) folder, by its real path: the place the system's own temporary folder resolves to. If the system
+        // refuses one place (a runner whose temporary folder is on a volume without bookmarks) the build folder is tried too.
+        let first = tempfile::Builder::new()
+            .prefix("stagepilot-bookmark-")
+            .tempdir()
+            .unwrap();
+        let second = tempfile::Builder::new()
+            .prefix("stagepilot-bookmark-")
+            .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+            .unwrap();
+        let mut refusals = vec![];
+        let mut proven = false;
+        for dir in [first.path(), second.path()] {
+            let dir = dir.canonicalize().unwrap();
+            let bookmark = match make(&dir) {
+                Ok(bookmark) => bookmark,
+                Err(refusal) => {
+                    refusals.push(format!("{}: {refusal}", dir.display()));
+                    continue;
+                }
+            };
+            assert!(bookmark.len() > 100 && bookmark.len() < 16 * 1024);
+            let scope = MacScope::default();
+            let found = scope.resolve(&bookmark).unwrap();
+            assert_eq!(found.canonicalize().unwrap(), dir);
+            assert!(
+                scope.begin(&found).is_some(),
+                "access starts for a resolved folder"
+            );
+            assert!(scope.begin(Path::new("/never/opened")).is_none());
+            proven = true;
+            break;
+        }
+        assert!(proven, "the system made no bookmark: {refusals:?}");
     }
 
     #[test]
