@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **The Presenter Link's Search import works on the iMac.** Found by running it there: the script no longer stops at once with "Can't make seconds into type number" and no longer leaves the Search panel open; it uses a panel that is already open, finds its fields by the text beside them, sets the Library to Songs, opens the Import dialog from the Search field, types the song number one digit at a time and imports only when the one result shows the song's title (ProPresenter could show the answer for the number typed before, and the wrong song was imported twice). A file that still comes out with another MultiTracks number is never copied from. The Import dialog's Lines Per Slide is set too (the helper is 0.1.3).
+- **A song ProPresenter imported itself can be copied.** It has no blank Count Off group, which used to block the first section; the copy now makes one blank slide for Count Off in front, so Count Off is slide 0.
+- **A copy ProPresenter has not opened can still go into the playlist on a Mac.** ProPresenter refuses such a copy through its API; StagePilot now writes the songs ProPresenter has opened, then adds each unopened copy through ProPresenter's own screen (right-click, Add to, the playlist), drags it into place and reads the playlist back, naming every difference. Windows keeps the old message.
+
+### Changed
+
+- **A song with no lyrics is never made.** The "no lyrics yet" copy is gone. When no file has the Playback song's number and the import cannot be done, the row keeps its real reason and offers: try again, pick another ProPresenter song, or skip.
+
 ## [2.46.0] - 2026-11-28
 
 StagePilot 2.46.0 adds the Auto-Presenter: while Playback plays a song, StagePilot shows the matching lyric slide in ProPresenter. It also makes the Presenter Link robust (a song can no longer get stuck), lets you allow the Library Link's macOS permission with one click, and uses less CPU while idle.

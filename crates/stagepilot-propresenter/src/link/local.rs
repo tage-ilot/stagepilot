@@ -6,13 +6,14 @@
 //! ProPresenter Link helper (`propresenter_link.py`) implements the same rules in Python, so both behave alike.
 
 use super::paths::{
-    ensure_name, import_name, library_name, playlist_name, sha256_hex, song_file_name, song_number,
+    ensure_name, import_name, library_name, lines_per_slide, playlist_name, screen_name,
+    sha256_hex, song_file_name, song_number, song_title,
 };
 use super::protobuf::multitracks_id_of_file;
 use super::screen::{MacScreen, Screen, NOT_A_MAC};
 use super::{
-    HostInfo, IndexEntry, LibraryFile, LinkError, ProPresenterHost, SelectOutcome,
-    IMPORT_WAIT_SECONDS, MAX_FILE_BYTES, PLAYBACK_LIBRARY, SONGS_LIBRARY,
+    HostInfo, ImportRequest, IndexEntry, LibraryFile, LinkError, ProPresenterHost, ScreenAdd,
+    SelectOutcome, IMPORT_WAIT_SECONDS, MAX_FILE_BYTES, PLAYBACK_LIBRARY, SONGS_LIBRARY,
 };
 use async_trait::async_trait;
 use sha2::{Digest, Sha256};
@@ -493,10 +494,23 @@ impl ProPresenterHost for LocalHost {
         name: &str,
         playlist: Option<String>,
     ) -> Result<String, LinkError> {
-        let id = song_number(multitracks_id)?.to_string();
-        let name = import_name(name)?;
-        let playlist = playlist.unwrap_or_default();
+        self.import_song(&ImportRequest {
+            multitracks_id: multitracks_id.to_string(),
+            name: name.to_string(),
+            playlist,
+            title: None,
+            lines_per_slide: None,
+        })
+        .await
+    }
+
+    async fn import_song(&self, request: &ImportRequest) -> Result<String, LinkError> {
+        let id = song_number(&request.multitracks_id)?.to_string();
+        let name = import_name(&request.name)?;
+        let playlist = request.playlist.clone().unwrap_or_default();
         playlist_name(&playlist)?;
+        let title = request.title.as_deref().map(song_title).transpose()?;
+        let lines = request.lines_per_slide.map(lines_per_slide).transpose()?;
         let (can_import, blocker) = self.screen.access().await;
         if !can_import {
             return Err(LinkError::CannotImport(
@@ -520,7 +534,15 @@ impl ProPresenterHost for LocalHost {
                 "A song is being imported right now.".into(),
             ));
         };
-        self.screen.import(&id, &name, &playlist).await?;
+        self.screen
+            .import_request(&ImportRequest {
+                multitracks_id: id,
+                name: name.clone(),
+                playlist: Some(playlist),
+                title: title.map(str::to_string),
+                lines_per_slide: lines,
+            })
+            .await?;
         let deadline = Instant::now() + self.import_wait;
         loop {
             if std::fs::metadata(&target).is_ok_and(|m| m.is_file() && m.len() > 0) {
@@ -540,6 +562,28 @@ impl ProPresenterHost for LocalHost {
     async fn select_library(&self, name: &str) -> Result<SelectOutcome, LinkError> {
         library_name(name)?;
         Ok(self.screen.select_library(name).await)
+    }
+
+    async fn playlist_add_by_screen(&self, request: &ScreenAdd) -> Result<(), LinkError> {
+        library_name(&request.library)?;
+        screen_name(&request.item)?;
+        screen_name(&request.playlist)?;
+        if let Some(after) = &request.after {
+            screen_name(after)?;
+        }
+        let (can_control, blocker) = self.screen.access().await;
+        if !can_control {
+            return Err(LinkError::CannotImport(
+                blocker.unwrap_or_else(|| NOT_A_MAC.to_string()),
+            ));
+        }
+        // One screen job at a time, the same lock as an import.
+        let Ok(_one_at_a_time) = self.one_import.try_lock() else {
+            return Err(LinkError::Busy(
+                "Another job is using ProPresenter's screen right now.".into(),
+            ));
+        };
+        self.screen.playlist_add(request).await
     }
 
     async fn screen_locked(&self) -> Option<bool> {

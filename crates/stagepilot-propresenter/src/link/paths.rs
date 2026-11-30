@@ -88,6 +88,41 @@ pub fn playlist_name(name: &str) -> Result<&str, LinkError> {
     Ok(name)
 }
 
+/// A song's title as Playback has it: only ever compared with what ProPresenter's Search shows, never typed. 1 to 120 characters,
+/// no control characters.
+pub fn song_title(title: &str) -> Result<&str, LinkError> {
+    let trimmed = title.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().count() > 120
+        || title.chars().any(|c| (c as u32) < 32 || c as u32 == 127)
+    {
+        return Err(LinkError::BadPath("The song title is not valid.".into()));
+    }
+    Ok(trimmed)
+}
+
+/// The Import dialog's Lines Per Slide: 1, 2 or 4.
+pub fn lines_per_slide(lines: u8) -> Result<u8, LinkError> {
+    if matches!(lines, 1 | 2 | 4) {
+        Ok(lines)
+    } else {
+        Err(LinkError::BadPath(
+            "Lines per slide can be 1, 2 or 4.".into(),
+        ))
+    }
+}
+
+/// A name of a row or a playlist that is looked for on screen: 1 to 120 characters, no control characters.
+pub fn screen_name(name: &str) -> Result<&str, LinkError> {
+    if name.is_empty()
+        || name.chars().count() > 120
+        || name.chars().any(|c| (c as u32) < 32 || c as u32 == 127)
+    {
+        return Err(LinkError::BadPath("The name is not valid.".into()));
+    }
+    Ok(name)
+}
+
 /// A lower-case hex SHA-256.
 pub fn sha256_hex(text: &str) -> Result<&str, LinkError> {
     if text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
@@ -144,6 +179,20 @@ mod tests {
         assert!(song_number("12345").is_ok());
         for bad in ["", "12a", "1 2", "-1", &"9".repeat(19)] {
             assert!(song_number(bad).is_err(), "{bad:?}");
+        }
+        assert!(song_title(" I Thank God ").is_ok_and(|t| t == "I Thank God"));
+        for bad in ["", "  ", "a\nb", &"x".repeat(121)] {
+            assert!(song_title(bad).is_err(), "{bad:?}");
+        }
+        assert!(screen_name("I Thank God (1)").is_ok());
+        for bad in ["", "a\nb", &"x".repeat(121)] {
+            assert!(screen_name(bad).is_err(), "{bad:?}");
+        }
+        assert!(
+            lines_per_slide(1).is_ok() && lines_per_slide(2).is_ok() && lines_per_slide(4).is_ok()
+        );
+        for bad in [0, 3, 5, 8] {
+            assert!(lines_per_slide(bad).is_err(), "{bad}");
         }
         assert!(playlist_name("Sunday").is_ok());
         assert!(playlist_name("a\nb").is_err());

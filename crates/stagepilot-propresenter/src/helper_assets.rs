@@ -14,7 +14,7 @@ use stagepilot_core::helper_update::UpdateBundle;
 pub const FILE_NAMES: [&str; 3] = ["install.sh", "propresenter_link.py", "SHA256SUMS"];
 
 /// The helper version bundled here. A test keeps it equal to `__version__` in `propresenter_link.py`.
-pub const BUNDLED_HELPER_VERSION: &str = "0.1.2";
+pub const BUNDLED_HELPER_VERSION: &str = "0.1.3";
 
 const INSTALL_SH: &[u8] = include_bytes!("../assets/propresenter-link/install.sh");
 const PROPRESENTER_LINK_PY: &[u8] =
@@ -166,7 +166,12 @@ mod tests {
                 "SELECT_LIBRARY_APPLESCRIPT",
                 crate::link::screen::SELECT_LIBRARY,
             ),
+            (
+                "PLAYLIST_ADD_APPLESCRIPT",
+                crate::link::screen::PLAYLIST_ADD,
+            ),
             ("CLICK_SWIFT", crate::link::screen::CLICK_SWIFT),
+            ("DRAG_SWIFT", crate::link::screen::DRAG_SWIFT),
         ] {
             assert!(
                 helper.contains(&format!("{variable} = r'''{text}'''\n")),

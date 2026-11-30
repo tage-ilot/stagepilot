@@ -7,7 +7,6 @@ import type { LibraryPlan, LibraryPlanSong, LibrarySong, Song } from "../types";
 import { libraryController, libraryOf } from "./fixtures";
 
 const SAME_TITLE_OFFER = { default: "same_title" as const, text: "Same title, different MultiTracks number (18885, Playback has 28708). Mapped by section names.", source: "Songs / I Thank God.pro", other_id: 18885, file: "I Thank God (1)" };
-const SKELETON_OFFER = { default: "skeleton" as const, text: "No lyrics yet: a copy with Playback's sections as groups with no slides, named \"no lyrics yet\". Add the words in ProPresenter later.", source: null, other_id: null, file: "I Thank God - no lyrics yet (1)" };
 
 export const PLAYLISTS: ProPresenterPlaylist[] = [
   { id: "PL-SUNDAY", name: "Sunday Morning Service", folder: null, headers: ["Welcome", "Worship", "Message", "Closing"] },
@@ -177,10 +176,8 @@ export const JOB_STOPPED = finished(done({
 }));
 /** Sunday on the rig: the first song's import failed, the other two are in the playlist: `2 added, 1 needs your choice`, the default is the file of the same title. */
 export const JOB_NEEDS_CHOICE = finished(sundayResult(IMPORT_FAILED));
-/** The same song when no file of its title maps every section: the default is a copy with no lyrics yet. */
-export const JOB_NEEDS_SKELETON = finished(sundayResult(waiting(0, "I Thank God", "search_empty", "ProPresenter's Search found no single song for MultiTracks number 28708.", "Check the MultiTracks login in ProPresenter's Search, or press Continue to use the default.", SKELETON_OFFER)));
-/** Nothing at all can be used as a pattern: no default, the alternatives stay. */
-export const JOB_NO_DEFAULT = finished(sundayResult(waiting(0, "I Thank God", "search_empty", "ProPresenter's Search found no single song for MultiTracks number 28708.", "Try the import again, pick another song or skip it.", { default: null, text: "ProPresenter has no song StagePilot can use as a pattern for a copy with no lyrics yet.", source: null, other_id: null, file: null })));
+/** No other file maps every section of Playback by its name: no default (a song with no lyrics is never made), the alternatives stay. */
+export const JOB_NO_DEFAULT = finished(sundayResult(waiting(0, "I Thank God", "search_empty", "ProPresenter's Search found no single song for MultiTracks number 28708.", "Try the import again, pick another song or skip it.", { default: null, text: "No other ProPresenter song maps every section of Playback by its name. Try the import again, pick another ProPresenter song, or skip this song.", source: null, other_id: null, file: null })));
 /** The real reason of each: the screen locked, StagePilot not allowed to control ProPresenter, the MultiTracks login. Said once for the songs that need the screen. */
 export const JOB_REASONS = finished(done({
   message: "1 added, 3 need your choice. Added 1 song(s) to the playlist \"Sunday Morning Service\" and read it back: all as planned.",

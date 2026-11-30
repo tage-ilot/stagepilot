@@ -545,7 +545,7 @@ fn parse_sources(value: Option<&Value>) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// The ways out of a preview request: song `ref_id` to `{kind: "same_title" | "skeleton"}` or `{kind: "pick", file: "Songs / X.pro"}`.
+/// The ways out of a preview request: song `ref_id` to `{kind: "same_title"}` or `{kind: "pick", file: "Songs / X.pro"}`.
 /// Never an error: what is not one of these is left out (the song is asked about as before), and the engine only reads a way out
 /// for a song that has no file of its number.
 fn parse_fallbacks(value: Option<&Value>) -> BTreeMap<String, Fallback> {
@@ -560,7 +560,6 @@ fn parse_fallbacks(value: Option<&Value>) -> BTreeMap<String, Fallback> {
             let kind = how.get("kind")?.as_str()?;
             let chosen = match kind {
                 "same_title" => Fallback::SameTitle,
-                "skeleton" => Fallback::Skeleton,
                 "pick" => {
                     Fallback::Pick(how.get("file")?.as_str().filter(|f| plain(f))?.to_string())
                 }
@@ -653,6 +652,8 @@ fn wanted(
             .is_some_and(|t| t.with_timezone(&chrono::Utc) <= now),
         as_is: false,
         plan_name: plan_name.map(str::to_string),
+        // Playback's answer does not name its lyric template yet (the Library Link would have to serve it): the import leaves 1.
+        lines_per_slide: None,
     }
 }
 
@@ -722,6 +723,7 @@ fn title_songs(titles: &[String]) -> Vec<WantedSong> {
             rental_expired: false,
             as_is: true,
             plan_name: None,
+            lines_per_slide: None,
         })
         .collect()
 }
