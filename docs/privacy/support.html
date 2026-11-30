@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="How to get help with StagePilot and StagePilot Live.">
+  <meta name="referrer" content="no-referrer">
+  <title>StagePilot support</title>
+  <style>
+    :root { color-scheme: dark light; --bg:#090d12; --panel:#0f1720; --text:#f8f4ec; --body:#cbd5e1; --muted:#94a3b8; --accent:#c7231d; --link:#77dadd; --line:#223142; }
+    @media (prefers-color-scheme: light) { :root { --bg:#ffffff; --panel:#f3f5f8; --text:#111827; --body:#1f2937; --muted:#4b5563; --accent:#c7231d; --link:#0b6b70; --line:#cbd5e1; } }
+    * { box-sizing: border-box; }
+    body { margin:0; background:var(--bg); color:var(--body); font:17px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+    .skip { position:absolute; left:-999px; top:0; background:var(--text); color:var(--bg); padding:.5rem 1rem; }
+    .skip:focus { left:0; z-index:10; }
+    header, main, footer { max-width: 46rem; margin: 0 auto; padding: 0 1.25rem; }
+    header { padding-top:1.5rem; padding-bottom:1rem; border-bottom:3px solid var(--accent); }
+    header img { display:block; height:52px; width:auto; }
+    nav ul { list-style:none; margin:.75rem 0 0; padding:0; display:flex; gap:1.25rem; flex-wrap:wrap; }
+    h1 { color:var(--text); font-size:2rem; line-height:1.2; margin:1.5rem 0 .25rem; }
+    h2 { color:var(--text); font-size:1.4rem; margin:2.2rem 0 .5rem; border-top:1px solid var(--line); padding-top:1.2rem; }
+    h3 { color:var(--text); font-size:1.1rem; margin:1.4rem 0 .3rem; }
+    a { color:var(--link); text-underline-offset:2px; }
+    a:focus-visible, summary:focus-visible { outline:3px solid var(--link); outline-offset:2px; }
+    p, li { max-width: 40rem; }
+    .meta { color:var(--muted); margin:0 0 1rem; }
+    .summary { background:var(--panel); border-left:4px solid var(--accent); padding:.75rem 1.1rem; margin:1.25rem 0; }
+    .summary ul { margin:.25rem 0; }
+    table { border-collapse:collapse; width:100%; margin:1rem 0; font-size:.95rem; }
+    caption { text-align:left; color:var(--muted); padding-bottom:.4rem; }
+    th, td { text-align:left; vertical-align:top; padding:.55rem .6rem; border:1px solid var(--line); }
+    th { background:var(--panel); color:var(--text); }
+    code { background:var(--panel); padding:.05rem .3rem; border-radius:3px; font-size:.92em; }
+    footer { padding-top:1.5rem; padding-bottom:3rem; margin-top:2.5rem; border-top:1px solid var(--line); color:var(--muted); font-size:.95rem; }
+    @media (max-width:40rem) { table, thead, tbody, tr, th, td { display:block; } thead { position:absolute; left:-999px; } td { border-top:0; } tr { margin-bottom:1rem; border-top:1px solid var(--line); } td::before { content:attr(data-label) ": "; color:var(--text); font-weight:600; } }
+  </style>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to the content</a>
+  <header>
+    <picture>
+      <source media="(prefers-color-scheme: light)" srcset="../img/title-light.png">
+      <img src="../img/title-dark.png" alt="StagePilot" height="52">
+    </picture>
+    <nav aria-label="Pages">
+      <ul>
+        <li><a href="../">Home</a></li>
+        <li><a href="./">Privacy policy</a></li>
+        <li><a href="support.html">Support</a></li>
+        <li><a href="https://github.com/tage-ilot/stagepilot">Source code</a></li>
+      </ul>
+    </nav>
+  </header>
+  <main id="main">
+    <h1>Support</h1>
+    <p class="meta">For StagePilot and StagePilot Live (Mac App Store).</p>
+
+    <h2 id="help">Get help</h2>
+    <ul>
+      <li><strong>Report a problem or ask a question:</strong> open an issue at <a href="https://github.com/tage-ilot/stagepilot/issues">github.com/tage-ilot/stagepilot/issues</a>. A free GitHub account is needed. Say what you did, what you expected, what happened, your StagePilot version and your macOS version.</li>
+      <li><strong>Issues are public.</strong> Do not post passwords, keys, PINs, Planning Center details or other private information. If you need to share something private, say so in the issue and we will arrange another way.</li>
+      <li><strong>Send the app's log:</strong> if the app shows an error screen, press &ldquo;Send logs to developer&rdquo;, or choose &ldquo;Copy log&rdquo; and paste it into the issue after removing anything private.</li>
+    </ul>
+    <!-- CONTACT-EMAIL-TODO: add a support email address here once Hunter has chosen one. Do not invent an address. -->
+    <p>Email: CONTACT-EMAIL-TODO</p>
+
+    <h2 id="read">Read first</h2>
+    <ul>
+      <li><a href="https://github.com/tage-ilot/stagepilot/blob/main/docs/getting-started.md">Getting started</a></li>
+      <li><a href="https://github.com/tage-ilot/stagepilot/blob/main/docs/overview.md">How StagePilot thinks</a></li>
+      <li><a href="https://github.com/tage-ilot/stagepilot/blob/main/docs/configuration.md">Configuration</a></li>
+      <li><a href="https://github.com/tage-ilot/stagepilot/blob/main/docs/propresenter.md">ProPresenter</a> and <a href="https://github.com/tage-ilot/stagepilot/blob/main/docs/playback-api.md">MultiTracks Playback</a></li>
+      <li><a href="https://github.com/tage-ilot/stagepilot/blob/main/docs/lights.md">Lights</a></li>
+      <li><a href="https://github.com/tage-ilot/stagepilot/blob/main/docs/security.md">Security</a></li>
+      <li><a href="https://github.com/tage-ilot/stagepilot">All source code and releases</a></li>
+    </ul>
+
+    <h2 id="store">Using the Mac App Store edition</h2>
+    <p>StagePilot Live is the same app inside the Apple App Sandbox. It asks you to choose ProPresenter's folder once, and updates come through the App Store. A few things that need to click inside ProPresenter's window are done by a separate helper app, StagePilot Companion, which you install yourself; the app tells you when a feature needs it.</p>
+
+    <h2 id="privacy">Privacy</h2>
+    <p>See the <a href="./">privacy policy</a> for what the app keeps and what leaves your computer.</p>
+  </main>
+  <footer>
+    <p>StagePilot and StagePilot Live are published by JPL Bible Church Ministries, Inc. This page is plain HTML: no scripts, no cookies, no tracking, no outside fonts or images.</p>
+  </footer>
+</body>
+</html>
