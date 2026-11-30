@@ -121,11 +121,27 @@ test("the privacy policy covers the required sections and carries the placeholde
   for (const id of ["who", "local", "leaves", "third", "keep", "choices", "children", "changes", "contact"]) {
     assert.ok(html.includes(`id="${id}"`), `section #${id}`);
   }
-  assert.ok(html.includes("JPL Bible Church Ministries, Inc."), "the responsible organization is named");
+  assert.ok(html.includes("JPL Church"), "the responsible organization is named");
   assert.ok(html.includes("https://github.com/tage-ilot/stagepilot/issues"), "the issues link");
   // Placeholders for the owner. They may be filled in later; report what is still open.
-  const open = ["EFFECTIVE-DATE-TODO", "CONTACT-EMAIL-TODO", "CONFIRM-RETENTION-TODO"].filter((marker) => html.includes(marker));
-  if (open.length) console.log(`# still to fill in by the owner: ${open.join(", ")}`);
+  assert.ok(html.includes("mailto:jplmediaarts@gmail.com"), "the contact email");
+  assert.ok(!/TODO/.test(html), "no TODO marker is left in the policy");
+});
+
+test("the policy says what the app really does: the check-in runs whenever the app runs", () => {
+  const html = readFileSync(join(docs, "privacy/index.html"), "utf8");
+  const text = html.replace(/<[^>]+>/g, " ").replace(/&[a-z]+;/g, " ").replace(/\s+/g, " ");
+  assert.match(text, /Whenever the app is running[^.]*about every 6 hours/i);
+  assert.match(text, /even if Remote Access is off|Whether or not Remote Access is on/i);
+  assert.match(text, /internet \(IP\) address/);
+  assert.match(text, /not use(d)? (it )?to track|never used to track/i);
+  // Planning Center's sign-in is not described as a data item of ours.
+  assert.doesNotMatch(text, /sign-in (step )?passes through our server|codes and tokens/i);
+  assert.doesNotMatch(text, /only while (you have )?Remote Access (is )?(switched )?on[^.]*check-in/i);
+  // The answers file and the manifest tell the same story.
+  const answers = readFileSync(join(docs, "mac-app-store-privacy.md"), "utf8");
+  assert.match(answers, /Do not choose "Data Not Collected"/);
+  assert.doesNotMatch(answers, /Planning Center[^\n|]*\| \*\*Yes/);
 });
 
 test("the checker itself rejects what it must", () => {

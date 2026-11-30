@@ -59,8 +59,8 @@
       <p><strong>The short version</strong></p>
       <ul>
         <li>StagePilot runs on your computer. Your settings, logs, song order and keys stay there.</li>
-        <li>We do not sell data, show ads, use analytics or tracking, or build a profile of you.</li>
-        <li>In this version, the app contacts our server about every 6 hours to say it exists (a random ID, the computer's name, a city name). You cannot switch that off inside the app yet. Details and how to have it deleted are below.</li>
+        <li>We do not sell data, show ads, use third-party analytics or tracking software, or build a profile of you. The only statistics we keep are the install counts that come from the check-in described next.</li>
+        <li>Whenever the app is running (the StagePilot download and the Mac App Store edition alike), it contacts our server about every 6 hours to say it exists. It sends a random installation ID, the computer's name and a city name, and our server sees the computer's internet (IP) address. We use this only to count installs and see roughly where they are. It is linked to your installation, never used to track you. You cannot switch it off inside the app yet. Details and how to have it deleted are below.</li>
         <li>Everything else that leaves your computer happens only because you turned a feature on or pressed a button.</li>
       </ul>
     </div>
@@ -85,9 +85,9 @@
       </thead>
       <tbody>
         <tr>
-          <th scope="row">Check-in: a random installation ID, the computer's name, a city name, the time</th>
+          <th scope="row">Check-in: a random installation ID, the computer's name, a city name, the time (our server also sees the computer's internet address)</th>
           <td data-label="Where it goes">Our server (a Cloudflare Worker we run)</td>
-          <td data-label="When">When the app starts, then about every 6 hours while it is open. Even if Remote Access is off.</td>
+          <td data-label="When">Whenever the app is running: when it starts, then about every 6 hours while it is open. Whether or not Remote Access is on, in both the download and the Mac App Store edition.</td>
           <td data-label="Can you stop it?">Not inside the app in this version. You can ask us to delete your record (see Contact). Quitting the app stops it.</td>
         </tr>
         <tr>
@@ -104,7 +104,7 @@
         </tr>
         <tr>
           <th scope="row">Planning Center: your sign-in and the plans you read; if you confirm &ldquo;Update Planning Center&rdquo;, song lengths</th>
-          <td data-label="Where it goes">Planning Center; the sign-in step passes through our server</td>
+          <td data-label="Where it goes">Planning Center</td>
           <td data-label="When">Only after you sign in to Planning Center</td>
           <td data-label="Can you stop it?">Yes. Choose Disconnect in the app, or remove StagePilot in Planning Center.</td>
         </tr>
@@ -129,10 +129,10 @@
       </tbody>
     </table>
     <p><strong>On your own network only:</strong> ProPresenter, MultiTracks Playback, Lightkey, lighting computers, MIDI and OSC devices, and the helper programs StagePilot gives to your other computers. StagePilot talks to them at addresses on your own network and refuses public addresses. Nothing about them goes to us.</p>
-    <p><strong>Not collected:</strong> no advertising or analytics software, no automatic crash reports, no contacts, no photos, no payment information (the app is free), no advertising identifier, and nothing that follows you across other companies' apps or websites.</p>
+    <p><strong>Not collected:</strong> no advertising or third-party analytics software, no automatic crash reports, no contacts, no photos, no payment information (the app is free), no advertising identifier, and nothing that follows you across other companies' apps or websites.</p>
 
     <h3 id="checkin">More about the check-in</h3>
-    <p>The check-in lets us see how many copies are in use and gives the app an identity for the optional features above. Our server stores, for each installation: the random ID, the computer's name as you have named it (which can contain a person's name, such as &ldquo;Pat's MacBook&rdquo;), the city text from the lookup above, the rough city, region and country that Cloudflare works out from the connection, and the time it was last seen. We do not store your internet address; for a short-lived limit on new sign-ups we keep a scrambled (hashed) form for 24 hours. We use the record only to run the service and to count installations. It is not linked to a Planning Center account or an Apple ID, and we never ask for your name.</p>
+    <p><strong>The check-in runs whenever StagePilot or StagePilot Live is running, whether or not Remote Access is on.</strong> It is for statistics: it lets us count how many copies are in use and roughly where, and it gives the app an identity for the optional features above. Each time, the app sends the random installation ID, the computer's name (the host name) and, when it has one, the city text from the weekly lookup. Because the request travels over the internet, our server also sees the computer's internet (IP) address. The app does not send its version, your operating system, your settings or your song and plan names. This data is linked to your installation (and the computer's name can contain a person's name). We do not use it to track you, we do not sell it and we do not share it with data brokers or advertisers. Our server stores, for each installation: the random ID, the computer's name as you have named it (which can contain a person's name, such as &ldquo;Pat's MacBook&rdquo;), the city text from the lookup above, the rough city, region and country that Cloudflare works out from the connection, and the time it was last seen. We do not store your internet address; for a short-lived limit on new sign-ups we keep a scrambled (hashed) form for 24 hours. We use the record only to run the service and to count installations. It is not linked to a Planning Center account or an Apple ID, and we never ask for your name.</p>
 
     <h2 id="third">Other companies involved</h2>
     <ul>
@@ -151,7 +151,6 @@
       <li><strong>Remote Access address:</strong> deleted when you switch Remote Access off.</li>
       <li><strong>Logs you send:</strong> deleted after 30 days (the clean-up runs when the next log arrives, so it can take a little longer).</li>
       <li><strong>Bible passages:</strong> the text may be cached for up to 30 days; the ESV text is not cached. We keep only counts per installation for limits.</li>
-      <li><strong>Planning Center sign-in codes and tokens:</strong> pass through our server while the request is made and are not stored there. They are kept on your computer in the keychain.</li>
       <li><strong>Server logs:</strong> Our server runs on Cloudflare with Cloudflare's request logging switched on, which keeps basic request details for Cloudflare's own period. We use them only to fix problems.</li>
     </ul>
 

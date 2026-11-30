@@ -18,67 +18,60 @@ When GitHub Pages is switched on for `tage-ilot/stagepilot` (Settings > Pages > 
 
 Open all three in a browser first. Do not submit until they load.
 
-## The honest position
+## The answer (Hunter's decision, 2026-11-29)
 
-**"Data Not Collected" is not true for the code as it is today.** With no setting for it, the app sends
-a check-in every 6 hours (random installation ID, computer name, city text; the server also stores
-Cloudflare's city/region/country guess and the last-seen time) and the server keeps that record without
-an automatic end date for ordinary installs. Apple counts that as data collected. So the choices are:
+**Answer "Yes, we collect data from this app". Do not choose "Data Not Collected".** The App Store edition
+behaves like the download: nothing is gated behind Remote Access. Whenever the app runs, it enrolls
+once and then checks in with our server about every 6 hours, and about once a week asks db-ip.com for
+the city of its internet address (flows 1 and 2 of the inventory). Three lines of reasoning:
 
-- **A. Answer "as is"** (column 1 below). Honest today, with the code unchanged. Nothing to build.
-- **B. Build recommendations 1-4 of the inventory first** (check-in only when needed, no city lookup, no
-  host name, a retention rule), then answer column 2. Smaller label, a little work.
-- **C. Data Not Collected.** Only true if, in addition, the `mas` edition ships **without** Remote Access,
-  the shared Bible service and "Send logs" (the three features that store an identifier on the server),
-  or if each of those is made to work without the server remembering anything. That changes the
-  product (Hunter decided on the full app), so it is not recommended.
+1. The check-in sends the computer's name (host name), a random installation ID and the rough city to
+   our server; the server also sees the internet (IP) address of the connection and records the
+   city, region and country it works out from it. It keeps all of this per installation (the IP
+   address itself is not stored). That is "collected" in Apple's sense (sent off the device and kept).
+2. It is for statistics (counting installs and where they are). It is linked to the device (the
+   installation ID; the host name can contain a person's name). It is never used to track, never
+   sold, never shared with a data broker.
+3. It is automatic and every 6 hours, so Apple's optional-disclosure exemption does not apply to it.
 
-The privacy manifest on the mas branch (`mas/PrivacyInfo.xcprivacy`) must say the same as the label
-(see "Manifest" below).
+What the check-in does **not** send (checked in code: `desktop.rs`, `beta_control.rs`, `http.rs`): no app
+version, no operating system, no user-agent, no settings, no song or plan names.
 
 ## App Privacy: data types
 
 "Linked" = linked to the person's identity **or device** (Apple counts a device identifier). "Tracking"
 = used to track across other companies' apps or sites, or shared with data brokers: **never**.
-Purposes use Apple's list. Columns: **1** = as the code is now; **2** = after inventory recommendations
-1-4 with Remote Access, Bible service and Send logs kept.
+Purposes use Apple's list. Rows marked *opt-in* happen only when the person uses that feature.
 
-| Apple category > type | 1. As is | 2. After recs 1-4 | Linked | Tracking | Purpose | Source of the data |
-| --- | --- | --- | --- | --- | --- | --- |
-| Identifiers > Device ID | **Yes** | Yes, only once the person uses Remote Access, the Bible service or Send logs | Yes | No | App Functionality; Analytics (column 1: counting installs) | Random installation ID (flow 1) |
-| Location > Coarse Location | **Yes** (city text from db-ip.com; Cloudflare city/region/country of the connection) | No (rec 2 and 3 remove both) | Yes | No | Analytics | Flows 1-2 |
-| Other Data (the computer's name) | **Yes** | No (rec 3) | Yes | No | Analytics | Flow 1 |
-| Diagnostics > Other Diagnostic Data | **Yes**, only when the person presses Send logs | Yes, same | Yes (stored under the installation ID; the mas manifest says "not linked": fix it) | No | App Functionality | Flow 6 |
-| User Content > Other User Content | **Yes, UNSURE** (logs may contain song titles, plan names, paths) | Yes unless logs are scrubbed | Yes | No | App Functionality | Flow 6 |
-| Usage Data > Product Interaction | **Yes** if the Bible service is kept (a count of passage requests per installation) | Yes | Yes | No | App Functionality (limits) | Flow 5 |
-| Contact Info (name, email, phone, address) | No | No | n/a | n/a | n/a | Never asked. The computer's name can contain a person's name: declared as Other Data above. UNSURE |
-| User Content > Audio Data | No | No | n/a | n/a | n/a | The microphone yields loudness numbers; audio is never stored or sent |
-| User Content > Customer Support | No | No | n/a | n/a | n/a | Support goes through public GitHub issues, which are not collected by the app |
-| Search History | No | No | n/a | n/a | n/a | A Bible reference is looked up in real time and not kept per installation (UNSURE: the cache is keyed by reference only) |
-| Browsing History, Purchases, Financial Info, Health & Fitness, Sensitive Info, Contacts, Crash Data, Performance Data, Advertising Data | No | No | n/a | n/a | n/a | No SDKs, no payments (the app is free), no crash reporter |
+| Apple category > type | Collected | Linked | Tracking | Purpose | What and when |
+| --- | --- | --- | --- | --- | --- |
+| Identifiers > Device ID | **Yes** | Yes | No | Analytics; App Functionality (the Remote Access address uses the same ID) | The random installation ID and the computer's name, sent at start and every 6 hours (flow 1) |
+| Location > Coarse Location | **Yes** | Yes | No | Analytics | City text from db-ip.com, sent with the check-in; the city, region and country the server works out from the connection's IP address (flows 1 and 2) |
+| Other Data (the computer's name) | **Yes** | Yes | No | Analytics | The host name; it can contain a person's name (flow 1) |
+| Diagnostics > Other Diagnostic Data | **Yes, opt-in** | Yes (stored under the installation ID) | No | App Functionality | Only when the person presses *Send logs to developer* (flow 6) |
+| User Content > Other User Content | **Yes, opt-in, UNSURE** | Yes | No | App Functionality | The logs sent by *Send logs* may contain song titles, plan names or paths (flow 6) |
+| Usage Data > Product Interaction | **Yes, opt-in** | Yes | No | App Functionality | A count of Bible passage requests per installation, only when VerseVision uses the shared Bible service (flow 5) |
+| Contact Info (name, email, phone, address) | No | n/a | n/a | n/a | Never asked. The computer's name can contain a person's name: declared as Other Data above |
+| User Content > Audio Data | No | n/a | n/a | n/a | The microphone yields loudness numbers; audio is never stored or sent |
+| User Content > Customer Support | No | n/a | n/a | n/a | Support goes through public GitHub issues, which the app does not collect |
+| Browsing History, Search History, Purchases, Financial Info, Health & Fitness, Sensitive Info, Contacts, Crash Data, Performance Data, Advertising Data | No | n/a | n/a | n/a | No SDKs, no payments (the app is free), no crash reporter. A Bible reference is looked up in real time and not kept per installation (UNSURE: the cache is keyed by reference only) |
 
 Notes for the form:
 
-- **Planning Center data is not collected by us.** It goes from Planning Center to the computer. The
-  sign-in code and tokens pass through our server's memory for one request and are not stored
-  (`index.ts` `pcoOauthExchange`). Answer nothing for them.
-- **Third-party partners** (Apple asks about them): Cloudflare (hosting, carries Remote Access
-  traffic), db-ip.com (column 1 only), GitHub (not in `mas`; no updater), Bible text providers. None
-  gets data for its own use. State "No" to tracking and to sharing for advertising.
-- **Optional disclosure does not apply.** Apple allows leaving out data that is collected only through an
-  optional, infrequent feature the person clearly knows about, but only if it is not used for tracking
-  and not shared in the ways Apple lists, among other conditions. Do not rely on it for the check-in
-  (not optional, every 6 hours). For Remote Access / Bible / Send logs it might apply; this document
-  does not use it. UNSURE, a choice for Hunter.
-- **Data Not Collected** button: choose it only for path C above.
+- **Planning Center is not listed.** It is the person's own account provider; its data goes from Planning
+  Center to the computer. The code stores nothing of the sign-in on the server (see the inventory, flow 4).
+- **Third-party partners** (Apple asks): Cloudflare (hosting, carries Remote Access traffic), db-ip.com
+  (the city lookup), Bible text providers. GitHub is not involved in the App Store edition (no updater).
+  None gets data for its own use. Answer "No" to tracking and to sharing for advertising.
+- **Does anything change with Remote Access off?** No. The check-in and city lookup run in both states.
+  Remote Access adds the tunnel, the Remote address and its traffic through Cloudflare, nothing else
+  in this table.
 
-### Manifest (`PrivacyInfo.xcprivacy`, mas branch, not edited here)
+### Manifest (`desktop/src-tauri/mas/PrivacyInfo.xcprivacy`)
 
-Today it declares one collected type, `OtherDiagnosticData`, `Linked=false`, `Tracking=false`,
-purpose AppFunctionality. To match column 1 it needs: `OtherDiagnosticData` **linked true**, plus
-`DeviceID`, `CoarseLocation`, `OtherUserContent`, `ProductInteraction`, `OtherDataTypes` (all linked
-true, tracking false, with the purposes above). To match column 2 only the first three of those that
-remain. The file is in the PR for the mas branch (#438), so change it there.
+Declares the same data types as the Yes rows above (`DeviceID`, `CoarseLocation`, `OtherDataTypes`,
+`OtherDiagnosticData`, `OtherUserContent`, `ProductInteraction`), all linked, none for tracking, with
+the purposes in the table. `scripts/mas_configuration.test.mjs` checks it.
 
 ## Export compliance
 
@@ -137,7 +130,7 @@ its own in these categories.
 
 1. ~~Contact email~~ DONE: jplmediaarts@gmail.com.
 2. ~~Effective date~~ DONE: Last updated November 29, 2026 (update when the policy changes).
-3. Path A, B or C above, in particular whether the check-in should be opt-in.
-4. The retention statement for ordinary installations (`CONFIRM-RETENTION-TODO` in the policy).
+3. ~~Path A, B or C~~ DECIDED: declare the check-in as it is (above).
+4. The retention rule for ordinary installations: the policy says they are kept until the developer removes them or on request; a written period and an automatic deletion would be a Worker change (inventory, UNSURE 1).
 5. Export compliance and France.
 6. Switch on GitHub Pages (from `main`, `/docs`) and check the three URLs.

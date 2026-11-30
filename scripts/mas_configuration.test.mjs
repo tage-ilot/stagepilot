@@ -45,7 +45,12 @@ test("the privacy manifest: no tracking, and the required-reason APIs that are u
   assert.deepEqual(categories, ["NSPrivacyAccessedAPICategoryFileTimestamp", "NSPrivacyAccessedAPICategorySystemBootTime"]);
   for (const reason of ["3B52.1", "C617.1", "35F9.1"]) assert.ok(text.includes(`<string>${reason}</string>`), reason);
   assert.doesNotMatch(text, /NSPrivacyCollectedDataTypeTracking<\/key>\s*<true\/>/);
-  assert.doesNotMatch(text, /NSPrivacyCollectedDataTypeLinked<\/key>\s*<true\/>/);
+  // The declared data is the data of docs/mac-app-store-privacy.md: the check-in, then the opt-in items. All linked, none tracking.
+  const collected = [...text.matchAll(/<string>NSPrivacyCollectedDataType((?!Purpose)\w+)<\/string>/g)].map((m) => m[1]).sort();
+  assert.deepEqual(collected, ["CoarseLocation", "DeviceID", "OtherDataTypes", "OtherDiagnosticData", "OtherUserContent", "ProductInteraction"]);
+  assert.equal((text.match(/NSPrivacyCollectedDataTypeLinked<\/key>\s*<true\/>/g) ?? []).length, collected.length);
+  assert.doesNotMatch(text, /NSPrivacyCollectedDataTypeLinked<\/key>\s*<false\/>/);
+  for (const purpose of ["Analytics", "AppFunctionality"]) assert.ok(text.includes(`<string>NSPrivacyCollectedDataTypePurpose${purpose}</string>`), purpose);
 });
 
 test("Info.plist: the App Store keys are in the overlay, the Apple Events text stays in the direct edition's file only", () => {

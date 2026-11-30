@@ -261,48 +261,29 @@ or images. The only upload of logs is flow 6, by button.
 Uninstalling does not remove these (`docs/versevision.md`). A person deletes the settings folder to
 remove them.
 
-## Recommendation for `mas` (the App Store build)
+## Decision for `mas` (the App Store build), 2026-11-29
 
-The simplest honest label would be **Data Not Collected**. **It cannot be claimed with the code as
-it is**, because flow 1 sends a stored, per-installation record (a random id, the computer name, a
-city and a last-seen time, plus Cloudflare's own city, region and country guess) with no way to
-switch it off, and the record is kept without a written end date. Apple's rule is that data is
-"collected" once it is sent off the device and kept longer than needed to answer the request in real
-time; this is.
+Hunter decided **not** to gate the check-in or the city lookup behind Remote Access and not to change
+the code. `mas` makes the same check-in (flow 1) and weekly city lookup (flow 2) as `direct`, whether
+or not Remote Access is on. The store answer therefore **declares it** instead of avoiding it:
 
-Proposals, smallest first. None is done in this change (no existing one-line flag is usable: the
-only existing switch is the environment variable of flow 2, which a Finder-launched sandboxed app
-cannot be given).
+- **Not "Data Not Collected".** Flow 1 sends a per-installation record (a random id, the computer's
+  host name, the city text, a last-seen time) and the server also sees the connection's IP address
+  and keeps Cloudflare's city, region and country guess for it. Apple counts that as collected.
+- **Declared as:** Identifiers > Device ID; Location > Coarse Location; Other Data (the host name, which
+  can hold a person's name); purpose Analytics (and App Functionality for the Remote Access address);
+  **linked**, **not used for tracking**. Opt-in items: Diagnostics > Other Diagnostic Data (and
+  Other User Content, UNSURE) for "Send logs", Usage Data > Product Interaction for the shared Bible
+  service. Planning Center is not listed (flow 4). The answers are in `mac-app-store-privacy.md`, the
+  matching privacy manifest is `desktop/src-tauri/mas/PrivacyInfo.xcprivacy`.
+- **What the check-in does not send** (read in `desktop.rs`, `beta_control.rs`, `http.rs`): no app
+  version, no operating system, no user-agent. (The policy says so; if someone wants version counts
+  later, that is a new field and a policy change.)
 
-1. **Make the check-in opt-in in `mas`** (and, better, in both flavors): run flow 1 only while Remote
-   Access is on, or when the person uses a feature that needs an identity (the Bible service,
-   "Send logs"). Enrol on demand at that moment. Files: `crates/stagepilot-remote/src/desktop.rs`
-   (the `run` loop lines 369-408 and `lightweight_checkin` line 566), with the flavor passed in from
-   `crates/stagepilot-server/src/launch.rs` (`attach_with`, lines 216-240) and `desktop/src-tauri/src/mas.rs`.
-2. **Drop the db-ip.com lookup in `mas`**, or run it only while Remote Access is on. It adds a
-   second company that sees the IP and gives a city that Cloudflare already gives the Worker.
-   Files: `launch.rs` line 232 (`options.ip_lookup = Some(...)`; leaving it `None` is enough, the
-   code then does nothing, `desktop.rs` line 528), `crates/stagepilot-remote/src/ip_location.rs`.
-3. **Stop storing Cloudflare's location guess** (`recordRequestGeo`, `index.ts` lines 2673-2686) and
-   the host name (`deviceName`), or make the host name a short random label, for installations
-   that are not in the private beta. Files: `control-plane/src/index.ts`,
-   `crates/stagepilot-remote/src/beta_control.rs` lines 395-410, `bootstrap.rs` line 469.
-4. **Write and automate a retention rule** for ordinary installations (for example delete a record
-   that has not been seen for 90 days, and a delete route the app calls from "Reset Remote
-   Access"). Today only test installations are purged. File: `control-plane/src/index.ts`
-   `sweepExpired`.
-5. **Turn off Workers request logging** or document its retention (`control-plane/wrangler.toml`
-   line 77, `[observability] enabled = true`), because the status request URL carries the host
-   name and city as query parameters.
-6. **Decide what the store label says after 1 to 3.** Even then, a person who turns Remote Access
-   on, uses the Bible service or sends logs has data kept by the developer's Worker, so the label
-   is not **Data Not Collected** unless those three features are also left out of `mas`.
-   Without them the honest answers are in `docs/mac-app-store-privacy.md`, column "as is" and
-   column "after 1-3". Hunter chooses: leave the features in and declare them, or take them out.
-7. **Align the privacy manifest** (`mas/PrivacyInfo.xcprivacy`, on the mas branch). It declares
-   `OtherDiagnosticData` as **not linked** (`NSPrivacyCollectedDataTypeLinked` false), but the bundle is
-   stored under the installation id, which is linked to the computer. It also omits the data of
-   flow 1. See the answers file.
+Still possible later, none done: stop storing Cloudflare's location guess and the host name
+(`index.ts` `recordRequestGeo`, `beta_control.rs` lines 395-410, `bootstrap.rs` line 469); a written
+retention rule for ordinary installations (`sweepExpired`); turn off Workers request logging
+(`wrangler.toml` line 77). Each is a Worker deploy or a change to what the direct download reports.
 
 ## UNSURE list
 
@@ -319,10 +300,10 @@ cannot be given).
    plugin source.
 6. **Diagnostic bundle contents** (flow 6): song and plan names, paths and local addresses may be
    in the logs. Redaction not verified line by line.
-7. **`mas` privacy manifest** says diagnostics are not linked; the data is stored under the
-   installation id (flow 6, recommendation 7).
+7. ~~`mas` privacy manifest said diagnostics are not linked.~~ Fixed with the declaration above: the manifest
+   now lists the data types of the answers file, all linked.
 8. **Environment variable on a Finder-launched sandboxed app** (flow 2): believed not usable, not
-   tried on a Mac.
+   tried on a Mac. It no longer matters for the declaration: the lookup is declared, not switched off.
 9. **Critical alerts and approval requests.** The Worker has routes for them
    (`POST .../alerts`, `.../approval-requests`, `index.ts` lines 1069-1106) and the Rust client has
    `request_approval` (`beta_control.rs` line 319), but no caller was found in the app
