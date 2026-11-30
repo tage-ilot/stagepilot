@@ -44,6 +44,7 @@ fn wanted(ref_id: &str, title: &str, position: u32, id: u64, names: &[&str]) -> 
         rental_expired: false,
         as_is: false,
         plan_name: None,
+        lines_per_slide: None,
     }
 }
 
@@ -232,8 +233,11 @@ async fn a_file_of_the_same_title_with_another_number_is_never_used_by_the_norma
 #[tokio::test]
 async fn the_number_wins_even_when_the_person_asks_for_a_fallback_for_a_song_that_has_a_file() {
     let rig = rig_from(sunday_host());
-    // Goodness of God (11699) has its own file: asking for a skeleton or a same-title copy changes nothing.
-    for how in [Fallback::Skeleton, Fallback::SameTitle] {
+    // Goodness of God (11699) has its own file: asking for a same-title copy or another song changes nothing.
+    for how in [
+        Fallback::SameTitle,
+        Fallback::Pick("Songs / Fathers House.pro".into()),
+    ] {
         let req = with(request(&rig, vec![sunday_songs().remove(1)]), "2", how);
         let plan = rig.engine.preview(&req).await.unwrap();
         assert_eq!(plan.songs[0].action, SongAction::Copy);
@@ -397,9 +401,10 @@ async fn the_middle_song_failing_does_not_stop_the_songs_after_it() {
 }
 
 #[tokio::test]
-async fn when_no_file_of_the_same_title_maps_every_section_the_default_is_a_skeleton_with_no_lyrics(
+async fn when_no_file_of_the_same_title_maps_every_section_there_is_no_default_and_no_song_without_lyrics_is_ever_made(
 ) {
-    // Playback plays a Bridge that the other file does not have: no same-title copy maps `full`, so the default is a skeleton.
+    // Playback plays a Bridge that the other file does not have: no same-title copy maps `full`. Hunter's rule: a song with no
+    // lyrics is NOT an option, so there is no default at all; the way out is the person's (try again, pick another song, skip).
     let sections = [
         "Intro", "Verse 1", "Chorus", "Verse 1", "Chorus", "Bridge", "Chorus",
     ];
@@ -413,56 +418,35 @@ async fn when_no_file_of_the_same_title_maps_every_section_the_default_is_a_skel
     let report = apply(&rig, &first).await;
     assert_eq!(status_of(&report, "1"), SongStatus::NeedsChoice);
     let offer = report.songs[0].offer.clone().unwrap();
-    assert_eq!(offer.default, Some(FallbackKind::Skeleton));
-    assert!(offer.text.starts_with("No lyrics yet"), "{}", offer.text);
-    assert!(offer.source.is_none());
-
-    let second = with(request(&rig, songs), "1", Fallback::Skeleton);
-    let plan = rig.engine.preview(&second).await.unwrap();
-    assert_eq!(plan.songs[0].action, SongAction::Skeleton);
-    assert_eq!(plan.songs[0].via, Some(FallbackKind::Skeleton));
-    let report2 = rig
-        .engine
-        .apply(&second, &plan.plan_id, &[], &Quiet, &Log::default())
-        .await
-        .unwrap();
-    assert_eq!(report2.outcome, ApplyOutcome::Done, "{report2:#?}");
-    assert_eq!(report2.songs[0].via, Some(FallbackKind::Skeleton));
-    let names = playlist_names(&rig);
+    assert_eq!(offer.default, None);
+    assert!(offer.source.is_none() && offer.file.is_none());
     assert!(
-        names.contains(&"I Thank God - no lyrics yet (1)".to_string()),
-        "{names:?}"
+        offer.text.contains("Try the import again") && offer.text.contains("skip"),
+        "{}",
+        offer.text
     );
-    // The skeleton: Playback's sections as named groups in Playback's order, no slide, Playback's number, labelled in its name.
-    let bytes = rig
+    assert!(!offer.text.to_lowercase().contains("no lyrics yet"));
+    // Nothing without lyrics was made anywhere: only the other song's copy is in the Playback library.
+    let made: Vec<String> = rig
         .host
-        .file("Playback", "I Thank God - no lyrics yet (1).pro")
-        .unwrap();
-    let skeleton = Song::read(&bytes).unwrap();
-    assert!(skeleton.name.contains("no lyrics yet"), "{}", skeleton.name);
-    assert_eq!(skeleton.multitracks_id, Some(ITG_PLAYBACK));
-    let group_names: Vec<&str> = skeleton.groups.iter().map(|g| g.name.as_str()).collect();
-    assert_eq!(group_names, ["Intro", "Verse 1", "Chorus", "Bridge"]);
-    assert!(skeleton.groups.iter().all(|g| g.cue_ids.is_empty()));
-    let sections: Vec<String> = [
-        "Intro", "Verse 1", "Chorus", "Verse 1", "Chorus", "Bridge", "Chorus",
-    ]
-    .map(String::from)
-    .to_vec();
-    assert!(skeleton.already_plays(&sections, Some("Eb")));
-    // Nothing of the pattern's own song is in it, and the pattern is untouched.
-    assert!(!bytes.windows(5).any(|w| w == b"words"));
-    assert!(!bytes.windows(8).any(|w| w == b"18885\x00\x00\x00"));
-    // It is found by Playback's number afterwards.
-    let index = rig.host.song_index().await.unwrap();
-    assert!(index
+        .files_of("Playback")
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    assert!(made.iter().all(|n| !n.contains("no lyrics")), "{made:?}");
+    assert!(!playlist_names(&rig)
         .iter()
-        .any(|e| e.multitracks_id == Some(ITG_PLAYBACK) && e.library == "Playback"));
+        .any(|n| n.contains("I Thank God")));
+    // Continue with nothing chosen for that song asks for no file to be made either.
+    let again = request(&rig, songs);
+    let plan = rig.engine.preview(&again).await.unwrap();
+    let offer = plan.songs[0].offer.as_ref();
+    assert!(offer.is_none_or(|o| o.default.is_none()));
 }
 
 #[tokio::test]
-async fn a_song_with_no_same_title_file_gets_the_skeleton_as_its_default_and_none_at_all_says_so() {
-    // No file of the same title anywhere: the skeleton (any existing song is the pattern).
+async fn a_song_with_no_same_title_file_has_no_default_and_the_offer_says_what_the_person_can_do() {
+    // No file of the same title anywhere: no default (a song with no lyrics is no option), whatever other songs there are.
     let host = Arc::new(FakeHost::new().with_file(
         "Songs",
         "Other.pro",
@@ -471,28 +455,20 @@ async fn a_song_with_no_same_title_file_gets_the_skeleton_as_its_default_and_non
     let rig = rig_from(host);
     let req = request(&rig, vec![wanted("1", "Brand New", 1, 555, &SECTIONS)]);
     let plan = rig.engine.preview(&req).await.unwrap();
-    assert_eq!(
-        plan.songs[0].offer.as_ref().unwrap().default,
-        Some(FallbackKind::Skeleton)
+    let offer = plan.songs[0].offer.as_ref().unwrap();
+    assert_eq!(offer.default, None);
+    assert!(
+        offer.text.contains("pick another ProPresenter song"),
+        "{}",
+        offer.text
     );
 
-    // ProPresenter with no song at all: nothing to take a pattern from. The song still never blocks: the offer says so and the
-    // alternatives (try again, pick another, skip) are the way out; asking for the skeleton is refused with the reason.
+    // ProPresenter with no song at all: the same.
     let empty = rig_from(Arc::new(FakeHost::new()));
     let req = request(&empty, vec![wanted("1", "Brand New", 1, 555, &SECTIONS)]);
     let plan = empty.engine.preview(&req).await.unwrap();
     let offer = plan.songs[0].offer.as_ref().unwrap();
     assert_eq!(offer.default, None);
-    assert!(
-        offer
-            .text
-            .contains("no song StagePilot can use as a pattern"),
-        "{}",
-        offer.text
-    );
-    let asked = with(req, "1", Fallback::Skeleton);
-    let plan = empty.engine.preview(&asked).await.unwrap();
-    assert_eq!(plan.songs[0].action, SongAction::Blocked);
 }
 
 #[tokio::test]
@@ -547,16 +523,13 @@ async fn a_picked_song_is_copied_with_playbacks_number_and_one_that_is_not_in_so
     );
     let rig = rig_from(host);
     let one = vec![wanted("1", "I Thank God", 1, ITG_PLAYBACK, &SECTIONS)];
-    // The same-title file lacks sections, so the default is the skeleton; the person picks another song instead.
+    // The same-title file lacks sections, so there is no default; the person picks another song instead.
     let plan = rig
         .engine
         .preview(&request(&rig, one.clone()))
         .await
         .unwrap();
-    assert_eq!(
-        plan.songs[0].offer.as_ref().unwrap().default,
-        Some(FallbackKind::Skeleton)
-    );
+    assert_eq!(plan.songs[0].offer.as_ref().unwrap().default, None);
     // A file that is not in the Songs library is refused, with its reason.
     let bad = with(
         request(&rig, one.clone()),
@@ -685,7 +658,8 @@ async fn a_wrong_song_from_the_import_is_named_and_the_file_is_not_used() {
     let itg = &report.songs[0];
     assert_eq!(itg.code.as_deref(), Some("wrong_song"));
     assert!(
-        itg.text.contains("different song (number 31337)"),
+        itg.text
+            .contains("different song (MultiTracks number 31337)"),
         "{}",
         itg.text
     );
@@ -952,4 +926,362 @@ async fn a_playlist_write_refused_with_403_is_asked_again() {
         .filter(|c| c.starts_with("put_playlist("))
         .count();
     assert_eq!(puts, 3);
+}
+
+// ---- BUILD-15: the import on the real iMac ---------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn the_import_is_asked_with_playbacks_title_and_lines_per_slide_and_the_number_of_the_new_file_is_checked(
+) {
+    let rig = rig_from(sunday_host());
+    let mut itg = wanted("1", "I Thank God", 1, ITG_PLAYBACK, &SECTIONS);
+    itg.lines_per_slide = Some(2);
+    // The file ProPresenter's import makes carries Playback's number.
+    rig.host.set_import_song(
+        ITG_PLAYBACK,
+        &song_with("I Thank God", Some(ITG_PLAYBACK), 0xD4000000, &SECTIONS),
+    );
+    let report = apply(&rig, &request(&rig, vec![itg])).await;
+    assert_eq!(status_of(&report, "1"), SongStatus::Added, "{report:#?}");
+    let asked = rig.host.import_requests();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].multitracks_id, "28708");
+    assert_eq!(asked[0].title.as_deref(), Some("I Thank God"));
+    assert_eq!(asked[0].lines_per_slide, Some(2));
+    assert_eq!(
+        asked[0].playlist, None,
+        "the import never touches a playlist"
+    );
+    // A song whose lines per slide are not known leaves the dialog's 1.
+    let rig = rig_from(sunday_host());
+    rig.host.set_import_song(
+        ITG_PLAYBACK,
+        &song_with("I Thank God", Some(ITG_PLAYBACK), 0xD4000000, &SECTIONS),
+    );
+    apply(&rig, &request(&rig, vec![sunday_songs().remove(0)])).await;
+    assert_eq!(rig.host.import_requests()[0].lines_per_slide, None);
+}
+
+#[tokio::test]
+async fn a_file_made_by_the_import_with_another_number_is_never_copied_from() {
+    // ProPresenter showed the answer for the number typed one digit earlier: the file has number 2870, not 28708.
+    let rig = rig_from(sunday_host());
+    rig.host.set_import_song(
+        ITG_PLAYBACK,
+        &song_with("Real Love", Some(2_870), 0xD4000000, &SECTIONS),
+    );
+    let report = apply(&rig, &request(&rig, vec![sunday_songs().remove(0)])).await;
+    let itg = &report.songs[0];
+    assert_eq!(itg.code.as_deref(), Some("wrong_song"));
+    assert_eq!(itg.status, SongStatus::NeedsChoice);
+    assert!(
+        itg.text.contains("MultiTracks number 2870") && itg.text.contains("28708"),
+        "{}",
+        itg.text
+    );
+    assert!(itg.text.contains("was not used"), "{}", itg.text);
+    assert!(
+        rig.host.files_of("Playback").is_empty(),
+        "nothing was copied from it"
+    );
+}
+
+#[tokio::test]
+async fn a_song_imported_with_no_blank_group_gets_a_blank_count_off_slide_in_front_and_maps_by_name(
+) {
+    let sections = ["Count Off", "Intro", "Verse 1", "Chorus"];
+    let rig = rig_from(sunday_host());
+    // What ProPresenter's own MultiTracks import makes: the song's groups, no blank Count Off group.
+    rig.host.set_import_song(
+        ITG_PLAYBACK,
+        &song_with("I Thank God", Some(ITG_PLAYBACK), 0xD4000000, &SECTIONS),
+    );
+    let req = request(
+        &rig,
+        vec![wanted("1", "I Thank God", 1, ITG_PLAYBACK, &sections)],
+    );
+    let report = apply(&rig, &req).await;
+    assert_eq!(report.outcome, ApplyOutcome::Done, "{report:#?}");
+    assert_eq!(status_of(&report, "1"), SongStatus::Added);
+    let copies = rig.host.files_of("Playback");
+    assert_eq!(copies.len(), 1);
+    let copy = Song::read(&copies[0].1).unwrap();
+    assert_eq!(copy.multitracks_id, Some(ITG_PLAYBACK));
+    let names: Vec<&str> = copy.groups.iter().map(|g| g.name.as_str()).collect();
+    assert_eq!(names, ["", "Intro", "Verse 1", "Chorus"]);
+    assert_eq!(copy.groups[0].cue_ids.len(), 1, "one blank slide");
+    assert_eq!(copy.groups[0].cue_has_text, [false]);
+    let sections: Vec<String> = sections.iter().map(|s| (*s).to_string()).collect();
+    assert!(copy.already_plays(&sections, Some("Eb")));
+}
+
+#[tokio::test]
+async fn the_preview_of_a_file_with_no_blank_group_says_it_will_make_one_instead_of_blocking() {
+    let sections = ["Count Off", "Intro", "Verse 1", "Chorus"];
+    let host = Arc::new(FakeHost::new().with_file(
+        "Songs",
+        "I Thank God (MultiTracks).pro",
+        &song_with("I Thank God", Some(ITG_PLAYBACK), 0xD4000000, &SECTIONS),
+    ));
+    let rig = rig_from(host);
+    let req = request(
+        &rig,
+        vec![wanted("1", "I Thank God", 1, ITG_PLAYBACK, &sections)],
+    );
+    let plan = rig.engine.preview(&req).await.unwrap();
+    let song = &plan.songs[0];
+    assert_eq!(song.action, SongAction::Copy, "{song:?}");
+    assert!(song.reason.is_none());
+    assert_eq!(song.mapping[0].how, "added");
+    assert!(
+        song.notes
+            .iter()
+            .any(|n| n.contains("no blank Count Off group")),
+        "{:?}",
+        song.notes
+    );
+    assert!(
+        song.mapping[1..].iter().all(|m| m.how == "full"),
+        "{:?}",
+        song.mapping
+    );
+}
+
+// ---- BUILD-15 D: the screen fallback after ProPresenter's API answers 404 ------------------------------------------------------
+
+/// ProPresenter's own Add to and a drag, as the iMac does them: the song's row ends up at the end of the playlist, then after the
+/// item it was asked to follow.
+fn screen_does_it(rig: &Rig) {
+    let (api, playlist) = (rig.api.clone(), rig.playlist.clone());
+    rig.host.on_screen_add(move |ask| {
+        if !api.add_with_arrangement(&playlist, &ask.library, &ask.item, "Playback") {
+            return Err(LinkError::Screen {
+                step: "find the song's row".into(),
+                message: "The song's row is not in the list on screen.".into(),
+            });
+        }
+        if let Some(after) = &ask.after {
+            api.move_after(&playlist, &ask.item, Some(after));
+        }
+        Ok(())
+    });
+}
+
+fn unopened_rig() -> Rig {
+    // Fathers House goes in as it is (ProPresenter knows its file), the two others are new copies ProPresenter has not opened.
+    let rig = rig_from(sunday_host());
+    rig.api.set_unopened_copies(true);
+    rig.host.set_import_song(
+        ITG_PLAYBACK,
+        &song_with("I Thank God", Some(ITG_PLAYBACK), 0xD4000000, &SECTIONS),
+    );
+    rig
+}
+
+/// What the import's copy of I Thank God is called (the import names its file `I Thank God (MultiTracks)`).
+const ITG_COPY: &str = "I Thank God (MultiTracks) (1)";
+
+fn mixed_songs() -> Vec<WantedSong> {
+    let mut as_is = wanted("3", "Fathers House", 3, 4_004, &[]);
+    as_is.as_is = true;
+    as_is.content_id = None;
+    as_is.key = None;
+    vec![
+        wanted("1", "I Thank God", 1, ITG_PLAYBACK, &SECTIONS),
+        wanted("2", "Goodness of God", 2, 11_699, &SECTIONS),
+        as_is,
+    ]
+}
+
+#[tokio::test]
+async fn after_a_404_the_opened_songs_are_written_and_the_unopened_ones_are_added_on_screen_and_dragged_into_place(
+) {
+    let rig = unopened_rig();
+    screen_does_it(&rig);
+    let req = request(&rig, mixed_songs());
+    let report = apply(&rig, &req).await;
+    assert_eq!(report.outcome, ApplyOutcome::Done, "{report:#?}");
+    assert!(report.differences.is_empty(), "{:?}", report.differences);
+    assert!(report.playlist_changed);
+    for id in ["1", "2", "3"] {
+        assert_eq!(status_of(&report, id), SongStatus::Added, "{id}");
+    }
+    // The order of the plan: after the header, in Playback's order, then what was there.
+    assert_eq!(
+        playlist_names(&rig),
+        [
+            "Worship",
+            ITG_COPY,
+            "Goodness of God (1)",
+            "Fathers House",
+            "Message"
+        ]
+    );
+    // Order of the steps: the one write with the opened song first (the API still refused the whole list at first), then the screen.
+    let calls = rig.api.calls();
+    let first_put = calls
+        .iter()
+        .position(|c| c.starts_with("put_playlist"))
+        .unwrap();
+    assert_eq!(
+        rig.api.puts().len(),
+        1,
+        "one write, without any unopened copy"
+    );
+    assert!(calls[first_put..]
+        .iter()
+        .any(|c| c.starts_with("playlist(")));
+    let asked = rig.host.screen_adds();
+    assert_eq!(asked.len(), 2);
+    assert_eq!(asked[0].item, ITG_COPY);
+    assert_eq!(asked[0].after.as_deref(), Some("Worship"));
+    assert_eq!(asked[1].item, "Goodness of God (1)");
+    assert_eq!(asked[1].after.as_deref(), Some(ITG_COPY));
+    assert_eq!(asked[0].library, "Playback");
+    assert_eq!(
+        (
+            asked[0].playlist.as_str(),
+            asked[0].playlist_index,
+            asked[0].playlists
+        ),
+        ("Sunday", 0, 1)
+    );
+    // The fake API answered 404 for the whole list before: the first attempt with all songs.
+    assert!(
+        calls
+            .iter()
+            .filter(|c| c.starts_with("put_playlist"))
+            .count()
+            >= 2
+    );
+}
+
+#[tokio::test]
+async fn the_screen_fallback_is_not_used_when_the_write_works_and_not_on_windows() {
+    // Nothing unopened: the normal write works, the screen is never asked.
+    let rig = rig_from(sunday_host());
+    let report = apply(&rig, &request(&rig, vec![sunday_songs().remove(1)])).await;
+    assert_eq!(report.outcome, ApplyOutcome::Done, "{report:#?}");
+    assert!(rig.host.screen_adds().is_empty());
+    // Windows: unopened copies keep their old message and no screen step is tried.
+    let rig = unopened_rig();
+    rig.host.set_os("Windows");
+    screen_does_it(&rig);
+    let report = apply(&rig, &request(&rig, vec![sunday_songs().remove(1)])).await;
+    assert_eq!(report.outcome, ApplyOutcome::PlaylistRefused, "{report:#?}");
+    assert!(
+        report.message.contains("has not opened it yet"),
+        "{}",
+        report.message
+    );
+    assert!(!report.message.contains("screen"));
+    assert!(rig.host.screen_adds().is_empty());
+}
+
+#[tokio::test]
+async fn a_locked_screen_or_no_permission_keeps_the_hand_sentence_and_says_why_nothing_was_tried_on_screen(
+) {
+    let rig = unopened_rig();
+    screen_does_it(&rig);
+    rig.host.set_locked(Some(true));
+    let report = apply(&rig, &request(&rig, vec![sunday_songs().remove(1)])).await;
+    assert_eq!(report.outcome, ApplyOutcome::PlaylistRefused, "{report:#?}");
+    assert!(
+        report.message.contains("has not opened it yet"),
+        "{}",
+        report.message
+    );
+    assert!(report.message.contains("locked"), "{}", report.message);
+    assert!(rig.host.screen_adds().is_empty());
+    assert_eq!(report.songs[0].code.as_deref(), Some("not_opened"));
+    assert!(
+        rig.api.stored(&rig.playlist).len() == 2,
+        "the playlist is as it was"
+    );
+
+    let rig = unopened_rig();
+    screen_does_it(&rig);
+    rig.host.set_import(
+        false,
+        Some("Allow StagePilot in System Settings > Privacy & Security > Accessibility."),
+    );
+    let report = apply(&rig, &request(&rig, vec![sunday_songs().remove(1)])).await;
+    assert_eq!(report.outcome, ApplyOutcome::PlaylistRefused, "{report:#?}");
+    assert!(
+        report.message.contains("Accessibility"),
+        "{}",
+        report.message
+    );
+    assert!(rig.host.screen_adds().is_empty());
+}
+
+#[tokio::test]
+async fn a_screen_add_that_fails_stops_with_a_plain_sentence_and_the_songs_before_it_stay() {
+    let rig = unopened_rig();
+    rig.host.fail_screen_adds(Some(LinkError::Screen {
+        step: "open the row's menu".into(),
+        message: "The right-click menu of the song's row did not open.".into(),
+    }));
+    let report = apply(&rig, &request(&rig, mixed_songs())).await;
+    // The opened song went in; the two copies did not and say why.
+    assert_eq!(status_of(&report, "3"), SongStatus::Added, "{report:#?}");
+    for id in ["1", "2"] {
+        let song = report.songs.iter().find(|s| s.ref_id == id).unwrap();
+        assert_eq!(song.status, SongStatus::NotLoaded, "{id}");
+        assert_eq!(song.code.as_deref(), Some("not_opened"));
+        assert!(song.text.contains("right-click menu"), "{}", song.text);
+        assert!(song.text.contains("press Try again"), "{}", song.text);
+    }
+    assert_eq!(rig.host.screen_adds().len(), 0);
+    assert_eq!(
+        playlist_names(&rig),
+        ["Worship", "Fathers House", "Message"]
+    );
+    assert!(
+        report.message.contains("could not be added"),
+        "{}",
+        report.message
+    );
+}
+
+#[tokio::test]
+async fn an_add_that_does_not_make_exactly_one_new_item_stops_the_job_and_nothing_more_is_added() {
+    // ProPresenter's Add to went to another playlist (nothing new here): the next song is not tried.
+    let rig = unopened_rig();
+    let report = apply(&rig, &request(&rig, mixed_songs())).await;
+    assert_eq!(rig.host.screen_adds().len(), 1, "stopped after the first");
+    let song = report.songs.iter().find(|s| s.ref_id == "1").unwrap();
+    assert_eq!(song.status, SongStatus::NotLoaded);
+    assert!(song.text.contains("did not get"), "{}", song.text);
+    assert_eq!(
+        playlist_names(&rig),
+        ["Worship", "Fathers House", "Message"]
+    );
+}
+
+#[tokio::test]
+async fn a_row_that_stays_at_the_end_is_reported_as_a_difference_from_the_plan() {
+    // The add works but the drag does not: the item is at the end, the read-back names what differs.
+    let rig = unopened_rig();
+    let (api, playlist) = (rig.api.clone(), rig.playlist.clone());
+    rig.host.on_screen_add(move |ask| {
+        api.add_with_arrangement(&playlist, &ask.library, &ask.item, "Playback");
+        Ok(())
+    });
+    let report = apply(&rig, &request(&rig, mixed_songs()[..1].to_vec())).await;
+    assert_eq!(
+        report.outcome,
+        ApplyOutcome::DoneWithDifferences,
+        "{report:#?}"
+    );
+    // One new song at the end of [Worship, Message]: the plan wanted it after Worship. The report says where it differs.
+    assert_eq!(playlist_names(&rig), ["Worship", "Message", ITG_COPY]);
+    assert!(
+        report
+            .differences
+            .iter()
+            .any(|d| d.contains("Item 2") && d.contains("reads \"Message\" now")),
+        "{:?}",
+        report.differences
+    );
 }

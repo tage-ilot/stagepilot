@@ -27,7 +27,7 @@ export function SongChoice({ result, busy, onContinue, onRetry, onSkip, loadFile
 }) {
   const uid = useId();
   const offer = result.offer;
-  const fallback = offer?.default === "same_title" || offer?.default === "skeleton" ? offer.default : null;
+  const fallback = offer?.default === "same_title" ? offer.default : null;
   const [way, setWay] = useState<Way>(fallback ? "default" : "retry");
   const [files, setFiles] = useState<string[] | "error" | null>(null);
   const [file, setFile] = useState("");
@@ -66,7 +66,7 @@ export function SongChoice({ result, busy, onContinue, onRetry, onSkip, loadFile
       {result.do_this && <p className="break-words text-sm text-ink" data-testid="add-songs-do-this"><span className="font-semibold">{DO_THIS}:</span> {result.do_this}</p>}
       <fieldset className="m-0 min-w-0 border-0 p-0">
         <legend className="sr-only">What to do with {result.title}</legend>
-        {fallback && offer && option("default", fallback === "skeleton" ? "Make a copy with no lyrics yet" : "Copy the song of the same title", defaultWords(offer))}
+        {fallback && offer && option("default", "Copy the song of the same title", defaultWords(offer))}
         {!fallback && offer?.text && <p className="text-sm text-ink-body" data-testid="add-songs-no-default">{offer.text}</p>}
         {option("retry", retryWords)}
         {option("pick", PICK_ANOTHER)}

@@ -14,13 +14,14 @@
 //! * Reading is free; writing is not. The only things that can be written are a new `.pro` file in the library named
 //!   [`PLAYBACK_LIBRARY`] (create-only: a name that is taken is never replaced) and a new library folder (never
 //!   `Songs`). Nothing is ever edited, renamed or deleted.
-//! * [`ProPresenterHost::search_import`] drives ProPresenter's own Search on screen (macOS Accessibility) and is
+//! * [`ProPresenterHost::search_import`] (and [`ProPresenterHost::import_song`]) drives ProPresenter's own Search on screen (macOS Accessibility) and is
 //!   the only way a file is added to the `Songs` library.
 //!
 //! [`fake::FakeHost`] is an in-memory host with the same rules, for tests.
 
 pub mod add_songs;
 pub mod api;
+pub mod companion;
 pub mod fake;
 pub mod folder_scope;
 pub mod helper;
@@ -86,6 +87,40 @@ pub struct IndexEntry {
     pub file: String,
     #[serde(default)]
     pub multitracks_id: Option<u64>,
+}
+
+/// One import through ProPresenter's Search.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportRequest {
+    /// The MultiTracks number, digits only.
+    pub multitracks_id: String,
+    /// The name of the new file in the Songs library (no dots).
+    pub name: String,
+    /// The playlist the Import dialog adds the song to (none for none).
+    pub playlist: Option<String>,
+    /// The song's title as Playback has it: the screen script reads the Search result and imports only when the one result row
+    /// shows this title (ProPresenter can show the answer for the number typed one digit earlier). `None`: not checked.
+    pub title: Option<String>,
+    /// Playback's lines per slide (1, 2 or 4) for the Import dialog's "Lines Per Slide" slider. `None`: left as ProPresenter has it (1).
+    pub lines_per_slide: Option<u8>,
+}
+
+/// One song added to a playlist through ProPresenter's own screen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenAdd {
+    /// The library the song's row is in (`Playback`).
+    pub library: String,
+    /// The song's row, as ProPresenter lists it (the file's name without `.pro`).
+    pub item: String,
+    /// The playlist's name.
+    pub playlist: String,
+    /// The playlist's place (from 0) among the `playlists` ProPresenter lists, and how many there are: the unnamed entries of
+    /// the Add to menu are chosen by this, and only when the menu has exactly that many.
+    pub playlist_index: u32,
+    pub playlists: u32,
+    /// The item that stays just above the song once it is moved (the last item of the section it goes in); `None` leaves it at
+    /// the end of the playlist, where ProPresenter puts it.
+    pub after: Option<String>,
 }
 
 /// What `select_library` did.
@@ -251,6 +286,27 @@ pub trait ProPresenterHost: Send + Sync {
         name: &str,
         playlist: Option<String>,
     ) -> Result<String, LinkError>;
+
+    /// [`Self::search_import`] with the song's title (the screen script imports only when the one result row shows it) and the
+    /// lines per slide for the Import dialog. A host that cannot pass them ignores them.
+    async fn import_song(&self, request: &ImportRequest) -> Result<String, LinkError> {
+        self.search_import(
+            &request.multitracks_id,
+            &request.name,
+            request.playlist.clone(),
+        )
+        .await
+    }
+
+    /// Adds `request.item` of the library `request.library` to the playlist through ProPresenter's OWN screen (right-click, Add to,
+    /// the playlist) and moves it after `request.after` by dragging its row. macOS only. For a copy ProPresenter lists but has
+    /// not opened, which its API refuses in a playlist. The caller reads the playlist back to see what happened.
+    async fn playlist_add_by_screen(&self, _request: &ScreenAdd) -> Result<(), LinkError> {
+        Err(LinkError::CannotImport(
+            "This ProPresenter computer cannot add a song to a playlist on screen from here."
+                .into(),
+        ))
+    }
 
     /// Best effort: select the library's row on screen so ProPresenter loads the files added there.
     async fn select_library(&self, name: &str) -> Result<SelectOutcome, LinkError>;

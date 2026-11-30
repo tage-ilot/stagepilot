@@ -30,8 +30,7 @@ const SAME_TITLE: AddSongsOffer = {
   text: "Same title, different MultiTracks number (18885, Playback has 28708). Mapped by section names.",
   source: "Songs / I Thank God.pro", other_id: 18885, file: "I Thank God (1)",
 };
-const SKELETON: AddSongsOffer = { default: "skeleton", text: "No lyrics yet: a copy with Playback's sections as groups with no slides, named \"no lyrics yet\". Add the words in ProPresenter later.", source: null, other_id: null, file: "I Thank God - no lyrics yet (1)" };
-const NONE: AddSongsOffer = { default: null, text: "ProPresenter has no song StagePilot can use as a pattern for a copy with no lyrics yet.", source: null, other_id: null, file: null };
+const NONE: AddSongsOffer = { default: null, text: "No other ProPresenter song maps every section of Playback by its name. Try the import again, pick another ProPresenter song, or skip this song.", source: null, other_id: null, file: null };
 
 const waiting = (over: Partial<AddSongsSongResult> = {}): AddSongsSongResult => ({
   ...result(REF[0]!, TITLES[0]!, "needs_choice", "ProPresenter's Search found no single song for MultiTracks number 28708."),
@@ -120,16 +119,17 @@ describe("a song that needs a choice does not stop the others", () => {
     const choice = within(row("I Thank God")).getByTestId("add-songs-choice");
     expect(within(choice).getAllByRole("radio").map((radio) => (radio as HTMLInputElement).value)).toEqual(["retry", "pick", "skip"]);
     expect(within(choice).getByLabelText(/Try the import again/)).toBeChecked();
-    expect(within(choice).getByTestId("add-songs-no-default")).toHaveTextContent("no song StagePilot can use as a pattern");
+    expect(within(choice).getByTestId("add-songs-no-default")).toHaveTextContent("No other ProPresenter song maps every section");
   });
 
-  it("the skeleton default says it has no lyrics yet and Continue asks for it", async () => {
-    const user = await runUntilResult(sunday(waiting({ offer: SKELETON })));
+  it("the same-title default says so and Continue asks for it; no song without lyrics is ever offered", async () => {
+    const user = await runUntilResult(sunday(waiting({ offer: SAME_TITLE })));
     const choice = within(row("I Thank God")).getByTestId("add-songs-choice");
-    expect(within(choice).getByTestId("add-songs-way-default-hint")).toHaveTextContent("No lyrics yet");
+    expect(within(choice).getByTestId("add-songs-way-default-hint")).toHaveTextContent("Same title, different MultiTracks number");
+    expect(choice.textContent).not.toMatch(/no lyrics/i);
     await user.click(within(choice).getByRole("button", { name: "Continue" }));
     await waitFor(() => expect(vi.mocked(api.previewAddSongs)).toHaveBeenCalledTimes(2));
-    expect(vi.mocked(api.previewAddSongs).mock.calls[1]![0]).toMatchObject({ fallbacks: { [REF[0]!]: { kind: "skeleton" } } });
+    expect(vi.mocked(api.previewAddSongs).mock.calls[1]![0]).toMatchObject({ fallbacks: { [REF[0]!]: { kind: "same_title" } } });
   });
 
   it("Pick another ProPresenter song lists the Songs library only and Continue sends the pick", async () => {
@@ -150,7 +150,7 @@ describe("a song that needs a choice does not stop the others", () => {
     // Two songs wait; the first is skipped, the second is continued: the skipped one is left out of that apply.
     const user = await runUntilResult(report({
       message: "1 added, 2 need your choice.",
-      songs: [waiting(), waiting({ ref_id: REF[1]!, title: TITLES[1]!, offer: SKELETON }), result(REF[2]!, TITLES[2]!, "added")],
+      songs: [waiting(), waiting({ ref_id: REF[1]!, title: TITLES[1]!, offer: SAME_TITLE }), result(REF[2]!, TITLES[2]!, "added")],
     }));
     const choice = within(row("I Thank God")).getByTestId("add-songs-choice");
     await user.click(within(choice).getByLabelText(/Skip this song/));
@@ -176,7 +176,7 @@ describe("a song that needs a choice does not stop the others", () => {
   });
 
   it("a code that is not from the import says Try again, not Try the import again", async () => {
-    await runUntilResult(sunday(waiting({ code: "link", offer: { ...SKELETON, default: null, text: "" } })));
+    await runUntilResult(sunday(waiting({ code: "link", offer: { ...SAME_TITLE, default: null, text: "" } })));
     const choice = within(row("I Thank God")).getByTestId("add-songs-choice");
     expect(within(choice).getByLabelText("Try again")).toBeInTheDocument();
     expect(within(choice).queryByLabelText(/Try the import again/)).toBeNull();

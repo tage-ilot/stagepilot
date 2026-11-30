@@ -832,6 +832,9 @@ pub enum How {
     Identical,
     /// Several groups have that name and they differ: one is guessed (see [`Guess`]) and the person checks it in ProPresenter.
     Guessed,
+    /// Count Off, and the file has no blank group (a song ProPresenter's own MultiTracks import made): the copy gets a new blank
+    /// group with one blank slide at its start, so that Count Off is slide 0 as Playback's lyric cues assume.
+    AddedCountOff,
     /// No group has that name.
     Missing,
 }
@@ -841,7 +844,7 @@ pub struct Mapped {
     /// The section as Playback names it.
     pub section: String,
     pub how: How,
-    /// The group's uuid (original, not remapped); `None` for `Missing`.
+    /// The group's uuid (original, not remapped); `None` for `Missing` and `AddedCountOff` (a group the copy makes).
     pub group_uuid: Option<String>,
     /// The group's name as the song has it.
     pub group_name: Option<String>,
@@ -925,7 +928,7 @@ impl Mapped {
     pub fn is_mapped(&self) -> bool {
         matches!(
             self.how,
-            How::Full | How::Only | How::Identical | How::Guessed
+            How::Full | How::Only | How::Identical | How::Guessed | How::AddedCountOff
         )
     }
 }
@@ -1043,6 +1046,8 @@ pub fn resolve(song: &Song, sections: &[String]) -> Vec<Mapped> {
             .map(|(j, _)| j)
             .collect();
         chosen[i] = Some(match candidates.as_slice() {
+            // A file with no blank group: only the FIRST section may be Count Off, and the copy then makes the blank group.
+            [] if blank && i == 0 => (usize::MAX, How::AddedCountOff),
             [] => (usize::MAX, How::Missing),
             [only] => (*only, How::Only),
             many => {
@@ -1073,7 +1078,10 @@ pub fn resolve(song: &Song, sections: &[String]) -> Vec<Mapped> {
                 section: section.clone(),
                 how,
                 group_uuid: group.map(|g| g.uuid.clone()),
-                group_name: group.map(|g| g.name.clone()),
+                // The group a copy makes for Count Off has a blank name, like every blank Count Off group.
+                group_name: group
+                    .map(|g| g.name.clone())
+                    .or_else(|| (how == How::AddedCountOff).then(String::new)),
                 guess,
             }
         })
@@ -1132,6 +1140,8 @@ pub struct Copy {
     pub key: KeyOutcome,
     /// The new presentation's uuid.
     pub uuid: String,
+    /// The song had no blank Count Off group, so the copy has a new one (one blank slide) in front of its groups.
+    pub added_count_off: bool,
 }
 
 /// Puts `new` where `number` belongs: replacing the records of that number, or before the first record of a higher number.
@@ -1289,6 +1299,128 @@ fn write_key(top: &mut Vec<(u32, Vec<u8>)>, key: Option<&str>) -> Result<KeyOutc
     })
 }
 
+/// The payload of a record kept as `(number, bytes)`: the bytes without the tag and the length.
+fn body_of(record: &[u8]) -> Option<&[u8]> {
+    let rec = records(record)?.into_iter().next()?;
+    Some(&record[rec.body..rec.end])
+}
+
+/// The cue (field 13 of the file) with this uuid, as its bytes without the record's own tag and length.
+fn cue_payload(top: &[(u32, Vec<u8>)], uuid: &str) -> Option<Vec<u8>> {
+    top.iter().filter(|(n, _)| *n == 13).find_map(|(_, bytes)| {
+        let inner = body_of(bytes)?;
+        let recs = records(inner)?;
+        let id = first(inner, &recs, 1).and_then(uuid_text)?;
+        same(&id, uuid).then(|| inner.to_vec())
+    })
+}
+
+/// A blank slide made from `cue`: the same cue with every element of its slide dropped (the text, the shapes), a new uuid for the
+/// cue and for each of its actions. What is left is the slide's own background, which is what a blank Count Off slide is.
+fn blank_cue(cue: &[u8], new_uuid: &mut dyn FnMut() -> String) -> Option<Vec<u8>> {
+    let mut parts = split(cue)?;
+    for (number, bytes) in &mut parts {
+        match *number {
+            1 => *bytes = len_record(1, &uuid_message(&new_uuid())),
+            2 => *bytes = len_record(2, b""),
+            10 => {
+                let rec = records(bytes)?.into_iter().next()?;
+                let mut action = split(&bytes[rec.body..rec.end])?;
+                for (n, inner) in &mut action {
+                    if *n == 1 {
+                        *inner = len_record(1, &uuid_message(&new_uuid()));
+                    } else if *n == 23 {
+                        let rec = records(inner)?.into_iter().next()?;
+                        let mut slide = split(&inner[rec.body..rec.end])?;
+                        for (sn, sbytes) in &mut slide {
+                            if *sn != 2 {
+                                continue;
+                            }
+                            let rec = records(sbytes)?.into_iter().next()?;
+                            let mut presentation = split(&sbytes[rec.body..rec.end])?;
+                            for (pn, pbytes) in &mut presentation {
+                                if *pn != 1 {
+                                    continue;
+                                }
+                                let rec = records(pbytes)?.into_iter().next()?;
+                                let mut base = split(&pbytes[rec.body..rec.end])?;
+                                base.retain(|(bn, _)| *bn != 1);
+                                *pbytes = len_record(1, &join(&base));
+                            }
+                            *sbytes = len_record(2, &join(&presentation));
+                        }
+                        *inner = len_record(23, &join(&slide));
+                    }
+                }
+                *bytes = len_record(10, &join(&action));
+            }
+            _ => {}
+        }
+    }
+    Some(join(&parts))
+}
+
+/// Puts a new blank group with ONE blank slide in front of the song's groups and returns the group's uuid. The group looks like
+/// the song's first group (its colour and the rest of what it carries stay), has a blank name and one new cue made by
+/// [`blank_cue`] from the first slide of the song. `top` must already hold the copy's own (new) uuids.
+fn add_blank_group(
+    top: &mut Vec<(u32, Vec<u8>)>,
+    new_uuid: &mut dyn FnMut() -> String,
+) -> Result<String, ProError> {
+    let bad = || ProError::CopyCheckFailed("the song has no group to copy the look of".into());
+    let at = top.iter().position(|(n, _)| *n == 12).ok_or_else(bad)?;
+    let proto = body_of(&top[at].1).ok_or_else(bad)?.to_vec();
+    let parts = split(&proto).ok_or_else(bad)?;
+    let group_at = parts.iter().position(|(n, _)| *n == 1).ok_or_else(bad)?;
+    // The pattern slide: the first slide of the first group, else any slide of the song.
+    let first_cue = parts
+        .iter()
+        .find(|(n, _)| *n == 2)
+        .and_then(|(_, bytes)| uuid_text(body_of(bytes)?));
+    let pattern = first_cue.and_then(|id| cue_payload(top, &id)).or_else(|| {
+        top.iter()
+            .find(|(n, _)| *n == 13)
+            .and_then(|(_, bytes)| body_of(bytes).map(<[u8]>::to_vec))
+    });
+    let cue = match pattern.and_then(|p| blank_cue(&p, new_uuid)) {
+        Some(cue) => cue,
+        None => {
+            // No slide to copy the look of: a slide with an id and no content.
+            let mut cue = len_record(1, &uuid_message(&new_uuid()));
+            cue.extend(len_record(2, b""));
+            cue
+        }
+    };
+    let cue_uuid = {
+        let recs = records(&cue).ok_or_else(bad)?;
+        first(&cue, &recs, 1).and_then(uuid_text).ok_or_else(bad)?
+    };
+    // The group: the first group's message with a new uuid, no name and a new application group id.
+    let group_uuid = new_uuid();
+    let mut group = body_of(&parts[group_at].1)
+        .and_then(split)
+        .ok_or_else(bad)?;
+    set_record(&mut group, 1, len_record(1, &uuid_message(&group_uuid)));
+    drop_records(&mut group, &[2]);
+    if group.iter().any(|(n, _)| *n == 5) {
+        set_record(&mut group, 5, len_record(5, &uuid_message(&new_uuid())));
+    }
+    let mut body = len_record(1, &join(&group));
+    body.extend(len_record(2, &uuid_message(&cue_uuid)));
+    top.insert(at, (12, len_record(12, &body)));
+    let cue_at = top
+        .iter()
+        .position(|(n, _)| *n == 13)
+        .or_else(|| top.iter().position(|(n, _)| *n > 13))
+        .unwrap_or(top.len());
+    top.insert(cue_at, (13, len_record(13, &cue)));
+    Ok(group_uuid)
+}
+
+fn drop_records(top: &mut Vec<(u32, Vec<u8>)>, numbers: &[u32]) {
+    top.retain(|(n, _)| !numbers.contains(n));
+}
+
 /// [`build_copy`] that also puts `licence` (the MultiTracks number Playback plays the song under) in the copy's licence record
 /// when it is given and the song's own number is another one or none. A copy made from a file of the same title but another
 /// MultiTracks number then reads as the Playback song, which is how the Auto-Presenter finds it.
@@ -1306,6 +1438,14 @@ pub fn build_copy_for(
     // 1. every uuid replaced
     let mut top = split(source).ok_or(ProError::NotASong)?;
     let map = remap_top(&mut top, new_uuid)?;
+    // 1b. a file with no blank Count Off group (ProPresenter's own MultiTracks import makes none) gets one, with one blank slide,
+    // in front of its other groups.
+    let added_count_off = mapping.iter().any(|m| m.how == How::AddedCountOff);
+    let blank_group = if added_count_off {
+        Some(add_blank_group(&mut top, new_uuid)?)
+    } else {
+        None
+    };
     // 2. the new arrangement from the remapped group ids
     let renamed = |old: &str| -> Result<String, ProError> {
         map.get(&old.to_ascii_lowercase()).cloned().ok_or_else(|| {
@@ -1316,8 +1456,11 @@ pub fn build_copy_for(
     let mut arrangement = len_record(1, &uuid_message(&arrangement_uuid));
     arrangement.extend(len_record(2, request.arrangement_name.as_bytes()));
     for entry in &mapping {
-        let old = entry.group_uuid.as_deref().unwrap_or_default();
-        arrangement.extend(len_record(3, &uuid_message(&renamed(old)?)));
+        let uuid = match (&blank_group, entry.how) {
+            (Some(made), How::AddedCountOff) => made.clone(),
+            _ => renamed(entry.group_uuid.as_deref().unwrap_or_default())?,
+        };
+        arrangement.extend(len_record(3, &uuid_message(&uuid)));
     }
     add_record(&mut top, 11, len_record(11, &arrangement));
     set_record(
@@ -1357,156 +1500,20 @@ pub fn build_copy_for(
         ));
     }
     if check.arrangements.len() != song.arrangements.len() + 1
-        || check.groups.len() != song.groups.len()
+        || check.groups.len() != song.groups.len() + usize::from(added_count_off)
     {
         return Err(ProError::CopyCheckFailed(
             "the arrangements or groups changed in number".into(),
         ));
     }
-    Ok(Copy {
-        bytes,
-        mapping,
-        key,
-        uuid: check.uuid,
-    })
-}
-
-/// How a skeleton (a song with Playback's sections and no lyrics yet) is asked for.
-#[derive(Debug, Clone)]
-pub struct SkeletonRequest<'a> {
-    /// The sections Playback plays, in order (repeats included, "Count Off" included).
-    pub sections: &'a [String],
-    pub key: Option<&'a str>,
-    pub arrangement_name: &'a str,
-    /// The song's name inside the file (it says `no lyrics yet`).
-    pub name: &'a str,
-    /// The MultiTracks number Playback plays the song under: the skeleton's licence record says it.
-    pub multitracks_id: u64,
-    pub now: i64,
-}
-
-/// Records of these numbers are dropped from a pattern song before a skeleton is made from it: what belongs to the pattern's own
-/// lyrics, groups, notes, key or licence (notes 7, chord chart 9, selected arrangement 10, arrangements 11, groups 12, cues 13,
-/// CCLI 14, bible reference 15, timeline 17, music key 22, music 23). The licence record (21) is replaced.
-const SKELETON_DROPPED: [u32; 12] = [7, 9, 10, 11, 12, 13, 14, 15, 17, 21, 22, 23];
-
-fn drop_records(top: &mut Vec<(u32, Vec<u8>)>, numbers: &[u32]) {
-    top.retain(|(n, _)| !numbers.contains(n));
-}
-
-/// A song file made from an existing one used as a pattern (`template`): the pattern's own structure (its application info, its
-/// group look, every field this does not name) is kept as the bytes it was, its lyrics, arrangements, notes, key and licence
-/// are not. It has one group per distinct section name of Playback, in the order Playback first plays them, with no slide in
-/// it, one arrangement (`request.arrangement_name`, selected) that plays Playback's sections in Playback's order, the licence
-/// number of Playback's song, the key, and a name that says `no lyrics yet`. Every uuid is new. Nothing is written when the
-/// result does not read back as intended.
-pub fn build_skeleton(
-    template: &[u8],
-    request: &SkeletonRequest<'_>,
-    new_uuid: &mut dyn FnMut() -> String,
-) -> Result<Copy, ProError> {
-    if request.sections.is_empty() {
-        return Err(ProError::CopyCheckFailed(
-            "Playback gave no sections".into(),
-        ));
-    }
-    let pattern = Song::read(template)?;
-    if pattern.groups.is_empty() {
-        return Err(ProError::CopyCheckFailed(
-            "the song used as a pattern has no group to copy the look of".into(),
-        ));
-    }
-    let mut top = split(template).ok_or(ProError::NotASong)?;
-    remap_top(&mut top, new_uuid)?;
-    // The first group of the pattern, as it is now (new uuids): its look is the look of every group of the skeleton.
-    let proto = top
-        .iter()
-        .find(|(n, _)| *n == 12)
-        .and_then(|(_, bytes)| {
-            let rec = records(bytes)?.into_iter().next()?;
-            Some(bytes[rec.body..rec.end].to_vec())
+    // The blank group is the first group, has no name and holds exactly one blank slide.
+    if added_count_off
+        && !check.groups.first().is_some_and(|g| {
+            g.name.is_empty() && g.cue_ids.len() == 1 && g.cue_has_text.iter().all(|t| !t)
         })
-        .ok_or(ProError::NotASong)?;
-    drop_records(&mut top, &SKELETON_DROPPED);
-    // One group per distinct name, in the order Playback first plays them; the blank group is Count Off.
-    let mut kinds: Vec<(String, String, String)> = Vec::new(); // (normalised name, group name, uuid)
-    let mut played: Vec<String> = Vec::new();
-    for section in request.sections {
-        let key = normalise(section);
-        if !kinds.iter().any(|(k, _, _)| *k == key) {
-            let name = if key == "countoff" {
-                String::new()
-            } else {
-                section.trim().to_string()
-            };
-            kinds.push((key.clone(), name, new_uuid()));
-        }
-        let uuid = kinds
-            .iter()
-            .find(|(k, _, _)| *k == key)
-            .map(|(_, _, u)| u.clone())
-            .unwrap_or_default();
-        played.push(uuid);
-    }
-    for (_, name, uuid) in &kinds {
-        let mut cue_group = split(&proto).ok_or(ProError::NotASong)?;
-        let group_at = cue_group
-            .iter()
-            .position(|(n, _)| *n == 1)
-            .ok_or(ProError::NotASong)?;
-        let group_rec = records(&cue_group[group_at].1)
-            .and_then(|r| r.into_iter().next())
-            .ok_or(ProError::NotASong)?;
-        let mut group = split(&cue_group[group_at].1[group_rec.body..group_rec.end])
-            .ok_or(ProError::NotASong)?;
-        set_record(&mut group, 1, len_record(1, &uuid_message(uuid)));
-        if name.is_empty() {
-            drop_records(&mut group, &[2]);
-        } else {
-            set_record(&mut group, 2, len_record(2, name.as_bytes()));
-        }
-        cue_group[group_at] = (1, len_record(1, &join(&group)));
-        drop_records(&mut cue_group, &[2]);
-        add_record(&mut top, 12, len_record(12, &join(&cue_group)));
-    }
-    let arrangement_uuid = new_uuid();
-    let mut arrangement = len_record(1, &uuid_message(&arrangement_uuid));
-    arrangement.extend(len_record(2, request.arrangement_name.as_bytes()));
-    for uuid in &played {
-        arrangement.extend(len_record(3, &uuid_message(uuid)));
-    }
-    add_record(&mut top, 11, len_record(11, &arrangement));
-    set_record(
-        &mut top,
-        10,
-        len_record(10, &uuid_message(&arrangement_uuid)),
-    );
-    set_record(&mut top, 3, len_record(3, request.name.as_bytes()));
-    for number in [4, 5] {
-        set_record(
-            &mut top,
-            number,
-            len_record(number, &timestamp(request.now)),
-        );
-    }
-    set_licence_id(&mut top, request.multitracks_id)?;
-    let key = write_key(&mut top, request.key)?;
-    let bytes = join(&top);
-    let check = Song::read(&bytes)?;
-    let mapping = resolve(&check, request.sections);
-    let ok = check.name == request.name
-        && check.groups.len() == kinds.len()
-        && check.groups.iter().all(|g| g.cue_ids.is_empty())
-        && check.multitracks_id == Some(request.multitracks_id)
-        && check.arrangements.len() == 1
-        && check
-            .selected_arrangement()
-            .is_some_and(|a| a.name == request.arrangement_name)
-        && check.already_plays(request.sections, None)
-        && mapping.iter().all(Mapped::is_mapped);
-    if !ok {
+    {
         return Err(ProError::CopyCheckFailed(
-            "the skeleton did not read back as intended".into(),
+            "the blank Count Off group did not read back as one blank slide".into(),
         ));
     }
     Ok(Copy {
@@ -1514,6 +1521,7 @@ pub fn build_skeleton(
         mapping,
         key,
         uuid: check.uuid,
+        added_count_off,
     })
 }
 

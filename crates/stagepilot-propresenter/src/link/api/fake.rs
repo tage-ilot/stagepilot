@@ -437,6 +437,17 @@ impl FakeApi {
     /// A person chose Add to > the playlist for the file (`Alpha (1)`, without `.pro`) in ProPresenter: it is one more item at
     /// the end of the playlist, and ProPresenter knows the file from now on. `false` when the file or the playlist is not there.
     pub fn add_by_hand(&self, playlist_uuid: &str, library: &str, stem: &str) -> bool {
+        self.add_with_arrangement(playlist_uuid, library, stem, "Default")
+    }
+
+    /// Like [`Self::add_by_hand`] with the arrangement the item reads with: ProPresenter's own Add to uses the one the file has selected.
+    pub fn add_with_arrangement(
+        &self,
+        playlist_uuid: &str,
+        library: &str,
+        stem: &str,
+        arrangement: &str,
+    ) -> bool {
         let file = format!("{stem}.pro");
         let mut s = self.lock();
         let uuid = match self
@@ -452,9 +463,39 @@ impl FakeApi {
         };
         s.opened.insert((library.to_string(), file));
         let items = &mut s.playlists[at].items;
-        let mut item = Self::presentation_item(&uuid, stem, "Default", 0.0);
+        let mut item = Self::presentation_item(&uuid, stem, arrangement, 0.0);
         item["id"]["index"] = json!(items.len());
         items.push(item);
+        true
+    }
+
+    /// A person dragged the row named `item` in the playlist panel to sit right after the row named `after` (`None`: to the top).
+    /// `false` when the playlist or either row is not there.
+    pub fn move_after(&self, playlist_uuid: &str, item: &str, after: Option<&str>) -> bool {
+        let mut s = self.lock();
+        let Some(at) = s.playlists.iter().position(|p| p.uuid == playlist_uuid) else {
+            return false;
+        };
+        let items = &mut s.playlists[at].items;
+        let name = |i: &Value| i["id"]["name"].as_str().unwrap_or_default().to_string();
+        let Some(from) = items.iter().position(|i| name(i) == item) else {
+            return false;
+        };
+        let moved = items.remove(from);
+        let to = match after {
+            None => 0,
+            Some(after) => match items.iter().position(|i| name(i) == after) {
+                Some(p) => p + 1,
+                None => {
+                    items.insert(from, moved);
+                    return false;
+                }
+            },
+        };
+        items.insert(to, moved);
+        for (index, item) in items.iter_mut().enumerate() {
+            item["id"]["index"] = json!(index);
+        }
         true
     }
 

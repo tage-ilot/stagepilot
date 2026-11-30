@@ -1312,7 +1312,8 @@ async fn a_song_that_needs_a_choice_is_continued_through_a_second_preview_and_ap
         call(&w.app, "POST", PREVIEW, Some(ask(&w, &[11, 12], worship()))).await;
     assert_eq!(status, StatusCode::OK, "{preview}");
     assert_eq!(preview["songs"][1]["action"], "import_then_copy");
-    assert_eq!(preview["songs"][1]["offer"]["default"], "skeleton");
+    // No other file has Delta's sections: there is NO default (a song with no lyrics is never made).
+    assert!(preview["songs"][1]["offer"]["default"].is_null());
     assert_eq!(preview["preflight"]["checks"].as_array().unwrap().len(), 3);
     let (status, started) = call(
         &w.app,
@@ -1337,14 +1338,14 @@ async fn a_song_that_needs_a_choice_is_continued_through_a_second_preview_and_ap
         .unwrap()
         .starts_with("1 added, 1 needs your choice."));
 
-    // Continue: the same songs again with the default, a second apply on the second plan.
+    // Continue: the same songs again with another ProPresenter song picked for Delta, a second apply on the second plan.
     let mut again = ask(&w, &[11, 12], worship());
-    again["fallbacks"] = json!({"12": {"kind": "skeleton"}});
+    again["fallbacks"] = json!({"12": {"kind": "pick", "file": "Songs / Alpha.pro"}});
     let (status, second) = call(&w.app, "POST", PREVIEW, Some(again.clone())).await;
     assert_eq!(status, StatusCode::OK, "{second}");
     assert_ne!(second["plan_id"], preview["plan_id"]);
-    assert_eq!(second["songs"][1]["action"], "skeleton");
-    assert_eq!(second["songs"][1]["via"], "skeleton");
+    assert_eq!(second["songs"][1]["action"], "copy");
+    assert_eq!(second["songs"][1]["via"], "pick");
     assert_eq!(second["songs"][0]["already_in_playlist"], true);
     let (_, started) = call(
         &w.app,
@@ -1362,19 +1363,22 @@ async fn a_song_that_needs_a_choice_is_continued_through_a_second_preview_and_ap
         .into_iter()
         .map(|(n, _)| n)
         .collect();
-    assert!(
-        made.contains(&"Delta - no lyrics yet (1).pro".to_string()),
-        "{made:?}"
-    );
+    assert!(made.contains(&"Delta (1).pro".to_string()), "{made:?}");
+    assert!(made.iter().all(|n| !n.contains("no lyrics")), "{made:?}");
+    // The copy carries Playback's number for Delta.
+    let copy = Song::read(&w.host.file("Playback", "Delta (1).pro").unwrap()).unwrap();
+    assert_eq!(copy.multitracks_id, Some(2002));
 
     // What does not fit is ignored, never an error.
+    // (The skeleton of an earlier version is one of those: it makes no file.)
     for junk in [
         json!("skeleton"),
         json!({"12": "skeleton"}),
+        json!({"12": {"kind": "skeleton"}}),
         json!({"12": {"kind": "other"}}),
         json!({"12": {"kind": "pick"}}),
         json!({"12": {"kind": "pick", "file": 7}}),
-        json!({"": {"kind": "skeleton"}}),
+        json!({"": {"kind": "same_title"}}),
     ] {
         let mut body = ask(&w, &[12], worship());
         body["fallbacks"] = junk.clone();

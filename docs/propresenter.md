@@ -108,6 +108,16 @@ To try it without ProPresenter: `python3 tools/fake_propresenter_link.py --port 
 runs the real helper on a temporary folder with the screen replaced; `tools/fake_propresenter_api.py` stands in for ProPresenter's
 own HTTP API (libraries and playlists) for the later arrangement work.
 
+### The StagePilot Companion (Mac App Store edition)
+
+In the Mac App Store edition StagePilot is sandboxed and cannot click through ProPresenter's screen, so the screen steps of this
+page (the Search import, Add to playlist, choosing the Playback library) are asked of **StagePilot Companion**, a small separate
+app installed once. Everything else on this page is unchanged, and the direct-download StagePilot still does the clicking itself.
+`GET /api/v1/propresenter-link/status` then carries a `companion` object (`state`: `not_installed`, `not_answering`,
+`needs_pairing`, `outdated`, `needs_access`, `ready`; `message`; `version`; `minimum_version`; `install_url`), left out in every
+other edition; `POST /api/v1/propresenter-link/companion {code}` pairs (the code is kept only when the Companion accepts it) and
+`DELETE` forgets it. The Companion's state never changes the header's verdict. Details: [mac-app-store.md](mac-app-store.md).
+
 ## Adding songs to a playlist
 
 StagePilot can put the songs of the service into one ProPresenter playlist, at a section you choose. The button is **Import songs to ProPresenter**
@@ -217,7 +227,21 @@ the message becomes one sentence: *ProPresenter has "Alpha (1)" in its Playback 
 in the playlist from here. In ProPresenter click the Playback library, right-click "Alpha (1)", choose Add to > "Sunday", then
 press Try again.* (several copies are all listed). The whole write stays refused, so a song that is fine is not added either, and
 only one write is tried. Try again skips a copy that is already an item of the playlist. What makes ProPresenter open a copy
-without a person is not known; nothing is clicked for you.
+without a person is not known (measured on the iMac: selecting the library, opening the song, renaming, duplicating, adding it
+to a playlist, triggering it and restarting ProPresenter register nothing; four older copies are registered and how is unknown).
+
+**The screen fallback (macOS only, only after that `404`).** ProPresenter's own screen does take such a copy, so on a Mac whose
+screen StagePilot may use (unlocked, Accessibility allowed, nothing live, no song playing, one screen job at a time) the run does
+this instead of stopping: (1) the songs ProPresenter HAS opened are written with one `PUT` (a playlist that holds an unopened copy
+can not be written any more, so this comes first); (2) each unopened copy is added through the screen (`playlist_add.applescript`:
+right-click the song's row in the library list, **Add to**, the playlist; ProPresenter puts it at the END of the playlist) and its row
+is dragged right after the item that comes before it in the plan (`drag.swift`: mouse down, 25 small steps over about 0.8 s, mouse
+up); (3) after every add the playlist is read through the API and the job stops with a plain sentence unless exactly one new item
+with that name appeared; (4) the whole playlist is read back and every difference from the plan is listed (`differences`). The Add to
+entries have no names on ProPresenter 19.0.1, so the entry is chosen by the playlist's place, and only when the submenu has
+exactly as many entries as ProPresenter lists playlists; any other count stops with nothing added. A copy that could not be added
+keeps the `not_opened` status and its hand-written sentence, after the reason. Windows keeps the old message and no screen step is
+tried. The helper has the same steps as `POST /playlist-add` (helper 0.1.3).
 
 **Safety conditions** (checked again when the change is applied): the Presenter Link is Ready; no song is playing in
 StagePilot (Playback says playing, or StagePilot's countdown runs), checked before anything starts and again before every song
@@ -268,7 +292,7 @@ is never used by the normal path (test `a_file_of_the_same_title_with_another_nu
 ProPresenter, something live) is said once for the songs that need the screen; songs that need no screen are not touched by it.
 
 **The way out.** The preview and the result's row of a song with no usable file carry `offer`: the pre-selected `default` and its
-words. `POST add-songs/preview` takes `fallbacks: {ref_id: {kind: "same_title" | "skeleton"}  or  {kind: "pick", file: "Songs / X.pro"}}`
+words. `POST add-songs/preview` takes `fallbacks: {ref_id: {kind: "same_title"}  or  {kind: "pick", file: "Songs / X.pro"}}`
 (read only for a song whose number no file has; anything else is ignored). The `Continue` button sends the chosen way in a second
 preview and apply (the playlist backup is made again, nothing else changes). `Try the import again` sends no fallback; `Skip this
 song` sends nothing at all and the song is left out of the apply by name (the row says `Add it by hand in ProPresenter.`).
@@ -277,9 +301,27 @@ song` sends nothing at all and the song is left out of the apply by name (the ro
 - *Default 1, same title, other number:* a copy of the file of the same title, only when every section of Playback's arrangement maps
   `full` by name (the existing mapping). The copy's licence record is rewritten to Playback's number (the way key and arrangement
   already are), so the Auto-Presenter finds it by id afterwards. A same-title file that does not map fully is never the default.
-- *Default 2, skeleton:* a copy of any existing song file (the pattern), with Playback's sections as named groups, no slides and no
-  lyrics, named `<title> - no lyrics yet (n)` and carrying Playback's number. Written by the same copy machinery (`build_skeleton`
-  in `pro_file.rs`): nothing is written from nothing. If ProPresenter has no song at all there is no default and the row says so.
+- *No other default.* A song with no lyrics is never made: when no same-title file maps every section there is NO default, the row
+  says `No other ProPresenter song maps every section of Playback by its name. Try the import again, pick another ProPresenter song,
+  or skip this song.` and the three alternatives stay (`Pick another ProPresenter song` is a confirmed copy tied to Playback's number).
+
+**A song ProPresenter's own import made.** `I Thank God (MultiTracks).pro` has no blank Count Off group, so Playback's first section
+used to be `blocked`. The copy now makes one: a new group with a blank name (the way every Count Off group is stored) and ONE blank
+slide made from the song's first slide with its elements removed, in front of the song's groups, so Count Off is slide 0 as
+Playback's lyric cues and the Auto-Presenter assume. The mapping line says `added`; every other section maps by name as before.
+Only the FIRST section may be a Count Off the file lacks. After an import the new file's MultiTracks number is read and a file
+with another number (ProPresenter showed the answer for the digit typed before) is never copied from: the row says
+`ProPresenter imported a different song (MultiTracks number 2870) than the one asked for (28708). That file was not used...`.
+
+**The Search import on the iMac (helper 0.1.3).** `import_song.applescript` takes five arguments: the number, the name, the playlist,
+the song's title as Playback has it and Playback's lines per slide. Found by running it on the iMac (macOS 15.7.9, ProPresenter
+19.0.1): the wait's parameter is not named `seconds`; an open Search panel is used (the button toggles) and any error closes it;
+fields are found by direct accessors and, where they have no name, by the static text to their left (Library, Playlist, Name); the
+source is the last of three unnamed check boxes; Down then Return open the Import dialog while the Search field has the keyboard;
+the Library is SET to Songs; the number is typed one digit at a time, and the one result row must show the song's title (else the
+last digit is typed again, up to three times, else nothing is imported); the Import dialog's Lines Per Slide slider is set to 1, 2 or
+4 and read back before Import is pressed (1 when Playback's value is not known: Playback's data does not name its lyric template
+yet, the Library Link would have to serve it, so StagePilot passes none for now).
 
 **Reasons and checks.** A failed step's own words reach the row (`code`, `text`) with one `do_this` line. The preview's `preflight`
 (`screen_unlocked`, `may_control`, `search_reachable`; each `ready`, `not_ready` with a do-this, or `unknown`) is shown before the
@@ -291,7 +333,8 @@ Every place StagePilot opens or reads a song through the API asks again (3 tries
 still answers 403 gets `warning` on its result row and `not_authorised` in the Auto-Presenter's status: a warning chip, never an error.
 
 **What only the rig proves:** the Search import on the real screen, the section mapping of the real *I Thank God* file, that
-ProPresenter accepts a skeleton copy, and the timing of MultiTracks' authorisation.
+ProPresenter opens and plays a copy with the made Count Off group, the Lines Per Slide slider, the screen add and the drag of a
+playlist row, and the timing of MultiTracks' authorisation. The checklist for the rig day is in the pull request.
 
 To try it without ProPresenter: `tools/fake_propresenter_api.py --folder <the fake helper's folder> --lazy select` is
 ProPresenter's API reading the same folder as `tools/fake_propresenter_link.py` (a new file gets its id only after the library
@@ -327,7 +370,7 @@ value stays in `settings.json` and is saved back as it was.
 |---|---|---|
 | `ProPresenter API: Connected to ProPresenter at <host>` | the connection the timer and Looks use (the existing status) | nothing |
 | `Presenter Link: Ready, on this computer` | ProPresenter runs on the computer StagePilot runs on | nothing, there is nothing to set up |
-| `Presenter Link: Ready, version 0.1.2` | the helper on the other ProPresenter computer answers | nothing |
+| `Presenter Link: Ready, version 0.1.3` | the helper on the other ProPresenter computer answers | nothing |
 | `Can add songs, cannot import missing songs (macOS Accessibility not allowed)` | the Link works, but cannot drive ProPresenter's own Search to load a missing song | the sentence under the lines says how: allow it in System Settings > Privacy & Security > Accessibility |
 | `Update available, version 0.0.9` | the helper works and is older than the one StagePilot carries | StagePilot updates it by itself when nothing is playing; if it says it cannot, press **Update the Presenter Link** and run the command |
 | `Needs the command again` | the helper does not know this StagePilot's key | press **Set up the ProPresenter computer** and run the command again |

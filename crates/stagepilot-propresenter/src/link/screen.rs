@@ -8,7 +8,7 @@
 //! Nothing here could be proven without a Mac running ProPresenter: the control names are those seen on ProPresenter 19.0.1
 //! (see `docs/propresenter.md`).
 
-use super::{LinkError, SelectOutcome};
+use super::{ImportRequest, LinkError, ScreenAdd, SelectOutcome};
 use async_trait::async_trait;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -18,6 +18,8 @@ pub const CHECK_ACCESS: &str = include_str!("../../assets/gui/check_access.apple
 pub const IMPORT_SONG: &str = include_str!("../../assets/gui/import_song.applescript");
 pub const SELECT_LIBRARY: &str = include_str!("../../assets/gui/select_library.applescript");
 pub const CLICK_SWIFT: &str = include_str!("../../assets/gui/click.swift");
+pub const PLAYLIST_ADD: &str = include_str!("../../assets/gui/playlist_add.applescript");
+pub const DRAG_SWIFT: &str = include_str!("../../assets/gui/drag.swift");
 
 /// Why a song cannot be imported on a computer that is not a Mac.
 pub const NOT_A_MAC: &str = "Importing a song needs a Mac; this computer is not one.";
@@ -27,7 +29,9 @@ pub const NO_ACCESS: &str =
 
 const OSASCRIPT: &str = "/usr/bin/osascript";
 const ACCESS_RECHECK: Duration = Duration::from_secs(30);
-const IMPORT_TIMEOUT: Duration = Duration::from_secs(90);
+/// The import types the number one digit at a time and may read the result again (up to 3 times 4 s), so it needs more than a few seconds.
+const IMPORT_TIMEOUT: Duration = Duration::from_secs(150);
+const PLAYLIST_ADD_TIMEOUT: Duration = Duration::from_secs(90);
 
 /// What the screen can do. The product uses [`MacScreen`]; tests use a stand-in.
 #[async_trait]
@@ -41,6 +45,21 @@ pub trait Screen: Send + Sync {
         name: &str,
         playlist: &str,
     ) -> Result<(), LinkError>;
+    /// [`Self::import`] with the song's title to check the Search result against and Playback's lines per slide.
+    async fn import_request(&self, request: &ImportRequest) -> Result<(), LinkError> {
+        self.import(
+            &request.multitracks_id,
+            &request.name,
+            request.playlist.as_deref().unwrap_or_default(),
+        )
+        .await
+    }
+    /// Adds a song to a playlist through ProPresenter's own screen and moves its row (see `ProPresenterHost::playlist_add_by_screen`).
+    async fn playlist_add(&self, _request: &ScreenAdd) -> Result<(), LinkError> {
+        Err(LinkError::CannotImport(
+            "Adding a song to a playlist on screen is not possible from here.".into(),
+        ))
+    }
     /// Best effort selection of a library row.
     async fn select_library(&self, name: &str) -> SelectOutcome;
     /// Whether this computer's screen is locked; `None` when that cannot be told.
@@ -207,15 +226,66 @@ impl Screen for MacScreen {
         name: &str,
         playlist: &str,
     ) -> Result<(), LinkError> {
+        self.import_request(&ImportRequest {
+            multitracks_id: multitracks_id.to_string(),
+            name: name.to_string(),
+            playlist: Some(playlist.to_string()),
+            title: None,
+            lines_per_slide: None,
+        })
+        .await
+    }
+
+    async fn import_request(&self, request: &ImportRequest) -> Result<(), LinkError> {
+        let args = import_args(request);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let line = self
             .run(
                 "import_song.applescript",
                 IMPORT_SONG,
-                &[multitracks_id, name, playlist],
+                &args,
                 IMPORT_TIMEOUT,
             )
             .await?;
         parse_import_answer(&line)
+    }
+
+    async fn playlist_add(&self, request: &ScreenAdd) -> Result<(), LinkError> {
+        if !cfg!(target_os = "macos") {
+            return Err(LinkError::CannotImport(NOT_A_MAC.to_string()));
+        }
+        let args = playlist_add_args(request);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let line = self
+            .run(
+                "playlist_add.applescript",
+                PLAYLIST_ADD,
+                &args,
+                PLAYLIST_ADD_TIMEOUT,
+            )
+            .await?;
+        match parse_playlist_add_answer(&line)? {
+            None => Ok(()),
+            Some(drag) => {
+                let script = self
+                    .script("drag.swift", DRAG_SWIFT)
+                    .map_err(|_| LinkError::Io("The drag program could not be prepared.".into()))?;
+                let run = tokio::process::Command::new("/usr/bin/xcrun")
+                    .arg("swift")
+                    .arg(script)
+                    .args(drag.args())
+                    .stdin(std::process::Stdio::null())
+                    .kill_on_drop(true)
+                    .output();
+                match tokio::time::timeout(PLAYLIST_ADD_TIMEOUT, run).await {
+                    Ok(Ok(output)) if output.status.success() => Ok(()),
+                    _ => Err(LinkError::Screen {
+                        step: "move the song".into(),
+                        message: "The song's row could not be dragged to its place.".into(),
+                    }),
+                }
+            }
+        }
     }
 
     async fn locked(&self) -> Option<bool> {
@@ -279,6 +349,77 @@ impl Screen for MacScreen {
             _ => untried("The click could not be made."),
         }
     }
+}
+
+/// The arguments of `import_song.applescript`: the number, the name, the playlist (empty for none), the song's title (empty:
+/// not checked) and the Lines Per Slide (empty: left as ProPresenter has it).
+pub fn import_args(request: &ImportRequest) -> Vec<String> {
+    vec![
+        request.multitracks_id.clone(),
+        request.name.clone(),
+        request.playlist.clone().unwrap_or_default(),
+        request.title.clone().unwrap_or_default(),
+        request
+            .lines_per_slide
+            .map(|n| n.to_string())
+            .unwrap_or_default(),
+    ]
+}
+
+/// The arguments of `playlist_add.applescript`: the library, the song's row, the playlist, its place among the playlists, how many
+/// playlists there are, and the item the song goes after (empty: it stays at the end).
+pub fn playlist_add_args(request: &ScreenAdd) -> Vec<String> {
+    vec![
+        request.library.clone(),
+        request.item.clone(),
+        request.playlist.clone(),
+        request.playlist_index.to_string(),
+        request.playlists.to_string(),
+        request.after.clone().unwrap_or_default(),
+    ]
+}
+
+/// The two points of the drag `playlist_add.applescript` asks for (`DRAG|x1|y1|x2|y2`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Drag {
+    pub from: (i64, i64),
+    pub to: (i64, i64),
+}
+
+impl Drag {
+    /// The arguments of `drag.swift`.
+    pub fn args(&self) -> [String; 4] {
+        [
+            self.from.0.to_string(),
+            self.from.1.to_string(),
+            self.to.0.to_string(),
+            self.to.1.to_string(),
+        ]
+    }
+}
+
+/// `playlist_add.applescript`'s answer: `ADDED` (the song is where it should be), `DRAG|x1|y1|x2|y2` (the song's row must now be
+/// dragged from the first point to the second) or `ERR|<step>|<why>`.
+pub fn parse_playlist_add_answer(line: &str) -> Result<Option<Drag>, LinkError> {
+    if line == "ADDED" || line.starts_with("ADDED|") {
+        return Ok(None);
+    }
+    if let Some(rest) = line.strip_prefix("DRAG|") {
+        let numbers: Option<Vec<i64>> = rest.split('|').map(|n| n.parse().ok()).collect();
+        if let Some([x1, y1, x2, y2]) = numbers.as_deref() {
+            if [x1, y1, x2, y2].iter().all(|n| (0..20_000).contains(*n)) {
+                return Ok(Some(Drag {
+                    from: (*x1, *y1),
+                    to: (*x2, *y2),
+                }));
+            }
+        }
+    }
+    parse_import_answer(line)?;
+    Err(LinkError::Screen {
+        step: "answer".into(),
+        message: "The screen script gave an answer that was not understood.".into(),
+    })
 }
 
 /// `OK|<name>.pro` is success; `ERR|<step>|<why>` names the step that stopped.
@@ -384,8 +525,189 @@ mod tests {
         assert!(IMPORT_SONG.contains("not exactly one"));
         assert!(IMPORT_SONG.contains("button \"Cancel\" of dlg"));
         // Values come in as arguments only; no shell is built.
-        for text in [IMPORT_SONG, SELECT_LIBRARY, CHECK_ACCESS] {
+        for text in [IMPORT_SONG, SELECT_LIBRARY, CHECK_ACCESS, PLAYLIST_ADD] {
             assert!(!text.contains("do shell script"));
+        }
+    }
+
+    /// The iMac run (macOS 15.7.9, ProPresenter 19.0.1, 2026-11-29): each thing that stopped the Search import there stays fixed.
+    #[test]
+    fn the_import_script_keeps_what_the_imac_run_needed() {
+        // 1. `seconds` is an AppleScript constant: the wait's parameter has another name.
+        assert!(IMPORT_SONG.contains("on waitForWindow(procName, wantedSubrole, waitSecs)"));
+        assert!(!IMPORT_SONG.contains("seconds *"));
+        // 2. the Search button toggles the panel: an open one is used, and any error closes it.
+        assert!(IMPORT_SONG.contains("set alreadyOpen to"));
+        assert!(IMPORT_SONG.contains("on closeEverything(procName)"));
+        assert!(IMPORT_SONG.contains("my closeEverything(procName)"));
+        // 3. no `value of attribute "AXTitle"`: direct accessors, and a field is named by the text to its left.
+        assert!(!IMPORT_SONG.contains("attribute \"AXTitle\""));
+        assert!(IMPORT_SONG.contains("on labelOf(e, els)"));
+        // 4. MultiTracks is the last of three unnamed check boxes, confirmed on.
+        assert!(IMPORT_SONG.contains("(count of cbIdx) is 3"));
+        assert!(IMPORT_SONG.contains("item 3 of cbIdx"));
+        // 5. Down then Return while the Search field still has the keyboard.
+        assert!(IMPORT_SONG.contains("key code 125") && IMPORT_SONG.contains("key code 36"));
+        // 6. the Library is SET to Songs.
+        assert!(IMPORT_SONG.contains("whose name is \"Songs\""));
+        // 7. the number is typed one digit at a time and the one row must show the song's title, else the last digit is typed again.
+        assert!(IMPORT_SONG.contains("repeat with ch in (characters of songId)"));
+        assert!(IMPORT_SONG.contains("expectTitle"));
+        assert!(IMPORT_SONG.contains("Nothing was imported."));
+        // Lines Per Slide: the slider is set to 1, 2 or 4 and read back before Import is pressed.
+        assert!(
+            IMPORT_SONG.contains("AXSlider") && IMPORT_SONG.contains("on setSlider(sl, wantN)")
+        );
+        assert!(IMPORT_SONG.contains("The lines per slide must be 1, 2 or 4."));
+        // The arguments: number, name, playlist, title, lines.
+        assert!(IMPORT_SONG.contains("(count of argv) > 5"));
+    }
+
+    #[test]
+    fn the_playlist_script_only_compares_clicks_one_menu_entry_and_types_nothing() {
+        for step in [
+            "find the song's row",
+            "open the row's menu",
+            "choose Add to",
+            "choose the playlist",
+            "find the song in the playlist",
+        ] {
+            assert!(PLAYLIST_ADD.contains(step), "{step}");
+        }
+        assert!(!PLAYLIST_ADD.contains("do shell script"));
+        assert!(!PLAYLIST_ADD.contains("keystroke"));
+        // The only key it sends is Escape (to close the menu it opened), and only while ProPresenter is the front app.
+        assert_eq!(PLAYLIST_ADD.matches("key code").count(), 1);
+        assert!(PLAYLIST_ADD.contains("key code 53"));
+        assert!(PLAYLIST_ADD.contains("on assertFront(procName)"));
+        // The unnamed entries are chosen by place, and only when the list is exactly as long as there are playlists.
+        assert!(PLAYLIST_ADD.contains("subSize is not playlistCount"));
+        assert!(PLAYLIST_ADD.contains("There are \" & (count of libraryRows) & \" rows named"));
+        assert!(!PLAYLIST_ADD.contains("repeat with e in"));
+        assert!(PLAYLIST_ADD.contains("set els to entire contents of"));
+        // The drag is the swift program's, from two numbers.
+        assert!(DRAG_SWIFT.contains("leftMouseDragged") && DRAG_SWIFT.contains("let steps = 25"));
+    }
+
+    #[test]
+    fn the_answers_of_the_playlist_script_are_read_by_their_first_word() {
+        assert_eq!(parse_playlist_add_answer("ADDED"), Ok(None));
+        assert_eq!(
+            parse_playlist_add_answer("ADDED|It was not moved."),
+            Ok(None)
+        );
+        assert_eq!(
+            parse_playlist_add_answer("DRAG|130|841|130|781"),
+            Ok(Some(Drag {
+                from: (130, 841),
+                to: (130, 781)
+            }))
+        );
+        assert_eq!(
+            Drag {
+                from: (1, 2),
+                to: (3, 4)
+            }
+            .args(),
+            ["1", "2", "3", "4"].map(String::from)
+        );
+        for bad in [
+            "DRAG|1|2|3",
+            "DRAG|a|2|3|4",
+            "DRAG|-1|2|3|4",
+            "DRAG|1|2|3|99999",
+            "OK|x.pro",
+            "whatever",
+            "",
+        ] {
+            assert!(parse_playlist_add_answer(bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(
+            parse_playlist_add_answer("ERR|choose the playlist|The Add to list has 3 entries."),
+            Err(LinkError::Screen {
+                step: "choose the playlist".into(),
+                message: "The Add to list has 3 entries.".into()
+            })
+        );
+    }
+
+    #[test]
+    fn the_scripts_get_their_values_as_arguments_in_a_fixed_order() {
+        let import = import_args(&ImportRequest {
+            multitracks_id: "28708".into(),
+            name: "I Thank God (MultiTracks)".into(),
+            playlist: None,
+            title: Some("I Thank God".into()),
+            lines_per_slide: Some(4),
+        });
+        assert_eq!(
+            import,
+            ["28708", "I Thank God (MultiTracks)", "", "I Thank God", "4"]
+        );
+        let bare = import_args(&ImportRequest {
+            multitracks_id: "1".into(),
+            name: "A".into(),
+            playlist: Some("Sunday".into()),
+            title: None,
+            lines_per_slide: None,
+        });
+        assert_eq!(bare, ["1", "A", "Sunday", "", ""]);
+        let add = playlist_add_args(&ScreenAdd {
+            library: "Playback".into(),
+            item: "Song (1)".into(),
+            playlist: "Sunday".into(),
+            playlist_index: 2,
+            playlists: 5,
+            after: None,
+        });
+        assert_eq!(add, ["Playback", "Song (1)", "Sunday", "2", "5", ""]);
+    }
+
+    /// Where macOS has them, the real compilers read the bundled scripts: `osacompile` for the AppleScripts, `swiftc -parse` for the
+    /// Swift programs. A computer without them (any other CI job) skips this.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn the_bundled_scripts_compile_with_the_macos_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, text) in [
+            ("check_access.applescript", CHECK_ACCESS),
+            ("import_song.applescript", IMPORT_SONG),
+            ("select_library.applescript", SELECT_LIBRARY),
+            ("playlist_add.applescript", PLAYLIST_ADD),
+        ] {
+            let source = dir.path().join(name);
+            std::fs::write(&source, text).unwrap();
+            let out = std::process::Command::new("/usr/bin/osacompile")
+                .arg("-o")
+                .arg(dir.path().join(format!("{name}.scpt")))
+                .arg(&source)
+                .output()
+                .expect("osacompile starts");
+            assert!(
+                out.status.success(),
+                "{name}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        for (name, text) in [("click.swift", CLICK_SWIFT), ("drag.swift", DRAG_SWIFT)] {
+            let source = dir.path().join(name);
+            std::fs::write(&source, text).unwrap();
+            let Ok(out) = std::process::Command::new("/usr/bin/xcrun")
+                .args(["swiftc", "-parse"])
+                .arg(&source)
+                .output()
+            else {
+                continue;
+            };
+            // No Swift compiler on this computer: nothing to check.
+            if String::from_utf8_lossy(&out.stderr).contains("unable to find utility") {
+                continue;
+            }
+            assert!(
+                out.status.success(),
+                "{name}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
         }
     }
 
@@ -397,6 +719,7 @@ mod tests {
         for (name, text) in [
             ("select_library", SELECT_LIBRARY),
             ("import_song", IMPORT_SONG),
+            ("playlist_add", PLAYLIST_ADD),
         ] {
             assert!(
                 !text.contains("repeat with e in"),

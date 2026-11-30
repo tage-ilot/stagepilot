@@ -5,11 +5,18 @@
 ### Added
 
 - **StagePilot is prepared for the Mac App Store.** A sandboxed edition is built from the same code (see `docs/mac-app-store.md`). It is updated by the App Store, asks you once to choose the ProPresenter folder, and can import the settings of the direct-download StagePilot. The direct-download StagePilot is unchanged.
+- **StagePilot Companion** (a small separate app, for the Mac App Store edition of StagePilot). The App Store runs StagePilot in a sandbox that cannot be given macOS's Accessibility permission, so the Presenter Link's clicking in ProPresenter (the Search import, adding a song to a playlist, choosing the Playback library) is done by this app instead. Install it once from the release page, open it, copy the code its window shows (once) into StagePilot's Presenter Link (**Pair the Companion**) and allow it in macOS (**Ask macOS to allow it**). Until then the Presenter Link says **The Companion is not installed** (or not running, needs pairing, **Update the Companion**) with the next step, still adds the songs ProPresenter already has, and never blocks the rest of StagePilot. The direct-download StagePilot is unchanged: it still clicks through ProPresenter itself.
+
+### Fixed
+
+- **The Presenter Link's Search import works on the iMac.** Found by running it there: the script no longer stops at once with "Can't make seconds into type number" and no longer leaves the Search panel open; it uses a panel that is already open, finds its fields by the text beside them, sets the Library to Songs, opens the Import dialog from the Search field, types the song number one digit at a time and imports only when the one result shows the song's title (ProPresenter could show the answer for the number typed before, and the wrong song was imported twice). A file that still comes out with another MultiTracks number is never copied from. The Import dialog's Lines Per Slide is set too (the helper is 0.1.3).
+- **A song ProPresenter imported itself can be copied.** It has no blank Count Off group, which used to block the first section; the copy now makes one blank slide for Count Off in front, so Count Off is slide 0.
+- **A copy ProPresenter has not opened can still go into the playlist on a Mac.** ProPresenter refuses such a copy through its API; StagePilot now writes the songs ProPresenter has opened, then adds each unopened copy through ProPresenter's own screen (right-click, Add to, the playlist), drags it into place and reads the playlist back, naming every difference. Windows keeps the old message.
 
 ### Changed
 
+- **A song with no lyrics is never made.** The "no lyrics yet" copy is gone. When no file has the Playback song's number and the import cannot be done, the row keeps its real reason and offers: try again, pick another ProPresenter song, or skip.
 - **The privacy policy and the App Store answers now say plainly what the check-in is.** Whenever StagePilot runs it sends a random installation ID, the computer's name and a city to our server about every 6 hours (our server also sees the internet address), for counting installs. The Mac App Store edition declares it as collected, linked, not for tracking, and its privacy manifest lists it. Nothing the app sends changed.
-
 - The app is signed with the JPL Bible Church Ministries Developer ID and notarized by Apple; the first update to this version asks again for the keychain, microphone and local network permissions once.
 
 ## [2.46.0] - 2026-11-28

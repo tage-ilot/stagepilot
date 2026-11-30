@@ -68,6 +68,7 @@ fn wanted(ref_id: &str, title: &str, position: u32, id: Option<u64>, names: &[&s
         rental_expired: false,
         as_is: false,
         plan_name: None,
+        lines_per_slide: None,
     }
 }
 
@@ -83,6 +84,7 @@ fn titled(ref_id: &str, title: &str, position: u32) -> WantedSong {
         rental_expired: false,
         as_is: true,
         plan_name: None,
+        lines_per_slide: None,
     }
 }
 
@@ -1265,6 +1267,8 @@ async fn a_copy_that_propresenter_has_not_opened_is_named_and_try_again_works_on
 ) {
     let rig = rig(Loading::Immediately);
     rig.api.set_unopened_copies(true);
+    // Windows: no screen step of any kind is tried, the person adds the copy by hand.
+    rig.host.set_os("Windows");
     let req = request(
         &rig,
         vec![wanted("1", "Alpha", 1, Some(1001), &["Intro"])],
@@ -1313,6 +1317,8 @@ async fn one_unopened_copy_blocks_the_whole_write_and_is_named_while_the_rest_wa
 ) {
     let rig = rig(Loading::Immediately);
     rig.api.set_unopened_copies(true);
+    // Windows: no screen step of any kind is tried, the person adds the copy by hand.
+    rig.host.set_os("Windows");
     // Beta goes in as it is (its file was there from the start); only Alpha's new copy is unopened.
     let req = request(
         &rig,
@@ -1373,6 +1379,8 @@ async fn several_unopened_copies_are_all_named_and_a_refusal_for_another_reason_
 ) {
     let rig = rig(Loading::Immediately);
     rig.api.set_unopened_copies(true);
+    // Windows: no screen step of any kind is tried, the person adds the copy by hand.
+    rig.host.set_os("Windows");
     let req = request(
         &rig,
         vec![

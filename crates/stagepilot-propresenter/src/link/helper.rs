@@ -8,14 +8,15 @@
 //!   network is never asked, not even the question. A name is looked up and every address it gives must be private; the
 //!   connection then goes to the address that was checked.
 //! * Time limits: 3 s for the small reads (`info`, `list_library`, `ensure_library`), 15 s for the song index, 30 s for a file
-//!   and for `select_library`, 60 s for an import. An answer is read up to a fixed size and no further.
+//!   and for `select_library`, 150 s for an import, 100 s for an add on screen. An answer is read up to a fixed size and no further.
 
 use super::paths::{
-    ensure_name, import_name, library_name, playlist_name, sha256_hex, song_file_name, song_number,
+    ensure_name, import_name, library_name, lines_per_slide, playlist_name, screen_name,
+    sha256_hex, song_file_name, song_number, song_title,
 };
 use super::{
-    HostInfo, IndexEntry, LibraryFile, LinkError, ProPresenterHost, SelectOutcome, MAX_FILE_BYTES,
-    PLAYBACK_LIBRARY,
+    HostInfo, ImportRequest, IndexEntry, LibraryFile, LinkError, ProPresenterHost, ScreenAdd,
+    SelectOutcome, MAX_FILE_BYTES, PLAYBACK_LIBRARY,
 };
 use async_trait::async_trait;
 use hmac::{Hmac, Mac};
@@ -32,7 +33,8 @@ const MIN_KEY_LEN: usize = 32;
 const SMALL: Duration = Duration::from_secs(3);
 const INDEX_TIME: Duration = Duration::from_secs(15);
 const FILE_TIME: Duration = Duration::from_secs(30);
-const IMPORT_TIME: Duration = Duration::from_secs(60);
+const IMPORT_TIME: Duration = Duration::from_secs(150);
+const PLAYLIST_ADD_TIME: Duration = Duration::from_secs(100);
 const SMALL_CAP: usize = 64 * 1024;
 const LIST_CAP: usize = 2 * 1024 * 1024;
 const INDEX_CAP: usize = 16 * 1024 * 1024;
@@ -560,22 +562,52 @@ impl ProPresenterHost for HelperHost {
         name: &str,
         playlist: Option<String>,
     ) -> Result<String, LinkError> {
-        let id = song_number(multitracks_id)?;
-        let name = import_name(name)?;
-        let playlist = playlist.unwrap_or_default();
+        self.import_song(&ImportRequest {
+            multitracks_id: multitracks_id.to_string(),
+            name: name.to_string(),
+            playlist,
+            title: None,
+            lines_per_slide: None,
+        })
+        .await
+    }
+
+    async fn import_song(&self, request: &ImportRequest) -> Result<String, LinkError> {
+        let id = song_number(&request.multitracks_id)?;
+        let name = import_name(&request.name)?;
+        let playlist = request.playlist.clone().unwrap_or_default();
         playlist_name(&playlist)?;
-        let value = self
-            .post_json(
-                "/import",
-                &json!({"id": id, "name": name, "playlist": playlist}),
-                IMPORT_TIME,
-            )
-            .await?;
+        let mut body = json!({"id": id, "name": name, "playlist": playlist});
+        // A helper older than 0.1.3 ignores both; the MultiTracks number of the imported file is checked afterwards in any case.
+        if let Some(title) = request.title.as_deref() {
+            body["title"] = json!(song_title(title)?);
+        }
+        if let Some(lines) = request.lines_per_slide {
+            body["lines_per_slide"] = json!(lines_per_slide(lines)?);
+        }
+        let value = self.post_json("/import", &body, IMPORT_TIME).await?;
         value
             .get("file")
             .and_then(Value::as_str)
             .map(str::to_string)
             .ok_or(LinkError::Unreadable)
+    }
+
+    async fn playlist_add_by_screen(&self, request: &ScreenAdd) -> Result<(), LinkError> {
+        let body = json!({
+            "library": library_name(&request.library)?,
+            "item": screen_name(&request.item)?,
+            "playlist": screen_name(&request.playlist)?,
+            "playlist_index": request.playlist_index,
+            "playlists": request.playlists,
+            "after": match &request.after {
+                Some(after) => json!(screen_name(after)?),
+                None => Value::Null,
+            },
+        });
+        self.post_json("/playlist-add", &body, PLAYLIST_ADD_TIME)
+            .await
+            .map(|_| ())
     }
 
     async fn select_library(&self, name: &str) -> Result<SelectOutcome, LinkError> {
