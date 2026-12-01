@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="What StagePilot and StagePilot Live keep, what leaves your computer, and who sees it.">
+  <meta name="referrer" content="no-referrer">
+  <title>StagePilot privacy policy</title>
+  <style>
+    :root { color-scheme: dark light; --bg:#090d12; --panel:#0f1720; --text:#f8f4ec; --body:#cbd5e1; --muted:#94a3b8; --accent:#c7231d; --link:#77dadd; --line:#223142; }
+    @media (prefers-color-scheme: light) { :root { --bg:#ffffff; --panel:#f3f5f8; --text:#111827; --body:#1f2937; --muted:#4b5563; --accent:#c7231d; --link:#0b6b70; --line:#cbd5e1; } }
+    * { box-sizing: border-box; }
+    body { margin:0; background:var(--bg); color:var(--body); font:17px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+    .skip { position:absolute; left:-999px; top:0; background:var(--text); color:var(--bg); padding:.5rem 1rem; }
+    .skip:focus { left:0; z-index:10; }
+    header, main, footer { max-width: 46rem; margin: 0 auto; padding: 0 1.25rem; }
+    header { padding-top:1.5rem; padding-bottom:1rem; border-bottom:3px solid var(--accent); }
+    header img { display:block; height:52px; width:auto; }
+    nav ul { list-style:none; margin:.75rem 0 0; padding:0; display:flex; gap:1.25rem; flex-wrap:wrap; }
+    h1 { color:var(--text); font-size:2rem; line-height:1.2; margin:1.5rem 0 .25rem; }
+    h2 { color:var(--text); font-size:1.4rem; margin:2.2rem 0 .5rem; border-top:1px solid var(--line); padding-top:1.2rem; }
+    h3 { color:var(--text); font-size:1.1rem; margin:1.4rem 0 .3rem; }
+    a { color:var(--link); text-underline-offset:2px; }
+    a:focus-visible, summary:focus-visible { outline:3px solid var(--link); outline-offset:2px; }
+    p, li { max-width: 40rem; }
+    .meta { color:var(--muted); margin:0 0 1rem; }
+    .summary { background:var(--panel); border-left:4px solid var(--accent); padding:.75rem 1.1rem; margin:1.25rem 0; }
+    .summary ul { margin:.25rem 0; }
+    table { border-collapse:collapse; width:100%; margin:1rem 0; font-size:.95rem; }
+    caption { text-align:left; color:var(--muted); padding-bottom:.4rem; }
+    th, td { text-align:left; vertical-align:top; padding:.55rem .6rem; border:1px solid var(--line); }
+    th { background:var(--panel); color:var(--text); }
+    code { background:var(--panel); padding:.05rem .3rem; border-radius:3px; font-size:.92em; }
+    footer { padding-top:1.5rem; padding-bottom:3rem; margin-top:2.5rem; border-top:1px solid var(--line); color:var(--muted); font-size:.95rem; }
+    @media (max-width:40rem) { table, thead, tbody, tr, th, td { display:block; } thead { position:absolute; left:-999px; } td { border-top:0; } tr { margin-bottom:1rem; border-top:1px solid var(--line); } td::before { content:attr(data-label) ": "; color:var(--text); font-weight:600; } }
+  </style>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to the content</a>
+  <header>
+    <picture>
+      <source media="(prefers-color-scheme: light)" srcset="../img/title-light.png">
+      <img src="../img/title-dark.png" alt="StagePilot" height="52">
+    </picture>
+    <nav aria-label="Pages">
+      <ul>
+        <li><a href="../">Home</a></li>
+        <li><a href="./">Privacy policy</a></li>
+        <li><a href="support.html">Support</a></li>
+        <li><a href="https://github.com/tage-ilot/stagepilot">Source code</a></li>
+      </ul>
+    </nav>
+  </header>
+  <main id="main">
+    <h1>Privacy policy</h1>
+    <p class="meta">For StagePilot and StagePilot Live (the Mac App Store edition of the same app). Last updated: November 29, 2026</p>
+
+    <div class="summary">
+      <p><strong>The short version</strong></p>
+      <ul>
+        <li>StagePilot runs on your computer. Your settings, logs, song order and keys stay there.</li>
+        <li>We do not sell data, show ads, use third-party analytics or tracking software, or build a profile of you. The only statistics we keep are the install counts that come from the check-in described next.</li>
+        <li>Whenever the app is running (the StagePilot download and the Mac App Store edition alike), it contacts our server about every 6 hours to say it exists. It sends a random installation ID, the computer's name and a city name, and our server sees the computer's internet (IP) address. We use this only to count installs and see roughly where they are. It is linked to your installation, never used to track you. You cannot switch it off inside the app yet. Details and how to have it deleted are below.</li>
+        <li>Everything else that leaves your computer happens only because you turned a feature on or pressed a button.</li>
+      </ul>
+    </div>
+
+    <h2 id="who">Who is responsible</h2>
+    <p>JPL Church (&ldquo;we&rdquo;) publishes StagePilot, a free, open-source tool that helps a church production team follow a service plan across Planning Center, ProPresenter, MultiTracks Playback and lighting. &ldquo;StagePilot Live&rdquo; is the name of the same app on the Mac App Store. This policy covers both. The source code is public at <a href="https://github.com/tage-ilot/stagepilot">github.com/tage-ilot/stagepilot</a>, so every claim here can be checked against it.</p>
+
+    <h2 id="local">What StagePilot keeps on your computer</h2>
+    <ul>
+      <li><strong>Settings and plans:</strong> the addresses of your other production computers, your song order and light settings, and the last service plan loaded from Planning Center.</li>
+      <li><strong>Sign-ins and keys:</strong> the Planning Center sign-in, the keys that pair StagePilot with helper programs, and the key that identifies this installation to our server are stored in your computer's keychain (Keychain on a Mac, Credential Manager on Windows), not in the settings file.</li>
+      <li><strong>Logs:</strong> a text log of what the app did, in the app's own folder, kept in three rolling files of up to 5 MB each.</li>
+      <li><strong>Microphone:</strong> if you record lights for a song, StagePilot measures how loud the room is. It keeps only loudness numbers. It never saves or sends audio. macOS asks your permission first.</li>
+    </ul>
+    <p>We cannot see any of this unless you send it (see &ldquo;Send logs&rdquo; below). Removing the app does not remove its folder; delete the folder to remove the files.</p>
+
+    <h2 id="leaves">What leaves your computer</h2>
+    <table>
+      <caption>Everything the app sends over the internet, when, and whether you can stop it</caption>
+      <thead>
+        <tr><th scope="col">What</th><th scope="col">Where it goes</th><th scope="col">When</th><th scope="col">Can you stop it?</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <th scope="row">Check-in: a random installation ID, the computer's name, a city name, the time (our server also sees the computer's internet address)</th>
+          <td data-label="Where it goes">Our server (a Cloudflare Worker we run)</td>
+          <td data-label="When">Whenever the app is running: when it starts, then about every 6 hours while it is open. Whether or not Remote Access is on, in both the download and the Mac App Store edition.</td>
+          <td data-label="Can you stop it?">Not inside the app in this version. You can ask us to delete your record (see Contact). Quitting the app stops it.</td>
+        </tr>
+        <tr>
+          <th scope="row">City lookup: your internet address (which db-ip.com must see to answer) so the app can learn the name of your city</th>
+          <td data-label="Where it goes">db-ip.com</td>
+          <td data-label="When">About once a week</td>
+          <td data-label="Can you stop it?">Only by an advanced setting: start the app with the environment variable <code>STAGEPILOT_DISABLE_IP_LOOKUP=1</code> (not practical in the Mac App Store edition).</td>
+        </tr>
+        <tr>
+          <th scope="row">Remote Access: a private web address for your phone, and everything you do through it</th>
+          <td data-label="Where it goes">Our server sets it up; Cloudflare carries the traffic</td>
+          <td data-label="When">Only while you have Remote Access switched on</td>
+          <td data-label="Can you stop it?">Yes. Switch Remote Access off; the address is deleted.</td>
+        </tr>
+        <tr>
+          <th scope="row">Planning Center: your sign-in and the plans you read; if you confirm &ldquo;Update Planning Center&rdquo;, song lengths</th>
+          <td data-label="Where it goes">Planning Center</td>
+          <td data-label="When">Only after you sign in to Planning Center</td>
+          <td data-label="Can you stop it?">Yes. Choose Disconnect in the app, or remove StagePilot in Planning Center.</td>
+        </tr>
+        <tr>
+          <th scope="row">Bible verses: the reference and Bible version you ask for in VerseVision</th>
+          <td data-label="Where it goes">Our server, which asks a Bible text provider</td>
+          <td data-label="When">Only when you use the VerseVision page with no keys of your own</td>
+          <td data-label="Can you stop it?">Yes. Do not use that page, or enter your own Bible keys there.</td>
+        </tr>
+        <tr>
+          <th scope="row">Send logs: app version, operating system, a recent part of the app log, and the last Playback scan</th>
+          <td data-label="Where it goes">Our server</td>
+          <td data-label="When">Only when you press &ldquo;Send logs to developer&rdquo;</td>
+          <td data-label="Can you stop it?">Yes. Do not press it. &ldquo;Copy log&rdquo; only copies to your clipboard.</td>
+        </tr>
+        <tr>
+          <th scope="row">Update check (StagePilot download only, not the Mac App Store edition)</th>
+          <td data-label="Where it goes">GitHub</td>
+          <td data-label="When">After start, then about every 6 hours</td>
+          <td data-label="Can you stop it?">Not inside the app. The Mac App Store edition has no update check; the App Store updates it.</td>
+        </tr>
+      </tbody>
+    </table>
+    <p><strong>On your own network only:</strong> ProPresenter, MultiTracks Playback, Lightkey, lighting computers, MIDI and OSC devices, and the helper programs StagePilot gives to your other computers. StagePilot talks to them at addresses on your own network and refuses public addresses. Nothing about them goes to us.</p>
+    <p><strong>Not collected:</strong> no advertising or third-party analytics software, no automatic crash reports, no contacts, no photos, no payment information (the app is free), no advertising identifier, and nothing that follows you across other companies' apps or websites.</p>
+
+    <h3 id="checkin">More about the check-in</h3>
+    <p><strong>The check-in runs whenever StagePilot or StagePilot Live is running, whether or not Remote Access is on.</strong> It is for statistics: it lets us count how many copies are in use and roughly where, and it gives the app an identity for the optional features above. Each time, the app sends the random installation ID, the computer's name (the host name) and, when it has one, the city text from the weekly lookup. Because the request travels over the internet, our server also sees the computer's internet (IP) address. The app does not send its version, your operating system, your settings or your song and plan names. This data is linked to your installation (and the computer's name can contain a person's name). We do not use it to track you, we do not sell it and we do not share it with data brokers or advertisers. Our server stores, for each installation: the random ID, the computer's name as you have named it (which can contain a person's name, such as &ldquo;Pat's MacBook&rdquo;), the city text from the lookup above, the rough city, region and country that Cloudflare works out from the connection, and the time it was last seen. We do not store your internet address; for a short-lived limit on new sign-ups we keep a scrambled (hashed) form for 24 hours. We use the record only to run the service and to count installations. It is not linked to a Planning Center account or an Apple ID, and we never ask for your name.</p>
+
+    <h2 id="third">Other companies involved</h2>
+    <ul>
+      <li><strong>Cloudflare, Inc.</strong> runs our server, creates the Remote Access addresses and carries Remote Access traffic. See <a href="https://www.cloudflare.com/privacypolicy/">Cloudflare's privacy policy</a>.</li>
+      <li><strong>DB-IP (db-ip.com)</strong> answers the weekly city lookup and sees the internet address it is asked from. See <a href="https://db-ip.com/privacy">its privacy policy</a>.</li>
+      <li><strong>Planning Center (Ministry Centered Technologies)</strong> is your own account provider; it receives what you ask StagePilot to read or update. See <a href="https://www.planningcenter.com/privacy">its privacy policy</a>.</li>
+      <li><strong>GitHub, Inc. (Microsoft)</strong> hosts the download and the update check and sees the internet address of the check. See <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">its privacy statement</a>.</li>
+      <li><strong>Bible text providers</strong> (API.Bible, YouVersion and the ESV API from Crossway) answer verse requests that our server makes for you; they receive the passage reference, not who you are.</li>
+      <li><strong>Apple</strong> distributes StagePilot Live and handles downloads, updates and any diagnostics you choose to share with developers in your device settings, under <a href="https://www.apple.com/legal/privacy/">its own policy</a>.</li>
+    </ul>
+    <p>We do not sell or rent data, we do not share it for advertising, and we do not use it to track you.</p>
+
+    <h2 id="keep">How long we keep it</h2>
+    <ul>
+      <li><strong>Installation record (check-in):</strong> test installations are deleted automatically after 48 hours without a check-in. For other installations we do not yet delete records automatically. We keep them until we remove them, and we remove yours on request. We will say here if that changes.</li>
+      <li><strong>Remote Access address:</strong> deleted when you switch Remote Access off.</li>
+      <li><strong>Logs you send:</strong> deleted after 30 days (the clean-up runs when the next log arrives, so it can take a little longer).</li>
+      <li><strong>Bible passages:</strong> the text may be cached for up to 30 days; the ESV text is not cached. We keep only counts per installation for limits.</li>
+      <li><strong>Server logs:</strong> Our server runs on Cloudflare with Cloudflare's request logging switched on, which keeps basic request details for Cloudflare's own period. We use them only to fix problems.</li>
+    </ul>
+
+    <h2 id="choices">Your choices</h2>
+    <ul>
+      <li>Turn Remote Access, Planning Center, the Bible service and Send logs on or off as described above.</li>
+      <li>Disconnect Planning Center in the app, or revoke StagePilot in your Planning Center account.</li>
+      <li>Deny the microphone in System Settings &gt; Privacy &amp; Security &gt; Microphone.</li>
+      <li>Ask us to delete the record for your installation, or to tell you what we hold. Because the record is tied to a random ID rather than your name, tell us your computer's name and the city it reports so we can find it. Please do not post private details in a public issue (see Contact).</li>
+      <li>Depending on where you live (for example California, the European Economic Area or the United Kingdom) you may have additional rights to access, correct or delete data. We will honor a reasonable request wherever you are.</li>
+    </ul>
+
+    <h2 id="security">Security</h2>
+    <p>Everything sent to our server uses HTTPS. Keys and sign-ins are kept in the system keychain. Remote Access needs a PIN or sign-in and shows only the same pages the app shows. The Mac App Store edition runs in the Apple App Sandbox. No system is perfectly secure, and a team that connects StagePilot to a production network should treat it like any other control tool.</p>
+
+    <h2 id="children">Children</h2>
+    <p>StagePilot is a tool for church production teams and is not directed at children. We do not knowingly collect personal information from children. If you believe a child's information reached us, contact us and we will delete it.</p>
+
+    <h2 id="changes">Changes to this policy</h2>
+    <p>When what the app sends changes, we will update this page and its effective date before the new version is released. The history of this page is public in the <a href="https://github.com/tage-ilot/stagepilot/commits/main/docs/privacy">repository</a>.</p>
+
+    <h2 id="contact">Contact</h2>
+    <p>Ask questions, report a privacy problem, or request deletion by opening an issue at <a href="https://github.com/tage-ilot/stagepilot/issues">github.com/tage-ilot/stagepilot/issues</a>. Issues are public, so do not put private information in one; say you want a private way to talk and we will arrange it.</p>
+    <p>Email: <a href="mailto:jplmediaarts@gmail.com">jplmediaarts@gmail.com</a></p>
+    <p>JPL Church</p>
+  </main>
+  <footer>
+    <p>StagePilot and StagePilot Live are published by JPL Church This page is plain HTML: no scripts, no cookies, no tracking, no outside fonts or images.</p>
+  </footer>
+</body>
+</html>

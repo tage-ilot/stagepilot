@@ -5,4 +5,10 @@
  * `data_folder` is where ProPresenter keeps its libraries on the ProPresenter computer; left out, the default
  * `~/Documents/ProPresenter` is used (on this computer for the Local connection, on the other one the helper's own setting).
  */
-export type ProPresenterLinkSettings = { data_folder?: string, };
+export type ProPresenterLinkSettings = { data_folder?: string, 
+/**
+ * The Mac App Store edition only (sandbox): the security-scoped bookmark (base64) of the folder the person chose with
+ * the open dialog. The path in `data_folder` is the same folder, for display; the bookmark is what lets the sandbox
+ * open it again at the next start. Opaque, not secret, and never written by the direct-download edition.
+ */
+data_folder_bookmark?: string, };

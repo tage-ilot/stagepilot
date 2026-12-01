@@ -850,9 +850,15 @@ describe("Services hold-until-saved conformance (guard)", () => {
 });
 
 describe("the service date picker in the Services panel", () => {
-  // The plans below are dated Nov 2026; the picker hides past services, so the test pins "today" (only Date, not the timers).
-  beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date("2026-11-20T12:00:00")); });
-  afterEach(() => { vi.useRealTimers(); });
+  // The fixtures' services are Nov 22 and Nov 29, 2026 (upcoming and next); the picker reads the clock, so it is set to the week
+  // before them. Without this the test fails as soon as the real date passes them.
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-11-20T20:00:00Z"));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
   const choice = { pending: false, error: null, announcement: "", pick: vi.fn(), back: vi.fn() };
   const answer = {
     plans: [

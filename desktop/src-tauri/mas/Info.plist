@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Merged over desktop/src-tauri/Info.plist by tauri.mas.conf.json. The base file's usage texts (microphone, local network) stay.
+  NSAppleEventsUsageDescription is the direct-download edition's (scripts/build_mas.sh removes it from the staged bundle): the App
+  Store edition sends no Apple Events.
+-->
+<plist version="1.0">
+<dict>
+  <key>LSApplicationCategoryType</key>
+  <string>public.app-category.productivity</string>
+  <!-- Export compliance: see docs/mac-app-store.md. StagePilot carries its own TLS (Rust and the Go cloudflared), so it is not
+       covered by the "encryption of the operating system only" exemption. -->
+  <key>ITSAppUsesNonExemptEncryption</key>
+  <true/>
+</dict>
+</plist>

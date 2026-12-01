@@ -10,6 +10,7 @@ import type {
   HealthResponse,
   SettingsResponse,
 } from "../types";
+import { ImportDirectSettings } from "./ImportDirectSettings";
 import { ButtonSpinner, RemoteAccessPanel } from "./RemoteAccessPanel";
 import { SetupPanelHeader } from "./SetupPanelHeader";
 import { Button } from "./ui/Button";
@@ -458,7 +459,12 @@ export function BackendSetupPanel({
         </>
       )}
       saveBar={<SaveBar onDiscard={discard} onRetry={save} onSave={save} state={saveState} />}
-      below={<SendAllLogsButton />}
+      below={(
+        <>
+          <SendAllLogsButton />
+          <ImportDirectSettings />
+        </>
+      )}
     />
   );
 }

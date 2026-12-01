@@ -90,6 +90,9 @@ jobs:
       - name: Helper signing script tests
         run: node --test scripts/helper_signing.test.mjs
 
+      - name: Privacy pages (well formed, no request to another host)
+        run: node --test scripts/privacy_pages.test.mjs
+
   multitracks-cues:
     name: MultiTracks cues — Node 22
     runs-on: ubuntu-24.04
@@ -176,6 +179,15 @@ jobs:
 
       - name: Compile-check desktop shell on Linux
         run: cargo check --manifest-path desktop/src-tauri/Cargo.toml
+
+      - name: Compile-check the Mac App Store flavor (no updater) and lint it
+        run: |
+          cargo check --manifest-path desktop/src-tauri/Cargo.toml --no-default-features --features mas
+          cargo clippy --manifest-path desktop/src-tauri/Cargo.toml --all-targets --no-default-features --features mas -- -D warnings
+          bash scripts/build_mas.sh --check
+
+      - name: Run the Mac App Store flavor's desktop tests
+        run: cargo test --manifest-path desktop/src-tauri/Cargo.toml --no-default-features --features mas
 
       - name: Run Linux-compatible desktop tests
         run: cargo test --manifest-path desktop/src-tauri/Cargo.toml
@@ -319,3 +331,10 @@ jobs:
 
       - name: Run macOS desktop lifecycle tests
         run: cargo test --manifest-path desktop/src-tauri/Cargo.toml
+
+      # The Mac App Store flavor on a real Mac: its bookmark calls (src/mas_bookmark.rs) are macOS-only code.
+      - name: Compile-check the Mac App Store flavor on macOS
+        run: cargo check --manifest-path desktop/src-tauri/Cargo.toml --no-default-features --features mas
+
+      - name: Run the Mac App Store flavor's desktop tests (bookmark round trip)
+        run: cargo test --manifest-path desktop/src-tauri/Cargo.toml --no-default-features --features mas

@@ -10,6 +10,7 @@ import { canTryAgain, IMPORT_SONGS, IMPORTING, PLAYING_WORDS, presenterSummary, 
 import { PlaylistPicker, PreviewBody, Progress, Reason, Result } from "./AddSongsParts";
 import { PresenterSongList } from "./PresenterSongList";
 import { PRESENTER_LINK_NAME, PRESENTER_LINK_OPEN_KEY } from "./proPresenterLinkState";
+import { folderNeedsChoice, ProPresenterFolderCard } from "./ProPresenterFolderCard";
 import { ActionButton, ActionRow, OptionalBand, SectionNotice } from "./sections";
 
 /**
@@ -58,7 +59,9 @@ function PresenterLinkBody({ library, link, plan, playing }: { library?: Playbac
   const key = `${phase}|${problem ?? ""}`;
   const [foldedAt, setFoldedAt] = useState<string | null>(null);
   const locked = running || working;
-  const forceOpen = locked || ((phase !== "choose" || problem !== null) && foldedAt !== key);
+  // App Store edition: with no folder StagePilot can open there is nothing to import from, and the one thing to do is in view.
+  const needsFolder = folderNeedsChoice(link);
+  const forceOpen = locked || needsFolder || ((phase !== "choose" || problem !== null) && foldedAt !== key);
 
   // The section is always drawn. While the Link is not ready (no ProPresenter connection, or no Link) it shows, greyed, what it will
   // do and nothing in it can be pressed; only its own open/close header works. A job that is running or has ended is never locked.
@@ -74,6 +77,7 @@ function PresenterLinkBody({ library, link, plan, playing }: { library?: Playbac
     <div className="flex flex-col gap-3" data-phase={phase} data-testid="presenter-link-section">
       <p aria-live="polite" className="sr-only" data-testid="add-songs-live" role="status">{add.announcement}</p>
       <OptionalBand defaultOpen={false} forceOpen={forceOpen} headingId={ids.heading} onOpenChange={(next) => setFoldedAt(next ? null : key)} persistKey={PRESENTER_LINK_OPEN_KEY} summary={summary} summaryTestId="presenter-link-summary" title={PRESENTER_LINK_NAME} tone="presentation">
+        <ProPresenterFolderCard link={link} />
         <fieldset className={`m-0 min-w-0 space-y-4 border-0 p-0${notReady ? " opacity-60" : ""}`} data-locked={notReady || undefined} disabled={notReady}>
           <PlaylistPicker add={add} />
           {!add.linkReady && !notReady && <SectionNotice tone="warning"><span data-testid="add-songs-link-gone" title="Nothing was changed.">{`${PRESENTER_LINK_NAME} not ready: nothing changed`}</span></SectionNotice>}

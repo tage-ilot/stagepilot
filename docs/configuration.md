@@ -397,6 +397,9 @@ public internet address belongs to, and reports only that city text (for example
 StagePilot. There is no setting for this. To turn it off, start StagePilot with
 `STAGEPILOT_DISABLE_IP_LOOKUP=1`.
 
+Everything else that leaves the computer, flavor by flavor, is listed in
+[privacy-data-inventory.md](privacy-data-inventory.md); the public policy is `privacy/index.html`.
+
 ## Helper updates
 
 `helper_auto_update` in `settings.json` (a boolean, **on** unless the file says `false`) lets StagePilot send its bundled Library Link

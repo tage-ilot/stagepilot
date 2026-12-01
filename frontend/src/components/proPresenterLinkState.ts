@@ -1,4 +1,4 @@
-import type { LinkState, LinkStatus } from "../propresenterLink";
+import type { CompanionState, LinkState, LinkStatus } from "../propresenterLink";
 import type { ProPresenterStatusResponse } from "../types";
 import type { LiveLinkLine, PillPart } from "./playbackLiveLinkState";
 import type { Tone } from "./ui/types";
@@ -63,12 +63,34 @@ export function importBlockedWords(blocker: string | undefined | null): string {
 /** The Link can add songs ProPresenter already has, but not load a missing one from ProPresenter's Search. */
 export const importBlocked = (status: LinkStatus | null): boolean => status?.state === "ready" && !status.can_import;
 
+/**
+ * The Mac App Store edition cannot drive ProPresenter's screen itself: the StagePilot Companion does. While it is not ready the line says
+ * which step is next, in plain words (`The Companion is not installed`); the songs ProPresenter already has can still be added, and the
+ * rest is added by hand in ProPresenter. Nothing here is an error.
+ */
+export const COMPANION_WORDS: Record<CompanionState, string> = {
+  not_installed: "The Companion is not installed",
+  not_answering: "The Companion is not running",
+  needs_pairing: "The Companion needs pairing",
+  outdated: "Update the Companion",
+  needs_access: "The Companion needs permission",
+  ready: "The Companion is ready",
+};
+
+/** The Companion's state when it is the one thing between this computer and a screen job; `null` in every other edition and once it is ready. */
+export function companionWaiting(status: LinkStatus | null): CompanionState | null {
+  const state = status?.mode === "local" ? status.companion?.state : undefined;
+  return state && state !== "ready" ? state : null;
+}
+
 /** The Presenter Link line: `Ready, on this computer`, `Ready, version 0.1.0`, `Not installed`, `Update available, version 0.1.0`... */
 export function linkLine(status: LinkStatus | null, hasComputer: boolean): LiveLinkLine {
   if (!hasComputer) return { tone: "idle", text: "Not installed" };
   if (!status) return { tone: "idle", text: "Checking…" };
   const local = status.mode === "local";
   const where = local ? ", on this computer" : "";
+  const waiting = companionWaiting(status);
+  if (waiting && status.state === "ready") return { tone: waiting === "not_installed" ? "idle" : "info", text: `${COMPANION_WORDS[waiting]}${where}` };
   const withVersion = !local && status.version ? `, version ${status.version}` : "";
   if (status.mode === null) return { tone: LINK_TONE.not_installed, text: "Not installed" };
   switch (status.state) {
@@ -91,6 +113,8 @@ export function linkPill(status: LinkStatus | null, hasComputer: boolean): PillP
   if (!hasComputer) return { word: "Not installed", tone: "idle" };
   if (!status) return { word: "Checking", tone: "idle" };
   if (status.mode === null) return { word: "Not installed", tone: "idle" };
+  const waiting = companionWaiting(status);
+  if (waiting && status.state === "ready") return { word: waiting === "outdated" ? "Update the Companion" : "Needs the Companion", tone: waiting === "not_installed" ? "idle" : "info" };
   switch (status.state) {
     case "ready": return status.can_import ? { word: "Connected", tone: "success" } : { word: "Limited", tone: "info" };
     case "outdated": return { word: "Update available", tone: "info" };
@@ -108,6 +132,8 @@ export function linkPill(status: LinkStatus | null, hasComputer: boolean): PillP
  */
 export function linkNote(status: LinkStatus | null): string | null {
   if (!status || status.mode === null) return null;
+  // The Companion's own card says what to do; the blocker would only repeat it.
+  if (companionWaiting(status)) return null;
   if (importBlocked(status)) {
     const fix = status.import_blocker ?? "";
     return `StagePilot can add songs ProPresenter already has, but cannot load a missing song from ProPresenter's search. ${fix}`.trim();

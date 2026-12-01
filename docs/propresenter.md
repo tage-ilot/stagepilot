@@ -108,6 +108,16 @@ To try it without ProPresenter: `python3 tools/fake_propresenter_link.py --port 
 runs the real helper on a temporary folder with the screen replaced; `tools/fake_propresenter_api.py` stands in for ProPresenter's
 own HTTP API (libraries and playlists) for the later arrangement work.
 
+### The StagePilot Companion (Mac App Store edition)
+
+In the Mac App Store edition StagePilot is sandboxed and cannot click through ProPresenter's screen, so the screen steps of this
+page (the Search import, Add to playlist, choosing the Playback library) are asked of **StagePilot Companion**, a small separate
+app installed once. Everything else on this page is unchanged, and the direct-download StagePilot still does the clicking itself.
+`GET /api/v1/propresenter-link/status` then carries a `companion` object (`state`: `not_installed`, `not_answering`,
+`needs_pairing`, `outdated`, `needs_access`, `ready`; `message`; `version`; `minimum_version`; `install_url`), left out in every
+other edition; `POST /api/v1/propresenter-link/companion {code}` pairs (the code is kept only when the Companion accepts it) and
+`DELETE` forgets it. The Companion's state never changes the header's verdict. Details: [mac-app-store.md](mac-app-store.md).
+
 ## Adding songs to a playlist
 
 StagePilot can put the songs of the service into one ProPresenter playlist, at a section you choose. The button is **Import songs to ProPresenter**

@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The Mac App Store edition (docs/mac-app-store.md): the App Sandbox and exactly what StagePilot needs inside it. Xcode signs the app
+  with this file; it fills in the application identifier and the team from the provisioning profile, and replaces
+  $(AppIdentifierPrefix) with the team's prefix. Do not add an entitlement without a feature that needs it.
+  Not here on purpose: com.apple.security.automation.apple-events (the screen scripting of ProPresenter moved to the StagePilot
+  Companion, a separate app outside the sandbox), temporary exceptions, and every file-access entitlement except the two below.
+-->
+<plist version="1.0">
+<dict>
+  <!-- The App Sandbox. -->
+  <key>com.apple.security.app-sandbox</key>
+  <true/>
+  <!-- Planning Center, the update-free tunnel (Remote), the helpers on other computers, ProPresenter's and Playback's HTTP APIs, OSC, Art-Net. -->
+  <key>com.apple.security.network.client</key>
+  <true/>
+  <!-- The engine listens on port 8765 (the window, the phone dashboards, Planning Center's sign-in callback) and for OSC. -->
+  <key>com.apple.security.network.server</key>
+  <true/>
+  <!-- Microphone: the loudness reading while lights are recorded (NSMicrophoneUsageDescription). -->
+  <key>com.apple.security.device.audio-input</key>
+  <true/>
+  <!-- The folders the person chooses in an open dialog: ProPresenter's folder, and the settings of the direct-download StagePilot. -->
+  <key>com.apple.security.files.user-selected.read-write</key>
+  <true/>
+  <!-- The chosen ProPresenter folder is opened again at the next start through a security-scoped bookmark. -->
+  <key>com.apple.security.files.bookmarks.app-scope</key>
+  <true/>
+  <!-- The Keychain items (Planning Center, helper keys) belong to this app's own access group. -->
+  <key>keychain-access-groups</key>
+  <array>
+    <string>$(AppIdentifierPrefix)org.stagepilot.desktop</string>
+  </array>
+</dict>
+</plist>

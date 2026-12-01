@@ -148,7 +148,10 @@ pub struct LiveEnvironment {
 #[async_trait]
 impl UpdateEnvironment for LiveEnvironment {
     fn auto_update(&self) -> bool {
-        self.settings.with_persistent(|p| p.helper_auto_update)
+        // The Mac App Store edition never sends code to another computer (App Review guideline 2.5.2): the helper is updated by
+        // running the setup command again, which hands out the bundled files as before.
+        !stagepilot_core::distribution::IS_MAS
+            && self.settings.with_persistent(|p| p.helper_auto_update)
     }
 
     fn playback_settings(&self) -> PlaybackLibrarySettings {

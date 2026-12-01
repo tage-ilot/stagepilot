@@ -1,6 +1,8 @@
 //! What `GET /api/v1/propresenter-link/status` says: how StagePilot reaches the ProPresenter computer and whether that works.
 //! The helper's key is never part of it.
 
+use super::companion::CompanionStatus;
+use super::folder_scope::FolderAccess;
 use serde::Serialize;
 use stagepilot_core::helper_update::HelperUpdateStatus;
 use ts_rs::TS;
@@ -114,6 +116,11 @@ pub struct LinkStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional, as = "Option<String>")]
     pub data_folder: Option<String>,
+    /// App Store edition, this computer: whether the person has chosen ProPresenter's folder and StagePilot can still open it.
+    /// Left out in the direct-download edition and when another computer is used.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional, as = "Option<FolderAccess>")]
+    pub folder_access: Option<FolderAccess>,
     /// A setup session has made a key (helper mode).
     pub paired: bool,
     /// The helper can install an update that StagePilot sends.
@@ -127,6 +134,11 @@ pub struct LinkStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional, as = "Option<HelperUpdateStatus>")]
     pub update: Option<HelperUpdateStatus>,
+    /// The StagePilot Companion, in the Mac App Store edition (which cannot drive the screen itself). Left out in every other
+    /// edition and whenever ProPresenter is on another computer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional, as = "Option<CompanionStatus>")]
+    pub companion: Option<CompanionStatus>,
 }
 
 #[cfg(test)]

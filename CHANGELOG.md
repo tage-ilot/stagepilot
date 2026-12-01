@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Added
+
+- **StagePilot is prepared for the Mac App Store.** A sandboxed edition is built from the same code (see `docs/mac-app-store.md`). It is updated by the App Store, asks you once to choose the ProPresenter folder, and can import the settings of the direct-download StagePilot. The direct-download StagePilot is unchanged.
+- **StagePilot Companion** (a small separate app, for the Mac App Store edition of StagePilot). The App Store runs StagePilot in a sandbox that cannot be given macOS's Accessibility permission, so the Presenter Link's clicking in ProPresenter (the Search import, adding a song to a playlist, choosing the Playback library) is done by this app instead. Install it once from the release page, open it, copy the code its window shows (once) into StagePilot's Presenter Link (**Pair the Companion**) and allow it in macOS (**Ask macOS to allow it**). Until then the Presenter Link says **The Companion is not installed** (or not running, needs pairing, **Update the Companion**) with the next step, still adds the songs ProPresenter already has, and never blocks the rest of StagePilot. The direct-download StagePilot is unchanged: it still clicks through ProPresenter itself.
+
 ### Fixed
 
 - **Presenter Link adds songs that ProPresenter lists without an id.** On the iMac ProPresenter lists a fresh copy by its file name with no id, so the copy never counted as loaded and the job stopped with "Nothing is left to write to the playlist". Now, once the Playback library was selected and a few seconds passed, StagePilot stops waiting for such a copy: the songs ProPresenter has an id for are written to the playlist first, then each other copy is added through ProPresenter's own screen and moved to its place, and the playlist is read back. A song only counts as added when the read-back shows it in its place; a copy ProPresenter does not list at all still asks you to open the library.
@@ -36,6 +41,7 @@ Release candidate. This is the first build whose backend is the Rust server link
 ### Changed
 
 - **A song with no lyrics is never made.** The "no lyrics yet" copy is gone. When no file has the Playback song's number and the import cannot be done, the row keeps its real reason and offers: try again, pick another ProPresenter song, or skip.
+- **The privacy policy and the App Store answers now say plainly what the check-in is.** Whenever StagePilot runs it sends a random installation ID, the computer's name and a city to our server about every 6 hours (our server also sees the internet address), for counting installs. The Mac App Store edition declares it as collected, linked, not for tracking, and its privacy manifest lists it. Nothing the app sends changed.
 - The app is signed with the JPL Bible Church Ministries Developer ID and notarized by Apple; the first update to this version asks again for the keychain, microphone and local network permissions once.
 
 ## [2.46.0] - 2026-11-28

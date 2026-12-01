@@ -16,6 +16,8 @@ path = "src/main.rs"
 [features]
 # Real MIDI hardware through midir (see crates/stagepilot-midi).
 midir-backend = ["stagepilot-server/midir-backend", "stagepilot-midi/midir-backend"]
+# The Mac App Store edition, for a check that builds it without the desktop shell.
+mas = ["stagepilot-server/mas"]
 
 [dependencies]
 stagepilot-server = { path = "../stagepilot-server" }

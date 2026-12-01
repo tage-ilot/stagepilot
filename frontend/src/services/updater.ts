@@ -1,3 +1,4 @@
+import { isAppStoreEdition } from "../edition";
 import { getVersion } from "@tauri-apps/api/app";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -156,6 +157,8 @@ const candidateFromUpdate = (update: Update): UpdateCandidate => ({
 export const tauriUpdaterAdapter: UpdaterAdapter = {
   isEnabled: () => {
     if (!isTauri()) return false;
+    // The Mac App Store updates the app; this edition has no updater at all.
+    if (isAppStoreEdition()) return false;
     if (import.meta.env.PROD) return true;
     return import.meta.env.VITE_STAGEPILOT_ENABLE_UPDATER === "true";
   },
