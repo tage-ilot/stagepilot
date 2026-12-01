@@ -2,7 +2,8 @@
 //! holds it as a whole (measured on the real iMac, ProPresenter 19.0.1). ProPresenter's OWN screen does take it: right-click the
 //! song's row in the library, Add to > the playlist puts it at the END of the playlist, and dragging its row moves it.
 //!
-//! Only after the normal write answered 404, only on macOS, only with the same safety rules as the Search import (screen unlocked,
+//! Started when the normal write answered 404 for a copy with an id, or (BUILD-17) at once for a copy ProPresenter LISTS by its
+//! file name but gives no id (nothing can be written to the playlist for it, so no write is tried for it). Only on macOS, only with the same safety rules as the Search import (screen unlocked,
 //! StagePilot allowed to control ProPresenter, nothing live on screen, no song playing, one job at a time). Windows keeps its old
 //! message: nothing here is tried there. Nothing is typed; the Add to entries have no names on this ProPresenter, so after every
 //! add the playlist is read back through the API and anything unexpected stops the job with a plain sentence.
@@ -275,17 +276,55 @@ impl AddSongs {
                 item["id"]["index"] = serde_json::json!(index);
             }
         }
-        let differences = match self.api.playlist(&job.plan.playlist.id).await {
-            Ok(back) => compare(&expected_list, at, &expected, &items_of(&back)),
+        let back = self
+            .api
+            .playlist(&job.plan.playlist.id)
+            .await
+            .map(|value| items_of(&value));
+        let differences = match &back {
+            Ok(back) => compare(&expected_list, at, &expected, back),
             Err(error) => vec![format!(
                 "The playlist could not be read back: {}",
                 error.words()
             )],
         };
         report.differences.extend(differences);
-        let total = kept.len();
+        let left = job.unopened.len() - screen_done.len();
+        // A song counts as added only when the read-back shows it in the place the plan gave it, with its arrangement.
+        for (n, (ref_id, item, arrangement)) in kept.iter().enumerate() {
+            let name = item_name(item);
+            let right = back
+                .as_ref()
+                .ok()
+                .and_then(|b| b.get(at + n))
+                .is_some_and(|got| {
+                    item_name(got) == name
+                        && got["presentation_info"]["arrangement_name"]
+                            .as_str()
+                            .unwrap_or_default()
+                            == arrangement
+                });
+            if right {
+                continue;
+            }
+            if let Some(result) = results.iter_mut().find(|r| &r.ref_id == ref_id) {
+                if result.status == SongStatus::Added {
+                    result.status = SongStatus::Failed;
+                    result.code = Some("not_in_place".into());
+                    result.text = format!(
+                        "\"{name}\" is not where the plan put it in the playlist \"{playlist_name}\" (or ProPresenter's playlist could not be checked). Look at the playlist in ProPresenter."
+                    );
+                    screen_done.retain(|(r, _)| r != ref_id);
+                }
+            }
+        }
+        let is_added = |ref_id: &str| {
+            results
+                .iter()
+                .any(|r| r.ref_id == ref_id && r.status == SongStatus::Added)
+        };
+        let total = kept.iter().filter(|(r, _, _)| is_added(r)).count();
         let by_screen = screen_done.len();
-        let left = job.unopened.len() - by_screen;
         let mut message = format!(
             "Added {total} song(s) to the playlist \"{playlist_name}\" ({by_screen} of them through ProPresenter's own screen)"
         );
@@ -293,6 +332,22 @@ impl AddSongs {
             message.push_str(&format!(
                 "; {left} could not be added: {}",
                 stopped.clone().unwrap_or_default()
+            ));
+        }
+        if total == 0 && left > 0 {
+            // Not one song went in: this is not a finished job.
+            run.say(
+                None,
+                Step::ReadBack,
+                StepState::Failed,
+                "No song could be added to the playlist.",
+            );
+            let why = stopped.clone().unwrap_or_default();
+            return Ok((
+                ApplyOutcome::NeedsLibraryOpen,
+                format!("No song was added to the playlist \"{playlist_name}\". {why}")
+                    .trim()
+                    .to_string(),
             ));
         }
         if report.differences.is_empty() {

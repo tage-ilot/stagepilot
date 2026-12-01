@@ -233,6 +233,16 @@ exactly as many entries as ProPresenter lists playlists; any other count stops w
 keeps the `not_opened` status and its hand-written sentence, after the reason. Windows keeps the old message and no screen step is
 tried. The helper has the same steps as `POST /playlist-add` (helper 0.1.3).
 
+**Copies listed WITHOUT an id (BUILD-17).** On ProPresenter 19.0.1 a copy StagePilot made is listed in `GET /v1/library/<Playback>`
+by its plain file name with an EMPTY `uuid` (copies ProPresenter opened and saved are listed with a uuid and `- [ Playback ]`).
+After the Playback library was selected on screen once and `unopened_wait` (4 s) passed, such a copy is no longer waited for:
+it is "listed, not opened". No playlist write is tried for it (the API cannot name it): the copies that DO have an id are written
+with one `PUT` first, then each listed-without-id copy goes through the screen add above (macOS only; Windows, a locked screen or
+no permission keep `needs_library_open` — *ProPresenter has not loaded this song's copy yet.* — with the reason added), and the
+playlist is read back. A copy that is not listed at all keeps `needs_library_open` and is never sent to the screen. A song is
+reported as added only when the read-back shows its item where the plan put it with the arrangement `Playback`; otherwise its
+status is `failed` with code `not_in_place`, and a run in which no copy could be added ends as `needs_library_open`, not `done`.
+
 **Safety conditions** (checked again when the change is applied): the Presenter Link is Ready; no song is playing in
 StagePilot (Playback says playing, or StagePilot's countdown runs), checked before anything starts and again before every song
 and before the playlist is written (`409 song_playing`) and, before any screen step, nothing is shown on screen (`live_on_screen`, above); ProPresenter's API answers (its version from `GET /version` is part of

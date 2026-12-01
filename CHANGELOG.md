@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **Presenter Link adds songs that ProPresenter lists without an id.** On the iMac ProPresenter lists a fresh copy by its file name with no id, so the copy never counted as loaded and the job stopped with "Nothing is left to write to the playlist". Now, once the Playback library was selected and a few seconds passed, StagePilot stops waiting for such a copy: the songs ProPresenter has an id for are written to the playlist first, then each other copy is added through ProPresenter's own screen and moved to its place, and the playlist is read back. A song only counts as added when the read-back shows it in its place; a copy ProPresenter does not list at all still asks you to open the library.
+
 ## [2.46.1-rc.3] - 2026-11-30
 
 Release candidate. This is the first build whose backend is the Rust server linked into the app (no bundled Python). It is published as a GitHub pre-release, is never offered to installed apps by the updater, and the stable line stays on v2.41.1.

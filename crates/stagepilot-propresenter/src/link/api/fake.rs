@@ -99,6 +99,8 @@ struct State {
     /// ProPresenter has not opened any file that was not there when the API started, until a person adds it by hand
     /// ([`FakeApi::add_by_hand`]) or opens it ([`FakeApi::open_in_library`]).
     unopened_copies: bool,
+    /// Every file made after the API started is LISTED with an empty id and its plain file name (until it is opened).
+    no_id_copies: bool,
     opened: BTreeSet<(String, String)>,
     /// Files ProPresenter answers 403 for (MultiTracks has not authorised them), as (library, file).
     forbidden: BTreeMap<(String, String), u32>,
@@ -161,6 +163,7 @@ impl FakeApi {
                 switching: None,
                 delay: Duration::ZERO,
                 unopened_copies: false,
+                no_id_copies: false,
                 forbidden: BTreeMap::new(),
                 forbid_triggers: 0,
                 opened: BTreeSet::new(),
@@ -397,6 +400,13 @@ impl FakeApi {
     /// does with a copy it has not opened).
     pub fn set_unopened_copies(&self, on: bool) {
         self.lock().unopened_copies = on;
+    }
+
+    /// Every file made after the API started is listed in its library with an EMPTY id and its plain file name (no
+    /// ` - [ Library ]`), as the real ProPresenter 19.0.1 lists a copy it has not opened. Adding the file to a playlist on screen
+    /// ([`Self::add_with_arrangement`]) opens it: from then on it is listed with its id and the library tag.
+    pub fn set_no_id_copies(&self, on: bool) {
+        self.lock().no_id_copies = on;
     }
 
     /// `GET /v1/presentation/{uuid}` answers 403 for this file (`Alpha`, without `.pro`): MultiTracks has not authorised it.
@@ -763,13 +773,25 @@ impl ProPresenterApi for FakeApi {
         Ok(self
             .entries(&s, Some(&name))
             .into_iter()
-            .map(|(library, file, uuid)| LibraryEntry {
-                uuid,
-                name: format!(
-                    "{} - [ {} ]",
-                    file.strip_suffix(".pro").unwrap_or(&file),
-                    library
-                ),
+            .map(|(library, file, uuid)| {
+                let key = (library.clone(), file.clone());
+                let stem = file.strip_suffix(".pro").unwrap_or(&file).to_string();
+                let opens_on_select = matches!(s.loading, Loading::AfterSelect)
+                    && self.host.selected().contains(&library);
+                if s.no_id_copies
+                    && !s.known.contains(&key)
+                    && !s.opened.contains(&key)
+                    && !opens_on_select
+                {
+                    return LibraryEntry {
+                        uuid: Some(String::new()),
+                        name: stem,
+                    };
+                }
+                LibraryEntry {
+                    uuid,
+                    name: format!("{stem} - [ {library} ]"),
+                }
             })
             .collect())
     }
