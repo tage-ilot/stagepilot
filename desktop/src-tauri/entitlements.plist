@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  Hardened Runtime entitlements for the Developer ID build (scripts/sign_macos_bundle.sh --hardened).
+  Hardened Runtime entitlements for the Developer ID build (scripts/sign_macos_bundle.sh, hardened mode).
   Exactly two, on purpose. Do not add JIT, unsigned executable memory or disabled library validation
   unless a test of the notarized app under the Hardened Runtime shows it is needed.
 -->
