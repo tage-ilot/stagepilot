@@ -361,7 +361,7 @@ value stays in `settings.json` and is saved back as it was.
 | `ProPresenter API: Connected to ProPresenter at <host>` | the connection the timer and Looks use (the existing status) | nothing |
 | `Presenter Link: Ready, on this computer` | ProPresenter runs on the computer StagePilot runs on | nothing, there is nothing to set up |
 | `Presenter Link: Ready, version 0.1.3` | the helper on the other ProPresenter computer answers | nothing |
-| `Can add songs, cannot import missing songs (macOS Accessibility not allowed)` | the Link works, but cannot drive ProPresenter's own Search to load a missing song | the sentence under the lines says how: allow it in System Settings > Privacy & Security > Accessibility. On this computer the Details open with **Open Accessibility settings** and **Check Accessibility again** |
+| `Can add songs, cannot import missing songs (macOS Accessibility not allowed)` | the Link works, but cannot drive ProPresenter's own Search to load a missing song | the sentence under the lines says how. On this computer (inside the app) the Details have **Ask macOS to allow it** and **Check Accessibility again**: StagePilot raises the macOS prompt itself, the card waits (*Waiting for you: answer the macOS prompt, then switch StagePilot on in the pane that opens*) and turns to *Allowed* by itself. Without the app the button is **Open Accessibility settings** |
 | `Update available, version 0.0.9` | the helper works and is older than the one StagePilot carries | StagePilot updates it by itself when nothing is playing; if it says it cannot, press **Update the Presenter Link** and run the command |
 | `Needs the command again` | the helper does not know this StagePilot's key | press **Set up the ProPresenter computer** and run the command again |
 | `Waiting for macOS` | on this computer, macOS did not let StagePilot read ProPresenter's folder or check the Accessibility permission within 8 seconds, most likely because it is asking you for permission (a window such as "StagePilot would like to access files in your Documents folder", or "wants to control System Events") | answer the window, then press **Connect** again; nothing else is needed, StagePilot looks again at once |
@@ -480,9 +480,17 @@ In ProPresenter, Settings > Network must have the API on.
 **After the first update to the signed build (Accessibility, and Microphone for Lighting loudness).** The versions before 2.46.1 were self-signed; macOS ties an
 Accessibility grant to the app's signature, so after the first update to the Developer ID build System Settings still lists StagePilot with its switch on, but macOS
 does not honour it (the log says `Failed to match existing code requirement`). StagePilot now asks macOS for something only Accessibility allows
-(`check_access.applescript` reads a menu bar item of the Finder; the click and drag programs check `AXIsProcessTrusted`) and, when it says no, shows: *macOS stopped
-trusting StagePilot ... press the minus button, then the plus button and add StagePilot again, and switch it on*, in the Presenter Link card (with **Open Accessibility settings**
-and **Check Accessibility again**) and in the job row of every song the screen was needed for. The same one-time re-add fixes the Microphone entry (its message says so). When ProPresenter's main window is closed (only a dialog is left, as
+(`check_access.applescript` reads a menu bar item of the Finder; the click and drag programs check `AXIsProcessTrusted`) and, when it says no, shows: *macOS does not
+trust StagePilot for Accessibility ... Press Ask macOS to allow it*, in the Presenter Link card and in the job row of every song the screen was needed for.
+**Ask macOS to allow it** (BUILD-18) calls `AXIsProcessTrustedWithOptions({kAXTrustedCheckOptionPrompt: true})` from StagePilot's own process (the desktop crate links
+ApplicationServices and installs it into `stagepilot_core::permissions`; a child such as `osascript` or `xcrun swift` never makes macOS show the prompt). The rules:
+the check (`AXIsProcessTrusted`) failed, so StagePilot first runs `/usr/bin/tccutil reset Accessibility org.stagepilot.desktop` (its own bundle id only, no administrator;
+a stale entry whose switch is on never prompts by itself), then raises the prompt, at most once a minute (a second press resets and asks nothing). A screen step asks once
+by itself the first time it is needed and the check fails; looking at the status never asks. The prompt reads *"StagePilot" would like to control this computer using accessibility
+features* with *Open System Settings* / *Deny*; the switch itself is macOS's and the person's. The card then says *Waiting for you: answer the macOS prompt, then switch StagePilot
+on in the pane that opens*, looks every 3 s for 5 minutes and turns to *Allowed.* by itself. When the reset did not work no prompt is promised, so StagePilot opens the Accessibility pane itself.
+`POST /api/v1/propresenter-link/permission` is the button (409 outside the app); `permission` in `GET propresenter-link/status` (this computer, inside the app) is the state.
+A refused Microphone entry is only reset (`tccutil reset Microphone org.stagepilot.desktop`, once per run): macOS asks again at the next recording. When ProPresenter's main window is closed (only a dialog is left, as
 after a relaunch) the screen steps reopen it with Window > ProPresenter before they look for a row. When selecting the Playback library on screen fails, the job
 row shows the reason the screen gave, not only that it failed.
 

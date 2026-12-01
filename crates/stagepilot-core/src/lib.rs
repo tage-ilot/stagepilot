@@ -13,6 +13,7 @@ pub mod events;
 pub mod helper_update;
 pub mod keychain_vault;
 pub mod logging;
+pub mod permissions;
 pub mod plugin;
 pub mod redact;
 pub mod service_pin;
