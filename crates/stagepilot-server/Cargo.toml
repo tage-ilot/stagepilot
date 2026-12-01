@@ -19,6 +19,10 @@ path = "src/main.rs"
 midir-backend = ["stagepilot-midi/midir-backend"]
 # Real audio input (room loudness while recording) through cpal. Off by default for the same reason.
 cpal-backend = ["stagepilot-lights/cpal-backend"]
+# The Mac App Store edition (see docs/mac-app-store.md): sandboxed, no code sent to other computers, the ProPresenter folder is the
+# one the person chose. ProPresenter's screen is driven by the StagePilot Companion (the sandboxed app cannot hold the Accessibility
+# permission). The desktop crate's `mas` feature forwards here. Off for every other build.
+mas = ["stagepilot-core/mas", "stagepilot-propresenter/mas"]
 
 [dependencies]
 stagepilot-core = { path = "../stagepilot-core" }
@@ -72,6 +76,8 @@ subtle = "2.6.1"
 getrandom = "0.3"
 
 [dev-dependencies]
+# The Companion's own server, run in-process by the pairing tests.
+stagepilot-companion = { path = "../stagepilot-companion" }
 # Tests of this crate (launch, diagnostics) run the real managers: their HTTP transports must refuse
 # production hosts. Dev-dependency only, so the shipped app is built without the guard.
 stagepilot-pco = { path = "../stagepilot-pco", features = ["forbid-production"] }

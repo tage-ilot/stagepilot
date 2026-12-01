@@ -307,11 +307,19 @@ impl Runtime {
             } else {
                 Arc::new(stagepilot_core::settings::KeyringCredentialStore::propresenter_link())
             };
+        // The pairing code of the StagePilot Companion (Mac App Store edition), under its own name too.
+        let companion_credentials: Arc<dyn stagepilot_core::settings::CredentialStore> =
+            if options.memory_tokens {
+                Arc::new(stagepilot_core::settings::MemoryCredentialStore::default())
+            } else {
+                Arc::new(stagepilot_core::settings::KeyringCredentialStore::companion())
+            };
         let propresenter_link = Arc::new(
             crate::propresenter_link::ProPresenterLink::with_credentials(
                 settings_service.clone(),
                 link_credentials,
-            ),
+            )
+            .with_companion_credentials(companion_credentials),
         );
         // Playlist backups sit beside the settings file; demo and test runtimes keep them in a temporary folder.
         let add_songs_backup_dir = if options.memory_tokens {

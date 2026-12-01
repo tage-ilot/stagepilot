@@ -8,8 +8,9 @@ import { AddressBox, ConnectionRow, ConnectionSection, HelperSetupBox, LiveLinkF
 import { PROPRESENTER_SCAN_WORDS } from "./proPresenterScan";
 import { useRecheckNote } from "./useRecheckNote";
 import { CONTROL_40 } from "./liveLink";
-import { PRESENTER_LINK_NAME, apiWords, importBlocked, linkLine, linkNote, linkPill, linkWords, proPresenterLine, proPresenterPill } from "./proPresenterLinkState";
+import { PRESENTER_LINK_NAME, apiWords, companionWaiting, importBlocked, linkLine, linkNote, linkPill, linkWords, proPresenterLine, proPresenterPill } from "./proPresenterLinkState";
 import { Input } from "./ui/Input";
+import { CompanionCard } from "./CompanionCard";
 
 const TITLE = "ProPresenter Live Link";
 const smallBox = "!w-[5.25rem] text-center tabular-nums";
@@ -89,6 +90,8 @@ export function ProPresenterLinkBlock({ propresenter, link, connection }: { prop
   const detailsLabel = state === "outdated" && !updatesBySelf ? `Update the ${PRESENTER_LINK_NAME}` : `${PRESENTER_LINK_NAME} setup`;
   const updateLine = helperUpdateLine(status?.update);
   const note = link ? linkNote(status) : null;
+  // The Mac App Store edition: the Companion does the screen's work; its card is the setup box of this computer.
+  const companion = local ? status?.companion ?? null : null;
 
   const fields = connection;
   const recheck = useRecheckNote();
@@ -112,7 +115,7 @@ export function ProPresenterLinkBlock({ propresenter, link, connection }: { prop
 
   return (
     <ConnectionSection
-      attention={needsSetup || (Boolean(note) && !importBlocked(status))}
+      attention={needsSetup || companionWaiting(status) !== null || (Boolean(note) && !importBlocked(status))}
       className="!mt-0"
       connection={fields && (
         <>
@@ -176,7 +179,8 @@ export function ProPresenterLinkBlock({ propresenter, link, connection }: { prop
       )}
       details={hasDetails && link ? ({ byChoice }) => (
         <>
-          {local && <SectionNotice className="mt-2" quiet size="xs" testId="propresenter-link-local" tone="info" variant="line">ProPresenter runs on this computer, so there is nothing to set up. StagePilot uses its folder directly.</SectionNotice>}
+          {local && !companion && <SectionNotice className="mt-2" quiet size="xs" testId="propresenter-link-local" tone="info" variant="line">ProPresenter runs on this computer, so there is nothing to set up. StagePilot uses its folder directly.</SectionNotice>}
+          {companion && <CompanionCard companion={companion} onChanged={link.check} />}
           {note && <SectionNotice className="mt-2" role="status" size="xs" testId="propresenter-link-note" tone={importBlocked(status) ? "info" : "warning"} variant="line">{note}</SectionNotice>}
           {updateLine && <SectionNotice className="mt-2" quiet role="status" size="xs" testId="propresenter-link-update" tone="info" variant="line">{updateLine}</SectionNotice>}
           {helper && <HelperSetupBox {...proPresenterBoxProps(link, hasComputer)} autoStart={byChoice} />}

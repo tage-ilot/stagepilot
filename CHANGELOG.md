@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Added
+
+- **StagePilot is prepared for the Mac App Store.** A sandboxed edition is built from the same code (see `docs/mac-app-store.md`). It is updated by the App Store, asks you once to choose the ProPresenter folder, and can import the settings of the direct-download StagePilot. The direct-download StagePilot is unchanged.
+- **StagePilot Companion** (a small separate app, for the Mac App Store edition of StagePilot). The App Store runs StagePilot in a sandbox that cannot be given macOS's Accessibility permission, so the Presenter Link's clicking in ProPresenter (the Search import, adding a song to a playlist, choosing the Playback library) is done by this app instead. Install it once from the release page, open it, copy the code its window shows (once) into StagePilot's Presenter Link (**Pair the Companion**) and allow it in macOS (**Ask macOS to allow it**). Until then the Presenter Link says **The Companion is not installed** (or not running, needs pairing, **Update the Companion**) with the next step, still adds the songs ProPresenter already has, and never blocks the rest of StagePilot. The direct-download StagePilot is unchanged: it still clicks through ProPresenter itself.
+
 ## [2.46.1-rc.3] - 2026-11-30
 
 Release candidate. This is the first build whose backend is the Rust server linked into the app (no bundled Python). It is published as a GitHub pre-release, is never offered to installed apps by the updater, and the stable line stays on v2.41.1.
@@ -31,6 +36,7 @@ Release candidate. This is the first build whose backend is the Rust server link
 ### Changed
 
 - **A song with no lyrics is never made.** The "no lyrics yet" copy is gone. When no file has the Playback song's number and the import cannot be done, the row keeps its real reason and offers: try again, pick another ProPresenter song, or skip.
+- **The privacy policy and the App Store answers now say plainly what the check-in is.** Whenever StagePilot runs it sends a random installation ID, the computer's name and a city to our server about every 6 hours (our server also sees the internet address), for counting installs. The Mac App Store edition declares it as collected, linked, not for tracking, and its privacy manifest lists it. Nothing the app sends changed.
 - The app is signed with the JPL Bible Church Ministries Developer ID and notarized by Apple; the first update to this version asks again for the keychain, microphone and local network permissions once.
 
 ## [2.46.0] - 2026-11-28

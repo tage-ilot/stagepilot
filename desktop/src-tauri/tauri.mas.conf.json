@@ -1,0 +1,25 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "plugins": {
+    "updater": null
+  },
+  "bundle": {
+    "active": true,
+    "createUpdaterArtifacts": false,
+    "targets": [
+      "app"
+    ],
+    "category": "Productivity",
+    "resources": {
+      "generated-help/StagePilot.help/": "StagePilot.help/",
+      "resources/cloudflared": "cloudflared",
+      "../../frontend/dist/": "stagepilot_web/",
+      "mas/PrivacyInfo.xcprivacy": "PrivacyInfo.xcprivacy"
+    },
+    "macOS": {
+      "signingIdentity": "-",
+      "hardenedRuntime": false,
+      "infoPlist": "mas/Info.plist"
+    }
+  }
+}

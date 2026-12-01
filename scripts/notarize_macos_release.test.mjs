@@ -239,6 +239,63 @@ test("notarize: staples before it archives, rebuilds the DMG from the stapled ap
   }
 });
 
+test("sign_macos_bundle --app-id gives another app (the StagePilot Companion) its own identifier and changes nothing else", { skip }, () => {
+  const w = world();
+  try {
+    const entitlements = path.join(root, "crates/stagepilot-companion/macos/entitlements.plist");
+    const result = w.run("sign_macos_bundle.sh", ["--app", w.app, "--identity", IDENTITY, "--keychain", "/tmp/kc", "--hardened", "--entitlements", entitlements, "--app-id", "org.stagepilot.companion"]);
+    assert.equal(result.status, 0, result.output);
+    const signs = w.calls().filter((l) => /^codesign --force/.test(l));
+    assert.match(signs[signs.length - 1], /--identifier org\.stagepilot\.companion --entitlements .*companion\/macos\/entitlements\.plist /);
+    assert.ok(!signs.some((l) => /--identifier org\.stagepilot\.desktop/.test(l)));
+    const bad = w.run("sign_macos_bundle.sh", ["--app", w.app, "--adhoc", "--app-id", "not an id; rm -rf"]);
+    assert.notEqual(bad.status, 0);
+    assert.match(bad.stderr, /not a bundle identifier/);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test("notarize --no-updater (the Companion): staples the app, lets the caller rebuild the DMG around it, then signs and notarizes the DMG; no updater archive", { skip }, () => {
+  const w = world();
+  try {
+    const builder = path.join(w.dir, "dmg-builder.sh");
+    fs.writeFileSync(builder, `#!/usr/bin/env bash\necho "BUILDER $1 $2" >> "$SHIM_LOG"\n`, { mode: 0o755 });
+    const args = ["--app", w.app, "--dmg", w.dmg, "--identity", IDENTITY, "--keychain", "/tmp/kc.keychain-db", "--no-updater", "--dmg-builder", builder];
+    const result = w.run("notarize_macos_release.sh", args, notarizeEnv);
+    assert.equal(result.status, 0, result.output);
+    assert.match(result.stdout, /Notarized and stapled the app and the DMG\.\n/);
+    const calls = w.calls();
+    assertOrder(calls, [
+      /^codesign -d --verbose=2/,
+      /^xcrun notarytool submit .*StagePilot-app\.zip /,
+      /^xcrun stapler staple .*StagePilot\.app$/,
+      /^BUILDER .*StagePilot\.app .*\.dmg$/,
+      /^codesign --force --sign Developer ID Application: .* --timestamp .*\.dmg$/,
+      /^xcrun notarytool submit .*\.dmg /,
+      /^xcrun stapler staple .*\.dmg$/,
+      /^spctl -a -vv -t exec .*StagePilot\.app$/,
+    ]);
+    assert.ok(!calls.some((l) => /^npx |tar -czf|hdiutil/.test(l)), calls.join("\n"));
+    assertNoSecrets(result.output, "notarize --no-updater");
+    // Flag mixes that would leave a half-done release are refused before Apple is called.
+    for (const bad of [
+      ["--app", w.app, "--dmg", w.dmg, "--identity", IDENTITY, "--no-updater"],
+      ["--app", w.app, "--dmg", w.dmg, "--identity", IDENTITY, "--no-updater", "--dmg-builder", builder, "--archive", w.archive],
+      ["--app", w.app, "--dmg", w.dmg, "--identity", IDENTITY, "--dmg-builder", builder, "--archive", w.archive],
+    ]) {
+      const before = w.calls().length;
+      assert.notEqual(w.run("notarize_macos_release.sh", bad, notarizeEnv).status, 0, bad.join(" "));
+      assert.equal(w.calls().length, before, "Apple is not called");
+    }
+    const dry = w.run("notarize_macos_release.sh", ["--dry-run", "--no-updater", "--dmg-builder", "x.sh"]);
+    assert.equal(dry.status, 0, dry.output);
+    assert.match(dry.stdout, /archive:  \(none: --no-updater; the DMG is rebuilt by x\.sh\)/);
+  } finally {
+    w.cleanup();
+  }
+});
+
 test("notarize: notarytool output is redacted and a leak of the key id or issuer never reaches the log", { skip }, () => {
   const w = world();
   try {

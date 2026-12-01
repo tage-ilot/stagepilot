@@ -9,6 +9,10 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+# The Mac App Store edition: the screen is driven by the StagePilot Companion, not by this process (it is sandboxed).
+mas = []
+
 [dependencies]
 stagepilot-core = { path = "../stagepilot-core" }
 async-trait = "0.1.89"
