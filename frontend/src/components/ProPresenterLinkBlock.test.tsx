@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import * as api from "../api";
 import { helperStatus, linkController, localStatus, noComputerStatus, presentation } from "../test/propresenterLinkFixtures";
 import type { LinkStatus } from "../propresenterLink";
+import { ACCESSIBILITY_SETTINGS_URL } from "./proPresenterLinkState";
 import { ProPresenterLinkBlock, type ProPresenterConnectionFields } from "./ProPresenterLinkBlock";
 import { NO_SCAN, type ScanState } from "./sections";
 
@@ -85,6 +86,31 @@ describe("ProPresenterLinkBlock: this computer or another one", () => {
     expect(screen.queryByTestId("propresenter-install")).toBeNull();
     expect(screen.getByTestId("propresenter-link-local")).toHaveTextContent("ProPresenter runs on this computer, so there is nothing to set up.");
     expect(screen.getByTestId("propresenter-link-note")).toHaveTextContent(/cannot load a missing song.*Allow StagePilot in System Settings > Privacy & Security > Accessibility, then try again\./);
+  });
+
+  it("this computer, macOS stopped trusting StagePilot: the sentence, a button to open the Accessibility pane and Check Accessibility again", async () => {
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    const blocker = "macOS stopped trusting StagePilot (this happens after an update, even while its switch looks on). Open Privacy & Security > Accessibility, select StagePilot, press the minus button, then the plus button and add StagePilot again, and switch it on.";
+    const link = linkController(localStatus({ can_import: false, import_blocker: blocker }));
+    render(<ProPresenterLinkBlock link={link} propresenter={presentation()} />);
+    expect(screen.getByTestId("propresenter-link-note")).toHaveTextContent(blocker);
+    const actions = screen.getByTestId("propresenter-link-access-actions");
+    await userEvent.click(within(actions).getByRole("button", { name: "Check Accessibility again" }));
+    expect(link.check).toHaveBeenCalledTimes(1);
+    await userEvent.click(within(actions).getByRole("button", { name: "Open Accessibility settings" }));
+    expect(open).toHaveBeenCalledWith("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility", "_blank", "noopener,noreferrer");
+    expect(ACCESSIBILITY_SETTINGS_URL).toBe("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility");
+    open.mockRestore();
+  });
+
+  it("the Accessibility buttons are only drawn for this computer and for an Accessibility blocker", () => {
+    block(localStatus());
+    expect(screen.queryByTestId("propresenter-link-access-actions")).toBeNull();
+  });
+
+  it("another computer: its Accessibility blocker has no buttons (they would open this computer's settings)", () => {
+    block(helperStatus("ready", { can_import: false, import_blocker: "Allow the Presenter Link in System Settings > Privacy & Security > Accessibility, then try again." }));
+    expect(screen.queryByTestId("propresenter-link-access-actions")).toBeNull();
   });
 
   it("this computer, nothing blocked: no note at all", () => {

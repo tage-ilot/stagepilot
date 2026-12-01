@@ -148,6 +148,7 @@ impl AddSongs {
 
         // 2. the others, one by one
         let mut stopped: Option<String> = None;
+        let mut said_select = false;
         let mut screen_done: Vec<(String, String)> = Vec::new();
         let mut kept: Vec<(String, Value, String)> = Vec::new();
         for (ref_id, item, arrangement) in job.added {
@@ -169,7 +170,20 @@ impl AddSongs {
                 continue;
             }
             // Selecting the library makes ProPresenter list the song's row; best effort, the add checks what it finds.
-            let _ = self.host.select_library(PLAYBACK_LIBRARY).await;
+            // It is best effort, but when it did not work its real reason is said once in the job (it is often the one that explains
+            // why the add that follows fails).
+            match self.host.select_library(PLAYBACK_LIBRARY).await {
+                Ok(outcome) if !outcome.tried && !said_select => {
+                    said_select = true;
+                    run.say(
+                        Some(ref_id),
+                        Step::Playlist,
+                        StepState::Note,
+                        super::apply::select_words(&outcome),
+                    );
+                }
+                _ => {}
+            }
             tokio::time::sleep(self.timing.read_back).await;
             let before = match self.api.playlist(&job.plan.playlist.id).await {
                 Ok(value) => items_of(&value),

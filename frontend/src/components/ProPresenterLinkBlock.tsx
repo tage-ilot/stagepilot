@@ -8,7 +8,9 @@ import { AddressBox, ConnectionRow, ConnectionSection, HelperSetupBox, LiveLinkF
 import { PROPRESENTER_SCAN_WORDS } from "./proPresenterScan";
 import { useRecheckNote } from "./useRecheckNote";
 import { CONTROL_40 } from "./liveLink";
-import { PRESENTER_LINK_NAME, apiWords, importBlocked, linkLine, linkNote, linkPill, linkWords, proPresenterLine, proPresenterPill } from "./proPresenterLinkState";
+import { ACCESSIBILITY_SETTINGS_URL, PRESENTER_LINK_NAME, accessibilityBlocked, apiWords, importBlocked, linkLine, linkNote, linkPill, linkWords, proPresenterLine, proPresenterPill } from "./proPresenterLinkState";
+import { openExternalUrl } from "../desktop";
+import { Button } from "./ui/Button";
 import { Input } from "./ui/Input";
 
 const TITLE = "ProPresenter Live Link";
@@ -89,6 +91,8 @@ export function ProPresenterLinkBlock({ propresenter, link, connection }: { prop
   const detailsLabel = state === "outdated" && !updatesBySelf ? `Update the ${PRESENTER_LINK_NAME}` : `${PRESENTER_LINK_NAME} setup`;
   const updateLine = helperUpdateLine(status?.update);
   const note = link ? linkNote(status) : null;
+  // macOS does not honour StagePilot's Accessibility entry (after an update it stays listed, switched on): the fix is two buttons away.
+  const accessProblem = local && accessibilityBlocked(status);
 
   const fields = connection;
   const recheck = useRecheckNote();
@@ -112,7 +116,7 @@ export function ProPresenterLinkBlock({ propresenter, link, connection }: { prop
 
   return (
     <ConnectionSection
-      attention={needsSetup || (Boolean(note) && !importBlocked(status))}
+      attention={needsSetup || accessProblem || (Boolean(note) && !importBlocked(status))}
       className="!mt-0"
       connection={fields && (
         <>
@@ -178,6 +182,12 @@ export function ProPresenterLinkBlock({ propresenter, link, connection }: { prop
         <>
           {local && <SectionNotice className="mt-2" quiet size="xs" testId="propresenter-link-local" tone="info" variant="line">ProPresenter runs on this computer, so there is nothing to set up. StagePilot uses its folder directly.</SectionNotice>}
           {note && <SectionNotice className="mt-2" role="status" size="xs" testId="propresenter-link-note" tone={importBlocked(status) ? "info" : "warning"} variant="line">{note}</SectionNotice>}
+          {accessProblem && link && (
+            <div className="mt-2 flex flex-wrap gap-2" data-testid="propresenter-link-access-actions">
+              <Button onClick={() => void openExternalUrl(ACCESSIBILITY_SETTINGS_URL)} size="touch" variant="secondary">Open Accessibility settings</Button>
+              <Button disabled={link.pending === "check"} onClick={link.check} size="touch" variant="secondary">{link.pending === "check" ? "Checking…" : "Check Accessibility again"}</Button>
+            </div>
+          )}
           {updateLine && <SectionNotice className="mt-2" quiet role="status" size="xs" testId="propresenter-link-update" tone="info" variant="line">{updateLine}</SectionNotice>}
           {helper && <HelperSetupBox {...proPresenterBoxProps(link, hasComputer)} autoStart={byChoice} />}
         </>

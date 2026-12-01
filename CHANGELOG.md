@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **The first update to the signed (Developer ID) build needs the Accessibility entry added again, once, and StagePilot now says so.** macOS ties the permission to the app's signature, so after the update StagePilot stays listed in System Settings > Privacy & Security > Accessibility with its switch on while macOS no longer honours it, and the Presenter Link's screen steps failed without a reason. The Presenter Link now really checks Accessibility and says: open Privacy & Security > Accessibility, select StagePilot, press the minus button, then the plus button and add StagePilot again, and switch it on, with buttons **Open Accessibility settings** and **Check Accessibility again** in the Presenter Link card and the same words in the job row. The Microphone message for Lighting loudness says the same. Do this once on every Mac after its first update to a signed build.
+- **A failed screen step says why.** When StagePilot could not select the Playback library on screen, the job row now shows the reason the screen gave instead of only "could not select".
+- **ProPresenter's main window is reopened when it is closed.** After ProPresenter was relaunched only a dialog could be left on screen and the library row was not found; the screen steps now open Window > ProPresenter first. The Presenter Link helper on another computer is 0.1.4 and carries the same scripts.
+
 ## [2.46.1-rc.3] - 2026-11-30
 
 Release candidate. This is the first build whose backend is the Rust server linked into the app (no bundled Python). It is published as a GitHub pre-release, is never offered to installed apps by the updater, and the stable line stays on v2.41.1.

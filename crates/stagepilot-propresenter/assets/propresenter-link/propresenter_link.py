@@ -38,7 +38,7 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-__version__ = "0.1.3"
+__version__ = "0.1.4"
 
 HOME = os.path.expanduser("~")
 APP_SUPPORT = os.path.join(HOME, "Library", "Application Support", "ProPresenterLink")
@@ -788,12 +788,23 @@ def app_version():
 # these copies equal to them.
 # ===== BEGIN screen scripts =====
 CHECK_ACCESS_APPLESCRIPT = r'''-- ProPresenter Link: can this program control other programs on screen (macOS Accessibility)?
--- Asks System Events one harmless question and changes nothing. Prints OK, or ERR|check|<reason>.
+-- Two harmless questions to System Events, nothing is changed. The first (counting programs) only needs Automation; the second
+-- (reading a menu bar item of the Finder) needs Accessibility, and is the one macOS refuses after an update when the old grant no
+-- longer matches the app's signature while the switch in System Settings still looks on.
+-- Prints OK|<n>, ERR|automation|<reason>, ERR|accessibility|<reason> or ERR|check|<reason>.
 on run argv
+	set stepName to "check"
 	try
 		tell application "System Events" to set n to count of processes
+		set stepName to "accessibility"
+		tell application "System Events"
+			if not (exists process "Finder") then error "The Finder is not running." number -128
+			tell process "Finder" to set firstItem to name of menu bar item 1 of menu bar 1
+		end tell
 		return "OK|" & n
 	on error msg number code
+		if code is -1743 then return "ERR|automation|" & msg
+		if code is -25211 or msg contains "assistive" then return "ERR|accessibility|" & msg
 		return "ERR|check|" & msg
 	end try
 end run
@@ -802,7 +813,7 @@ IMPORT_SONG_APPLESCRIPT = r'''-- ProPresenter Link: import ONE song through ProP
 -- Arguments: 1 the song's MultiTracks number (digits only), 2 the name to give the song (no dots), 3 the playlist
 -- to add it to ("" for none), 4 the song's title as Playback has it ("" or missing: not checked), 5 Playback's lines per
 -- slide for the song (1, 2 or 4; "" or missing: 1). The values are only ever typed into ProPresenter's own fields.
--- It touches only: the Search button, the Search panel (its MultiTracks choice, its text field, its one result row,
+-- It touches only: the menu entry Window > ProPresenter (only when ProPresenter's main window is closed), the Search button, the Search panel (its MultiTracks choice, its text field, its one result row,
 -- its close button) and the Import dialog (Name, Library (set to Songs), Playlist, Lines Per Slide, Import, Cancel). Nothing else.
 -- At any unexpected thing it stops, presses Cancel on an Import dialog if one is open, closes the Search panel
 -- and prints ERR|<step>|<reason>. On success it prints OK|<name>.pro once the Import dialog has gone.
@@ -1051,6 +1062,27 @@ on setSlider(sl, wantN)
 	error "The Lines Per Slide could not be set to " & wantN & ". Nothing was imported."
 end setSlider
 
+-- ProPresenter's main window can be closed while the program runs (only a dialog is left): Window > ProPresenter opens it again.
+on ensureMainWindow(procName)
+	tell application "System Events"
+		tell process procName
+			if exists window "ProPresenter" then return
+			set frontmost to true
+			try
+				click menu item "ProPresenter" of menu "Window" of menu bar 1
+			on error
+				error "ProPresenter's main window is closed and the Window menu could not open it."
+			end try
+		end tell
+	end tell
+	repeat 20 times
+		tell application "System Events" to set isOpen to (exists window "ProPresenter" of process procName)
+		if isOpen then return
+		delay 0.25
+	end repeat
+	error "ProPresenter's main window did not open."
+end ensureMainWindow
+
 on run argv
 	set procName to "ProPresenter"
 	set stepName to "start"
@@ -1079,6 +1111,9 @@ on run argv
 		tell application "System Events"
 			if not (exists process procName) then error "ProPresenter is not running."
 		end tell
+
+		set stepName to "open the main window"
+		my ensureMainWindow(procName)
 
 		set stepName to "open the Search panel"
 		-- The Search button toggles the panel: when one is already open, it is used as it is (a click would close it).
@@ -1382,9 +1417,30 @@ on run argv
 end run
 '''
 SELECT_LIBRARY_APPLESCRIPT = r'''-- ProPresenter Link: find the row of one library in ProPresenter's library list (the left side of its main window)
--- and say where it is on screen. It clicks nothing itself: the program that runs it clicks that spot once with a real
+-- and say where it is on screen. When ProPresenter's main window is closed it opens it with Window > ProPresenter first. Otherwise it clicks nothing itself: the program that runs it clicks that spot once with a real
 -- mouse event (click.swift), because AppleScript's own `click at` did not land on this list.
 -- Argument 1: the library's name. Prints FOUND|x|y (the middle of the row's name), or ERR|<step>|<reason>.
+-- ProPresenter's main window can be closed while the program runs (only a dialog is left): Window > ProPresenter opens it again.
+on ensureMainWindow(procName)
+	tell application "System Events"
+		tell process procName
+			if exists window "ProPresenter" then return
+			set frontmost to true
+			try
+				click menu item "ProPresenter" of menu "Window" of menu bar 1
+			on error
+				error "ProPresenter's main window is closed and the Window menu could not open it."
+			end try
+		end tell
+	end tell
+	repeat 20 times
+		tell application "System Events" to set isOpen to (exists window "ProPresenter" of process procName)
+		if isOpen then return
+		delay 0.25
+	end repeat
+	error "ProPresenter's main window did not open."
+end ensureMainWindow
+
 on run argv
 	set stepName to "start"
 	try
@@ -1392,6 +1448,10 @@ on run argv
 		set stepName to "find ProPresenter"
 		tell application "System Events"
 			if not (exists process "ProPresenter") then error "ProPresenter is not running."
+		end tell
+		set stepName to "open the main window"
+		my ensureMainWindow("ProPresenter")
+		tell application "System Events"
 			tell process "ProPresenter"
 				set stepName to "find the library row"
 				set w to window "ProPresenter"
@@ -1427,7 +1487,7 @@ PLAYLIST_ADD_APPLESCRIPT = r'''-- ProPresenter Link: add ONE song to a playlist 
 -- Arguments: 1 the library (it is already selected on screen), 2 the song's row (the file's name without .pro), 3 the playlist's name,
 -- 4 the playlist's place among the playlists from 0, 5 how many playlists ProPresenter lists, 6 the item the song goes right after
 -- ("" leaves it at the end). Values are only ever compared with what is on screen, never typed.
--- It touches only: the one row named like the song (a right-click menu on it), that menu's Add to entry and ONE entry of its submenu.
+-- It touches only: the menu entry Window > ProPresenter (only when ProPresenter's main window is closed), the one row named like the song (a right-click menu on it), that menu's Add to entry and ONE entry of its submenu.
 -- It presses Escape to close that menu at an unexpected thing. It types nothing else and clicks nothing else.
 -- The mouse drag itself is made by drag.swift (a real mouse event), from the two points this script prints.
 -- Prints ADDED (the song is in the playlist, nothing to drag), ADDED|<why it could not be moved> (the playlist is read back by the
@@ -1533,6 +1593,27 @@ on titlesOf(theMenu)
 	return my shortText(out)
 end titlesOf
 
+-- ProPresenter's main window can be closed while the program runs (only a dialog is left): Window > ProPresenter opens it again.
+on ensureMainWindow(procName)
+	tell application "System Events"
+		tell process procName
+			if exists window "ProPresenter" then return
+			set frontmost to true
+			try
+				click menu item "ProPresenter" of menu "Window" of menu bar 1
+			on error
+				error "ProPresenter's main window is closed and the Window menu could not open it."
+			end try
+		end tell
+	end tell
+	repeat 20 times
+		tell application "System Events" to set isOpen to (exists window "ProPresenter" of process procName)
+		if isOpen then return
+		delay 0.25
+	end repeat
+	error "ProPresenter's main window did not open."
+end ensureMainWindow
+
 on run argv
 	set procName to "ProPresenter"
 	set stepName to "start"
@@ -1551,6 +1632,8 @@ on run argv
 		tell application "System Events"
 			if not (exists process procName) then error "ProPresenter is not running."
 		end tell
+		set stepName to "open the main window"
+		my ensureMainWindow(procName)
 		my assertFront(procName)
 
 		set stepName to "find the song's row"
@@ -1721,7 +1804,13 @@ CLICK_SWIFT = r'''// ProPresenter Link: one left click at the screen position gi
 // Run as `xcrun swift click.swift X Y`. It clicks once and prints "clicked X Y". Nothing else.
 import Foundation
 import CoreGraphics
+import ApplicationServices
 
+// macOS may not trust this app any more after an update (the switch in System Settings still looks on): then no event lands.
+guard AXIsProcessTrusted() else {
+    print("not trusted")
+    exit(3)
+}
 let args = CommandLine.arguments
 guard args.count == 3, let x = Double(args[1]), let y = Double(args[2]), x >= 0, y >= 0, x < 20000, y < 20000 else {
     print("usage: click.swift X Y")
@@ -1741,7 +1830,13 @@ DRAG_SWIFT = r'''// ProPresenter Link: drag with the left mouse button from one 
 // Run as `xcrun swift drag.swift X1 Y1 X2 Y2`. It drags once and prints "dragged X1 Y1 X2 Y2". Nothing else.
 import Foundation
 import CoreGraphics
+import ApplicationServices
 
+// macOS may not trust this app any more after an update (the switch in System Settings still looks on): then no event lands.
+guard AXIsProcessTrusted() else {
+    print("not trusted")
+    exit(3)
+}
 let args = CommandLine.arguments
 guard args.count == 5,
       let x1 = Double(args[1]), let y1 = Double(args[2]), let x2 = Double(args[3]), let y2 = Double(args[4]),

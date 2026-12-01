@@ -7,7 +7,7 @@ use super::{
     SongGuess, SongPlan, WantedSong, PLAYBACK_ARRANGEMENT,
 };
 use crate::link::api::{retry_while_unauthorised, ApiError, LibraryEntry};
-use crate::link::{ImportRequest, LinkError, PLAYBACK_LIBRARY, SONGS_LIBRARY};
+use crate::link::{ImportRequest, LinkError, SelectOutcome, PLAYBACK_LIBRARY, SONGS_LIBRARY};
 use crate::pro_file::{build_copy_for, CopyRequest, KeyOutcome, ProError};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -309,6 +309,36 @@ impl Block {
     }
 }
 
+/// What the job row says about `select_library`: when it did not work, the real reason it gave.
+pub(super) fn select_words(outcome: &SelectOutcome) -> String {
+    if outcome.tried {
+        return "Selected the Playback library on screen so ProPresenter loads it.".to_string();
+    }
+    match outcome
+        .detail
+        .as_deref()
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+    {
+        Some(detail) => {
+            format!("StagePilot could not select the Playback library on screen: {detail}")
+        }
+        None => "StagePilot could not select the Playback library on screen.".to_string(),
+    }
+}
+
+const PERMISSION_DO: &str = "Do that on the ProPresenter computer, then press Continue.";
+
+/// Whether `text` is one of the permission check's own sentences (they name the exact buttons to press, so they are shown whole).
+fn is_permission_words(text: &str) -> bool {
+    [
+        crate::link::screen::NO_ACCESS,
+        crate::link::screen::NO_AUTOMATION,
+        crate::link::screen::ACCESS_ASKING,
+    ]
+    .contains(&text)
+}
+
 /// The real reason an import on screen did not work, in plain words, and one line that says what to do. The screen script names
 /// the step it stopped at; the words of the step are matched, never guessed at.
 fn explain_import(error: &LinkError, id: u64) -> Failure {
@@ -326,6 +356,12 @@ fn explain_import(error: &LinkError, id: u64) -> Failure {
         || lower.contains("-1719");
     let locked = lower.contains("locked") || lower.contains("login window");
     match error {
+        // The words of the permission check say what to press: the row shows them as they are.
+        LinkError::CannotImport(why) if is_permission_words(why) => make(
+            "no_access",
+            why.clone(),
+            PERMISSION_DO,
+        ),
         LinkError::CannotImport(_) if access => make(
             "no_access",
             "StagePilot is not allowed to control ProPresenter on screen.".into(),
@@ -1452,12 +1488,20 @@ impl AddSongs {
         }
         if let Ok(info) = self.host.info().await {
             if !info.can_import {
+                let blocker_is_ours = info
+                    .import_blocker
+                    .as_deref()
+                    .is_some_and(is_permission_words);
                 return Some(Block {
                     code: "no_access",
                     text: info.import_blocker.unwrap_or_else(|| {
                         "StagePilot is not allowed to control ProPresenter on screen.".into()
                     }),
-                    do_this: "On the ProPresenter computer allow StagePilot in System Settings > Privacy & Security > Accessibility, then press Continue.".into(),
+                    do_this: if blocker_is_ours {
+                        PERMISSION_DO.into()
+                    } else {
+                        "On the ProPresenter computer allow StagePilot in System Settings > Privacy & Security > Accessibility, then press Continue.".into()
+                    },
                 });
             }
         }
@@ -1650,13 +1694,7 @@ impl AddSongs {
                     return Err(Waited::Live(text));
                 }
                 let said = match self.host.select_library(PLAYBACK_LIBRARY).await {
-                    Ok(outcome) if outcome.tried => {
-                        "Selected the Playback library on screen so ProPresenter loads it."
-                            .to_string()
-                    }
-                    Ok(_) => {
-                        "StagePilot could not select the Playback library on screen.".to_string()
-                    }
+                    Ok(outcome) => select_words(&outcome),
                     Err(e) => format!(
                         "Selecting the Playback library on screen failed: {}",
                         e.words()

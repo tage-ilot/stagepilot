@@ -1,7 +1,28 @@
 -- ProPresenter Link: find the row of one library in ProPresenter's library list (the left side of its main window)
--- and say where it is on screen. It clicks nothing itself: the program that runs it clicks that spot once with a real
+-- and say where it is on screen. When ProPresenter's main window is closed it opens it with Window > ProPresenter first. Otherwise it clicks nothing itself: the program that runs it clicks that spot once with a real
 -- mouse event (click.swift), because AppleScript's own `click at` did not land on this list.
 -- Argument 1: the library's name. Prints FOUND|x|y (the middle of the row's name), or ERR|<step>|<reason>.
+-- ProPresenter's main window can be closed while the program runs (only a dialog is left): Window > ProPresenter opens it again.
+on ensureMainWindow(procName)
+	tell application "System Events"
+		tell process procName
+			if exists window "ProPresenter" then return
+			set frontmost to true
+			try
+				click menu item "ProPresenter" of menu "Window" of menu bar 1
+			on error
+				error "ProPresenter's main window is closed and the Window menu could not open it."
+			end try
+		end tell
+	end tell
+	repeat 20 times
+		tell application "System Events" to set isOpen to (exists window "ProPresenter" of process procName)
+		if isOpen then return
+		delay 0.25
+	end repeat
+	error "ProPresenter's main window did not open."
+end ensureMainWindow
+
 on run argv
 	set stepName to "start"
 	try
@@ -9,6 +30,10 @@ on run argv
 		set stepName to "find ProPresenter"
 		tell application "System Events"
 			if not (exists process "ProPresenter") then error "ProPresenter is not running."
+		end tell
+		set stepName to "open the main window"
+		my ensureMainWindow("ProPresenter")
+		tell application "System Events"
 			tell process "ProPresenter"
 				set stepName to "find the library row"
 				set w to window "ProPresenter"

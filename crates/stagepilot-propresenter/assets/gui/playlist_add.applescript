@@ -5,7 +5,7 @@
 -- Arguments: 1 the library (it is already selected on screen), 2 the song's row (the file's name without .pro), 3 the playlist's name,
 -- 4 the playlist's place among the playlists from 0, 5 how many playlists ProPresenter lists, 6 the item the song goes right after
 -- ("" leaves it at the end). Values are only ever compared with what is on screen, never typed.
--- It touches only: the one row named like the song (a right-click menu on it), that menu's Add to entry and ONE entry of its submenu.
+-- It touches only: the menu entry Window > ProPresenter (only when ProPresenter's main window is closed), the one row named like the song (a right-click menu on it), that menu's Add to entry and ONE entry of its submenu.
 -- It presses Escape to close that menu at an unexpected thing. It types nothing else and clicks nothing else.
 -- The mouse drag itself is made by drag.swift (a real mouse event), from the two points this script prints.
 -- Prints ADDED (the song is in the playlist, nothing to drag), ADDED|<why it could not be moved> (the playlist is read back by the
@@ -111,6 +111,27 @@ on titlesOf(theMenu)
 	return my shortText(out)
 end titlesOf
 
+-- ProPresenter's main window can be closed while the program runs (only a dialog is left): Window > ProPresenter opens it again.
+on ensureMainWindow(procName)
+	tell application "System Events"
+		tell process procName
+			if exists window "ProPresenter" then return
+			set frontmost to true
+			try
+				click menu item "ProPresenter" of menu "Window" of menu bar 1
+			on error
+				error "ProPresenter's main window is closed and the Window menu could not open it."
+			end try
+		end tell
+	end tell
+	repeat 20 times
+		tell application "System Events" to set isOpen to (exists window "ProPresenter" of process procName)
+		if isOpen then return
+		delay 0.25
+	end repeat
+	error "ProPresenter's main window did not open."
+end ensureMainWindow
+
 on run argv
 	set procName to "ProPresenter"
 	set stepName to "start"
@@ -129,6 +150,8 @@ on run argv
 		tell application "System Events"
 			if not (exists process procName) then error "ProPresenter is not running."
 		end tell
+		set stepName to "open the main window"
+		my ensureMainWindow(procName)
 		my assertFront(procName)
 
 		set stepName to "find the song's row"

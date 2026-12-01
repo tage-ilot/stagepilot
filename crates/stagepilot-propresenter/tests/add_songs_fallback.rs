@@ -602,6 +602,11 @@ async fn the_reason_the_import_failed_reaches_the_row_with_one_line_to_do() {
             "not allowed to control ProPresenter",
         ),
         (
+            LinkError::CannotImport(stagepilot_propresenter::link::screen::NO_ACCESS.into()),
+            "no_access",
+            "press the minus button, then the plus button and add StagePilot again",
+        ),
+        (
             LinkError::Screen { step: "choose the MultiTracks source".into(), message: "The MultiTracks source was not found in the Search panel.".into() },
             "login_needed",
             "MultiTracks login",

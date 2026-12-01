@@ -588,6 +588,10 @@ async fn a_refused_microphone_never_breaks_the_lights_recording() {
         message.contains("Microphone access was refused"),
         "{message}"
     );
+    assert!(
+        message.contains("press the minus button, then the plus button and add StagePilot again"),
+        "{message}"
+    );
     rig.clock.set(rig.clock.get() + 4.0);
     rig.stop(&s, 4.0).await;
     assert!(rig.saved.lock().unwrap().is_empty());

@@ -361,7 +361,7 @@ value stays in `settings.json` and is saved back as it was.
 | `ProPresenter API: Connected to ProPresenter at <host>` | the connection the timer and Looks use (the existing status) | nothing |
 | `Presenter Link: Ready, on this computer` | ProPresenter runs on the computer StagePilot runs on | nothing, there is nothing to set up |
 | `Presenter Link: Ready, version 0.1.3` | the helper on the other ProPresenter computer answers | nothing |
-| `Can add songs, cannot import missing songs (macOS Accessibility not allowed)` | the Link works, but cannot drive ProPresenter's own Search to load a missing song | the sentence under the lines says how: allow it in System Settings > Privacy & Security > Accessibility |
+| `Can add songs, cannot import missing songs (macOS Accessibility not allowed)` | the Link works, but cannot drive ProPresenter's own Search to load a missing song | the sentence under the lines says how: allow it in System Settings > Privacy & Security > Accessibility. On this computer the Details open with **Open Accessibility settings** and **Check Accessibility again** |
 | `Update available, version 0.0.9` | the helper works and is older than the one StagePilot carries | StagePilot updates it by itself when nothing is playing; if it says it cannot, press **Update the Presenter Link** and run the command |
 | `Needs the command again` | the helper does not know this StagePilot's key | press **Set up the ProPresenter computer** and run the command again |
 | `Waiting for macOS` | on this computer, macOS did not let StagePilot read ProPresenter's folder or check the Accessibility permission within 8 seconds, most likely because it is asking you for permission (a window such as "StagePilot would like to access files in your Documents folder", or "wants to control System Events") | answer the window, then press **Connect** again; nothing else is needed, StagePilot looks again at once |
@@ -476,6 +476,15 @@ ProPresenter's own answer says (`name`, `host_description`).
 Live Link** type the host and the API port, **Save configuration** (or press **Connect**), then press **Set up the ProPresenter computer**, paste the command in Terminal on that computer, wait for `Ready`. For songs missing
 from ProPresenter, allow "ProPresenter Link" (the name macOS shows for the Presenter Link; or StagePilot, when it is the same Mac) in System Settings > Privacy & Security > Accessibility.
 In ProPresenter, Settings > Network must have the API on.
+
+**After the first update to the signed build (Accessibility, and Microphone for Lighting loudness).** The versions before 2.46.1 were self-signed; macOS ties an
+Accessibility grant to the app's signature, so after the first update to the Developer ID build System Settings still lists StagePilot with its switch on, but macOS
+does not honour it (the log says `Failed to match existing code requirement`). StagePilot now asks macOS for something only Accessibility allows
+(`check_access.applescript` reads a menu bar item of the Finder; the click and drag programs check `AXIsProcessTrusted`) and, when it says no, shows: *macOS stopped
+trusting StagePilot ... press the minus button, then the plus button and add StagePilot again, and switch it on*, in the Presenter Link card (with **Open Accessibility settings**
+and **Check Accessibility again**) and in the job row of every song the screen was needed for. The same one-time re-add fixes the Microphone entry (its message says so). When ProPresenter's main window is closed (only a dialog is left, as
+after a relaunch) the screen steps reopen it with Window > ProPresenter before they look for a row. When selecting the Playback library on screen fails, the job
+row shows the reason the screen gave, not only that it failed.
 
 **Import the songs.** Configuration > Presentation > **Presenter Link** > choose the playlist and the section (the last one is the default; **End of Playlist** only for a playlist with no section) >
 leave the songs you want selected (they are Playback's when Playback has given them, else the plan's Planning Center names) > **Import

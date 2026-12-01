@@ -23,12 +23,23 @@ pub const DRAG_SWIFT: &str = include_str!("../../assets/gui/drag.swift");
 
 /// Why a song cannot be imported on a computer that is not a Mac.
 pub const NOT_A_MAC: &str = "Importing a song needs a Mac; this computer is not one.";
-/// Why not, when macOS has not allowed StagePilot to control other programs.
-pub const NO_ACCESS: &str =
-    "Allow StagePilot in System Settings > Privacy & Security > Accessibility, then try again.";
+/// Why not, when macOS does not honour StagePilot's Accessibility grant. The first update to a Developer ID build leaves the old
+/// self-signed grant in the list with its switch on, but macOS no longer matches it to the app ("Failed to match existing code
+/// requirement"): it has to be removed and added again once.
+pub const NO_ACCESS: &str = "macOS stopped trusting StagePilot (this happens after an update, even while its switch looks on). Open Privacy & Security > Accessibility, select StagePilot, press the minus button, then the plus button and add StagePilot again, and switch it on.";
+/// Why not, when macOS did not let StagePilot ask System Events anything.
+pub const NO_AUTOMATION: &str = "macOS did not let StagePilot control System Events. Open Privacy & Security > Automation, switch on System Events under StagePilot (if it is not there, remove StagePilot from Accessibility and add it again), then check again.";
+/// Why not, when the check got no answer: macOS is most likely asking the person.
+pub const ACCESS_ASKING: &str =
+    "macOS did not answer in time; it may be asking for permission. Answer it, then check again.";
+/// The page of System Settings where the Accessibility list is.
+pub const ACCESSIBILITY_SETTINGS_URL: &str =
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
 
 const OSASCRIPT: &str = "/usr/bin/osascript";
 const ACCESS_RECHECK: Duration = Duration::from_secs(30);
+/// A "no" is asked again after this, so Check again and a fixed setting are seen at once.
+const ACCESS_RECHECK_AFTER_NO: Duration = Duration::from_secs(2);
 /// The import types the number one digit at a time and may read the result again (up to 3 times 4 s), so it needs more than a few seconds.
 const IMPORT_TIMEOUT: Duration = Duration::from_secs(150);
 const PLAYLIST_ADD_TIMEOUT: Duration = Duration::from_secs(90);
@@ -149,7 +160,7 @@ impl MacScreen {
             .iter()
             .any(|needle| stderr.contains(needle))
         {
-            return Ok(format!("ERR|check|{NO_ACCESS}"));
+            return Ok("ERR|accessibility|macOS refused the screen script.".to_string());
         }
         Ok("ERR|run|The screen script stopped without an answer.".to_string())
     }
@@ -167,7 +178,12 @@ impl Screen for MacScreen {
             .unwrap_or_else(|p| p.into_inner())
             .clone()
         {
-            if at.elapsed() < ACCESS_RECHECK {
+            let keep = if ok {
+                ACCESS_RECHECK
+            } else {
+                ACCESS_RECHECK_AFTER_NO
+            };
+            if at.elapsed() < keep {
                 return (ok, why);
             }
         }
@@ -179,8 +195,12 @@ impl Screen for MacScreen {
                 Duration::from_secs(10),
             )
             .await;
-        let ok = asked.as_ref().is_ok_and(|line| line.starts_with("OK"));
-        let why = (!ok).then(|| NO_ACCESS.to_string());
+        let why = match &asked {
+            Ok(line) => access_problem(line),
+            Err(LinkError::Timeout(_)) => Some(ACCESS_ASKING.to_string()),
+            Err(_) => Some(NO_ACCESS.to_string()),
+        };
+        let ok = why.is_none();
         // A check that got no answer (macOS may be asking the person) is not remembered as "not allowed": it is asked again.
         if !matches!(asked, Err(LinkError::Timeout(_))) {
             *self.access.lock().unwrap_or_else(|p| p.into_inner()) =
@@ -248,6 +268,9 @@ impl Screen for MacScreen {
                     .output();
                 match tokio::time::timeout(PLAYLIST_ADD_TIMEOUT, run).await {
                     Ok(Ok(output)) if output.status.success() => Ok(()),
+                    Ok(Ok(output)) if output.status.code() == Some(NOT_TRUSTED_EXIT) => {
+                        Err(LinkError::CannotImport(NO_ACCESS.to_string()))
+                    }
                     _ => Err(LinkError::Screen {
                         step: "move the song".into(),
                         message: "The song's row could not be dragged to its place.".into(),
@@ -285,7 +308,7 @@ impl Screen for MacScreen {
         if !ok {
             return untried(&why.unwrap_or_default());
         }
-        let Ok(line) = self
+        let line = match self
             .run(
                 "select_library.applescript",
                 SELECT_LIBRARY,
@@ -293,11 +316,17 @@ impl Screen for MacScreen {
                 Duration::from_secs(30),
             )
             .await
-        else {
-            return untried("The library row could not be looked for.");
+        {
+            Ok(line) => line,
+            Err(error) => {
+                return untried(&format!(
+                    "The library row could not be looked for: {}",
+                    error.words()
+                ))
+            }
         };
         let Some((x, y)) = parse_found(&line) else {
-            return untried("The library row was not found on screen.");
+            return untried(&not_found_detail(&line));
         };
         let Ok(click) = self.script("click.swift", CLICK_SWIFT) else {
             return untried("The click could not be prepared.");
@@ -315,9 +344,59 @@ impl Screen for MacScreen {
                 tried: true,
                 detail: None,
             },
+            Ok(Ok(output)) => untried(&click_detail(output.status.code())),
             _ => untried("The click could not be made."),
         }
     }
+}
+
+/// What `click.swift` and `drag.swift` exit with when macOS does not trust the app that runs them (`AXIsProcessTrusted` is false).
+pub const NOT_TRUSTED_EXIT: i32 = 3;
+
+/// Why the click could not be made, from the click program's exit code.
+pub fn click_detail(code: Option<i32>) -> String {
+    if code == Some(NOT_TRUSTED_EXIT) {
+        NO_ACCESS.to_string()
+    } else {
+        "The click could not be made.".to_string()
+    }
+}
+
+/// Why the library row was not found, from what `select_library.applescript` printed (`ERR|<step>|<why>`): the real reason, in
+/// words, never only "not found".
+pub fn not_found_detail(line: &str) -> String {
+    match line.strip_prefix("ERR|") {
+        Some(rest) => {
+            let (step, message) = rest.split_once('|').unwrap_or((rest, ""));
+            match step {
+                "check" | "accessibility" => NO_ACCESS.to_string(),
+                "automation" => NO_AUTOMATION.to_string(),
+                _ => format!(
+                    "The library row was not found on screen (step \"{}\": {}).",
+                    step.chars().take(80).collect::<String>(),
+                    message.trim().chars().take(300).collect::<String>()
+                ),
+            }
+        }
+        None => "The library row was not found on screen.".to_string(),
+    }
+}
+
+/// What `check_access.applescript` printed, as the reason the screen cannot be driven (`None`: it can).
+pub fn access_problem(line: &str) -> Option<String> {
+    if line == "OK" || line.starts_with("OK|") {
+        return None;
+    }
+    let step = line
+        .strip_prefix("ERR|")
+        .map(|rest| rest.split('|').next().unwrap_or_default());
+    Some(
+        match step {
+            Some("automation") => NO_AUTOMATION,
+            _ => NO_ACCESS,
+        }
+        .to_string(),
+    )
 }
 
 /// The arguments of `import_song.applescript`: the number, the name, the playlist (empty for none), the song's title (empty:
@@ -398,8 +477,11 @@ pub fn parse_import_answer(line: &str) -> Result<(), LinkError> {
     }
     if let Some(rest) = line.strip_prefix("ERR|") {
         let (step, message) = rest.split_once('|').unwrap_or((rest, ""));
-        if step == "check" {
+        if step == "check" || step == "accessibility" {
             return Err(LinkError::CannotImport(NO_ACCESS.to_string()));
+        }
+        if step == "automation" {
+            return Err(LinkError::CannotImport(NO_AUTOMATION.to_string()));
         }
         return Err(LinkError::Screen {
             step: step.chars().take(80).collect(),
@@ -584,6 +666,117 @@ mod tests {
                 message: "The Add to list has 3 entries.".into()
             })
         );
+    }
+
+    /// BUILD-16 (the iMac, macOS 15.7.9): the first update to a Developer ID build leaves StagePilot listed in Accessibility with its
+    /// switch on, but macOS ("Failed to match existing code requirement") does not honour it. The check must ask for something only
+    /// Accessibility allows, and say what to press.
+    #[test]
+    fn a_grant_macos_no_longer_honours_is_told_in_words_with_the_buttons_to_press() {
+        assert_eq!(access_problem("OK|212"), None);
+        assert_eq!(access_problem("OK"), None);
+        for line in [
+            "ERR|accessibility|osascript is not allowed assistive access. (-25211)",
+            "ERR|check|something else",
+            "whatever",
+            "",
+        ] {
+            assert_eq!(access_problem(line).as_deref(), Some(NO_ACCESS), "{line:?}");
+        }
+        assert_eq!(
+            access_problem(
+                "ERR|automation|Not authorized to send Apple events to System Events. (-1743)"
+            )
+            .as_deref(),
+            Some(NO_AUTOMATION)
+        );
+        for words in [NO_ACCESS, NO_AUTOMATION, ACCESS_ASKING] {
+            assert!(!words.contains('\n'));
+        }
+        assert!(NO_ACCESS.starts_with("macOS stopped trusting StagePilot"));
+        assert!(NO_ACCESS.contains(
+            "Open Privacy & Security > Accessibility, select StagePilot, press the minus button, then the plus button and add StagePilot again, and switch it on."
+        ));
+        assert_eq!(
+            ACCESSIBILITY_SETTINGS_URL,
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+        );
+        // The same words come out of every screen answer that says "not allowed".
+        for step in ["check", "accessibility"] {
+            assert_eq!(
+                parse_import_answer(&format!("ERR|{step}|x")),
+                Err(LinkError::CannotImport(NO_ACCESS.into()))
+            );
+        }
+        assert_eq!(
+            parse_import_answer("ERR|automation|x"),
+            Err(LinkError::CannotImport(NO_AUTOMATION.into()))
+        );
+        // The check script asks for something that needs Accessibility, and names which of the two failed.
+        assert!(CHECK_ACCESS.contains("menu bar item 1 of menu bar 1"));
+        assert!(
+            CHECK_ACCESS.contains("ERR|accessibility|") && CHECK_ACCESS.contains("ERR|automation|")
+        );
+        assert!(CHECK_ACCESS.contains("-25211") && CHECK_ACCESS.contains("-1743"));
+        // The click and the drag programs refuse to run when macOS does not trust the app, and say so with their own exit code.
+        for program in [CLICK_SWIFT, DRAG_SWIFT] {
+            assert!(program.contains("AXIsProcessTrusted()"));
+            assert!(program.contains(&format!("exit({NOT_TRUSTED_EXIT})")));
+        }
+        assert_eq!(click_detail(Some(NOT_TRUSTED_EXIT)), NO_ACCESS);
+        assert_eq!(click_detail(Some(1)), "The click could not be made.");
+        assert_eq!(click_detail(None), "The click could not be made.");
+    }
+
+    #[test]
+    fn the_real_reason_the_row_was_not_found_is_kept() {
+        assert_eq!(not_found_detail("ERR|accessibility|x"), NO_ACCESS);
+        assert_eq!(not_found_detail("ERR|check|x"), NO_ACCESS);
+        assert_eq!(not_found_detail("ERR|automation|x"), NO_AUTOMATION);
+        let said = not_found_detail(
+            "ERR|open the main window|ProPresenter's main window is closed and the Window menu could not open it.",
+        );
+        assert!(
+            said.contains("open the main window") && said.contains("Window menu"),
+            "{said}"
+        );
+        assert_eq!(
+            not_found_detail("ERR|find the library row|The library Playback is not in ProPresenter's list."),
+            "The library row was not found on screen (step \"find the library row\": The library Playback is not in ProPresenter's list.)."
+        );
+        assert_eq!(
+            not_found_detail("what"),
+            "The library row was not found on screen."
+        );
+    }
+
+    /// BUILD-16: ProPresenter's main window can be closed with only an AXDialog left (after a relaunch); the screen steps reopen it
+    /// with Window > ProPresenter before they look for a row.
+    #[test]
+    fn the_screen_steps_reopen_a_closed_main_window_first() {
+        for (name, text) in [
+            ("select_library", SELECT_LIBRARY),
+            ("import_song", IMPORT_SONG),
+            ("playlist_add", PLAYLIST_ADD),
+        ] {
+            assert!(text.contains("on ensureMainWindow(procName)"), "{name}");
+            assert!(
+                text.contains("click menu item \"ProPresenter\" of menu \"Window\" of menu bar 1"),
+                "{name}"
+            );
+            assert!(
+                text.contains("set stepName to \"open the main window\""),
+                "{name}"
+            );
+            assert!(text.contains("my ensureMainWindow("), "{name}");
+            // The call comes before the first time the script reads the window's elements.
+            let call = text.find("my ensureMainWindow(").unwrap();
+            let first_read = text
+                .find("set els to entire contents of window")
+                .or_else(|| text.find("set els to entire contents of w\n"))
+                .unwrap();
+            assert!(call < first_read, "{name}");
+        }
     }
 
     #[test]
