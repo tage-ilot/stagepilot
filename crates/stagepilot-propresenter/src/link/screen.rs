@@ -1108,10 +1108,11 @@ mod ask_tests {
         let error = LinkError::CannotImport(NO_ACCESS.to_string());
         assert_eq!(screen.asked_after(error.clone()).await, error);
         assert_eq!(screen.ask_for_step().await, None);
+        // On a computer that is not a Mac nothing is asked either (on a Mac the real check would run here).
+        #[cfg(not(target_os = "macos"))]
         assert_eq!(
             screen.access_for_step().await,
-            (false, Some(NOT_A_MAC.to_string())),
-            "on a computer that is not a Mac nothing is asked"
+            (false, Some(NOT_A_MAC.to_string()))
         );
     }
 
