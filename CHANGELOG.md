@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+## [2.46.1] - 2026-12-01
+
+StagePilot 2.46.1 makes the Presenter Link add songs to a ProPresenter playlist on a real Mac, and it is the first release signed with a Developer ID and notarized by Apple. After this update macOS asks once to allow StagePilot again (Accessibility, and the Microphone for lighting); StagePilot raises the prompt itself.
+
+### Fixed
+
+- **Songs now get into the playlist.** ProPresenter lists the copies StagePilot makes without an id and refuses them through its API, so the add stopped with "not loaded yet". StagePilot now adds those copies through ProPresenter's own screen (right click, Add to, then the playlist) and moves each one to its place, then reads the playlist back and says exactly what was added.
+- **The screen steps work on a real ProPresenter.** The menu is driven the way it really behaves (a real right click and the keyboard), ProPresenter is brought to the front and its window restored if it was minimized, and a failed step says why.
+- **Importing a song from MultiTracks checks it got the right song.** The search could show the result of the number typed one digit earlier and import another song; the title is now checked first. A song with no blank Count Off group gets one, so the lyric slides line up with Playback. No song is ever added without its lyrics.
+- **The first update to the signed build no longer leaves macOS silently ignoring StagePilot.** StagePilot notices that macOS does not trust it, clears its own old entry, and raises the real macOS prompt (button: Ask macOS to allow it). The card turns to Allowed by itself.
+
+### Added
+
+- **Developer ID signing and notarization** for the macOS app: no "unidentified developer" warning.
+- **StagePilot Companion and a Mac App Store edition** are prepared in the code (not part of this download).
+
+The release candidates 2.46.1-rc.1 to rc.5 below list the same work as it arrived.
+
 ## [2.46.1-rc.5] - 2026-12-01
 
 Release candidate. This is the first build whose backend is the Rust server linked into the app (no bundled Python). It is published as a GitHub pre-release, is never offered to installed apps by the updater, and the stable line stays on v2.41.1.
