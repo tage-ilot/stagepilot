@@ -10,6 +10,7 @@
 
 use super::{ImportRequest, LinkError, ScreenAdd, SelectOutcome};
 use async_trait::async_trait;
+use stagepilot_core::permissions;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -25,8 +26,8 @@ pub const DRAG_SWIFT: &str = include_str!("../../assets/gui/drag.swift");
 pub const NOT_A_MAC: &str = "Importing a song needs a Mac; this computer is not one.";
 /// Why not, when macOS does not honour StagePilot's Accessibility grant. The first update to a Developer ID build leaves the old
 /// self-signed grant in the list with its switch on, but macOS no longer matches it to the app ("Failed to match existing code
-/// requirement"): it has to be removed and added again once.
-pub const NO_ACCESS: &str = "macOS stopped trusting StagePilot (this happens after an update, even while its switch looks on). Open Privacy & Security > Accessibility, select StagePilot, press the minus button, then the plus button and add StagePilot again, and switch it on.";
+/// requirement"). StagePilot asks macOS itself (BUILD-18): the person answers the macOS prompt and switches StagePilot on.
+pub const NO_ACCESS: &str = "macOS does not trust StagePilot for Accessibility (after an update this happens even while its switch looks on). Press Ask macOS to allow it in the Presenter Link card, answer the macOS prompt, then switch StagePilot on in the pane that opens.";
 /// Why not, when macOS did not let StagePilot ask System Events anything.
 pub const NO_AUTOMATION: &str = "macOS did not let StagePilot control System Events. Open Privacy & Security > Automation, switch on System Events under StagePilot (if it is not there, remove StagePilot from Accessibility and add it again), then check again.";
 /// Why not, when the check got no answer: macOS is most likely asking the person.
@@ -152,6 +153,23 @@ impl MacScreen {
         Ok(path)
     }
 
+    /// Before a screen step: when macOS does not honour StagePilot's Accessibility entry the step cannot work, so macOS is asked for
+    /// it once by itself (the first time in this run; the button asks whenever pressed) and the step says why it did not run.
+    async fn step_allowed(&self) -> Result<(), String> {
+        let Some(guard) = permissions::guard() else {
+            return Ok(());
+        };
+        if guard.trusted() {
+            return Ok(());
+        }
+        // The reset and the prompt are system calls that can take a moment: not on the async threads.
+        let _ = tokio::task::spawn_blocking(|| {
+            permissions::guard().and_then(|guard| guard.ask_for_screen_step())
+        })
+        .await;
+        Err(NO_ACCESS.to_string())
+    }
+
     /// The last line osascript printed.
     async fn run(
         &self,
@@ -202,6 +220,11 @@ impl Screen for MacScreen {
     async fn access(&self) -> (bool, Option<String>) {
         if !cfg!(target_os = "macos") {
             return (false, Some(NOT_A_MAC.to_string()));
+        }
+        // StagePilot's own answer first (inside the app): macOS does not honour the entry, so no script can work, and it is not
+        // remembered below: the minute the person allows it, the next look says so.
+        if permissions::guard().is_some_and(|guard| !guard.trusted()) {
+            return (false, Some(NO_ACCESS.to_string()));
         }
         if let Some((at, ok, why)) = self
             .access
@@ -257,6 +280,7 @@ impl Screen for MacScreen {
     }
 
     async fn import_request(&self, request: &ImportRequest) -> Result<(), LinkError> {
+        self.step_allowed().await.map_err(LinkError::CannotImport)?;
         let args = import_args(request);
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let line = self
@@ -274,6 +298,7 @@ impl Screen for MacScreen {
         if !cfg!(target_os = "macos") {
             return Err(LinkError::CannotImport(NOT_A_MAC.to_string()));
         }
+        self.step_allowed().await.map_err(LinkError::CannotImport)?;
         let args = playlist_add_args(request);
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let line = self
@@ -335,6 +360,9 @@ impl Screen for MacScreen {
             tried: false,
             detail: Some(detail.to_string()),
         };
+        if let Err(why) = self.step_allowed().await {
+            return untried(&why);
+        }
         let (ok, why) = self.access().await;
         if !ok {
             return untried(&why.unwrap_or_default());
@@ -738,10 +766,12 @@ mod tests {
         for words in [NO_ACCESS, NO_AUTOMATION, ACCESS_ASKING] {
             assert!(!words.contains('\n'));
         }
-        assert!(NO_ACCESS.starts_with("macOS stopped trusting StagePilot"));
-        assert!(NO_ACCESS.contains(
-            "Open Privacy & Security > Accessibility, select StagePilot, press the minus button, then the plus button and add StagePilot again, and switch it on."
-        ));
+        // BUILD-18: StagePilot asks macOS itself, so the words point at the button and the prompt, not at System Settings by hand.
+        assert!(NO_ACCESS.starts_with("macOS does not trust StagePilot for Accessibility"));
+        assert!(NO_ACCESS.contains("Press Ask macOS to allow it"));
+        assert!(NO_ACCESS
+            .contains("answer the macOS prompt, then switch StagePilot on in the pane that opens"));
+        assert!(!NO_ACCESS.contains("minus button"));
         assert_eq!(
             ACCESSIBILITY_SETTINGS_URL,
             "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"

@@ -40,6 +40,8 @@ compile_error!(
 
 #[cfg(not(feature = "mas"))]
 mod macos_install;
+#[cfg(target_os = "macos")]
+mod macos_permissions;
 
 #[cfg(feature = "mas")]
 mod mas;
@@ -1600,6 +1602,9 @@ pub fn run() {
             // writable) so macOS cannot translocate the next launch.
             #[cfg(not(feature = "mas"))]
             macos_install::clear_own_quarantine_if_possible();
+            // The Presenter Link and the loudness recording ask macOS for their permissions from this process (BUILD-18).
+            #[cfg(target_os = "macos")]
+            macos_permissions::install();
             #[cfg(target_os = "windows")]
             if let Err(message) = windows_jump_list::install() {
                 eprintln!("StagePilot could not install its Windows taskbar actions: {message}");

@@ -103,6 +103,45 @@ describe("ProPresenterLinkBlock: this computer or another one", () => {
     open.mockRestore();
   });
 
+  describe("BUILD-18: StagePilot raises the macOS prompt itself", () => {
+    const stale = "macOS does not trust StagePilot for Accessibility (after an update this happens even while its switch looks on). Press Ask macOS to allow it in the Presenter Link card, answer the macOS prompt, then switch StagePilot on in the pane that opens.";
+    const permission = (state: "allowed" | "not_allowed" | "waiting", over: Partial<NonNullable<LinkStatus["permission"]>> = {}): NonNullable<LinkStatus["permission"]> =>
+      ({ state, asked: state !== "not_allowed", prompt_raised: false, pane_opened: false, message: "", ...over });
+
+    it("inside the app the button is Ask macOS to allow it, not a path through System Settings", async () => {
+      const open = vi.spyOn(window, "open").mockReturnValue(null);
+      const link = linkController(localStatus({ can_import: false, import_blocker: stale, permission: permission("not_allowed") }));
+      render(<ProPresenterLinkBlock link={link} propresenter={presentation()} />);
+      const actions = screen.getByTestId("propresenter-link-access-actions");
+      expect(within(actions).queryByRole("button", { name: "Open Accessibility settings" })).toBeNull();
+      await userEvent.click(within(actions).getByRole("button", { name: "Ask macOS to allow it" }));
+      expect(link.ask).toHaveBeenCalledTimes(1);
+      expect(open).not.toHaveBeenCalled();
+      expect(within(actions).getByRole("button", { name: "Check Accessibility again" })).toBeEnabled();
+      open.mockRestore();
+    });
+
+    it("while asking the button says so and cannot be pressed twice", () => {
+      render(<ProPresenterLinkBlock link={linkController(localStatus({ can_import: false, import_blocker: stale, permission: permission("not_allowed") }), { asking: true })} propresenter={presentation()} />);
+      expect(screen.getByRole("button", { name: "Asking macOS…" })).toBeDisabled();
+    });
+
+    it("waiting: says what to do, and turns to Allowed by itself once macOS honours the entry", () => {
+      const waitingWords = "Waiting for you: answer the macOS prompt, then switch StagePilot on in the pane that opens.";
+      const { unmount } = render(<ProPresenterLinkBlock link={linkController(localStatus({ can_import: false, import_blocker: stale, permission: permission("waiting", { prompt_raised: true, message: waitingWords }) }))} propresenter={presentation()} />);
+      expect(screen.getByTestId("propresenter-link-permission")).toHaveTextContent(waitingWords);
+      unmount();
+      render(<ProPresenterLinkBlock link={linkController(localStatus({ permission: permission("allowed", { message: "Allowed." }) }))} propresenter={presentation()} />);
+      expect(screen.getByTestId("propresenter-link-permission")).toHaveTextContent("Allowed.");
+      expect(screen.queryByTestId("propresenter-link-access-actions")).toBeNull();
+    });
+
+    it("an app that was never asked says nothing extra when it is allowed", () => {
+      block(localStatus({ permission: permission("allowed", { asked: false }) }));
+      expect(screen.queryByTestId("propresenter-link-permission")).toBeNull();
+    });
+  });
+
   it("the Accessibility buttons are only drawn for this computer and for an Accessibility blocker", () => {
     block(localStatus());
     expect(screen.queryByTestId("propresenter-link-access-actions")).toBeNull();

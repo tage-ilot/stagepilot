@@ -59,6 +59,7 @@ import type {
   AddSongsStarted,
   AddSongsTitlesAnswer,
   CompanionStatus,
+  AccessReport,
   LinkStatus,
   ProPresenterPlaylist,
 } from "./propresenterLink";
@@ -530,6 +531,9 @@ export const putProPresenterFolder = (folder: { path: string; bookmark: string }
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(folder),
   });
+
+/** The person pressed Ask macOS to allow it: StagePilot makes macOS show its own Accessibility prompt (this computer, inside the app). */
+export const askProPresenterPermission = () => requestJson<AccessReport>("/api/v1/propresenter-link/permission", { method: "POST" });
 /** Opens (or extends) the one-time setup session for the ProPresenter computer (another computer only; this one needs none). */
 export const startProPresenterHelperInstall = (address?: string) =>
   requestJson<PlaybackHelperInstall>("/api/v1/propresenter-link/helper-install", {

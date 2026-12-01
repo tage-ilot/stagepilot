@@ -589,7 +589,7 @@ async fn a_refused_microphone_never_breaks_the_lights_recording() {
         "{message}"
     );
     assert!(
-        message.contains("press the minus button, then the plus button and add StagePilot again"),
+        message.contains("macOS asks again the next time the recording starts"),
         "{message}"
     );
     rig.clock.set(rig.clock.get() + 4.0);
