@@ -81,7 +81,7 @@ JSON
   codesign)
     if [[ "${1:-}" == "-d" ]]; then
       if [[ " $* " == *" -r- "* ]]; then
-        echo 'designated => identifier "org.stagepilot.desktop" and anchor apple generic and certificate leaf[subject.OU] = "GGJT6738MD"' >&2
+        echo 'designated => identifier "org.stagepilot.desktop" and anchor apple generic and certificate leaf[subject.OU] = GGJT6738MD' >&2
       else
         flags="0x0(none)"; [[ "${FAKE_NO_RUNTIME:-}" == 1 ]] || flags="0x10000(runtime)"
         echo "CodeDirectory v=20500 size=1 flags=$flags hashes=1" >&2

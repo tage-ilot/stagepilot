@@ -119,7 +119,8 @@ if [[ "${STAGEPILOT_EXPECT_DEVELOPER_ID:-}" == "1" ]]; then
     exit 1
   }
   if [[ -n "${APPLE_TEAM_ID:-}" ]]; then
-    [[ "$DR" == *"certificate leaf[subject.OU] = \"$APPLE_TEAM_ID\""* ]] || {
+    # codesign prints a plain team id without quotes (certificate leaf[subject.OU] = ABCDE12345); accept a quoted one too.
+    [[ "$DR" == *"certificate leaf[subject.OU] = $APPLE_TEAM_ID"* || "$DR" == *"certificate leaf[subject.OU] = \"$APPLE_TEAM_ID\""* ]] || {
       echo "The designated requirement is not pinned to team $APPLE_TEAM_ID: $DR" >&2
       exit 1
     }
