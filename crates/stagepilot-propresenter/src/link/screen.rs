@@ -174,7 +174,26 @@ impl MacScreen {
     /// Brings ProPresenter to the front (best effort: the screen scripts check it again before every click).
     async fn activate_propresenter(&self) {
         let run = tokio::process::Command::new(OSASCRIPT)
-            .args(["-e", "tell application \"ProPresenter\" to activate"])
+            // Also brings the window back when it was minimized (measured on the iMac: the window sat minimized, `activate` alone left
+            // it there, and every click landed on the desktop).
+            .args([
+                "-e",
+                "tell application \"ProPresenter\" to activate",
+                "-e",
+                "try",
+                "-e",
+                "tell application \"System Events\" to tell process \"ProPresenter\" to repeat with w in windows",
+                "-e",
+                "try",
+                "-e",
+                "set value of attribute \"AXMinimized\" of w to false",
+                "-e",
+                "end try",
+                "-e",
+                "end repeat",
+                "-e",
+                "end try",
+            ])
             .stdin(std::process::Stdio::null())
             .kill_on_drop(true)
             .output();
@@ -386,6 +405,9 @@ impl Screen for MacScreen {
         if !ok {
             return untried(&why.unwrap_or_default());
         }
+        // The click lands on whatever is on top of the library row: ProPresenter must be the front app first (measured on the
+        // iMac: with StagePilot's own window on top the click hit StagePilot and the library was never selected).
+        self.activate_propresenter().await;
         let line = match self
             .run(
                 "select_library.applescript",
