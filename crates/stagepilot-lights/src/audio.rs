@@ -26,7 +26,7 @@ impl AudioError {
         match self {
             Self::NoDevice => "No audio input was found.".into(),
             Self::PermissionDenied => {
-                "Microphone access was refused. After an update macOS can stop trusting StagePilot even while its switch looks on: open Privacy & Security > Microphone, select StagePilot, press the minus button, then the plus button and add StagePilot again, and switch it on.".into()
+                "Microphone access was refused. After an update macOS can stop trusting StagePilot even while its switch looks on: StagePilot has cleared its old Microphone entry, so macOS asks again the next time the recording starts. Press Allow in that prompt.".into()
             }
             Self::DeviceLost(name) => format!("The audio input {name} was lost."),
             Self::Unavailable(reason) | Self::Other(reason) => reason.clone(),

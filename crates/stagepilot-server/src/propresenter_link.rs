@@ -17,12 +17,13 @@
 //!   `stagepilot_propresenter::link`.
 
 use crate::runtime::Runtime;
-use crate::validation::{ok, Json};
+use crate::validation::{http_error, ok, Json};
 use axum::extract::{Query, State};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::Router;
 use serde_json::Value;
 use stagepilot_core::credential_guard::GuardedCredentialStore;
+use stagepilot_core::permissions;
 use stagepilot_core::settings::{CredentialStore, MemoryCredentialStore, SettingsService};
 use stagepilot_propresenter::helper_assets::{is_older_than_bundled, BUNDLED_HELPER_VERSION};
 use stagepilot_propresenter::link::helper::{base_url, usable_key, Health, HelperHost};
@@ -568,6 +569,7 @@ impl ProPresenterLink {
             stale: false,
             last_update_error: None,
             update: None,
+            permission: None,
         };
         let mut message: Option<String> = None;
         match (mode, shown) {
@@ -687,13 +689,37 @@ impl Ask {
 
 /// `GET /api/v1/propresenter-link/status[?check=1]`.
 async fn status(State(rt): State<Rt>, Query(ask): Query<Ask>) -> Json {
-    let mut status = rt.propresenter_link.status(ask.check()).await;
+    // Where macOS's Accessibility permission stands is read live (it costs nothing), and a wait that was just answered with "allowed"
+    // makes this look fresh, so the card and `can_import` change together.
+    let report = permissions::guard().map(|guard| guard.report());
+    let fresh = permissions::guard().is_some_and(|guard| guard.take_news());
+    let mut status = rt.propresenter_link.status(ask.check() || fresh).await;
     status.update = rt.helper_updater.propresenter_view(&status);
+    status.permission = report.filter(|_| status.mode == Some(LinkMode::Local));
     ok(serde_json::to_value(&status).unwrap_or(Value::Null))
 }
 
+/// `POST /api/v1/propresenter-link/permission`: the person pressed *Ask macOS to allow it*. StagePilot asks macOS from its own
+/// process (the real system prompt), after resetting its own stale entry when the check fails; at most once a minute. It grants
+/// nothing: macOS and the person do. Only inside the app (409 elsewhere).
+async fn ask_permission() -> Json {
+    if permissions::guard().is_none() {
+        return http_error(409, NO_ASKING);
+    }
+    // The reset and the prompt are system calls: not on the async threads.
+    match tokio::task::spawn_blocking(|| permissions::guard().map(|guard| guard.ask())).await {
+        Ok(Some(report)) => ok(serde_json::to_value(&report).unwrap_or(Value::Null)),
+        _ => http_error(409, NO_ASKING),
+    }
+}
+
+/// Why there is nothing to ask: only the StagePilot app on a Mac can make macOS show its prompt.
+pub const NO_ASKING: &str = "Only the StagePilot app on a Mac can ask macOS for this permission.";
+
 pub fn routes() -> Router<Rt> {
-    Router::new().route("/api/v1/propresenter-link/status", get(status))
+    Router::new()
+        .route("/api/v1/propresenter-link/status", get(status))
+        .route("/api/v1/propresenter-link/permission", post(ask_permission))
 }
 
 #[cfg(test)]

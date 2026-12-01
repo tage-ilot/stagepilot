@@ -30,6 +30,8 @@ mod native_credentials;
 use native_credentials::NativeCredentialBroker;
 
 mod macos_install;
+#[cfg(target_os = "macos")]
+mod macos_permissions;
 
 mod pco_oauth;
 
@@ -1524,6 +1526,9 @@ pub fn run() {
             // Strip our own Gatekeeper quarantine flag (when present and
             // writable) so macOS cannot translocate the next launch.
             macos_install::clear_own_quarantine_if_possible();
+            // The Presenter Link and the loudness recording ask macOS for their permissions from this process (BUILD-18).
+            #[cfg(target_os = "macos")]
+            macos_permissions::install();
             #[cfg(target_os = "windows")]
             if let Err(message) = windows_jump_list::install() {
                 eprintln!("StagePilot could not install its Windows taskbar actions: {message}");

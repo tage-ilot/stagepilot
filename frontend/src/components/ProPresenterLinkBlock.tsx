@@ -93,6 +93,8 @@ export function ProPresenterLinkBlock({ propresenter, link, connection }: { prop
   const note = link ? linkNote(status) : null;
   // macOS does not honour StagePilot's Accessibility entry (after an update it stays listed, switched on): the fix is two buttons away.
   const accessProblem = local && accessibilityBlocked(status);
+  // Where StagePilot's own ask of macOS stands (inside the app, this computer): waiting for the person, then Allowed by itself.
+  const permission = status?.permission ?? null;
 
   const fields = connection;
   const recheck = useRecheckNote();
@@ -182,9 +184,17 @@ export function ProPresenterLinkBlock({ propresenter, link, connection }: { prop
         <>
           {local && <SectionNotice className="mt-2" quiet size="xs" testId="propresenter-link-local" tone="info" variant="line">ProPresenter runs on this computer, so there is nothing to set up. StagePilot uses its folder directly.</SectionNotice>}
           {note && <SectionNotice className="mt-2" role="status" size="xs" testId="propresenter-link-note" tone={importBlocked(status) ? "info" : "warning"} variant="line">{note}</SectionNotice>}
+          {permission && local && (permission.state === "waiting" || (permission.state === "allowed" && permission.asked)) && (
+            <SectionNotice className="mt-2" role="status" size="xs" testId="propresenter-link-permission" tone={permission.state === "allowed" ? "success" : permission.state === "waiting" ? "info" : "warning"} variant="line">{permission.message}</SectionNotice>
+          )}
           {accessProblem && link && (
             <div className="mt-2 flex flex-wrap gap-2" data-testid="propresenter-link-access-actions">
-              <Button onClick={() => void openExternalUrl(ACCESSIBILITY_SETTINGS_URL)} size="touch" variant="secondary">Open Accessibility settings</Button>
+              {/* StagePilot raises the macOS prompt itself; the pane is a button only where it cannot (no app, no prompt). */}
+              {permission && permission.state !== "allowed" ? (
+                <Button disabled={link.asking} onClick={link.ask} size="touch" variant="secondary">{link.asking ? "Asking macOS…" : "Ask macOS to allow it"}</Button>
+              ) : (
+                <Button onClick={() => void openExternalUrl(ACCESSIBILITY_SETTINGS_URL)} size="touch" variant="secondary">Open Accessibility settings</Button>
+              )}
               <Button disabled={link.pending === "check"} onClick={link.check} size="touch" variant="secondary">{link.pending === "check" ? "Checking…" : "Check Accessibility again"}</Button>
             </div>
           )}
