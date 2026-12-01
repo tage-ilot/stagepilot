@@ -5,12 +5,13 @@
 //! [`Folder`] is the synchronous part (the rules about names, symlinks, create-only writes and the song index). The
 //! ProPresenter Link helper (`propresenter_link.py`) implements the same rules in Python, so both behave alike.
 
+use super::folder_scope::{DataFolder, FolderAccess, SecurityScope};
 use super::paths::{
     ensure_name, import_name, library_name, lines_per_slide, playlist_name, screen_name,
     sha256_hex, song_file_name, song_number, song_title,
 };
 use super::protobuf::multitracks_id_of_file;
-use super::screen::{MacScreen, Screen, NOT_A_MAC};
+use super::screen::{CompanionScreen, MacScreen, Screen, NOT_A_MAC};
 use super::{
     HostInfo, ImportRequest, IndexEntry, LibraryFile, LinkError, ProPresenterHost, ScreenAdd,
     SelectOutcome, IMPORT_WAIT_SECONDS, MAX_FILE_BYTES, PLAYBACK_LIBRARY, SONGS_LIBRARY,
@@ -92,6 +93,10 @@ type CacheKey = (PathBuf, u64, u128);
 pub struct Folder {
     root: PathBuf,
     cache: Mutex<HashMap<CacheKey, Option<u64>>>,
+    /// App Store edition: opens the access to the folder the person chose around every read.
+    scope: Option<Arc<dyn SecurityScope>>,
+    /// App Store edition: why the folder is not there, when the person has not chosen it or access was lost.
+    access: Option<(FolderAccess, Option<String>)>,
 }
 
 impl Folder {
@@ -99,7 +104,27 @@ impl Folder {
         Self {
             root,
             cache: Mutex::new(HashMap::new()),
+            scope: None,
+            access: None,
         }
+    }
+
+    /// The folder as [`super::folder_scope::resolve`] found it (the App Store edition's chosen folder and its scope).
+    #[must_use]
+    pub fn with_access(mut self, found: &DataFolder) -> Self {
+        self.scope = found.scope.clone();
+        self.access = found.access.map(|a| (a, found.why.clone()));
+        self
+    }
+
+    /// Where the person's choice of the folder stands (`None` in the direct-download edition).
+    pub fn access(&self) -> Option<FolderAccess> {
+        self.access.as_ref().map(|(a, _)| *a)
+    }
+
+    /// Holds the system's access to the chosen folder until it is dropped (nothing in the direct-download edition).
+    pub(crate) fn scoped(&self) -> Option<Box<dyn Send + Sync>> {
+        self.scope.as_ref().and_then(|s| s.begin(&self.root))
     }
 
     pub fn root(&self) -> &Path {
@@ -111,6 +136,18 @@ impl Folder {
     }
 
     fn missing(&self) -> LinkError {
+        match &self.access {
+            Some((FolderAccess::NotChosen, _)) => {
+                return LinkError::FolderMissing(FolderAccess::NotChosen.words().to_string());
+            }
+            Some((FolderAccess::Lost, why)) => {
+                return LinkError::FolderMissing(match why {
+                    Some(why) => format!("{} {}", FolderAccess::Lost.words(), why),
+                    None => FolderAccess::Lost.words().to_string(),
+                });
+            }
+            _ => {}
+        }
         LinkError::FolderMissing(format!(
             "ProPresenter's folder was not found on this computer ({}). Open ProPresenter once.",
             self.root.display()
@@ -150,6 +187,7 @@ impl Folder {
     }
 
     pub fn library_names(&self) -> Result<Vec<String>, LinkError> {
+        let _scope = self.scoped();
         let base = self.libraries_dir()?;
         let mut names = vec![];
         for entry in std::fs::read_dir(&base).map_err(|e| io(&e))?.flatten() {
@@ -164,6 +202,7 @@ impl Folder {
     }
 
     pub fn list_library(&self, name: &str) -> Result<Vec<LibraryFile>, LinkError> {
+        let _scope = self.scoped();
         let path = self.library_path(name)?;
         if !path.is_dir() {
             return Err(LinkError::NotFound(
@@ -196,6 +235,7 @@ impl Folder {
     }
 
     pub fn read_file(&self, library: &str, file: &str) -> Result<Vec<u8>, LinkError> {
+        let _scope = self.scoped();
         let path = self.library_path(library)?.join(song_file_name(file)?);
         let real = self.inside(&path)?;
         let meta = std::fs::metadata(&real).map_err(|e| io(&e))?;
@@ -211,6 +251,7 @@ impl Folder {
     }
 
     pub fn ensure_library(&self, name: &str) -> Result<bool, LinkError> {
+        let _scope = self.scoped();
         let name = ensure_name(name)?;
         let path = self.libraries_dir()?.join(name);
         if path.is_dir() {
@@ -234,6 +275,7 @@ impl Folder {
         bytes: &[u8],
         sha256: &str,
     ) -> Result<(), LinkError> {
+        let _scope = self.scoped();
         if library != PLAYBACK_LIBRARY {
             return Err(LinkError::NotAllowed(format!(
                 "Files can only be added to the library named {PLAYBACK_LIBRARY}."
@@ -293,6 +335,7 @@ impl Folder {
     }
 
     pub fn song_index(&self) -> Result<Vec<IndexEntry>, LinkError> {
+        let _scope = self.scoped();
         let mut out = vec![];
         for library in self.library_names()? {
             let base = self.libraries_dir()?.join(&library);
@@ -362,10 +405,32 @@ pub struct LocalHost {
 impl LocalHost {
     /// The default folder or the saved one, and this computer's own screen.
     pub fn new(data_folder: Option<&str>) -> Self {
-        Self::with_screen(
-            resolve_data_folder(data_folder),
-            Arc::new(MacScreen::new(MacScreen::default_dir())),
-        )
+        Self::for_settings(data_folder, None)
+    }
+
+    /// The saved settings: the direct-download edition reads the saved folder or the default; the App Store edition reads only the
+    /// folder the person chose (`bookmark`), and its screen is the Companion's, not this computer's.
+    pub fn for_settings(data_folder: Option<&str>, bookmark: Option<&str>) -> Self {
+        let mas = stagepilot_core::distribution::IS_MAS;
+        let found = super::folder_scope::resolve(
+            mas,
+            data_folder,
+            bookmark,
+            super::folder_scope::installed(),
+        );
+        let screen: Arc<dyn Screen> = if mas {
+            Arc::new(CompanionScreen)
+        } else {
+            Arc::new(MacScreen::new(MacScreen::default_dir()))
+        };
+        Self::with_found(found, screen)
+    }
+
+    /// A folder as found by the resolver, and the screen to drive.
+    pub fn with_found(found: DataFolder, screen: Arc<dyn Screen>) -> Self {
+        let mut host = Self::with_screen(found.path.clone(), screen);
+        host.folder = Arc::new(Folder::new(found.path.clone()).with_access(&found));
+        host
     }
 
     pub fn with_screen(root: PathBuf, screen: Arc<dyn Screen>) -> Self {
@@ -433,6 +498,7 @@ impl ProPresenterHost for LocalHost {
                             os: os_name().to_string(),
                             data_folder: folder.root().display().to_string(),
                             data_folder_exists: exists,
+                            folder_access: folder.access(),
                             libraries,
                             can_import,
                             import_blocker: import_blocker
@@ -518,6 +584,7 @@ impl ProPresenterHost for LocalHost {
             ));
         }
         let file = format!("{name}.pro");
+        let _scope = self.folder.scoped();
         let target = self.folder.library_path(SONGS_LIBRARY)?.join(&file);
         if target.symlink_metadata().is_ok() {
             return Err(LinkError::AlreadyExists(

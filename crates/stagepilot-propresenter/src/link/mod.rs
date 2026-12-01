@@ -23,6 +23,7 @@ pub mod add_songs;
 pub mod api;
 pub mod companion;
 pub mod fake;
+pub mod folder_scope;
 pub mod helper;
 pub mod local;
 pub mod paths;
@@ -64,6 +65,10 @@ pub struct HostInfo {
     /// Why not, in plain words.
     #[serde(default)]
     pub import_blocker: Option<String>,
+    /// App Store edition, this computer: whether the person has chosen ProPresenter's folder and macOS still lets StagePilot open it.
+    /// Left out in the direct-download edition and for a helper.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_access: Option<folder_scope::FolderAccess>,
 }
 
 /// One `.pro` file of a library.

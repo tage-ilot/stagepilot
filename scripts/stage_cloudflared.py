@@ -8,6 +8,7 @@ import io
 import os
 import platform
 import shutil
+import subprocess
 import tarfile
 import tempfile
 import urllib.request
@@ -105,10 +106,43 @@ def stage(asset: Asset) -> Path:
     return destination
 
 
+def stage_universal() -> Path:
+    """The macOS build for the Mac App Store: one cloudflared with both architectures (lipo), each checksummed."""
+    if platform.system().casefold() != "darwin":
+        raise SystemExit("the universal cloudflared is joined with lipo, on a Mac")
+    assets = [ASSETS[("darwin", "x86_64")], ASSETS[("darwin", "arm64")]]
+    DESTINATION.mkdir(parents=True, exist_ok=True)
+    destination = DESTINATION / "cloudflared"
+    with tempfile.TemporaryDirectory(prefix=".cloudflared-universal-", dir=DESTINATION) as work:
+        parts = []
+        for asset in assets:
+            part = Path(work) / asset.name
+            part.write_bytes(executable(asset, download(asset)))
+            parts.append(str(part))
+        joined = Path(work) / "cloudflared"
+        subprocess.run(["lipo", "-create", *parts, "-output", str(joined)], check=True)
+        joined.chmod(0o755)
+        os.replace(joined, destination)
+    return destination
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="validate the pinned host mapping only")
+    parser.add_argument(
+        "--universal",
+        action="store_true",
+        help="macOS: stage one cloudflared with arm64 and x86_64 (the Mac App Store build)",
+    )
     args = parser.parse_args()
+    if args.universal:
+        if args.check:
+            for key in (("darwin", "x86_64"), ("darwin", "arm64")):
+                print(f"cloudflared {VERSION}: {ASSETS[key].name} -> universal cloudflared")
+            return
+        destination = stage_universal()
+        print(f"Staged checksummed universal cloudflared {VERSION}: {destination.relative_to(ROOT)}")
+        return
     asset = host_asset()
     if args.check:
         print(f"cloudflared {VERSION}: {asset.name} -> {asset.executable_name}")

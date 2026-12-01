@@ -68,6 +68,37 @@ pub trait Screen: Send + Sync {
     }
 }
 
+/// What the Mac App Store edition says when a song would have to be imported through ProPresenter's screen.
+pub const NEEDS_COMPANION: &str = "Importing songs into ProPresenter needs the StagePilot Companion, a small separate app on this Mac. Install the Companion to use it.";
+
+/// The screen of the Mac App Store edition: none. The sandbox gives no Accessibility access, so StagePilot cannot click in
+/// ProPresenter; that part belongs to the StagePilot Companion (a separate, non-sandboxed app). Until it is there, every
+/// screen step says so in plain words and nothing is changed in ProPresenter.
+pub struct CompanionScreen;
+
+#[async_trait]
+impl Screen for CompanionScreen {
+    async fn access(&self) -> (bool, Option<String>) {
+        (false, Some(NEEDS_COMPANION.to_string()))
+    }
+
+    async fn import(
+        &self,
+        _multitracks_id: &str,
+        _name: &str,
+        _playlist: &str,
+    ) -> Result<(), LinkError> {
+        Err(LinkError::CannotImport(NEEDS_COMPANION.to_string()))
+    }
+
+    async fn select_library(&self, _name: &str) -> SelectOutcome {
+        SelectOutcome {
+            tried: false,
+            detail: Some(NEEDS_COMPANION.to_string()),
+        }
+    }
+}
+
 /// The real screen of this computer.
 pub struct MacScreen {
     dir: PathBuf,
@@ -439,6 +470,20 @@ pub fn script_is_current(dir: &Path, name: &str, text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_app_store_edition_has_no_screen_and_says_why() {
+        let screen = CompanionScreen;
+        let (can, why) = screen.access().await;
+        assert!(!can);
+        assert!(why.unwrap().contains("Companion"));
+        assert!(matches!(
+            screen.import("1", "Song", "").await,
+            Err(LinkError::CannotImport(_))
+        ));
+        assert!(!screen.select_library("Playback").await.tried);
+        assert_eq!(screen.locked().await, None);
+    }
 
     #[test]
     fn answers_are_read_by_their_first_word() {

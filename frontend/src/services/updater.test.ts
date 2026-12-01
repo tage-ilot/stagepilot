@@ -69,6 +69,14 @@ describe("Tauri updater adapter relaunch state", () => {
     mocks.getVersion.mockResolvedValue("1.2.0");
   });
 
+  it("is off in the Mac App Store edition, which the App Store updates", () => {
+    vi.stubEnv("VITE_STAGEPILOT_ENABLE_UPDATER", "true");
+    expect(tauriUpdaterAdapter.isEnabled()).toBe(true);
+    vi.stubEnv("VITE_STAGEPILOT_EDITION", "mas");
+    expect(tauriUpdaterAdapter.isEnabled()).toBe(false);
+    vi.unstubAllEnvs();
+  });
+
   it("is disabled in the browser runtime", () => {
     mocks.isTauri.mockReturnValue(false);
     expect(tauriUpdaterAdapter.isEnabled()).toBe(false);

@@ -2259,7 +2259,16 @@ pub struct ProPresenterLinkSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional, as = "Option<String>")]
     pub data_folder: Option<String>,
+    /// The Mac App Store edition only (sandbox): the security-scoped bookmark (base64) of the folder the person chose with
+    /// the open dialog. The path in `data_folder` is the same folder, for display; the bookmark is what lets the sandbox
+    /// open it again at the next start. Opaque, not secret, and never written by the direct-download edition.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, as = "Option<String>")]
+    pub data_folder_bookmark: Option<String>,
 }
+
+/// The longest bookmark kept (a real one is about 1 KB).
+pub const MAX_FOLDER_BOOKMARK_CHARS: usize = 16 * 1024;
 
 impl ProPresenterLinkSettings {
     pub fn is_default(&self) -> bool {
@@ -2268,9 +2277,23 @@ impl ProPresenterLinkSettings {
 
     pub fn normalise(&mut self) {
         self.data_folder = trim_or_none(&self.data_folder);
+        self.data_folder_bookmark = trim_or_none(&self.data_folder_bookmark);
     }
 
     pub fn validate(&self, path: &[Value], errors: &mut Errors) {
+        if let Some(bookmark) = &self.data_folder_bookmark {
+            let plain = bookmark
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '='));
+            if !plain || bookmark.len() > MAX_FOLDER_BOOKMARK_CHARS {
+                value_error(
+                    errors,
+                    &path_with(path, "data_folder_bookmark"),
+                    "The saved ProPresenter folder permission is damaged. Choose the folder again.",
+                    json!("(not shown)"),
+                );
+            }
+        }
         if let Some(folder) = &self.data_folder {
             let absolute = folder.starts_with('/')
                 || folder.starts_with("~/")

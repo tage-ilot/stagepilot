@@ -17,19 +17,22 @@
 //!   `stagepilot_propresenter::link`.
 
 use crate::runtime::Runtime;
-use crate::validation::{http_error, ok, Json};
+use crate::validation::{http_error, ok, unprocessable, Json};
+use axum::body::Bytes;
 use axum::extract::{Query, State};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::Router;
-use serde_json::Value;
+use serde_json::{json, Value};
+use stagepilot_core::config::ProPresenterLinkSettings;
 use stagepilot_core::credential_guard::GuardedCredentialStore;
 use stagepilot_core::settings::{CredentialStore, MemoryCredentialStore, SettingsService};
 use stagepilot_propresenter::helper_assets::{is_older_than_bundled, BUNDLED_HELPER_VERSION};
 use stagepilot_propresenter::link::companion::{
     parse_pairing_code, uses_companion, CompanionScreen, CompanionState, CompanionStatus,
 };
+use stagepilot_propresenter::link::folder_scope::FolderAccess;
 use stagepilot_propresenter::link::helper::{base_url, usable_key, Health, HelperHost};
-use stagepilot_propresenter::link::local::{resolve_data_folder, LocalHost};
+use stagepilot_propresenter::link::local::LocalHost;
 use stagepilot_propresenter::link::status::{
     state_words, LinkMode, LinkState, LinkStatus, WAITING_FOR_MACOS,
 };
@@ -159,6 +162,7 @@ impl Seen {
             libraries: health.libraries,
             can_import: health.can_import,
             import_blocker: health.import_blocker,
+            folder_access: None,
         };
         Self {
             auth: health.auth,
@@ -196,6 +200,8 @@ impl Slot {
     }
 }
 
+/// The saved folder and the saved bookmark of the folder the person chose (App Store edition).
+type LocalKey = (Option<String>, Option<String>);
 type OwnCheck = Arc<dyn Fn(IpAddr) -> bool + Send + Sync>;
 
 pub struct ProPresenterLink {
@@ -214,7 +220,8 @@ pub struct ProPresenterLink {
     local_limit_ms: AtomicU64,
     /// Added to the clock (tests move it to pass minutes at once; it is 0 in the product).
     skew_ms: AtomicU64,
-    local: Mutex<Option<(Option<String>, Arc<LocalHost>)>>,
+    /// The local host and the saved folder and bookmark it was made for.
+    local: Mutex<Option<(LocalKey, Arc<LocalHost>)>>,
     /// A host that stands in for the real one (tests).
     stand_in: Mutex<Option<Arc<dyn ProPresenterHost>>>,
     /// The StagePilot Companion's pairing code (`<port>-<key>`), kept apart from the helper's key. Guarded like it.
@@ -448,6 +455,16 @@ impl ProPresenterLink {
         }
     }
 
+    /// The saved folder and (App Store edition) the bookmark of the folder the person chose.
+    fn local_key(&self) -> LocalKey {
+        self.settings.with_persistent(|p| {
+            (
+                p.propresenter.link.data_folder.clone(),
+                p.propresenter.link.data_folder_bookmark.clone(),
+            )
+        })
+    }
+
     fn data_folder(&self) -> Option<String> {
         self.settings
             .with_persistent(|p| p.propresenter.link.data_folder.clone())
@@ -462,21 +479,27 @@ impl ProPresenterLink {
         {
             return host;
         }
-        let folder = self.data_folder();
+        let key = self.local_key();
         let mut held = self.local.lock().unwrap_or_else(|p| p.into_inner());
         match held.as_ref() {
-            Some((for_folder, host)) if *for_folder == folder => host.clone(),
+            Some((for_key, host)) if *for_key == key => host.clone(),
             _ => {
-                // The Mac App Store edition cannot drive ProPresenter's screen itself: the Companion does.
+                // The Mac App Store edition cannot drive ProPresenter's screen itself: the Companion does. Its folder is still
+                // the one the person chose (the bookmark), resolved as `LocalHost::for_settings` does.
                 let host = Arc::new(if self.companion_in_use() {
-                    LocalHost::with_screen(
-                        resolve_data_folder(folder.as_deref()),
+                    LocalHost::with_found(
+                        stagepilot_propresenter::link::folder_scope::resolve(
+                            stagepilot_core::distribution::IS_MAS,
+                            key.0.as_deref(),
+                            key.1.as_deref(),
+                            stagepilot_propresenter::link::folder_scope::installed(),
+                        ),
                         self.companion.clone(),
                     )
                 } else {
-                    LocalHost::new(folder.as_deref())
+                    LocalHost::for_settings(key.0.as_deref(), key.1.as_deref())
                 });
-                *held = Some((folder, host.clone()));
+                *held = Some((key, host.clone()));
                 host
             }
         }
@@ -584,7 +607,11 @@ impl ProPresenterLink {
             Choice::NoHost => return self.render(None, None, &choice),
             Choice::Local => (
                 LinkMode::Local,
-                format!("local:{}", self.data_folder().unwrap_or_default()),
+                format!(
+                    "local:{}:{}",
+                    self.data_folder().unwrap_or_default(),
+                    self.local_key().1.unwrap_or_default().len()
+                ),
             ),
             Choice::Helper(host) => (LinkMode::Helper, format!("helper:{host}")),
         };
@@ -665,6 +692,7 @@ impl ProPresenterLink {
             playback_library_exists: false,
             computer_address,
             data_folder: None,
+            folder_access: None,
             paired,
             updater: false,
             stale: false,
@@ -679,6 +707,7 @@ impl ProPresenterLink {
             (Some(mode), Some((Ok(seen), stale))) => {
                 status.stale = stale;
                 status.data_folder = Some(seen.info.data_folder.clone()).filter(|f| !f.is_empty());
+                status.folder_access = seen.info.folder_access;
                 status.can_import = seen.info.can_import;
                 status.import_blocker = seen.info.import_blocker.clone();
                 status.libraries = seen.info.libraries.clone();
@@ -726,6 +755,11 @@ impl ProPresenterLink {
                     message = Some(error.words());
                 }
             }
+        }
+        // App Store edition: while the person has not chosen the folder (or access was lost) that is the one thing to say.
+        if let Some(access @ (FolderAccess::NotChosen | FolderAccess::Lost)) = status.folder_access
+        {
+            message = Some(access.words().to_string());
         }
         status.message = message
             .unwrap_or_else(|| state_words(status.mode, status.state, status.version.as_deref()));
@@ -795,6 +829,51 @@ async fn status(State(rt): State<Rt>, Query(ask): Query<Ask>) -> Json {
     ok(serde_json::to_value(&status).unwrap_or(Value::Null))
 }
 
+/// `PUT /api/v1/propresenter-link/folder` `{path, bookmark}` (App Store edition only): the person chose ProPresenter's folder in
+/// the system's open dialog; the shell made the security-scoped bookmark. Saved on its own: nothing else in the settings is touched.
+async fn put_folder(State(rt): State<Rt>, body: Bytes) -> Json {
+    let value: Option<Value> = serde_json::from_slice(&body).ok();
+    let (Some(Value::String(path)), Some(Value::String(bookmark))) = (
+        value.as_ref().and_then(|v| v.get("path")).cloned(),
+        value.as_ref().and_then(|v| v.get("bookmark")).cloned(),
+    ) else {
+        return http_error(
+            422,
+            "Send {\"path\": \"the folder\", \"bookmark\": \"...\"}.",
+        );
+    };
+    let mut link = ProPresenterLinkSettings {
+        data_folder: Some(path),
+        data_folder_bookmark: Some(bookmark),
+    };
+    link.normalise();
+    let mut errors = vec![];
+    link.validate(&[json!("body")], &mut errors);
+    if link.data_folder_bookmark.is_none() {
+        stagepilot_core::config::value_error(
+            &mut errors,
+            &[json!("body"), json!("bookmark")],
+            "Choose the folder again.",
+            json!(""),
+        );
+    }
+    if !errors.is_empty() {
+        return unprocessable(
+            errors
+                .iter()
+                .map(|e| serde_json::to_value(e).unwrap_or(Value::Null))
+                .collect(),
+        );
+    }
+    let _serialised = rt.reconcile.lock().await;
+    let mut next = rt.settings_service.snapshot();
+    next.propresenter.link = link;
+    if let Err(error) = rt.settings_service.save(next) {
+        return http_error(503, &error.0);
+    }
+    ok(json!({"ok": true}))
+}
+
 /// `POST /api/v1/propresenter-link/companion` `{code}`: pairs with the StagePilot Companion (Mac App Store edition).
 /// `DELETE` forgets the pairing. The answer is the Companion's status; it never holds the code.
 async fn pair_companion(State(rt): State<Rt>, raw: axum::body::Bytes) -> Json {
@@ -827,12 +906,17 @@ async fn unpair_companion(State(rt): State<Rt>) -> Json {
 }
 
 pub fn routes() -> Router<Rt> {
-    Router::new()
+    let router = Router::new()
         .route("/api/v1/propresenter-link/status", get(status))
         .route(
             "/api/v1/propresenter-link/companion",
             post(pair_companion).delete(unpair_companion),
-        )
+        );
+    if stagepilot_core::distribution::IS_MAS {
+        router.route("/api/v1/propresenter-link/folder", put(put_folder))
+    } else {
+        router
+    }
 }
 
 #[cfg(test)]

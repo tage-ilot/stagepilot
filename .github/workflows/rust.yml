@@ -227,6 +227,14 @@ jobs:
           git diff --exit-code -- generated/ts
           test -z "$(git status --porcelain -- generated/ts)"
 
+      # The Mac App Store flavor of the engine (docs/mac-app-store.md): it must compile and keep its own rules (the chosen folder, no code
+      # sent to other computers); the default build above is the direct-download edition.
+      - name: Mac App Store flavor (feature mas)
+        run: |
+          cargo check -p stagepilot-headless --features mas
+          cargo test -p stagepilot-core --features mas --lib -- distribution import_direct
+          cargo test -p stagepilot-server --features mas --test mas_edition
+
   contract:
     name: Contract replay (Linux)
     runs-on: ubuntu-24.04

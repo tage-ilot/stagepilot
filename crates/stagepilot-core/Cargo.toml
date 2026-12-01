@@ -9,6 +9,10 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+# The Mac App Store edition (sandboxed, no updater, no code pushed to other computers). Off for every other build.
+mas = []
+
 [build-dependencies]
 serde_json = "1.0.154"
 

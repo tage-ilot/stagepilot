@@ -4,6 +4,7 @@
 
 ### Added
 
+- **StagePilot is prepared for the Mac App Store.** A sandboxed edition is built from the same code (see `docs/mac-app-store.md`). It is updated by the App Store, asks you once to choose the ProPresenter folder, and can import the settings of the direct-download StagePilot. The direct-download StagePilot is unchanged.
 - **StagePilot Companion** (a small separate app, for the Mac App Store edition of StagePilot). The App Store runs StagePilot in a sandbox that cannot be given macOS's Accessibility permission, so the Presenter Link's clicking in ProPresenter (the Search import, adding a song to a playlist, choosing the Playback library) is done by this app instead. Install it once from the release page, open it, copy the code its window shows (once) into StagePilot's Presenter Link (**Pair the Companion**) and allow it in macOS (**Ask macOS to allow it**). Until then the Presenter Link says **The Companion is not installed** (or not running, needs pairing, **Update the Companion**) with the next step, still adds the songs ProPresenter already has, and never blocks the rest of StagePilot. The direct-download StagePilot is unchanged: it still clicks through ProPresenter itself.
 
 ## [2.46.1-rc.3] - 2026-11-30

@@ -523,6 +523,13 @@ export const endPlaybackHelperInstall = () =>
 // The ProPresenter Link (optional; nothing here is asked until a ProPresenter computer is saved). Writes only through apply.
 const linkAsk = (path: string, check: boolean) => `/api/v1/propresenter-link/${path}${check ? "?check=1" : ""}`;
 export const getProPresenterLinkStatus = (check = false) => requestJson<LinkStatus>(linkAsk("status", check));
+/** App Store edition: saves the folder the person chose for ProPresenter and its security-scoped bookmark. */
+export const putProPresenterFolder = (folder: { path: string; bookmark: string }) =>
+  requestJson<{ ok: boolean }>("/api/v1/propresenter-link/folder", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(folder),
+  });
 /** Opens (or extends) the one-time setup session for the ProPresenter computer (another computer only; this one needs none). */
 export const startProPresenterHelperInstall = (address?: string) =>
   requestJson<PlaybackHelperInstall>("/api/v1/propresenter-link/helper-install", {

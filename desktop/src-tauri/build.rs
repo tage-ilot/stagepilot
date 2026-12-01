@@ -21,5 +21,15 @@ fn main() {
     }
     println!("cargo:rustc-env=STAGEPILOT_PCO_CLIENT_ID={client_id}");
 
-    tauri_build::build()
+    // The Mac App Store edition is built without the updater plugin, so its window may not be granted the updater's permissions:
+    // it reads its own copy of the capabilities (the same list without `updater:default`; a test keeps the two in step).
+    println!("cargo:rerun-if-changed=capabilities-mas");
+    if std::env::var_os("CARGO_FEATURE_MAS").is_some() {
+        tauri_build::try_build(
+            tauri_build::Attributes::new().capabilities_path_pattern("./capabilities-mas/**/*"),
+        )
+        .expect("error running tauri_build");
+    } else {
+        tauri_build::build()
+    }
 }
