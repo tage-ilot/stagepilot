@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [2.46.1-rc.1] - 2026-11-30
+
+Release candidate. This is the first build whose backend is the Rust server linked into the app (no bundled Python). It is published as a GitHub pre-release, is never offered to installed apps by the updater, and the stable line stays on v2.41.1.
+
 ### Fixed
 
 - **The Presenter Link's Search import works on the iMac.** Found by running it there: the script no longer stops at once with "Can't make seconds into type number" and no longer leaves the Search panel open; it uses a panel that is already open, finds its fields by the text beside them, sets the Library to Songs, opens the Import dialog from the Search field, types the song number one digit at a time and imports only when the one result shows the song's title (ProPresenter could show the answer for the number typed before, and the wrong song was imported twice). A file that still comes out with another MultiTracks number is never copied from. The Import dialog's Lines Per Slide is set too (the helper is 0.1.3).
