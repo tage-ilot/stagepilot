@@ -9,12 +9,13 @@ const real = window.fetch;
 beforeEach(() => { installMadeUpApi(); window.localStorage.clear(); });
 afterEach(() => { window.fetch = real; });
 // The gallery presses every sample's real buttons one after another; the slow macOS Intel runner needs well over 15 s for the later ones (release dry runs, three times, a different test each time; the file now draws 22 states, one after another, and took about 230 s there).
-const WAIT = { timeout: 150000 };
+// 2.46.1 stable build: the whole file took 172-190 s on the Intel runner three times in a row (150 s was not enough); 420 s.
+const WAIT = { timeout: 420000 };
 const sample = (id: string) => document.querySelector(`[data-sample="presenter-link-${id}"]`) as HTMLElement;
 const hook = (id: string, testId: string) => () => { const found = sample(id)?.querySelector(`[data-testid="${testId}"]`); expect(found, `${id}: ${testId}`).not.toBeNull(); return found as HTMLElement; };
 const draw = () => render(<Frame only={["presenter-link"]} />);
 
-describe("the Presenter Link states", { timeout: 200000 }, () => {
+describe("the Presenter Link states", { timeout: 450000 }, () => {
   it("lists every state, as the task names them", () => {
     draw();
     const ids = Array.from(document.querySelectorAll('[data-group="presenter-link"] [data-sample]')).map((node) => node.getAttribute("data-sample")?.replace("presenter-link-", ""));
