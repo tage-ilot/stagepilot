@@ -53,8 +53,10 @@ application identifier and team from the profile). There is no `automation.apple
 
 ## Privacy manifest (`mas/PrivacyInfo.xcprivacy`)
 
-No tracking, no tracking domains. Collected data: `OtherDiagnosticData`, not linked, not for tracking, for app functionality, and only when the
-person presses *Send logs to developer*. Required-reason APIs actually used (found with Apple's list; checked in the Rust sources):
+No tracking, no tracking domains. Collected data, all linked to the installation and none for tracking (the same list as the answers in
+`docs/mac-app-store-privacy.md`): `DeviceID`, `CoarseLocation` and `OtherDataTypes` (the check-in: installation ID, computer name, city; for
+analytics, and app functionality for the Remote address), and, only when the person uses the feature, `OtherDiagnosticData` and
+`OtherUserContent` (*Send logs to developer*) and `ProductInteraction` (the shared Bible service). Required-reason APIs actually used (found with Apple's list; checked in the Rust sources):
 
 * **File timestamp** (`C617.1` for StagePilot's own files in its container, `3B52.1` for the files the person gave access to):
   `crates/stagepilot-propresenter/src/link/local.rs` (the library listing and the song index: `mtime`), `.../link/add_songs/apply.rs`

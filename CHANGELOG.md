@@ -36,6 +36,7 @@ Release candidate. This is the first build whose backend is the Rust server link
 ### Changed
 
 - **A song with no lyrics is never made.** The "no lyrics yet" copy is gone. When no file has the Playback song's number and the import cannot be done, the row keeps its real reason and offers: try again, pick another ProPresenter song, or skip.
+- **The privacy policy and the App Store answers now say plainly what the check-in is.** Whenever StagePilot runs it sends a random installation ID, the computer's name and a city to our server about every 6 hours (our server also sees the internet address), for counting installs. The Mac App Store edition declares it as collected, linked, not for tracking, and its privacy manifest lists it. Nothing the app sends changed.
 - The app is signed with the JPL Bible Church Ministries Developer ID and notarized by Apple; the first update to this version asks again for the keychain, microphone and local network permissions once.
 
 ## [2.46.0] - 2026-11-28
