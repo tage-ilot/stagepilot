@@ -10,5 +10,5 @@
 <key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
 <key>LSMinimumSystemVersion</key><string>$(MACOSX_DEPLOYMENT_TARGET)</string>
 <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
-<key>ITSAppUsesNonExemptEncryption</key><false/>
+<key>ITSAppUsesNonExemptEncryption</key><true/>
 </dict></plist>

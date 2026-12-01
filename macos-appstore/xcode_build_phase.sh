@@ -7,17 +7,12 @@ ROOT="$(cd "$SRCROOT/.." && pwd)"
 TOOLS="${STAGEPILOT_TOOLS:-$HOME/stagepilot-mas/tools}"   # rustup/cargo/node installed in the user folder
 export RUSTUP_HOME="${RUSTUP_HOME:-$TOOLS/rustup}" CARGO_HOME="${CARGO_HOME:-$TOOLS/cargo}"
 export PATH="$TOOLS/bin:$CARGO_HOME/bin:$TOOLS/node/bin:$PATH"
-export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/stagepilot-mas/target}"
 cd "$ROOT/desktop"
-if [[ -x "$ROOT/scripts/build_mas.sh" ]]; then
-  bash "$ROOT/scripts/build_mas.sh"                      # the repo's own MAS build (task MAS-A)
-else
-  npm run build:help && npm run build:runtime
-  npx tauri build --config src-tauri/tauri.mas.conf.json --target universal-apple-darwin --bundles app
-fi
-SRC="$CARGO_TARGET_DIR/universal-apple-darwin/release/bundle/macos/StagePilot.app"
-[[ -d "$SRC" ]] || SRC="$(find "$CARGO_TARGET_DIR" -path '*release/bundle/macos/StagePilot.app' -maxdepth 6 | head -1)"
-[[ -d "$SRC" ]] || { echo "error: built StagePilot.app not found" >&2; exit 1; }
+# The repo's own App Store build (universal, `mas` flavor, cloudflared staged and ad-hoc signed as a sandbox child).
+# Xcode re-signs everything afterwards with the real identity and the profile.
+bash "$ROOT/scripts/build_mas.sh" --adhoc
+SRC="$ROOT/desktop/src-tauri/target/mas/StagePilot.app"
+[[ -d "$SRC" ]] || { echo "error: $SRC not found" >&2; exit 1; }
 DST="$TARGET_BUILD_DIR/$FULL_PRODUCT_NAME"
 rm -rf "$DST/Contents/MacOS" "$DST/Contents/Resources"
 mkdir -p "$DST/Contents"
@@ -30,6 +25,6 @@ rsync -a "$SRC/Contents/MacOS" "$SRC/Contents/Resources" "$DST/Contents/"
 /usr/libexec/PlistBuddy -c "Add :CFBundleHelpBookName string org.stagepilot.desktop.help" "$DST/Contents/Info.plist" 2>/dev/null || true
 # sign the bundled tunnel program as a sandbox child (inherit); the main app is signed by Xcode afterwards
 if [[ -f "$DST/Contents/Resources/cloudflared" && -n "${EXPANDED_CODE_SIGN_IDENTITY:-}" ]]; then
-  /usr/bin/codesign --force --sign "$EXPANDED_CODE_SIGN_IDENTITY" --entitlements "$SRCROOT/StagePilot.child.entitlements" --options runtime "$DST/Contents/Resources/cloudflared" || true
+  /usr/bin/codesign --force --sign "$EXPANDED_CODE_SIGN_IDENTITY" --entitlements "$ROOT/desktop/src-tauri/mas/entitlements.child.plist" --options runtime "$DST/Contents/Resources/cloudflared" || true
 fi
 echo "StagePilot app staged into $DST"
