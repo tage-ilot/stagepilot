@@ -1364,6 +1364,19 @@ async fn copies_listed_with_an_empty_id_go_straight_to_the_screen_add_without_an
     assert_eq!(asked[0].after.as_deref(), Some("Worship"));
     assert_eq!(asked[1].item, "Goodness of God (1)");
     assert_eq!(asked[1].after.as_deref(), Some(ITG_COPY));
+    // The Add to list is chosen by the number of libraries ProPresenter lists (Songs and Playback here).
+    assert!(asked.iter().all(|a| a.libraries == 2), "{asked:?}");
+    // The library is selected again before every song, not once.
+    assert!(
+        rig.host
+            .selected()
+            .iter()
+            .filter(|l| *l == "Playback")
+            .count()
+            >= 3,
+        "{:?}",
+        rig.host.selected()
+    );
     assert!(
         rig.host.selected().contains(&"Playback".to_string()),
         "the library was selected on screen first"
@@ -1555,5 +1568,22 @@ async fn a_copy_that_gets_its_id_while_waiting_is_written_like_any_other() {
     assert_eq!(
         playlist_names(&rig),
         ["Worship", "Goodness of God (1)", "Message"]
+    );
+}
+
+#[tokio::test]
+async fn playlists_in_folders_stop_the_screen_add_before_anything_is_clicked() {
+    let rig = no_id_rig();
+    screen_does_it(&rig);
+    rig.api.add_playlist("Old", Some("Archive"), vec![]);
+    let report = apply(&rig, &request(&rig, mixed_songs()[1..].to_vec())).await;
+    assert!(rig.host.screen_adds().is_empty());
+    assert_eq!(status_of(&report, "3"), SongStatus::Added, "{report:#?}");
+    let song = report.songs.iter().find(|s| s.ref_id == "2").unwrap();
+    assert_eq!(song.status, SongStatus::NotLoaded);
+    assert!(song.text.contains("folders"), "{}", song.text);
+    assert_eq!(
+        playlist_names(&rig),
+        ["Worship", "Fathers House", "Message"]
     );
 }

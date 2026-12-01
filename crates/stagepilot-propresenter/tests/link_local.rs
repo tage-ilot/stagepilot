@@ -760,6 +760,7 @@ async fn adding_to_a_playlist_on_screen_checks_its_names_and_uses_the_screen_onc
         playlist: "Sunday".into(),
         playlist_index: 0,
         playlists: 2,
+        libraries: 2,
         after: Some("Worship".into()),
     };
     assert_eq!(host.playlist_add_by_screen(&ask).await, Ok(()));

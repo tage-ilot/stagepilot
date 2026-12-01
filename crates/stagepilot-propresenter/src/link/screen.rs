@@ -20,6 +20,7 @@ pub const SELECT_LIBRARY: &str = include_str!("../../assets/gui/select_library.a
 pub const CLICK_SWIFT: &str = include_str!("../../assets/gui/click.swift");
 pub const PLAYLIST_ADD: &str = include_str!("../../assets/gui/playlist_add.applescript");
 pub const DRAG_SWIFT: &str = include_str!("../../assets/gui/drag.swift");
+pub const RCLICK_SWIFT: &str = include_str!("../../assets/gui/rclick.swift");
 
 /// Why a song cannot be imported on a computer that is not a Mac.
 pub const NOT_A_MAC: &str = "Importing a song needs a Mac; this computer is not one.";
@@ -31,7 +32,7 @@ const OSASCRIPT: &str = "/usr/bin/osascript";
 const ACCESS_RECHECK: Duration = Duration::from_secs(30);
 /// The import types the number one digit at a time and may read the result again (up to 3 times 4 s), so it needs more than a few seconds.
 const IMPORT_TIMEOUT: Duration = Duration::from_secs(150);
-const PLAYLIST_ADD_TIMEOUT: Duration = Duration::from_secs(90);
+const PLAYLIST_ADD_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// What the screen can do. The product uses [`MacScreen`]; tests use a stand-in.
 #[async_trait]
@@ -108,6 +109,17 @@ impl MacScreen {
             std::fs::rename(&temp, &path)?;
         }
         Ok(path)
+    }
+
+    /// Brings ProPresenter to the front (best effort: the screen scripts check it again before every click).
+    async fn activate_propresenter(&self) {
+        let run = tokio::process::Command::new(OSASCRIPT)
+            .args(["-e", "tell application \"ProPresenter\" to activate"])
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .output();
+        let _ = tokio::time::timeout(Duration::from_secs(10), run).await;
+        tokio::time::sleep(Duration::from_millis(1200)).await;
     }
 
     /// The last line osascript printed.
@@ -223,8 +235,15 @@ impl Screen for MacScreen {
         if !cfg!(target_os = "macos") {
             return Err(LinkError::CannotImport(NOT_A_MAC.to_string()));
         }
-        let args = playlist_add_args(request);
+        // The script right-clicks and clicks through these two small programs, which sit beside it; it gets their folder.
+        self.script("rclick.swift", RCLICK_SWIFT)
+            .and_then(|_| self.script("click.swift", CLICK_SWIFT))
+            .map_err(|_| LinkError::Io("The screen programs could not be prepared.".into()))?;
+        let folder = format!("{}/", self.dir.display());
+        let args = playlist_add_args(request, &folder);
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        // ProPresenter must be the front app before anything is clicked.
+        self.activate_propresenter().await;
         let line = self
             .run(
                 "playlist_add.applescript",
@@ -336,8 +355,9 @@ pub fn import_args(request: &ImportRequest) -> Vec<String> {
 }
 
 /// The arguments of `playlist_add.applescript`: the library, the song's row, the playlist, its place among the playlists, how many
-/// playlists there are, and the item the song goes after (empty: it stays at the end).
-pub fn playlist_add_args(request: &ScreenAdd) -> Vec<String> {
+/// playlists there are, the item the song goes after (empty: it stays at the end), the folder of the screen programs (with a
+/// trailing slash) and how many libraries ProPresenter lists (the Add to list holds them before the playlists).
+pub fn playlist_add_args(request: &ScreenAdd, programs: &str) -> Vec<String> {
     vec![
         request.library.clone(),
         request.item.clone(),
@@ -345,6 +365,8 @@ pub fn playlist_add_args(request: &ScreenAdd) -> Vec<String> {
         request.playlist_index.to_string(),
         request.playlists.to_string(),
         request.after.clone().unwrap_or_default(),
+        programs.to_string(),
+        request.libraries.to_string(),
     ]
 }
 
@@ -479,10 +501,14 @@ mod tests {
         }
         assert!(IMPORT_SONG.contains("not exactly one"));
         assert!(IMPORT_SONG.contains("button \"Cancel\" of dlg"));
-        // Values come in as arguments only; no shell is built.
-        for text in [IMPORT_SONG, SELECT_LIBRARY, CHECK_ACCESS, PLAYLIST_ADD] {
+        // Values come in as arguments only; no shell is built. The playlist script runs only the two bundled click programs, with
+        // numbers it read off the screen, and nothing else.
+        for text in [IMPORT_SONG, SELECT_LIBRARY, CHECK_ACCESS] {
             assert!(!text.contains("do shell script"));
         }
+        assert_eq!(PLAYLIST_ADD.matches("do shell script").count(), 2);
+        assert!(PLAYLIST_ADD.contains("quoted form of (scriptDir & \"rclick.swift\")"));
+        assert!(PLAYLIST_ADD.contains("quoted form of (scriptDir & \"click.swift\")"));
     }
 
     /// The iMac run (macOS 15.7.9, ProPresenter 19.0.1, 2026-11-29): each thing that stopped the Search import there stays fixed.
@@ -523,20 +549,26 @@ mod tests {
         for step in [
             "find the song's row",
             "open the row's menu",
-            "choose Add to",
-            "choose the playlist",
+            "choose Add to and the playlist",
             "find the song in the playlist",
         ] {
             assert!(PLAYLIST_ADD.contains(step), "{step}");
         }
-        assert!(!PLAYLIST_ADD.contains("do shell script"));
         assert!(!PLAYLIST_ADD.contains("keystroke"));
-        // The only key it sends is Escape (to close the menu it opened), and only while ProPresenter is the front app.
-        assert_eq!(PLAYLIST_ADD.matches("key code").count(), 1);
-        assert!(PLAYLIST_ADD.contains("key code 53"));
+        // The iMac run: no AXShowMenu (it opens nothing), no `menu 1`; a real right click, then Down, Right, Down x N, Return, and
+        // Escape (to close a menu after an error). Every key is sent only while ProPresenter is the front app.
+        assert!(!PLAYLIST_ADD.contains("perform action") && !PLAYLIST_ADD.contains("menu 1 of"));
+        assert_eq!(PLAYLIST_ADD.matches("key code").count(), 5);
+        for key in ["key code 53", "key code 125", "key code 124", "key code 36"] {
+            assert!(PLAYLIST_ADD.contains(key), "{key}");
+        }
+        assert!(PLAYLIST_ADD.contains("repeat ((libraryCount - 1) + playlistIndex) times"));
+        assert!(PLAYLIST_ADD.contains("(count of argv) is not 8"));
         assert!(PLAYLIST_ADD.contains("on assertFront(procName)"));
-        // The unnamed entries are chosen by place, and only when the list is exactly as long as there are playlists.
-        assert!(PLAYLIST_ADD.contains("subSize is not playlistCount"));
+        // The row text becomes `<name> - [ Playback ]` once ProPresenter has an id for the copy.
+        assert!(PLAYLIST_ADD.contains("on nameMatches(shown, wanted)"));
+        // The right click is the swift program's, from two numbers.
+        assert!(RCLICK_SWIFT.contains("rightMouseDown") && RCLICK_SWIFT.contains("rightMouseUp"));
         assert!(PLAYLIST_ADD.contains("There are \" & (count of libraryRows) & \" rows named"));
         assert!(!PLAYLIST_ADD.contains("repeat with e in"));
         assert!(PLAYLIST_ADD.contains("set els to entire contents of"));
@@ -607,15 +639,32 @@ mod tests {
             lines_per_slide: None,
         });
         assert_eq!(bare, ["1", "A", "Sunday", "", ""]);
-        let add = playlist_add_args(&ScreenAdd {
+        let add = ScreenAdd {
             library: "Playback".into(),
             item: "Song (1)".into(),
             playlist: "Sunday".into(),
             playlist_index: 2,
             playlists: 5,
+            libraries: 3,
             after: None,
-        });
-        assert_eq!(add, ["Playback", "Song (1)", "Sunday", "2", "5", ""]);
+        };
+        let add = playlist_add_args(
+            &add,
+            "/Users/x/Library/Application Support/StagePilot/propresenter-link/",
+        );
+        assert_eq!(
+            add,
+            [
+                "Playback",
+                "Song (1)",
+                "Sunday",
+                "2",
+                "5",
+                "",
+                "/Users/x/Library/Application Support/StagePilot/propresenter-link/",
+                "3"
+            ]
+        );
     }
 
     /// Where macOS has them, the real compilers read the bundled scripts: `osacompile` for the AppleScripts, `swiftc -parse` for the
@@ -644,7 +693,11 @@ mod tests {
                 String::from_utf8_lossy(&out.stderr)
             );
         }
-        for (name, text) in [("click.swift", CLICK_SWIFT), ("drag.swift", DRAG_SWIFT)] {
+        for (name, text) in [
+            ("click.swift", CLICK_SWIFT),
+            ("drag.swift", DRAG_SWIFT),
+            ("rclick.swift", RCLICK_SWIFT),
+        ] {
             let source = dir.path().join(name);
             std::fs::write(&source, text).unwrap();
             let Ok(out) = std::process::Command::new("/usr/bin/xcrun")

@@ -599,6 +599,7 @@ impl ProPresenterHost for HelperHost {
             "playlist": screen_name(&request.playlist)?,
             "playlist_index": request.playlist_index,
             "playlists": request.playlists,
+            "libraries": request.libraries,
             "after": match &request.after {
                 Some(after) => json!(screen_name(after)?),
                 None => Value::Null,

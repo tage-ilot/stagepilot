@@ -124,6 +124,11 @@ class OtherScripts(unittest.TestCase):
             if name == "import_song.applescript" or not name.endswith(".applescript"):
                 continue
             for number, line in code_lines(read(name)):
+                if name == "playlist_add.applescript":
+                    # The Add to list has no names: Down, Right, Down x N, Return (and Escape to close a menu after an error).
+                    keys = re.findall(r"key code (\d+)", line)
+                    self.assertTrue(all(k in ("125", "124", "36", "53") for k in keys), "%s line %d: %s" % (name, number, line.strip()))
+                    continue
                 self.assertIsNone(KEYS.match(line), "%s line %d sends keys: %s" % (name, number, line.strip()))
                 self.assertNotIn("click at", line, "%s line %d clicks a position" % (name, number))
 

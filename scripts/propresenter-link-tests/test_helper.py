@@ -412,6 +412,13 @@ class ScreenTests(Base):
 
     def test_nothing_is_built_into_a_script_or_a_shell_line(self):
         for name, text in ppl.SCRIPTS.items():
+            if name == "playlist_add.applescript":
+                # Only the two bundled click programs, from the folder it is given, with two numbers read off the screen.
+                shells = [line.strip() for line in text.splitlines() if line.strip().startswith("do shell script")]
+                self.assertEqual(len(shells), 2, shells)
+                for line in shells:
+                    self.assertIn('quoted form of (scriptDir & "', line)
+                continue
             self.assertNotIn("do shell script", text, name)
         self.rig.json("GET", "/health")
         self.answers["import_song.applescript"] = lambda argv: self.make_song(argv, "OK|Evil.pro")

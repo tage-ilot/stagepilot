@@ -5,6 +5,7 @@
 ### Fixed
 
 - **Presenter Link adds songs that ProPresenter lists without an id.** On the iMac ProPresenter lists a fresh copy by its file name with no id, so the copy never counted as loaded and the job stopped with "Nothing is left to write to the playlist". Now, once the Playback library was selected and a few seconds passed, StagePilot stops waiting for such a copy: the songs ProPresenter has an id for are written to the playlist first, then each other copy is added through ProPresenter's own screen and moved to its place, and the playlist is read back. A song only counts as added when the read-back shows it in its place; a copy ProPresenter does not list at all still asks you to open the library.
+- **The screen add uses ProPresenter's menu the way it really works.** Measured on the iMac: a real right click on the song's row (AppleScript's own menu call opens nothing), then the keyboard walks Add to > the libraries > the playlists, so StagePilot now passes the number of libraries; the library is selected again before every song and the playlist's own row is clicked afterwards to find and move the song. Playlists inside folders or odd counts stop it with nothing added. The ProPresenter Link helper is 0.1.4 for the same change (the release machine signs it).
 
 ## [2.46.1-rc.3] - 2026-11-30
 

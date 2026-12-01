@@ -38,7 +38,7 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-__version__ = "0.1.3"
+__version__ = "0.1.4"
 
 HOME = os.path.expanduser("~")
 APP_SUPPORT = os.path.join(HOME, "Library", "Application Support", "ProPresenterLink")
@@ -1486,6 +1486,14 @@ on assertFront(procName)
 end assertFront
 
 -- Every row element of the main window whose text is exactly `wanted`: a list of {index into els, x, y, width, height}.
+on nameMatches(shown, wanted)
+	if my sameText(shown, wanted) then return true
+	considering case
+		if shown starts with (wanted & " - [ ") then return true
+	end considering
+	return false
+end nameMatches
+
 on rowsNamed(els, wanted)
 	set found to {}
 	tell application "System Events"
@@ -1494,7 +1502,7 @@ on rowsNamed(els, wanted)
 				set e to item idx of els
 				set r to role of e
 				if r is "AXStaticText" or r is "AXTextField" then
-					if my sameText(my textOf(e), wanted) then
+					if my nameMatches(my textOf(e), wanted) then
 						set p to position of e
 						set s to size of e
 						set end of found to {idx, (item 1 of p), (item 2 of p), (item 1 of s), (item 2 of s)}
@@ -1537,13 +1545,15 @@ on run argv
 	set procName to "ProPresenter"
 	set stepName to "start"
 	try
-		if (count of argv) is not 6 then error "The script needs the library, the song, the playlist, its place, how many playlists there are and the item to go after."
+		if (count of argv) is not 8 then error "The script needs the library, the song, the playlist, its place, how many playlists there are, the item to go after, the folder of the screen programs and how many libraries there are."
 		set libraryName to item 1 of argv
 		set itemName to item 2 of argv
 		set playlistName to item 3 of argv
 		set playlistIndex to (item 4 of argv) as integer
 		set playlistCount to (item 5 of argv) as integer
 		set afterName to item 6 of argv
+		set scriptDir to item 7 of argv
+		set libraryCount to (item 8 of argv) as integer
 		if itemName is "" or playlistName is "" then error "The song or the playlist has no name."
 		if playlistIndex < 0 or playlistCount < 1 or playlistIndex >= playlistCount then error "The playlist's place is not valid."
 
@@ -1568,104 +1578,53 @@ on run argv
 
 		set stepName to "open the row's menu"
 		my assertFront(procName)
-		set theMenu to missing value
 		tell application "System Events"
 			tell process procName
 				set target to item (item 1 of libraryRow) of els
-				-- The menu opens on the text element itself or on the row that holds it.
-				try
-					perform action "AXShowMenu" of target
-					delay 0.7
-					set theMenu to menu 1 of target
-					set menuSize to count of menu items of theMenu
-				on error
-					set theMenu to missing value
-				end try
-				if theMenu is missing value then
-					try
-						set holder to value of attribute "AXParent" of target
-						perform action "AXShowMenu" of holder
-						delay 0.7
-						set theMenu to menu 1 of holder
-						set menuSize to count of menu items of theMenu
-					on error
-						set theMenu to missing value
-					end try
-				end if
+				set rp to position of target
+				set rs to size of target
 			end tell
 		end tell
-		if theMenu is missing value then error "The right-click menu of the song's row did not open."
-
-		set stepName to "choose Add to"
+		set rx to (item 1 of rp) + ((item 1 of rs) div 2)
+		set ry to (item 2 of rp) + ((item 2 of rs) div 2)
+		-- A real right click (AppleScript's own AXShowMenu opens nothing on this list). The menu is then driven by the keyboard:
+		-- ProPresenter 19's menu has no names AppleScript can read.
+		do shell script "/usr/bin/xcrun swift " & quoted form of (scriptDir & "rclick.swift") & " " & rx & " " & ry
+		delay 0.9
 		my assertFront(procName)
-		set addItem to missing value
-		tell application "System Events"
-			tell process procName
-				repeat with k from 1 to (count of menu items of theMenu)
-					try
-						if ((title of menu item k of theMenu) as text) starts with "Add to" then
-							set addItem to menu item k of theMenu
-							exit repeat
-						end if
-					end try
-				end repeat
-			end tell
-		end tell
-		if addItem is missing value then error "The row's menu has no Add to entry (it has:" & my titlesOf(theMenu) & ")."
-		set subMenu to missing value
-		tell application "System Events"
-			tell process procName
-				try
-					click addItem
-					delay 0.7
-					set subMenu to menu 1 of addItem
-					set subSize to count of menu items of subMenu
-				on error
-					set subMenu to missing value
-				end try
-			end tell
-		end tell
-		if subMenu is missing value then error "The Add to entry did not open its list of playlists."
 
-		set stepName to "choose the playlist"
-		my assertFront(procName)
-		set chosen to 0
-		set nameCount to 0
-		set nameHits to 0
+		set stepName to "choose Add to and the playlist"
+		-- Add to is the first entry; its list holds the libraries (the one shown now is greyed out and skipped by the arrow keys),
+		-- then the playlists in ProPresenter's order. First enabled entry + (other libraries) + (the playlist's place).
 		tell application "System Events"
-			tell process procName
-				repeat with k from 1 to subSize
-					try
-						set tt to (title of menu item k of subMenu) as text
-						if tt is not "" and tt is not "missing value" then
-							set nameCount to nameCount + 1
-							if my sameText(tt, playlistName) then
-								set nameHits to nameHits + 1
-								set chosen to k
-							end if
-						end if
-					end try
-				end repeat
-			end tell
-		end tell
-		if nameCount > 0 then
-			-- The entries have names: only the one named like the playlist, and only when exactly one is.
-			if nameHits is not 1 then error "The Add to list has " & nameHits & " entries named \"" & my shortText(playlistName) & "\" (it has:" & my titlesOf(subMenu) & ")."
-		else
-			-- No names: by place, and only when the list is exactly as long as the playlists are many.
-			if subSize is not playlistCount then error "The Add to list has " & subSize & " entries but ProPresenter lists " & playlistCount & " playlists, so the playlist cannot be told from its place."
-			set chosen to playlistIndex + 1
-		end if
-		tell application "System Events"
-			tell process procName
-				click menu item chosen of subMenu
-			end tell
+			key code 125
+			delay 0.4
+			key code 124
+			delay 0.7
+			repeat ((libraryCount - 1) + playlistIndex) times
+				key code 125
+				delay 0.25
+			end repeat
+			key code 36
 		end tell
 		delay 1.2
 
 		-- From here on the song IS in the playlist: nothing below is an error, it only says why it was not moved.
 		set stepName to "find the song in the playlist"
 		try
+			-- The lower list of the sidebar shows ONE thing: the library or the playlist that is selected. Select the playlist.
+			my assertFront(procName)
+			tell application "System Events"
+				tell process procName
+					set els to entire contents of window "ProPresenter"
+				end tell
+			end tell
+			set plRows to my rowsNamed(els, playlistName)
+			if (count of plRows) is not 1 then return "ADDED|The playlist \"" & my shortText(playlistName) & "\" is not exactly once in the sidebar, so the song was not moved."
+			set pr to item 1 of plRows
+			do shell script "/usr/bin/xcrun swift " & quoted form of (scriptDir & "click.swift") & " " & ((item 2 of pr) + ((item 4 of pr) div 2)) & " " & ((item 3 of pr) + ((item 5 of pr) div 2))
+			delay 1.5
+			my assertFront(procName)
 			tell application "System Events"
 				tell process procName
 					set els to entire contents of window "ProPresenter"
@@ -1674,21 +1633,20 @@ on run argv
 			set seen to my rowsNamed(els, itemName)
 			set playlistRow to missing value
 			repeat with r in seen
-				set dx to (item 2 of r) - (item 2 of libraryRow)
-				set dy to (item 3 of r) - (item 3 of libraryRow)
-				if dx < 0 then set dx to -dx
-				if dy < 0 then set dy to -dy
-				if dx > 4 or dy > 4 then set playlistRow to contents of r
+				if playlistRow is missing value then
+					set playlistRow to contents of r
+				else if (item 3 of r) > (item 3 of playlistRow) then
+					set playlistRow to contents of r
+				end if
 			end repeat
 			if afterName is "" then return "ADDED"
 			if playlistRow is missing value then return "ADDED|The song's row is not in the playlist panel on screen, so it was not moved."
 			set candidates to my rowsNamed(els, afterName)
 			set afterRow to missing value
 			repeat with c in candidates
-				set cx to (item 2 of c) - (item 2 of playlistRow)
-				if cx < 0 then set cx to -cx
+				-- A header and a song start at different x in the playlist panel: only "above the song" counts.
 				set aboveBy to (item 3 of playlistRow) - (item 3 of c)
-				if cx <= 8 and aboveBy > 0 then
+				if aboveBy > 0 then
 					if afterRow is missing value then
 						set afterRow to contents of c
 					else if (item 3 of c) > (item 3 of afterRow) then
@@ -1703,7 +1661,7 @@ on run argv
 			my assertFront(procName)
 			set fromX to (item 2 of playlistRow) + 10
 			set fromY to (item 3 of playlistRow) + ((item 5 of playlistRow) div 2)
-			set toY to (item 3 of afterRow) + (item 5 of afterRow) + 2
+			set toY to (item 3 of afterRow) + (item 5 of afterRow) + 4
 			return "DRAG|" & fromX & "|" & fromY & "|" & fromX & "|" & toY
 		on error msg
 			return "ADDED|The song was added, but its place could not be worked out: " & my shortText(msg)
@@ -1735,6 +1693,25 @@ for kind in [CGEventType.leftMouseDown, CGEventType.leftMouseUp] {
     usleep(80_000)
 }
 print("clicked", x, y)
+'''
+RCLICK_SWIFT = r'''// ProPresenter Link: one RIGHT click at the screen position given as two numbers (x y), the way a mouse does.
+// Run as `xcrun swift rclick.swift X Y`. It right-clicks once and prints "rclicked X Y". Nothing else.
+import Foundation
+import CoreGraphics
+
+let args = CommandLine.arguments
+guard args.count == 3, let x = Double(args[1]), let y = Double(args[2]), x >= 0, y >= 0, x < 20000, y < 20000 else {
+    print("usage: rclick.swift X Y")
+    exit(2)
+}
+let point = CGPoint(x: x, y: y)
+CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .right)?.post(tap: .cghidEventTap)
+usleep(200_000)
+for kind in [CGEventType.rightMouseDown, CGEventType.rightMouseUp] {
+    CGEvent(mouseEventSource: nil, mouseType: kind, mouseCursorPosition: point, mouseButton: .right)?.post(tap: .cghidEventTap)
+    usleep(80_000)
+}
+print("rclicked", x, y)
 '''
 DRAG_SWIFT = r'''// ProPresenter Link: drag with the left mouse button from one screen point to another, the way a hand does: press at the first
 // point, move in 25 small steps over about 0.8 seconds, release at the second. Used to move a playlist row.
@@ -1769,12 +1746,12 @@ print("dragged", x1, y1, x2, y2)
 # ===== END screen scripts =====
 SCRIPTS = {"check_access.applescript": CHECK_ACCESS_APPLESCRIPT, "import_song.applescript": IMPORT_SONG_APPLESCRIPT,
            "select_library.applescript": SELECT_LIBRARY_APPLESCRIPT, "playlist_add.applescript": PLAYLIST_ADD_APPLESCRIPT,
-           "click.swift": CLICK_SWIFT, "drag.swift": DRAG_SWIFT}
+           "click.swift": CLICK_SWIFT, "drag.swift": DRAG_SWIFT, "rclick.swift": RCLICK_SWIFT}
 SCRIPT_DIR = os.path.join(APP_SUPPORT, "scripts")
 OSASCRIPT = "/usr/bin/osascript"
 SWIFT = ["/usr/bin/xcrun", "swift"]
 IMPORT_TIMEOUT_S = 140
-PLAYLIST_ADD_TIMEOUT_S = 90
+PLAYLIST_ADD_TIMEOUT_S = 120
 NO_MAC = "Importing a song needs a Mac; this computer is not one."
 NO_ACCESS = "Allow the ProPresenter Link in System Settings > Privacy & Security > Accessibility, then try again."
 ACCESS = {"at": 0.0, "ok": False, "blocker": None}
@@ -1915,6 +1892,9 @@ def playlist_add(request):
     index, count = request.get("playlist_index"), request.get("playlists")
     if any(isinstance(n, bool) or not isinstance(n, int) or n < 0 or n > 10000 for n in (index, count)) or count < 1 or index >= count:
         raise Refused(400, "bad_name", "The playlist's place is not valid.")
+    libraries = request.get("libraries")
+    if isinstance(libraries, bool) or not isinstance(libraries, int) or libraries < 1 or libraries > 30:
+        raise Refused(400, "bad_name", "The number of libraries is not valid.")
     after = request.get("after")
     after = "" if after is None else _screen_text(after, "item to go after")
     if not is_mac():
@@ -1925,7 +1905,17 @@ def playlist_add(request):
     if not IMPORT_LOCK.acquire(False):
         raise Refused(409, "busy", "Another job is using ProPresenter's screen right now.")
     try:
-        line = run_script("playlist_add.applescript", [library, item, playlist, index, count, after], PLAYLIST_ADD_TIMEOUT_S)
+        # The script right-clicks and clicks through two small programs that sit beside it; it gets their folder.
+        script_path("rclick.swift")
+        script_path("click.swift")
+        try:                                            # ProPresenter must be the front app before anything is clicked
+            subprocess.run([OSASCRIPT, "-e", 'tell application "ProPresenter" to activate'], stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, timeout=10)
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+        time.sleep(1.2)
+        line = run_script("playlist_add.applescript",
+                          [library, item, playlist, index, count, after, SCRIPT_DIR + "/", libraries], PLAYLIST_ADD_TIMEOUT_S)
         if line.startswith("ERR|"):
             _, step, message = (line.split("|", 2) + ["", ""])[:3]
             raise Refused(502, "screen", "The add stopped at the step \"%s\": %s" % (step, message))
@@ -2001,7 +1991,7 @@ INDEX = {
         "PUT /libraries/Playback/files/{file}": "add a new file to the library Playback (create-only; header X-Sha256)",
         "POST /libraries/{name}": "make a library folder when it is not there",
         "POST /import": "import one song through ProPresenter's Search {id, name, playlist, title?, lines_per_slide?}",
-        "POST /playlist-add": "add one song to a playlist on screen {library, item, playlist, playlist_index, playlists, after}",
+        "POST /playlist-add": "add one song to a playlist on screen {library, item, playlist, playlist_index, playlists, libraries, after}",
         "POST /select-library": "select a library row on screen {name}",
         "POST /update": "install a new version of this script that the StagePilot project signed"}}
 SMALL_BODY = 64 * 1024
