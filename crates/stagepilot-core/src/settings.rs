@@ -35,6 +35,8 @@ pub const KEYRING_ACCOUNT_OAUTH: &str = "planning-center-oauth";
 pub const KEYRING_ACCOUNT_PLAYBACK_LIBRARY: &str = "playback-library-key";
 /// The key StagePilot made for the ProPresenter Link helper. Never in `settings.json`.
 pub const KEYRING_ACCOUNT_PROPRESENTER_LINK: &str = "propresenter-link-key";
+/// The pairing code of the StagePilot Companion (port and key), kept by StagePilot.
+pub const KEYRING_ACCOUNT_COMPANION: &str = "companion-pairing";
 /// The application version, injected by `build.rs` from `tauri.conf.json` (or `STAGEPILOT_VERSION`).
 pub const APP_VERSION: &str = env!("STAGEPILOT_VERSION");
 pub const BACKUP_SUFFIX: &str = "pre-rust.bak";
@@ -1054,6 +1056,9 @@ impl KeyringCredentialStore {
     }
     pub fn propresenter_link() -> Self {
         Self::new(KEYRING_ACCOUNT_PROPRESENTER_LINK)
+    }
+    pub fn companion() -> Self {
+        Self::new(KEYRING_ACCOUNT_COMPANION)
     }
 }
 

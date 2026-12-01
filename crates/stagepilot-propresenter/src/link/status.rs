@@ -1,6 +1,7 @@
 //! What `GET /api/v1/propresenter-link/status` says: how StagePilot reaches the ProPresenter computer and whether that works.
 //! The helper's key is never part of it.
 
+use super::companion::CompanionStatus;
 use serde::Serialize;
 use stagepilot_core::helper_update::HelperUpdateStatus;
 use ts_rs::TS;
@@ -127,6 +128,11 @@ pub struct LinkStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional, as = "Option<HelperUpdateStatus>")]
     pub update: Option<HelperUpdateStatus>,
+    /// The StagePilot Companion, in the Mac App Store edition (which cannot drive the screen itself). Left out in every other
+    /// edition and whenever ProPresenter is on another computer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional, as = "Option<CompanionStatus>")]
+    pub companion: Option<CompanionStatus>,
 }
 
 #[cfg(test)]

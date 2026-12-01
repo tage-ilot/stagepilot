@@ -21,6 +21,7 @@
 
 pub mod add_songs;
 pub mod api;
+pub mod companion;
 pub mod fake;
 pub mod helper;
 pub mod local;
@@ -84,7 +85,7 @@ pub struct IndexEntry {
 }
 
 /// One import through ProPresenter's Search.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImportRequest {
     /// The MultiTracks number, digits only.
     pub multitracks_id: String,
@@ -100,7 +101,7 @@ pub struct ImportRequest {
 }
 
 /// One song added to a playlist through ProPresenter's own screen.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScreenAdd {
     /// The library the song's row is in (`Playback`).
     pub library: String,
