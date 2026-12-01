@@ -41,6 +41,7 @@ struct State {
         Option<std::sync::Arc<dyn Fn(&ScreenAdd) -> Result<(), LinkError> + Send + Sync>>,
     selected: Vec<String>,
     select_tries: bool,
+    select_detail: Option<String>,
     /// Every import fails with this (until it is cleared), the way a locked screen or a missing permission would.
     import_error: Option<LinkError>,
     locked: Option<bool>,
@@ -64,6 +65,7 @@ impl FakeHost {
             can_import: true,
             import_bytes: b"imported".to_vec(),
             select_tries: true,
+            select_detail: None,
             ..State::default()
         };
         state
@@ -134,6 +136,11 @@ impl FakeHost {
     /// The next call (whatever it is) fails with this error.
     pub fn fail_next(&self, error: LinkError) {
         self.lock().fail_next = Some(error);
+    }
+
+    /// The reason `select_library` gives when it did not try (None: it gives none).
+    pub fn set_select_detail(&self, detail: Option<&str>) {
+        self.lock().select_detail = detail.map(str::to_string);
     }
 
     /// Whether `select_library` reports that it tried.
@@ -416,7 +423,7 @@ impl ProPresenterHost for FakeHost {
         s.selected.push(name.to_string());
         Ok(SelectOutcome {
             tried: s.select_tries,
-            detail: None,
+            detail: s.select_detail.clone().filter(|_| !s.select_tries),
         })
     }
 }

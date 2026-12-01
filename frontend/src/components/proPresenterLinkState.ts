@@ -60,6 +60,12 @@ export function importBlockedWords(blocker: string | undefined | null): string {
   return "import not available";
 }
 
+/** The page of System Settings where the Accessibility list is: the Open button goes there. */
+export const ACCESSIBILITY_SETTINGS_URL = "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
+
+/** The Link cannot drive the screen because macOS does not honour StagePilot's Accessibility entry (never given, or left over from before an update). */
+export const accessibilityBlocked = (status: LinkStatus | null): boolean => importBlocked(status) && /accessibility/i.test(status?.import_blocker ?? "");
+
 /** The Link can add songs ProPresenter already has, but not load a missing one from ProPresenter's Search. */
 export const importBlocked = (status: LinkStatus | null): boolean => status?.state === "ready" && !status.can_import;
 

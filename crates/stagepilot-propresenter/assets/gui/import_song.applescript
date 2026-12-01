@@ -2,7 +2,7 @@
 -- Arguments: 1 the song's MultiTracks number (digits only), 2 the name to give the song (no dots), 3 the playlist
 -- to add it to ("" for none), 4 the song's title as Playback has it ("" or missing: not checked), 5 Playback's lines per
 -- slide for the song (1, 2 or 4; "" or missing: 1). The values are only ever typed into ProPresenter's own fields.
--- It touches only: the Search button, the Search panel (its MultiTracks choice, its text field, its one result row,
+-- It touches only: the menu entry Window > ProPresenter (only when ProPresenter's main window is closed), the Search button, the Search panel (its MultiTracks choice, its text field, its one result row,
 -- its close button) and the Import dialog (Name, Library (set to Songs), Playlist, Lines Per Slide, Import, Cancel). Nothing else.
 -- At any unexpected thing it stops, presses Cancel on an Import dialog if one is open, closes the Search panel
 -- and prints ERR|<step>|<reason>. On success it prints OK|<name>.pro once the Import dialog has gone.
@@ -251,6 +251,27 @@ on setSlider(sl, wantN)
 	error "The Lines Per Slide could not be set to " & wantN & ". Nothing was imported."
 end setSlider
 
+-- ProPresenter's main window can be closed while the program runs (only a dialog is left): Window > ProPresenter opens it again.
+on ensureMainWindow(procName)
+	tell application "System Events"
+		tell process procName
+			if exists window "ProPresenter" then return
+			set frontmost to true
+			try
+				click menu item "ProPresenter" of menu "Window" of menu bar 1
+			on error
+				error "ProPresenter's main window is closed and the Window menu could not open it."
+			end try
+		end tell
+	end tell
+	repeat 20 times
+		tell application "System Events" to set isOpen to (exists window "ProPresenter" of process procName)
+		if isOpen then return
+		delay 0.25
+	end repeat
+	error "ProPresenter's main window did not open."
+end ensureMainWindow
+
 on run argv
 	set procName to "ProPresenter"
 	set stepName to "start"
@@ -279,6 +300,9 @@ on run argv
 		tell application "System Events"
 			if not (exists process procName) then error "ProPresenter is not running."
 		end tell
+
+		set stepName to "open the main window"
+		my ensureMainWindow(procName)
 
 		set stepName to "open the Search panel"
 		-- The Search button toggles the panel: when one is already open, it is used as it is (a click would close it).

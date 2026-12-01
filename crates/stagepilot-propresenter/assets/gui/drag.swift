@@ -3,7 +3,13 @@
 // Run as `xcrun swift drag.swift X1 Y1 X2 Y2`. It drags once and prints "dragged X1 Y1 X2 Y2". Nothing else.
 import Foundation
 import CoreGraphics
+import ApplicationServices
 
+// macOS may not trust this app any more after an update (the switch in System Settings still looks on): then no event lands.
+guard AXIsProcessTrusted() else {
+    print("not trusted")
+    exit(3)
+}
 let args = CommandLine.arguments
 guard args.count == 5,
       let x1 = Double(args[1]), let y1 = Double(args[2]), let x2 = Double(args[3]), let y2 = Double(args[4]),

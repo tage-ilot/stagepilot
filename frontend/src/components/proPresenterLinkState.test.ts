@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { helperStatus, localStatus, noComputerStatus, presentation } from "../test/propresenterLinkFixtures";
-import { importBlocked, importBlockedWords, linkLine, linkNote, linkPill, proPresenterLine, proPresenterPill } from "./proPresenterLinkState";
+import { accessibilityBlocked, importBlocked, importBlockedWords, linkLine, linkNote, linkPill, proPresenterLine, proPresenterPill } from "./proPresenterLinkState";
 
 const ACCESS = "Allow the Presenter Link in System Settings > Privacy & Security > Accessibility, then try again.";
 
@@ -101,5 +101,14 @@ describe("the import blocker, in plain words with the one-sentence fix", () => {
   it("says what the backend says when this computer's folder is not there, or the answer is a memory", () => {
     expect(linkNote(localStatus({ state: "not_answering", message: "ProPresenter's folder was not found on this computer." }))).toBe("ProPresenter's folder was not found on this computer.");
     expect(linkNote(helperStatus("ready", { stale: true, message: "The ProPresenter computer did not answer just now." }))).toBe("The ProPresenter computer did not answer just now.");
+  });
+});
+
+describe("accessibilityBlocked", () => {
+  it("is true only for a Link that is ready but not allowed to drive the screen because of Accessibility", () => {
+    expect(accessibilityBlocked(localStatus({ can_import: false, import_blocker: "macOS stopped trusting StagePilot. Open Privacy & Security > Accessibility, select StagePilot." }))).toBe(true);
+    expect(accessibilityBlocked(localStatus({ can_import: false, import_blocker: "Importing a song needs a Mac; this computer is not one." }))).toBe(false);
+    expect(accessibilityBlocked(localStatus())).toBe(false);
+    expect(accessibilityBlocked(null)).toBe(false);
   });
 });
