@@ -231,6 +231,7 @@ async fn stagepilot_drives_the_screen_through_the_companion() {
             playlist: "Sunday".into(),
             playlist_index: 1,
             playlists: 3,
+            libraries: 2,
             after: Some("Last".into()),
         })
         .await

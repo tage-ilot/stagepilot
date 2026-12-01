@@ -165,6 +165,11 @@ pub fn validate_add(request: &ScreenAdd) -> Result<ScreenAdd, LinkError> {
     if let Some(after) = &request.after {
         screen_name(after)?;
     }
+    if request.libraries == 0 || request.libraries > 30 {
+        return Err(LinkError::BadPath(
+            "The number of libraries is not valid.".into(),
+        ));
+    }
     if request.playlists > 10_000 || request.playlist_index > 10_000 {
         return Err(LinkError::BadPath(
             "The playlist place is not valid.".into(),
@@ -740,9 +745,15 @@ mod tests {
             playlist: "Sunday".into(),
             playlist_index: 0,
             playlists: 2,
+            libraries: 2,
             after: None,
         };
         assert!(validate_add(&add).is_ok());
+        assert!(validate_add(&ScreenAdd {
+            libraries: 0,
+            ..add.clone()
+        })
+        .is_err());
         assert!(validate_add(&ScreenAdd {
             item: "a\u{1}".into(),
             ..add.clone()

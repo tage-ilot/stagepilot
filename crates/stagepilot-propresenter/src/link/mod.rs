@@ -120,6 +120,7 @@ pub struct ScreenAdd {
     pub playlists: u32,
     /// How many libraries ProPresenter lists: Add to holds them before the playlists, so the playlist's entry is that many
     /// arrow-key presses down (the library that is open is greyed out and skipped).
+    #[serde(default)]
     pub libraries: u32,
     /// The item that stays just above the song once it is moved (the last item of the section it goes in); `None` leaves it at
     /// the end of the playlist, where ProPresenter puts it.
