@@ -511,7 +511,7 @@ impl ProPresenterHost for LocalHost {
         playlist_name(&playlist)?;
         let title = request.title.as_deref().map(song_title).transpose()?;
         let lines = request.lines_per_slide.map(lines_per_slide).transpose()?;
-        let (can_import, blocker) = self.screen.access().await;
+        let (can_import, blocker) = self.screen.access_for_step().await;
         if !can_import {
             return Err(LinkError::CannotImport(
                 blocker.unwrap_or_else(|| NOT_A_MAC.to_string()),
@@ -571,7 +571,7 @@ impl ProPresenterHost for LocalHost {
         if let Some(after) = &request.after {
             screen_name(after)?;
         }
-        let (can_control, blocker) = self.screen.access().await;
+        let (can_control, blocker) = self.screen.access_for_step().await;
         if !can_control {
             return Err(LinkError::CannotImport(
                 blocker.unwrap_or_else(|| NOT_A_MAC.to_string()),

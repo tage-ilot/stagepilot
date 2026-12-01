@@ -64,7 +64,7 @@ export const noComputerStatus = (): LinkStatus => ({
 });
 
 export const linkController = (status: LinkStatus | null = helperStatus("ready"), over: Partial<ProPresenterLinkController> = {}): ProPresenterLinkController => ({
-  status, error: null, pending: null, check: vi.fn(), watch: vi.fn(), ...over,
+  status, error: null, pending: null, check: vi.fn(), askAccessibility: vi.fn(), watch: vi.fn(), ...over,
 });
 
 /** The Presentation connection as the panel gets it. */

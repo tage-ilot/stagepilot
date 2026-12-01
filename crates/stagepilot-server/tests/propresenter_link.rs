@@ -873,6 +873,150 @@ async fn the_status_route_says_the_shape_and_never_the_key() {
     }
 }
 
+// ---- asking macOS for the Accessibility permission ----------------------------------------------------------------------------
+
+/// A stand-in for macOS that can be switched to trust StagePilot, and that writes down what it was asked.
+#[derive(Default)]
+struct StandInMac {
+    trusted: AtomicBool,
+    calls: Mutex<Vec<String>>,
+}
+
+impl stagepilot_core::macos_permissions::PermissionApi for StandInMac {
+    fn accessibility_trusted(&self) -> bool {
+        self.trusted.load(Ordering::SeqCst)
+    }
+    fn raise_accessibility_prompt(&self) -> stagepilot_core::macos_permissions::Prompt {
+        self.calls.lock().unwrap().push("prompt".into());
+        stagepilot_core::macos_permissions::Prompt::Raised
+    }
+    fn reset(&self, service: &str) -> bool {
+        self.calls.lock().unwrap().push(format!("reset {service}"));
+        true
+    }
+    fn open_accessibility_pane(&self) -> bool {
+        self.calls.lock().unwrap().push("pane".into());
+        true
+    }
+}
+
+const BLOCKED: &str = "macOS stopped trusting StagePilot's Accessibility permission (this happens after an update, even while its switch looks on). Press Ask macOS to allow it.";
+
+fn access_rig(local: bool) -> (Arc<Runtime>, Router, Arc<StandInMac>, Arc<FakeHost>) {
+    let service = SettingsService::ephemeral_persistent(PersistentSettings::default());
+    let rt = Runtime::with_backends(Arc::new(service), false, OutputBackends::fake_midi());
+    save_host(&rt.settings_service, "127.0.0.1", true);
+    let mac = Arc::new(StandInMac::default());
+    rt.propresenter_link.set_assistant_for_test(Some(Arc::new(
+        stagepilot_core::macos_permissions::Assistant::new(mac.clone()),
+    )));
+    rt.propresenter_link
+        .set_own_address_check(Arc::new(move |_| local));
+    let host = Arc::new(
+        FakeHost::new()
+            .with_library("Songs")
+            .with_library("Playback"),
+    );
+    host.set_import(false, Some(BLOCKED));
+    rt.propresenter_link.set_local_host_for_test(host.clone());
+    let app = build_app(rt.clone(), AppOptions { web_root: None });
+    (rt, app, mac, host)
+}
+
+const STATUS: &str = "/api/v1/propresenter-link/status?check=1";
+const ASK: &str = "/api/v1/propresenter-link/accessibility/ask";
+
+#[tokio::test]
+async fn the_button_resets_the_stale_grant_raises_the_prompt_and_the_card_waits_then_turns_allowed_by_itself(
+) {
+    let (rt, app, mac, host) = access_rig(true);
+    // Before anything: blocked, nobody asked, the card can ask.
+    let (_, body, _) = call(&app, "GET", STATUS, None).await;
+    assert_eq!(body["mode"], "local");
+    assert_eq!(body["import_blocker"], BLOCKED);
+    assert_eq!(body["accessibility"]["state"], "needed");
+    assert!(
+        mac.calls.lock().unwrap().is_empty(),
+        "looking at the card asks macOS nothing"
+    );
+    // The button.
+    let (code, body, _) = call(&app, "POST", ASK, None).await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(body["state"], "waiting");
+    assert_eq!(
+        body["message"],
+        "Waiting for you: answer the macOS prompt, then switch StagePilot on in the pane that opens."
+    );
+    assert_eq!(
+        *mac.calls.lock().unwrap(),
+        ["reset Accessibility", "prompt"]
+    );
+    // Pressing it again within a minute raises nothing more.
+    let (_, again, _) = call(&app, "POST", ASK, None).await;
+    assert_eq!(again["state"], "waiting");
+    assert_eq!(mac.calls.lock().unwrap().len(), 2);
+    // The status keeps saying waiting while the person has not finished.
+    rt.propresenter_link.advance_clock(Duration::from_secs(40));
+    let (_, body, _) = call(&app, "GET", "/api/v1/propresenter-link/status", None).await;
+    assert_eq!(body["accessibility"]["state"], "waiting");
+    // The person switched StagePilot on: the next look says allowed, and the old blame is read again at once.
+    mac.trusted.store(true, Ordering::SeqCst);
+    host.set_import(true, None);
+    rt.propresenter_link.advance_clock(Duration::from_secs(3));
+    let (_, body, _) = call(&app, "GET", "/api/v1/propresenter-link/status", None).await;
+    assert_eq!(body["accessibility"]["state"], "allowed");
+    assert_eq!(body["can_import"], true);
+    assert!(body.get("import_blocker").is_none(), "{body}");
+    assert_eq!(
+        mac.calls.lock().unwrap().len(),
+        2,
+        "nothing was asked on the way"
+    );
+}
+
+#[tokio::test]
+async fn the_button_is_for_this_computer_only() {
+    // ProPresenter on another computer: nothing to ask here, and the card has no such part.
+    let (_, app, mac, _) = access_rig(false);
+    let (code, _, _) = call(&app, "POST", ASK, None).await;
+    assert_eq!(code, StatusCode::CONFLICT);
+    assert!(mac.calls.lock().unwrap().is_empty());
+
+    // Through the remote tunnel the prompt would appear on a screen nobody is looking at.
+    let (_, app, mac, _) = access_rig(true);
+    let mut request = Request::builder()
+        .method("POST")
+        .uri(ASK)
+        .body(Body::empty())
+        .unwrap();
+    request.extensions_mut().insert(ConnectInfo(
+        "127.0.0.1:50000".parse::<SocketAddr>().unwrap(),
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    request
+        .extensions_mut()
+        .insert(stagepilot_server::remote_types::RemoteContext {
+            access: stagepilot_server::RemoteAccess::new(stagepilot_core::auth::RemoteStore::new(
+                dir.path().join("identity.db"),
+            )),
+            token: None,
+            session: None,
+        });
+    let response = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert!(mac.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_build_that_cannot_ask_macos_keeps_the_card_as_it_was() {
+    let (rt, app, _, _) = access_rig(true);
+    rt.propresenter_link.set_assistant_for_test(None);
+    let (_, body, _) = call(&app, "GET", STATUS, None).await;
+    assert!(body.get("accessibility").is_none(), "{body}");
+    let (code, _, _) = call(&app, "POST", ASK, None).await;
+    assert_eq!(code, StatusCode::CONFLICT);
+}
+
 #[tokio::test]
 async fn a_save_that_does_not_send_the_link_section_keeps_it() {
     let service = SettingsService::ephemeral_persistent(PersistentSettings::default());

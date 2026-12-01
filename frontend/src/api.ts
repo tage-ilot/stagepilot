@@ -58,6 +58,7 @@ import type {
   AddSongsSongFiles,
   AddSongsStarted,
   AddSongsTitlesAnswer,
+  AccessAsk,
   LinkStatus,
   ProPresenterPlaylist,
 } from "./propresenterLink";
@@ -522,6 +523,8 @@ export const endPlaybackHelperInstall = () =>
 // The ProPresenter Link (optional; nothing here is asked until a ProPresenter computer is saved). Writes only through apply.
 const linkAsk = (path: string, check: boolean) => `/api/v1/propresenter-link/${path}${check ? "?check=1" : ""}`;
 export const getProPresenterLinkStatus = (check = false) => requestJson<LinkStatus>(linkAsk("status", check));
+/** "Ask macOS to allow it": StagePilot raises macOS's own Accessibility prompt (this computer only) and answers where that stands. */
+export const askProPresenterAccessibility = () => requestJson<AccessAsk>("/api/v1/propresenter-link/accessibility/ask", { method: "POST" });
 /** Opens (or extends) the one-time setup session for the ProPresenter computer (another computer only; this one needs none). */
 export const startProPresenterHelperInstall = (address?: string) =>
   requestJson<PlaybackHelperInstall>("/api/v1/propresenter-link/helper-install", {

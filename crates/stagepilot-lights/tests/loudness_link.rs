@@ -670,6 +670,61 @@ async fn the_meter_opens_on_request_reads_levels_and_closes() {
     assert_eq!(input.open_count(), 0);
 }
 
+/// A permission API that only writes down what it was asked.
+struct WrittenDown(Mutex<Vec<String>>);
+
+impl stagepilot_core::macos_permissions::PermissionApi for WrittenDown {
+    fn accessibility_trusted(&self) -> bool {
+        true
+    }
+    fn raise_accessibility_prompt(&self) -> stagepilot_core::macos_permissions::Prompt {
+        self.0.lock().unwrap().push("prompt".into());
+        stagepilot_core::macos_permissions::Prompt::Trusted
+    }
+    fn reset(&self, service: &str) -> bool {
+        self.0.lock().unwrap().push(format!("reset {service}"));
+        true
+    }
+    fn open_accessibility_pane(&self) -> bool {
+        self.0.lock().unwrap().push("pane".into());
+        true
+    }
+}
+
+#[tokio::test]
+async fn a_refused_microphone_is_cleared_for_macos_to_ask_again_once_a_minute_and_never_prompted() {
+    use stagepilot_core::macos_permissions::Assistant;
+    let input = FakeInput::new(&["Mic"]);
+    *input.fail.lock().unwrap() = Some(AudioError::PermissionDenied);
+    let clock = Arc::new(FakeClock {
+        wall: Mutex::new(100.0),
+        started: Instant::now(),
+    });
+    let api = Arc::new(WrittenDown(Mutex::new(vec![])));
+    let hub = AudioHub::new(input.clone(), clock)
+        .with_permissions(Some(Arc::new(Assistant::new(api.clone()))));
+    let first = hub.set_meter(true).unwrap();
+    assert_eq!(first, stagepilot_lights::audio::MICROPHONE_RESET_WORDS);
+    assert_eq!(*api.0.lock().unwrap(), ["reset Microphone"]);
+    // Refused again at once: the same line as before the change (the steps by hand), and no second reset.
+    let second = hub.set_meter(true).unwrap();
+    assert!(second.contains("press the minus button"), "{second}");
+    assert_eq!(api.0.lock().unwrap().len(), 1);
+    // A build that cannot ask macOS keeps the steps by hand.
+    let plain = AudioHub::new(
+        input,
+        Arc::new(FakeClock {
+            wall: Mutex::new(100.0),
+            started: Instant::now(),
+        }),
+    )
+    .with_permissions(None);
+    assert!(plain
+        .set_meter(true)
+        .unwrap()
+        .contains("press the minus button"));
+}
+
 #[tokio::test]
 async fn a_lost_device_is_reported_as_a_short_line() {
     let input = FakeInput::new(&["Mic"]);

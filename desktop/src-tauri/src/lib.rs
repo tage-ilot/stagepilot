@@ -31,6 +31,9 @@ use native_credentials::NativeCredentialBroker;
 
 mod macos_install;
 
+#[cfg(target_os = "macos")]
+mod macos_permissions;
+
 mod pco_oauth;
 
 const DEFAULT_PORT: u16 = 8765;
@@ -648,6 +651,11 @@ fn spawn_backend(
     port: u16,
     bind_host: &str,
 ) -> Result<Option<String>, String> {
+    // The server runs in this process, so the Presenter Link can raise macOS's own permission prompt for it (a child process cannot).
+    #[cfg(target_os = "macos")]
+    stagepilot_core::macos_permissions::install(std::sync::Arc::new(
+        macos_permissions::MacPermissions,
+    ));
     env::set_var("STAGEPILOT_HOST", bind_host);
     env::set_var("STAGEPILOT_PORT", port.to_string());
     env::set_var("STAGEPILOT_SETTINGS_PATH", settings_path());

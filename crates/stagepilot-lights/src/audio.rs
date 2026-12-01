@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 use stagepilot_core::config::SongLoudness;
+use stagepilot_core::macos_permissions::Assistant;
 
 use crate::lightkey_link::Clock;
 use crate::loudness::{level_byte, LevelMeter, LoudnessRecorder};
@@ -33,6 +34,9 @@ impl AudioError {
         }
     }
 }
+
+/// Said when the refused microphone entry was cleared so that macOS asks again (see `stagepilot_core::macos_permissions`).
+pub const MICROPHONE_RESET_WORDS: &str = "Microphone access was refused. macOS stopped trusting StagePilot's microphone entry (this happens after an update), so StagePilot cleared it. Start the recording again and answer the macOS prompt.";
 
 /// Mono samples (full scale 1.0) and their sample rate.
 pub type SampleSink = Arc<dyn Fn(&[f32], u32) + Send + Sync>;
@@ -152,6 +156,8 @@ pub struct AudioHub {
     shared: Arc<Shared>,
     state: Mutex<HubState>,
     reconcile_lock: Mutex<()>,
+    /// Clears a refused microphone entry that macOS no longer matches (the desktop app only).
+    permissions: Option<Arc<Assistant>>,
 }
 
 impl AudioHub {
@@ -166,7 +172,15 @@ impl AudioHub {
             }),
             state: Mutex::new(HubState::default()),
             reconcile_lock: Mutex::new(()),
+            permissions: stagepilot_core::macos_permissions::shared(),
         }
+    }
+
+    /// Uses `permissions` to clear a refused microphone entry (tests; the product takes the one the desktop shell installed).
+    #[must_use]
+    pub fn with_permissions(mut self, permissions: Option<Arc<Assistant>>) -> Self {
+        self.permissions = permissions;
+        self
     }
 
     /// The saved input choice changed (or is read for the first time).
@@ -329,7 +343,17 @@ impl AudioHub {
                 None
             }
             Err(error) => {
-                let message = error.message();
+                // A refusal that is really a stale grant: reset only; macOS asks at the next use.
+                let cleared = error == AudioError::PermissionDenied
+                    && self
+                        .permissions
+                        .as_ref()
+                        .is_some_and(|permissions| permissions.reset_microphone());
+                let message = if cleared {
+                    MICROPHONE_RESET_WORDS.to_string()
+                } else {
+                    error.message()
+                };
                 *lock(&self.shared.error) = Some(message.clone());
                 lock(&self.state).note = note;
                 Some(message)

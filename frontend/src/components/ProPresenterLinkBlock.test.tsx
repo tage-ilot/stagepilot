@@ -103,6 +103,39 @@ describe("ProPresenterLinkBlock: this computer or another one", () => {
     open.mockRestore();
   });
 
+  it("the desktop app asks macOS itself: Ask macOS to allow it replaces the steps by hand, and it is the real button", async () => {
+    const blocker = "macOS stopped trusting StagePilot's Accessibility permission (this happens after an update, even while its switch looks on). Press Ask macOS to allow it.";
+    const link = linkController(localStatus({ can_import: false, import_blocker: blocker, accessibility: { state: "needed", message: "macOS does not let StagePilot control this computer yet. Press Ask macOS to allow it." } }));
+    render(<ProPresenterLinkBlock link={link} propresenter={presentation()} />);
+    const actions = screen.getByTestId("propresenter-link-access-actions");
+    expect(within(actions).queryByRole("button", { name: "Open Accessibility settings" })).toBeNull();
+    expect(screen.getByTestId("propresenter-link-note")).not.toHaveTextContent(/minus button/);
+    await userEvent.click(within(actions).getByRole("button", { name: "Ask macOS to allow it" }));
+    expect(link.askAccessibility).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("propresenter-link-access-waiting")).toBeNull();
+    expect(screen.queryByTestId("propresenter-link-access-allowed")).toBeNull();
+  });
+
+  it("while macOS waits for the person the card says so, and when it is allowed the card says Allowed by itself", () => {
+    const blocker = "macOS stopped trusting StagePilot's Accessibility permission (this happens after an update, even while its switch looks on). Press Ask macOS to allow it.";
+    const waiting = "Waiting for you: answer the macOS prompt, then switch StagePilot on in the pane that opens.";
+    const blocked = localStatus({ can_import: false, import_blocker: blocker, accessibility: { state: "waiting", message: waiting, seconds_left: 250 } });
+    const { rerender } = render(<ProPresenterLinkBlock link={linkController(blocked)} propresenter={presentation()} />);
+    expect(screen.getByTestId("propresenter-link-access-waiting")).toHaveTextContent(waiting);
+    expect(screen.queryByTestId("propresenter-link-access-allowed")).toBeNull();
+    // The person switched StagePilot on: the next read has no blocker and says allowed. No restart, no button pressed.
+    const allowed = localStatus({ accessibility: { state: "allowed", message: "Allowed. macOS lets StagePilot control this computer." } });
+    rerender(<ProPresenterLinkBlock link={linkController(allowed)} propresenter={presentation()} />);
+    expect(screen.getByTestId("propresenter-link-access-allowed")).toHaveTextContent("Allowed. macOS lets StagePilot control this computer.");
+    expect(screen.queryByTestId("propresenter-link-access-waiting")).toBeNull();
+    expect(screen.queryByTestId("propresenter-link-access-actions")).toBeNull();
+  });
+
+  it("a card that was allowed all along says nothing about it", () => {
+    block(localStatus({ accessibility: { state: "allowed", message: "Allowed. macOS lets StagePilot control this computer." } }));
+    expect(screen.queryByTestId("propresenter-link-access-allowed")).toBeNull();
+  });
+
   it("the Accessibility buttons are only drawn for this computer and for an Accessibility blocker", () => {
     block(localStatus());
     expect(screen.queryByTestId("propresenter-link-access-actions")).toBeNull();

@@ -486,6 +486,17 @@ and **Check Accessibility again**) and in the job row of every song the screen w
 after a relaunch) the screen steps reopen it with Window > ProPresenter before they look for a row. When selecting the Playback library on screen fails, the job
 row shows the reason the screen gave, not only that it failed.
 
+**StagePilot asks macOS itself (desktop app).** A grant that macOS no longer matches is not asked for again by macOS, so when the check fails the card's **Ask macOS to allow it**
+(and, once, the first screen step that needs it) does two things from StagePilot's own process: `tccutil reset Accessibility org.stagepilot.desktop` (this app only, no admin;
+Microphone gets the same reset only, the prompt comes with the next recording), then `AXIsProcessTrustedWithOptions({kAXTrustedCheckOptionPrompt: true})`. A child process
+(osascript, `xcrun swift`) never shows that prompt, which is why the desktop shell links ApplicationServices and hands the call to the server
+(`stagepilot_core::macos_permissions`). At most one ask a minute. The prompt reads *"StagePilot" would like to control this computer using accessibility features* with
+**Open System Settings** / **Deny**; the switch is macOS's to flip. The card then says *Waiting for you: answer the macOS prompt, then switch StagePilot on in the pane that opens*, the window
+reads the status every 3 s, `AXIsProcessTrusted` is checked on every read, and the card turns to *Allowed* for itself within five minutes (then it asks again with the button). Only if
+the prompt cannot be raised is the Accessibility pane opened. `POST /api/v1/propresenter-link/accessibility/ask` is for this computer's own dashboard (never the remote tunnel, never
+when ProPresenter is on another computer); `GET .../status` carries `accessibility` (`allowed` / `needed` / `waiting`) only where StagePilot can ask. The headless server has no way to ask and keeps
+the steps by hand. Unproven without a Mac: the prompt itself (measured on the iMac with a stand-in app).
+
 **Import the songs.** Configuration > Presentation > **Presenter Link** > choose the playlist and the section (the last one is the default; **End of Playlist** only for a playlist with no section) >
 leave the songs you want selected (they are Playback's when Playback has given them, else the plan's Planning Center names) > **Import
 songs to ProPresenter**. It imports songs, arrangements and keys into the playlist, at the end of the chosen section (names already in

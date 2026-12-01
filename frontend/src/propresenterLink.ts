@@ -30,6 +30,7 @@ export type { AddSongsStepState } from "../../generated/ts/AddSongsStepState";
 export type { LinkMode } from "../../generated/ts/LinkMode";
 export type { TitleFound } from "../../generated/ts/TitleFound";
 export type { LinkState } from "../../generated/ts/LinkState";
+export type { AccessAsk } from "../../generated/ts/AccessAsk";
 export type { LinkStatus } from "../../generated/ts/LinkStatus";
 
 /** One playlist of `GET /api/v1/propresenter-link/playlists`: folders are flattened (`folder` names the one it is in), `headers` are its header items in order. */

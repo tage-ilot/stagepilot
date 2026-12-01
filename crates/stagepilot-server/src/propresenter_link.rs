@@ -16,13 +16,16 @@
 //! * **Nothing here changes ProPresenter.** The calls T2 needs (`connect`) are read-only apart from the rules of
 //!   `stagepilot_propresenter::link`.
 
+use crate::remote_types::RemoteContext;
 use crate::runtime::Runtime;
-use crate::validation::{ok, Json};
+use crate::validation::{http_error, ok, Json};
 use axum::extract::{Query, State};
-use axum::routing::get;
+use axum::routing::{get, post};
+use axum::Extension;
 use axum::Router;
 use serde_json::Value;
 use stagepilot_core::credential_guard::GuardedCredentialStore;
+use stagepilot_core::macos_permissions::{AccessAsk, AccessAskState, Asked, Assistant, Why};
 use stagepilot_core::settings::{CredentialStore, MemoryCredentialStore, SettingsService};
 use stagepilot_propresenter::helper_assets::{is_older_than_bundled, BUNDLED_HELPER_VERSION};
 use stagepilot_propresenter::link::helper::{base_url, usable_key, Health, HelperHost};
@@ -47,6 +50,11 @@ pub const KEEP_GOOD: Duration = Duration::from_secs(60);
 /// The longest a look at this computer's own ProPresenter folder and screen may take before the status says `waiting`. macOS holds
 /// those reads while it asks the person for permission; the status never waits for the person.
 pub const LOCAL_LOOK_LIMIT: Duration = Duration::from_secs(8);
+/// Shown when the button is pressed again within a minute and nothing is waiting.
+pub const ASKED_JUST_NOW: &str =
+    "macOS was asked a moment ago. Answer its prompt, or press the button again in a minute.";
+/// Shown when macOS could not be asked at all.
+pub const COULD_NOT_ASK: &str = "StagePilot could not ask macOS. Open System Settings > Privacy & Security > Accessibility and switch StagePilot on.";
 /// Shown when no ProPresenter computer is chosen.
 pub const NO_COMPUTER: &str = "Choose the ProPresenter computer first.";
 
@@ -214,6 +222,8 @@ pub struct ProPresenterLink {
     local: Mutex<Option<(Option<String>, Arc<LocalHost>)>>,
     /// A host that stands in for the real one (tests).
     stand_in: Mutex<Option<Arc<dyn ProPresenterHost>>>,
+    /// Asks macOS for StagePilot's Accessibility permission from the desktop app's own process; `None` where that cannot be done.
+    assistant: Mutex<Option<Arc<Assistant>>>,
 }
 
 impl ProPresenterLink {
@@ -239,7 +249,67 @@ impl ProPresenterLink {
             skew_ms: AtomicU64::new(0),
             local: Mutex::new(None),
             stand_in: Mutex::new(None),
+            assistant: Mutex::new(stagepilot_core::macos_permissions::shared()),
         }
+    }
+
+    /// Uses `assistant` to ask macOS (tests; the product takes the one the desktop shell installed).
+    #[doc(hidden)]
+    pub fn set_assistant_for_test(&self, assistant: Option<Arc<Assistant>>) {
+        *self.assistant.lock().unwrap_or_else(|p| p.into_inner()) = assistant;
+    }
+
+    fn assistant(&self) -> Option<Arc<Assistant>> {
+        self.assistant
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    /// The status with what this computer's macOS says about StagePilot's Accessibility permission (Local connection, desktop app).
+    /// The permission is read again on every ask, so a person who switched StagePilot on is seen within one poll; when it has
+    /// turned to allowed while the held answer still blames it, the answer is read again at once.
+    pub async fn status_with_access(&self, check: bool) -> LinkStatus {
+        let mut status = self.status(check).await;
+        let Some(assistant) = self
+            .assistant()
+            .filter(|_| status.mode == Some(LinkMode::Local))
+        else {
+            return status;
+        };
+        let mut access = assistant.state();
+        if access.state == AccessAskState::Allowed
+            && status.state == LinkState::Ready
+            && !status.can_import
+            && status
+                .import_blocker
+                .as_deref()
+                .is_some_and(|blocker| blocker.contains("Accessibility"))
+        {
+            status = self.status(true).await;
+            access = assistant.state();
+        }
+        status.accessibility = Some(access);
+        status
+    }
+
+    /// The "Ask macOS to allow it" button: resets a stale grant and raises the real macOS prompt (at most once a minute), then says
+    /// where it stands. `None` where StagePilot cannot raise the prompt.
+    pub async fn ask_accessibility(&self) -> Option<AccessAsk> {
+        let assistant = self.assistant()?;
+        let asking = assistant.clone();
+        let asked = tokio::task::spawn_blocking(move || asking.ask(Why::Button))
+            .await
+            .ok()?;
+        let mut now = assistant.state();
+        if now.state == AccessAskState::Needed {
+            match asked {
+                Asked::TooSoon => now.message = ASKED_JUST_NOW.to_string(),
+                Asked::Failed => now.message = COULD_NOT_ASK.to_string(),
+                _ => {}
+            }
+        }
+        Some(now)
     }
 
     /// Replaces the question "is this address one of this computer's" (tests).
@@ -568,6 +638,7 @@ impl ProPresenterLink {
             stale: false,
             last_update_error: None,
             update: None,
+            accessibility: None,
         };
         let mut message: Option<String> = None;
         match (mode, shown) {
@@ -687,13 +758,36 @@ impl Ask {
 
 /// `GET /api/v1/propresenter-link/status[?check=1]`.
 async fn status(State(rt): State<Rt>, Query(ask): Query<Ask>) -> Json {
-    let mut status = rt.propresenter_link.status(ask.check()).await;
+    let mut status = rt.propresenter_link.status_with_access(ask.check()).await;
     status.update = rt.helper_updater.propresenter_view(&status);
     ok(serde_json::to_value(&status).unwrap_or(Value::Null))
 }
 
+/// `POST /api/v1/propresenter-link/accessibility/ask`: the card's "Ask macOS to allow it". Only on this computer's own dashboard
+/// (never through the remote tunnel: the prompt appears on this screen) and only for a ProPresenter that runs here.
+async fn ask_accessibility(State(rt): State<Rt>, remote: Option<Extension<RemoteContext>>) -> Json {
+    if remote.is_some() {
+        return http_error(403, "Only this computer can ask macOS for its permission.");
+    }
+    if rt.propresenter_link.choose().await != Choice::Local {
+        return http_error(409, "ProPresenter does not run on this computer.");
+    }
+    match rt.propresenter_link.ask_accessibility().await {
+        Some(access) => ok(serde_json::to_value(&access).unwrap_or(Value::Null)),
+        None => http_error(
+            409,
+            "This StagePilot cannot ask macOS. Open Privacy & Security > Accessibility and switch StagePilot on.",
+        ),
+    }
+}
+
 pub fn routes() -> Router<Rt> {
-    Router::new().route("/api/v1/propresenter-link/status", get(status))
+    Router::new()
+        .route("/api/v1/propresenter-link/status", get(status))
+        .route(
+            "/api/v1/propresenter-link/accessibility/ask",
+            post(ask_accessibility),
+        )
 }
 
 #[cfg(test)]

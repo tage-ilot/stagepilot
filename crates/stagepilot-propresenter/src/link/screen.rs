@@ -10,8 +10,9 @@
 
 use super::{ImportRequest, LinkError, ScreenAdd, SelectOutcome};
 use async_trait::async_trait;
+use stagepilot_core::macos_permissions::{Asked, Assistant, Why, STEP_WAITING_WORDS};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const CHECK_ACCESS: &str = include_str!("../../assets/gui/check_access.applescript");
@@ -27,6 +28,8 @@ pub const NOT_A_MAC: &str = "Importing a song needs a Mac; this computer is not 
 /// self-signed grant in the list with its switch on, but macOS no longer matches it to the app ("Failed to match existing code
 /// requirement"): it has to be removed and added again once.
 pub const NO_ACCESS: &str = "macOS stopped trusting StagePilot (this happens after an update, even while its switch looks on). Open Privacy & Security > Accessibility, select StagePilot, press the minus button, then the plus button and add StagePilot again, and switch it on.";
+/// The same, in the desktop app, which can ask macOS itself: no steps by hand, the card has the button.
+pub const NO_ACCESS_ASK: &str = "macOS stopped trusting StagePilot's Accessibility permission (this happens after an update, even while its switch looks on). Press Ask macOS to allow it.";
 /// Why not, when macOS did not let StagePilot ask System Events anything.
 pub const NO_AUTOMATION: &str = "macOS did not let StagePilot control System Events. Open Privacy & Security > Automation, switch on System Events under StagePilot (if it is not there, remove StagePilot from Accessibility and add it again), then check again.";
 /// Why not, when the check got no answer: macOS is most likely asking the person.
@@ -49,6 +52,11 @@ const PLAYLIST_ADD_TIMEOUT: Duration = Duration::from_secs(90);
 pub trait Screen: Send + Sync {
     /// Whether the screen can be driven, and if not why, in plain words.
     async fn access(&self) -> (bool, Option<String>);
+    /// [`Self::access`] for a step that is about to use the screen. When macOS does not trust StagePilot, StagePilot asks macOS
+    /// itself (once; see `stagepilot_core::macos_permissions`) and the reason says that the prompt is up.
+    async fn access_for_step(&self) -> (bool, Option<String>) {
+        self.access().await
+    }
     /// Runs the import steps up to and including pressing Import and closing ProPresenter's Search panel.
     async fn import(
         &self,
@@ -83,6 +91,8 @@ pub trait Screen: Send + Sync {
 pub struct MacScreen {
     dir: PathBuf,
     access: Mutex<Option<(Instant, bool, Option<String>)>>,
+    /// Raises the macOS permission prompt itself; `None` where StagePilot cannot (headless, not the desktop app).
+    assistant: Option<Arc<Assistant>>,
 }
 
 impl MacScreen {
@@ -90,6 +100,38 @@ impl MacScreen {
         Self {
             dir,
             access: Mutex::new(None),
+            assistant: stagepilot_core::macos_permissions::shared(),
+        }
+    }
+
+    /// Uses `assistant` (tests; the product takes the one the desktop shell installed).
+    #[must_use]
+    pub fn with_assistant(mut self, assistant: Option<Arc<Assistant>>) -> Self {
+        self.assistant = assistant;
+        self
+    }
+
+    /// The screen step found macOS not trusting StagePilot: asks macOS, once, and says so. `None` when this build cannot ask, or
+    /// when it did not need to (the permission is there, so the step's failure had another cause).
+    async fn ask_for_step(&self) -> Option<String> {
+        let assistant = self.assistant.clone()?;
+        let asking = assistant.clone();
+        let asked = tokio::task::spawn_blocking(move || asking.ask(Why::Step))
+            .await
+            .ok()?;
+        // Whether it was asked now, a minute ago or earlier on its own, the person is told where it stands.
+        (!matches!(asked, Asked::Allowed | Asked::Failed)).then(|| STEP_WAITING_WORDS.to_string())
+    }
+
+    /// A step that ran found out on the way that macOS does not trust StagePilot: the same ask, and the same words.
+    async fn asked_after(&self, error: LinkError) -> LinkError {
+        match &error {
+            LinkError::CannotImport(words) if words == NO_ACCESS => match self.ask_for_step().await
+            {
+                Some(asked) => LinkError::CannotImport(asked),
+                None => error,
+            },
+            _ => error,
         }
     }
 
@@ -200,11 +242,29 @@ impl Screen for MacScreen {
             Err(LinkError::Timeout(_)) => Some(ACCESS_ASKING.to_string()),
             Err(_) => Some(NO_ACCESS.to_string()),
         };
+        // The desktop app asks macOS itself, so it does not send the person to System Settings.
+        let why = why.map(|words| {
+            if words == NO_ACCESS && self.assistant.is_some() {
+                NO_ACCESS_ASK.to_string()
+            } else {
+                words
+            }
+        });
         let ok = why.is_none();
         // A check that got no answer (macOS may be asking the person) is not remembered as "not allowed": it is asked again.
         if !matches!(asked, Err(LinkError::Timeout(_))) {
             *self.access.lock().unwrap_or_else(|p| p.into_inner()) =
                 Some((Instant::now(), ok, why.clone()));
+        }
+        (ok, why)
+    }
+
+    async fn access_for_step(&self) -> (bool, Option<String>) {
+        let (ok, why) = self.access().await;
+        if !ok && is_no_access(why.as_deref()) {
+            if let Some(asked) = self.ask_for_step().await {
+                return (false, Some(asked));
+            }
         }
         (ok, why)
     }
@@ -236,7 +296,10 @@ impl Screen for MacScreen {
                 IMPORT_TIMEOUT,
             )
             .await?;
-        parse_import_answer(&line)
+        match parse_import_answer(&line) {
+            Err(error) => Err(self.asked_after(error).await),
+            ok => ok,
+        }
     }
 
     async fn playlist_add(&self, request: &ScreenAdd) -> Result<(), LinkError> {
@@ -253,7 +316,11 @@ impl Screen for MacScreen {
                 PLAYLIST_ADD_TIMEOUT,
             )
             .await?;
-        match parse_playlist_add_answer(&line)? {
+        let answer = match parse_playlist_add_answer(&line) {
+            Ok(answer) => answer,
+            Err(error) => return Err(self.asked_after(error).await),
+        };
+        match answer {
             None => Ok(()),
             Some(drag) => {
                 let script = self
@@ -268,9 +335,9 @@ impl Screen for MacScreen {
                     .output();
                 match tokio::time::timeout(PLAYLIST_ADD_TIMEOUT, run).await {
                     Ok(Ok(output)) if output.status.success() => Ok(()),
-                    Ok(Ok(output)) if output.status.code() == Some(NOT_TRUSTED_EXIT) => {
-                        Err(LinkError::CannotImport(NO_ACCESS.to_string()))
-                    }
+                    Ok(Ok(output)) if output.status.code() == Some(NOT_TRUSTED_EXIT) => Err(self
+                        .asked_after(LinkError::CannotImport(NO_ACCESS.to_string()))
+                        .await),
                     _ => Err(LinkError::Screen {
                         step: "move the song".into(),
                         message: "The song's row could not be dragged to its place.".into(),
@@ -304,7 +371,7 @@ impl Screen for MacScreen {
             tried: false,
             detail: Some(detail.to_string()),
         };
-        let (ok, why) = self.access().await;
+        let (ok, why) = self.access_for_step().await;
         if !ok {
             return untried(&why.unwrap_or_default());
         }
@@ -326,7 +393,13 @@ impl Screen for MacScreen {
             }
         };
         let Some((x, y)) = parse_found(&line) else {
-            return untried(&not_found_detail(&line));
+            let detail = not_found_detail(&line);
+            if is_no_access(Some(&detail)) {
+                if let Some(asked) = self.ask_for_step().await {
+                    return untried(&asked);
+                }
+            }
+            return untried(&detail);
         };
         let Ok(click) = self.script("click.swift", CLICK_SWIFT) else {
             return untried("The click could not be prepared.");
@@ -344,10 +417,23 @@ impl Screen for MacScreen {
                 tried: true,
                 detail: None,
             },
-            Ok(Ok(output)) => untried(&click_detail(output.status.code())),
+            Ok(Ok(output)) => {
+                let detail = click_detail(output.status.code());
+                if is_no_access(Some(&detail)) {
+                    if let Some(asked) = self.ask_for_step().await {
+                        return untried(&asked);
+                    }
+                }
+                untried(&detail)
+            }
             _ => untried("The click could not be made."),
         }
     }
+}
+
+/// The reason is the one for "macOS does not trust StagePilot" (and not, say, Automation or "not a Mac").
+fn is_no_access(why: Option<&str>) -> bool {
+    matches!(why, Some(NO_ACCESS | NO_ACCESS_ASK))
 }
 
 /// What `click.swift` and `drag.swift` exit with when macOS does not trust the app that runs them (`AXIsProcessTrusted` is false).
@@ -927,5 +1013,118 @@ mod lock_tests {
         let open = "  | |   \"IOConsoleUsers\" = ({\"kCGSSessionUserNameKey\"=\"jpl\",\"kCGSSessionOnConsoleKey\"=Yes})";
         assert!(!screen_is_locked(open));
         assert!(!screen_is_locked(""));
+    }
+}
+
+#[cfg(test)]
+mod ask_tests {
+    use super::*;
+    use stagepilot_core::macos_permissions::{PermissionApi, Prompt};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// A stand-in for macOS: whether it trusts StagePilot, and what it was asked.
+    #[derive(Default)]
+    struct FakeMac {
+        trusted: AtomicBool,
+        calls: Mutex<Vec<String>>,
+    }
+
+    impl PermissionApi for FakeMac {
+        fn accessibility_trusted(&self) -> bool {
+            self.trusted.load(Ordering::SeqCst)
+        }
+        fn raise_accessibility_prompt(&self) -> Prompt {
+            self.calls.lock().unwrap().push("prompt".into());
+            Prompt::Raised
+        }
+        fn reset(&self, service: &str) -> bool {
+            self.calls.lock().unwrap().push(format!("reset {service}"));
+            true
+        }
+        fn open_accessibility_pane(&self) -> bool {
+            self.calls.lock().unwrap().push("pane".into());
+            true
+        }
+    }
+
+    fn screen(mac: &Arc<FakeMac>) -> MacScreen {
+        MacScreen::new(PathBuf::from("/nonexistent"))
+            .with_assistant(Some(Arc::new(Assistant::new(mac.clone()))))
+    }
+
+    fn calls(mac: &FakeMac) -> Vec<String> {
+        mac.calls.lock().unwrap().clone()
+    }
+
+    #[tokio::test]
+    async fn a_step_that_finds_macos_not_trusting_stagepilot_resets_the_entry_and_raises_the_prompt_once(
+    ) {
+        let mac = Arc::new(FakeMac::default());
+        let screen = screen(&mac);
+        let first = screen
+            .asked_after(LinkError::CannotImport(NO_ACCESS.to_string()))
+            .await;
+        assert_eq!(
+            first,
+            LinkError::CannotImport(STEP_WAITING_WORDS.to_string())
+        );
+        assert_eq!(calls(&mac), ["reset Accessibility", "prompt"]);
+        // The next failing step says the same and does not ask again by itself.
+        let second = screen
+            .asked_after(LinkError::CannotImport(NO_ACCESS.to_string()))
+            .await;
+        assert_eq!(
+            second,
+            LinkError::CannotImport(STEP_WAITING_WORDS.to_string())
+        );
+        assert_eq!(calls(&mac).len(), 2);
+        assert_eq!(
+            screen.ask_for_step().await.as_deref(),
+            Some(STEP_WAITING_WORDS)
+        );
+        assert_eq!(calls(&mac).len(), 2);
+    }
+
+    #[tokio::test]
+    async fn nothing_is_reset_when_macos_already_trusts_stagepilot_or_the_failure_was_something_else(
+    ) {
+        let mac = Arc::new(FakeMac::default());
+        mac.trusted.store(true, Ordering::SeqCst);
+        let screen = screen(&mac);
+        // The check passes: the failure had another cause, and its words stay.
+        let error = LinkError::CannotImport(NO_ACCESS.to_string());
+        assert_eq!(screen.asked_after(error.clone()).await, error);
+        // Not about the permission at all.
+        let other = LinkError::CannotImport(NO_AUTOMATION.to_string());
+        assert_eq!(screen.asked_after(other.clone()).await, other);
+        let slow = LinkError::Timeout("slow".into());
+        assert_eq!(screen.asked_after(slow.clone()).await, slow);
+        assert!(calls(&mac).is_empty(), "{:?}", calls(&mac));
+    }
+
+    #[tokio::test]
+    async fn without_a_way_to_ask_macos_the_words_and_buttons_stay_as_they_were() {
+        let screen = MacScreen::new(PathBuf::from("/nonexistent")).with_assistant(None);
+        let error = LinkError::CannotImport(NO_ACCESS.to_string());
+        assert_eq!(screen.asked_after(error.clone()).await, error);
+        assert_eq!(screen.ask_for_step().await, None);
+        assert_eq!(
+            screen.access_for_step().await,
+            (false, Some(NOT_A_MAC.to_string())),
+            "on a computer that is not a Mac nothing is asked"
+        );
+    }
+
+    #[test]
+    fn only_the_accessibility_reason_counts_as_a_missing_permission() {
+        assert!(is_no_access(Some(NO_ACCESS)));
+        assert!(is_no_access(Some(NO_ACCESS_ASK)));
+        assert!(
+            NO_ACCESS_ASK.contains("Accessibility"),
+            "the card finds it by that word"
+        );
+        assert!(!is_no_access(Some(NO_AUTOMATION)));
+        assert!(!is_no_access(Some(ACCESS_ASKING)));
+        assert!(!is_no_access(None));
     }
 }

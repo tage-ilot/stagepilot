@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
 import type { ProPresenterLinkController } from "../hooks/useProPresenterLink";
 import type { ProPresenterStatusResponse } from "../types";
@@ -93,6 +93,16 @@ export function ProPresenterLinkBlock({ propresenter, link, connection }: { prop
   const note = link ? linkNote(status) : null;
   // macOS does not honour StagePilot's Accessibility entry (after an update it stays listed, switched on): the fix is two buttons away.
   const accessProblem = local && accessibilityBlocked(status);
+  // In the desktop app StagePilot asks macOS itself (its own prompt); the card then waits for the person and turns to Allowed by itself.
+  const access = local ? status?.accessibility ?? null : null;
+  const [justAllowed, setJustAllowed] = useState(false);
+  const seenAccess = useRef<string | null>(null);
+  useEffect(() => {
+    const now = access?.state ?? null;
+    if (seenAccess.current === "waiting" && now === "allowed") setJustAllowed(true);
+    else if (now !== "allowed") setJustAllowed(false);
+    seenAccess.current = now;
+  }, [access?.state]);
 
   const fields = connection;
   const recheck = useRecheckNote();
@@ -184,10 +194,14 @@ export function ProPresenterLinkBlock({ propresenter, link, connection }: { prop
           {note && <SectionNotice className="mt-2" role="status" size="xs" testId="propresenter-link-note" tone={importBlocked(status) ? "info" : "warning"} variant="line">{note}</SectionNotice>}
           {accessProblem && link && (
             <div className="mt-2 flex flex-wrap gap-2" data-testid="propresenter-link-access-actions">
-              <Button onClick={() => void openExternalUrl(ACCESSIBILITY_SETTINGS_URL)} size="touch" variant="secondary">Open Accessibility settings</Button>
+              {access
+                ? <Button disabled={link.pending === "ask"} onClick={link.askAccessibility} size="touch" variant="secondary">{link.pending === "ask" ? "Asking macOS…" : "Ask macOS to allow it"}</Button>
+                : <Button onClick={() => void openExternalUrl(ACCESSIBILITY_SETTINGS_URL)} size="touch" variant="secondary">Open Accessibility settings</Button>}
               <Button disabled={link.pending === "check"} onClick={link.check} size="touch" variant="secondary">{link.pending === "check" ? "Checking…" : "Check Accessibility again"}</Button>
             </div>
           )}
+          {access?.state === "waiting" && <SectionNotice className="mt-2" role="status" size="xs" testId="propresenter-link-access-waiting" tone="info" variant="line">{access.message}</SectionNotice>}
+          {justAllowed && access && <SectionNotice className="mt-2" role="status" size="xs" testId="propresenter-link-access-allowed" tone="success" variant="line">{access.message}</SectionNotice>}
           {updateLine && <SectionNotice className="mt-2" quiet role="status" size="xs" testId="propresenter-link-update" tone="info" variant="line">{updateLine}</SectionNotice>}
           {helper && <HelperSetupBox {...proPresenterBoxProps(link, hasComputer)} autoStart={byChoice} />}
         </>

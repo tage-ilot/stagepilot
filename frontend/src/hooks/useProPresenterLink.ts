@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { getProPresenterLinkStatus } from "../api";
+import { askProPresenterAccessibility, getProPresenterLinkStatus } from "../api";
 import { describeError } from "../errorText";
 import type { LinkStatus } from "../propresenterLink";
 import { PRESENTER_LINK_NAME } from "../components/proPresenterLinkState";
@@ -13,9 +13,11 @@ export const LINK_WATCH_MS = 3_000;
 export interface ProPresenterLinkController {
   status: LinkStatus | null;
   error: string | null;
-  pending: "check" | null;
+  pending: "check" | "ask" | null;
   /** The Check button: reads the Link now. */
   check: () => void;
+  /** "Ask macOS to allow it": StagePilot raises macOS's own prompt for its Accessibility permission (this computer only). */
+  askAccessibility: () => void;
   /** A setup box is waiting for the Link: look every few seconds instead of every 30. */
   watch: (on: boolean) => void;
 }
@@ -29,9 +31,11 @@ export function useProPresenterLink(enabled: boolean, wanted: boolean): ProPrese
   const active = enabled && wanted;
   const [status, setStatus] = useState<LinkStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [pending, setPending] = useState<"check" | null>(null);
+  const [pending, setPending] = useState<"check" | "ask" | null>(null);
   const [watching, setWatching] = useState(false);
   const generation = useRef(0);
+  // While macOS waits for the person (its prompt is up), the window looks every few seconds, so the card turns to Allowed by itself.
+  const waitingForMacos = status?.accessibility?.state === "waiting";
 
   const read = useCallback(async (check: boolean, current: number) => {
     try {
@@ -52,7 +56,7 @@ export function useProPresenterLink(enabled: boolean, wanted: boolean): ProPrese
   useEffect(() => {
     const current = ++generation.current;
     if (!active) return undefined;
-    const gap = watching ? LINK_WATCH_MS : LINK_REFRESH_MS;
+    const gap = watching || waitingForMacos ? LINK_WATCH_MS : LINK_REFRESH_MS;
     let timer: number | undefined;
     const tick = async () => {
       if (typeof document === "undefined" || document.visibilityState !== "hidden") await read(false, current);
@@ -63,7 +67,7 @@ export function useProPresenterLink(enabled: boolean, wanted: boolean): ProPrese
       generation.current = current + 1;
       if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [active, watching, read]);
+  }, [active, watching, waitingForMacos, read]);
 
   const check = useCallback(() => {
     if (!active) return;
@@ -71,7 +75,16 @@ export function useProPresenterLink(enabled: boolean, wanted: boolean): ProPrese
     void read(true, generation.current).finally(() => setPending(null));
   }, [active, read]);
 
+  const askAccessibility = useCallback(() => {
+    if (!active) return;
+    setPending("ask");
+    askProPresenterAccessibility()
+      .then((access) => { setStatus((held) => (held ? { ...held, accessibility: access } : held)); setError(null); })
+      .catch((cause) => setError(describeError(cause, "StagePilot could not ask macOS.")))
+      .finally(() => setPending(null));
+  }, [active]);
+
   const watch = useCallback((on: boolean) => setWatching(on), []);
 
-  return { status, error, pending, check, watch };
+  return { status, error, pending, check, askAccessibility, watch };
 }

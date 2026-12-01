@@ -3,6 +3,7 @@
 
 use serde::Serialize;
 use stagepilot_core::helper_update::HelperUpdateStatus;
+use stagepilot_core::macos_permissions::AccessAsk;
 use ts_rs::TS;
 
 /// How the ProPresenter computer is reached. The rule: the saved ProPresenter host is this computer (a loopback address or one of
@@ -127,6 +128,11 @@ pub struct LinkStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional, as = "Option<HelperUpdateStatus>")]
     pub update: Option<HelperUpdateStatus>,
+    /// This computer's macOS permission for StagePilot to control the screen, and the state of asking macOS for it. Present only
+    /// where StagePilot can raise the macOS prompt itself (the desktop app on this Mac, Local connection).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional, as = "Option<AccessAsk>")]
+    pub accessibility: Option<AccessAsk>,
 }
 
 #[cfg(test)]
