@@ -1,8 +1,11 @@
 //! The fallback for a copy ProPresenter lists but has not opened: its API answers 404 for the copy and refuses a playlist that
-//! holds it as a whole (measured on the real iMac, ProPresenter 19.0.1). ProPresenter's OWN screen does take it: right-click the
-//! song's row in the library, Add to > the playlist puts it at the END of the playlist, and dragging its row moves it.
+//! holds it as a whole (measured on the real iMac, ProPresenter 19.0.1). ProPresenter's OWN screen does take it: a real right
+//! click on the song's row in the library, then the keyboard (Add to, its list: the libraries first, then the playlists in order)
+//! puts it at the END of the playlist, and dragging its row moves it. The library is selected again before EVERY song (the lower
+//! sidebar list shows the library OR the playlist, and the script switches to the playlist to find the row it moves).
 //!
-//! Only after the normal write answered 404, only on macOS, only with the same safety rules as the Search import (screen unlocked,
+//! Started when the normal write answered 404 for a copy with an id, or (BUILD-17) at once for a copy ProPresenter LISTS by its
+//! file name but gives no id (nothing can be written to the playlist for it, so no write is tried for it). Only on macOS, only with the same safety rules as the Search import (screen unlocked,
 //! StagePilot allowed to control ProPresenter, nothing live on screen, no song playing, one job at a time). Windows keeps its old
 //! message: nothing here is tried there. Nothing is typed; the Add to entries have no names on this ProPresenter, so after every
 //! add the playlist is read back through the API and anything unexpected stops the job with a plain sentence.
@@ -33,6 +36,28 @@ pub(super) struct ScreenJob<'a> {
     pub added: &'a [(String, Value, String)],
     /// The songs ProPresenter has not opened: (`ref_id`, the copy's name).
     pub unopened: &'a [(String, String)],
+}
+
+/// Why ProPresenter's Add to list cannot be chosen by arrow keys safely (`None`: it can). Pure, so it is tested.
+pub(super) fn menu_problem(
+    playlists: &[crate::link::api::PlaylistRef],
+    place: usize,
+    libraries: &[crate::link::api::LibraryRef],
+) -> Option<String> {
+    if playlists.iter().any(|p| p.folder.is_some()) {
+        return Some(
+            "ProPresenter has playlists inside folders, and StagePilot cannot tell where they are in the Add to list.".into(),
+        );
+    }
+    if !libraries.iter().any(|l| l.name == PLAYBACK_LIBRARY) {
+        return Some("ProPresenter does not list the Playback library.".into());
+    }
+    if libraries.len() > 30 || playlists.len() > 60 || place >= playlists.len() {
+        return Some(
+            "The numbers of libraries and playlists ProPresenter lists look wrong for its Add to list.".into(),
+        );
+    }
+    None
 }
 
 impl AddSongs {
@@ -79,6 +104,16 @@ impl AddSongs {
                 "ProPresenter does not list the playlist any more.".into(),
             )));
         };
+        // The Add to list is chosen by the arrow keys: the libraries come first, then the playlists in ProPresenter's order. A
+        // folder of playlists or counts that do not look right would send the choice somewhere else (a library!), so nothing is tried.
+        let libraries = self
+            .api
+            .libraries()
+            .await
+            .map_err(|e| Unavailable(Some(e.words())))?;
+        if let Some(why) = menu_problem(&playlists, place, &libraries) {
+            return Err(Unavailable(Some(why)));
+        }
         let playlist_name = job.plan.playlist.name.clone();
         let is_unopened = |ref_id: &str| job.unopened.iter().any(|(r, _)| r == ref_id);
         run.say(
@@ -205,6 +240,7 @@ impl AddSongs {
                 playlist: playlist_name.clone(),
                 playlist_index: u32::try_from(place).unwrap_or(u32::MAX),
                 playlists: u32::try_from(playlists.len()).unwrap_or(u32::MAX),
+                libraries: u32::try_from(libraries.len()).unwrap_or(u32::MAX),
                 after,
             };
             if let Err(error) = self.host.playlist_add_by_screen(&asked).await {
@@ -289,17 +325,55 @@ impl AddSongs {
                 item["id"]["index"] = serde_json::json!(index);
             }
         }
-        let differences = match self.api.playlist(&job.plan.playlist.id).await {
-            Ok(back) => compare(&expected_list, at, &expected, &items_of(&back)),
+        let back = self
+            .api
+            .playlist(&job.plan.playlist.id)
+            .await
+            .map(|value| items_of(&value));
+        let differences = match &back {
+            Ok(back) => compare(&expected_list, at, &expected, back),
             Err(error) => vec![format!(
                 "The playlist could not be read back: {}",
                 error.words()
             )],
         };
         report.differences.extend(differences);
-        let total = kept.len();
+        let left = job.unopened.len() - screen_done.len();
+        // A song counts as added only when the read-back shows it in the place the plan gave it, with its arrangement.
+        for (n, (ref_id, item, arrangement)) in kept.iter().enumerate() {
+            let name = item_name(item);
+            let right = back
+                .as_ref()
+                .ok()
+                .and_then(|b| b.get(at + n))
+                .is_some_and(|got| {
+                    item_name(got) == name
+                        && got["presentation_info"]["arrangement_name"]
+                            .as_str()
+                            .unwrap_or_default()
+                            == arrangement
+                });
+            if right {
+                continue;
+            }
+            if let Some(result) = results.iter_mut().find(|r| &r.ref_id == ref_id) {
+                if result.status == SongStatus::Added {
+                    result.status = SongStatus::Failed;
+                    result.code = Some("not_in_place".into());
+                    result.text = format!(
+                        "\"{name}\" is not where the plan put it in the playlist \"{playlist_name}\" (or ProPresenter's playlist could not be checked). Look at the playlist in ProPresenter."
+                    );
+                    screen_done.retain(|(r, _)| r != ref_id);
+                }
+            }
+        }
+        let is_added = |ref_id: &str| {
+            results
+                .iter()
+                .any(|r| r.ref_id == ref_id && r.status == SongStatus::Added)
+        };
+        let total = kept.iter().filter(|(r, _, _)| is_added(r)).count();
         let by_screen = screen_done.len();
-        let left = job.unopened.len() - by_screen;
         let mut message = format!(
             "Added {total} song(s) to the playlist \"{playlist_name}\" ({by_screen} of them through ProPresenter's own screen)"
         );
@@ -307,6 +381,22 @@ impl AddSongs {
             message.push_str(&format!(
                 "; {left} could not be added: {}",
                 stopped.clone().unwrap_or_default()
+            ));
+        }
+        if total == 0 && left > 0 {
+            // Not one song went in: this is not a finished job.
+            run.say(
+                None,
+                Step::ReadBack,
+                StepState::Failed,
+                "No song could be added to the playlist.",
+            );
+            let why = stopped.clone().unwrap_or_default();
+            return Ok((
+                ApplyOutcome::NeedsLibraryOpen,
+                format!("No song was added to the playlist \"{playlist_name}\". {why}")
+                    .trim()
+                    .to_string(),
             ));
         }
         if report.differences.is_empty() {
@@ -331,5 +421,41 @@ impl AddSongs {
             ));
             Ok((ApplyOutcome::DoneWithDifferences, message))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::menu_problem;
+    use crate::link::api::{LibraryRef, PlaylistRef};
+
+    fn playlist(name: &str, folder: Option<&str>) -> PlaylistRef {
+        PlaylistRef {
+            uuid: name.into(),
+            name: name.into(),
+            folder: folder.map(str::to_string),
+        }
+    }
+    fn library(name: &str) -> LibraryRef {
+        LibraryRef {
+            uuid: name.into(),
+            name: name.into(),
+        }
+    }
+
+    #[test]
+    fn the_add_to_list_is_only_chosen_by_keys_when_the_counts_look_right() {
+        let libs = [library("Songs"), library("Playback")];
+        let plain = [playlist("A", None), playlist("B", None)];
+        assert_eq!(menu_problem(&plain, 1, &libs), None);
+        // A playlist in a folder: nothing is tried.
+        let folder = [playlist("A", None), playlist("B", Some("Old"))];
+        assert!(menu_problem(&folder, 0, &libs).unwrap().contains("folders"));
+        // No Playback library listed, no library at all, an absurd count, a place that is not there.
+        assert!(menu_problem(&plain, 0, &[library("Songs")]).is_some());
+        assert!(menu_problem(&plain, 0, &[]).is_some());
+        let many: Vec<LibraryRef> = (0..31).map(|n| library(&format!("L{n}"))).collect();
+        assert!(menu_problem(&plain, 0, &many).is_some());
+        assert!(menu_problem(&plain, 2, &libs).is_some());
     }
 }

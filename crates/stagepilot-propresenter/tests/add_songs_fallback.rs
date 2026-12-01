@@ -1279,6 +1279,13 @@ async fn a_row_that_stays_at_the_end_is_reported_as_a_difference_from_the_plan()
         ApplyOutcome::DoneWithDifferences,
         "{report:#?}"
     );
+    // The song is in the playlist but not where the plan put it: it is never reported as added.
+    assert_eq!(status_of(&report, "1"), SongStatus::Failed, "{report:#?}");
+    assert_eq!(
+        report.songs[0].code.as_deref(),
+        Some("not_in_place"),
+        "{report:#?}"
+    );
     // One new song at the end of [Worship, Message]: the plan wanted it after Worship. The report says where it differs.
     assert_eq!(playlist_names(&rig), ["Worship", "Message", ITG_COPY]);
     assert!(
@@ -1288,5 +1295,300 @@ async fn a_row_that_stays_at_the_end_is_reported_as_a_difference_from_the_plan()
             .any(|d| d.contains("Item 2") && d.contains("reads \"Message\" now")),
         "{:?}",
         report.differences
+    );
+}
+
+// ---- BUILD-17: ProPresenter lists the copies by their file name WITHOUT an id ----------------------------------------------------
+
+/// Like [`unopened_rig`], but ProPresenter LISTS every new copy with an empty id and its plain file name (measured on the iMac,
+/// ProPresenter 19.0.1) until it is added to a playlist on screen.
+fn no_id_rig() -> Rig {
+    let rig = rig_from(sunday_host());
+    rig.api.set_no_id_copies(true);
+    rig.host.set_import_song(
+        ITG_PLAYBACK,
+        &song_with("I Thank God", Some(ITG_PLAYBACK), 0xD4000000, &SECTIONS),
+    );
+    rig
+}
+
+/// Names of the items of every playlist write so far.
+fn put_names(rig: &Rig) -> Vec<Vec<String>> {
+    rig.api
+        .puts()
+        .iter()
+        .map(|items| {
+            items
+                .iter()
+                .map(|i| i["id"]["name"].as_str().unwrap_or_default().to_string())
+                .collect()
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn copies_listed_with_an_empty_id_go_straight_to_the_screen_add_without_any_playlist_write_for_them(
+) {
+    let rig = no_id_rig();
+    screen_does_it(&rig);
+    let report = apply(&rig, &request(&rig, mixed_songs())).await;
+    assert_eq!(report.outcome, ApplyOutcome::Done, "{report:#?}");
+    assert!(report.differences.is_empty(), "{:?}", report.differences);
+    for id in ["1", "2", "3"] {
+        assert_eq!(status_of(&report, id), SongStatus::Added, "{id}");
+    }
+    assert_eq!(
+        playlist_names(&rig),
+        [
+            "Worship",
+            ITG_COPY,
+            "Goodness of God (1)",
+            "Fathers House",
+            "Message"
+        ]
+    );
+    // The only write holds the song ProPresenter knows; it never named a copy that has no id, and the API never refused anything.
+    assert_eq!(
+        put_names(&rig),
+        [["Worship", "Fathers House", "Message"]],
+        "{:?}",
+        put_names(&rig)
+    );
+    assert_eq!(
+        rig.api
+            .calls()
+            .iter()
+            .filter(|c| c.starts_with("put_playlist"))
+            .count(),
+        1,
+        "no refused write first"
+    );
+    let asked = rig.host.screen_adds();
+    assert_eq!(asked.len(), 2);
+    assert_eq!(asked[0].item, ITG_COPY);
+    assert_eq!(asked[0].after.as_deref(), Some("Worship"));
+    assert_eq!(asked[1].item, "Goodness of God (1)");
+    assert_eq!(asked[1].after.as_deref(), Some(ITG_COPY));
+    // The Add to list is chosen by the number of libraries ProPresenter lists (Songs and Playback here).
+    assert!(asked.iter().all(|a| a.libraries == 2), "{asked:?}");
+    // The library is selected again before every song, not once.
+    assert!(
+        rig.host
+            .selected()
+            .iter()
+            .filter(|l| *l == "Playback")
+            .count()
+            >= 3,
+        "{:?}",
+        rig.host.selected()
+    );
+    assert!(
+        rig.host.selected().contains(&"Playback".to_string()),
+        "the library was selected on screen first"
+    );
+    for id in ["1", "2"] {
+        let song = report.songs.iter().find(|s| s.ref_id == id).unwrap();
+        assert!(
+            song.text.contains("through ProPresenter's own screen"),
+            "{}",
+            song.text
+        );
+    }
+    assert!(
+        report
+            .message
+            .contains("2 of them through ProPresenter's own screen"),
+        "{}",
+        report.message
+    );
+}
+
+#[tokio::test]
+async fn a_mixed_listing_writes_the_songs_with_an_id_first_then_adds_the_others_on_screen_in_their_planned_place(
+) {
+    let rig = no_id_rig();
+    // ProPresenter opened and saved the copy of Goodness of God: it is listed with its id now.
+    rig.api.open_in_library("Playback", "Goodness of God (1)");
+    // What the playlist had been written with when each screen add was asked.
+    let writes_before = Arc::new(Mutex::new(Vec::<usize>::new()));
+    let (api, playlist, seen) = (rig.api.clone(), rig.playlist.clone(), writes_before.clone());
+    rig.host.on_screen_add(move |ask| {
+        seen.lock().unwrap().push(api.puts().len());
+        if !api.add_with_arrangement(&playlist, &ask.library, &ask.item, "Playback") {
+            return Err(LinkError::Screen {
+                step: "find the song's row".into(),
+                message: "The song's row is not in the list on screen.".into(),
+            });
+        }
+        if let Some(after) = &ask.after {
+            api.move_after(&playlist, &ask.item, Some(after));
+        }
+        Ok(())
+    });
+    let report = apply(&rig, &request(&rig, mixed_songs())).await;
+    assert_eq!(report.outcome, ApplyOutcome::Done, "{report:#?}");
+    assert!(report.differences.is_empty(), "{:?}", report.differences);
+    for id in ["1", "2", "3"] {
+        assert_eq!(status_of(&report, id), SongStatus::Added, "{id}");
+    }
+    assert_eq!(
+        playlist_names(&rig),
+        [
+            "Worship",
+            ITG_COPY,
+            "Goodness of God (1)",
+            "Fathers House",
+            "Message"
+        ]
+    );
+    // Fallback ordering: ONE write, with the two songs that have an id, BEFORE the screen add of the one that has none.
+    assert_eq!(
+        put_names(&rig),
+        [["Worship", "Goodness of God (1)", "Fathers House", "Message"]]
+    );
+    assert_eq!(*writes_before.lock().unwrap(), [1]);
+    let asked = rig.host.screen_adds();
+    assert_eq!(
+        asked.len(),
+        1,
+        "only the copy without an id goes through the screen"
+    );
+    assert_eq!(asked[0].item, ITG_COPY);
+    assert_eq!(asked[0].after.as_deref(), Some("Worship"));
+    let song = |id: &str| report.songs.iter().find(|s| s.ref_id == id).unwrap();
+    assert!(song("1").text.contains("own screen"), "{}", song("1").text);
+    assert_eq!(song("2").text, "Added to the playlist.");
+}
+
+#[tokio::test]
+async fn where_the_screen_cannot_be_used_the_copies_without_an_id_wait_and_nothing_is_written_for_them(
+) {
+    // Windows keeps its message; a locked screen adds the reason. The song ProPresenter knows is still written.
+    for (windows, locked) in [(true, false), (false, true)] {
+        let rig = no_id_rig();
+        screen_does_it(&rig);
+        if windows {
+            rig.host.set_os("Windows");
+        }
+        if locked {
+            rig.host.set_locked(Some(true));
+        }
+        let report = apply(&rig, &request(&rig, mixed_songs()[1..].to_vec())).await;
+        assert_eq!(status_of(&report, "3"), SongStatus::Added, "{report:#?}");
+        {
+            let id = "2";
+            let song = report.songs.iter().find(|s| s.ref_id == id).unwrap();
+            assert_eq!(song.status, SongStatus::NotLoaded, "{id}");
+            assert_eq!(song.code.as_deref(), Some("needs_library_open"));
+            assert!(
+                song.text
+                    .starts_with("ProPresenter has not loaded this song's copy yet."),
+                "{}",
+                song.text
+            );
+        }
+        assert_eq!(
+            locked,
+            report.songs[0].text.contains("locked"),
+            "{}",
+            report.songs[0].text
+        );
+        assert!(rig.host.screen_adds().is_empty());
+        assert_eq!(
+            put_names(&rig),
+            [["Worship", "Fathers House", "Message"]],
+            "nothing was written for the copies without an id"
+        );
+        assert_eq!(
+            playlist_names(&rig),
+            ["Worship", "Fathers House", "Message"]
+        );
+        assert!(report.differences.is_empty(), "{:?}", report.differences);
+    }
+}
+
+#[tokio::test]
+async fn when_no_copy_can_be_added_nothing_is_written_nothing_is_reported_added_and_the_outcome_is_not_done(
+) {
+    let rig = no_id_rig();
+    rig.host.fail_screen_adds(Some(LinkError::Screen {
+        step: "open the row's menu".into(),
+        message: "The right-click menu of the song's row did not open.".into(),
+    }));
+    let songs = mixed_songs()[..2].to_vec();
+    let report = apply(&rig, &request(&rig, songs)).await;
+    assert_eq!(
+        report.outcome,
+        ApplyOutcome::NeedsLibraryOpen,
+        "{report:#?}"
+    );
+    for song in &report.songs {
+        assert_eq!(song.status, SongStatus::NotLoaded, "{}", song.ref_id);
+        assert_eq!(song.code.as_deref(), Some("not_opened"));
+        assert!(song.text.contains("right-click menu"), "{}", song.text);
+    }
+    assert!(rig.api.puts().is_empty(), "the playlist was not written");
+    assert_eq!(playlist_names(&rig), ["Worship", "Message"]);
+    assert!(
+        report.message.starts_with("No song was added"),
+        "{}",
+        report.message
+    );
+}
+
+#[tokio::test]
+async fn a_copy_that_was_never_listed_is_not_sent_to_the_screen_and_keeps_the_open_the_library_message(
+) {
+    // ProPresenter has not listed the copy at all (not even by its file name): there is no row to add on screen.
+    let rig = rig_from(sunday_host());
+    rig.api.set_loading(Loading::AfterReads(10_000));
+    rig.host.set_import_song(
+        ITG_PLAYBACK,
+        &song_with("I Thank God", Some(ITG_PLAYBACK), 0xD4000000, &SECTIONS),
+    );
+    screen_does_it(&rig);
+    let report = apply(&rig, &request(&rig, vec![sunday_songs().remove(1)])).await;
+    assert_eq!(
+        report.outcome,
+        ApplyOutcome::NeedsLibraryOpen,
+        "{report:#?}"
+    );
+    assert_eq!(report.songs[0].code.as_deref(), Some("needs_library_open"));
+    assert!(rig.host.screen_adds().is_empty());
+    assert!(rig.api.puts().is_empty());
+}
+
+#[tokio::test]
+async fn a_copy_that_gets_its_id_while_waiting_is_written_like_any_other() {
+    // ProPresenter lists the copy without an id first, then opens it by itself: no screen add, one normal write.
+    let rig = rig_from(sunday_host());
+    rig.api.set_no_id_copies(true);
+    screen_does_it(&rig);
+    // ProPresenter opens the copy as soon as the library is selected on screen.
+    rig.api.set_loading(Loading::AfterSelect);
+    let report = apply(&rig, &request(&rig, vec![sunday_songs().remove(1)])).await;
+    assert_eq!(report.outcome, ApplyOutcome::Done, "{report:#?}");
+    assert!(rig.host.screen_adds().is_empty());
+    assert_eq!(rig.api.puts().len(), 1);
+    assert_eq!(
+        playlist_names(&rig),
+        ["Worship", "Goodness of God (1)", "Message"]
+    );
+}
+
+#[tokio::test]
+async fn playlists_in_folders_stop_the_screen_add_before_anything_is_clicked() {
+    let rig = no_id_rig();
+    screen_does_it(&rig);
+    rig.api.add_playlist("Old", Some("Archive"), vec![]);
+    let report = apply(&rig, &request(&rig, mixed_songs()[1..].to_vec())).await;
+    assert!(rig.host.screen_adds().is_empty());
+    assert_eq!(status_of(&report, "3"), SongStatus::Added, "{report:#?}");
+    let song = report.songs.iter().find(|s| s.ref_id == "2").unwrap();
+    assert_eq!(song.status, SongStatus::NotLoaded);
+    assert!(song.text.contains("folders"), "{}", song.text);
+    assert_eq!(
+        playlist_names(&rig),
+        ["Worship", "Fathers House", "Message"]
     );
 }

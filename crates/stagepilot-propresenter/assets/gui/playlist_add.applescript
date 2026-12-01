@@ -64,6 +64,14 @@ on assertFront(procName)
 end assertFront
 
 -- Every row element of the main window whose text is exactly `wanted`: a list of {index into els, x, y, width, height}.
+on nameMatches(shown, wanted)
+	if my sameText(shown, wanted) then return true
+	considering case
+		if shown starts with (wanted & " - [ ") then return true
+	end considering
+	return false
+end nameMatches
+
 on rowsNamed(els, wanted)
 	set found to {}
 	tell application "System Events"
@@ -72,7 +80,7 @@ on rowsNamed(els, wanted)
 				set e to item idx of els
 				set r to role of e
 				if r is "AXStaticText" or r is "AXTextField" then
-					if my sameText(my textOf(e), wanted) then
+					if my nameMatches(my textOf(e), wanted) then
 						set p to position of e
 						set s to size of e
 						set end of found to {idx, (item 1 of p), (item 2 of p), (item 1 of s), (item 2 of s)}
@@ -136,13 +144,15 @@ on run argv
 	set procName to "ProPresenter"
 	set stepName to "start"
 	try
-		if (count of argv) is not 6 then error "The script needs the library, the song, the playlist, its place, how many playlists there are and the item to go after."
+		if (count of argv) is not 8 then error "The script needs the library, the song, the playlist, its place, how many playlists there are, the item to go after, the folder of the screen programs and how many libraries there are."
 		set libraryName to item 1 of argv
 		set itemName to item 2 of argv
 		set playlistName to item 3 of argv
 		set playlistIndex to (item 4 of argv) as integer
 		set playlistCount to (item 5 of argv) as integer
 		set afterName to item 6 of argv
+		set scriptDir to item 7 of argv
+		set libraryCount to (item 8 of argv) as integer
 		if itemName is "" or playlistName is "" then error "The song or the playlist has no name."
 		if playlistIndex < 0 or playlistCount < 1 or playlistIndex >= playlistCount then error "The playlist's place is not valid."
 
@@ -169,104 +179,53 @@ on run argv
 
 		set stepName to "open the row's menu"
 		my assertFront(procName)
-		set theMenu to missing value
 		tell application "System Events"
 			tell process procName
 				set target to item (item 1 of libraryRow) of els
-				-- The menu opens on the text element itself or on the row that holds it.
-				try
-					perform action "AXShowMenu" of target
-					delay 0.7
-					set theMenu to menu 1 of target
-					set menuSize to count of menu items of theMenu
-				on error
-					set theMenu to missing value
-				end try
-				if theMenu is missing value then
-					try
-						set holder to value of attribute "AXParent" of target
-						perform action "AXShowMenu" of holder
-						delay 0.7
-						set theMenu to menu 1 of holder
-						set menuSize to count of menu items of theMenu
-					on error
-						set theMenu to missing value
-					end try
-				end if
+				set rp to position of target
+				set rs to size of target
 			end tell
 		end tell
-		if theMenu is missing value then error "The right-click menu of the song's row did not open."
-
-		set stepName to "choose Add to"
+		set rx to (item 1 of rp) + ((item 1 of rs) div 2)
+		set ry to (item 2 of rp) + ((item 2 of rs) div 2)
+		-- A real right click (AppleScript's own AXShowMenu opens nothing on this list). The menu is then driven by the keyboard:
+		-- ProPresenter 19's menu has no names AppleScript can read.
+		do shell script "/usr/bin/xcrun swift " & quoted form of (scriptDir & "rclick.swift") & " " & rx & " " & ry
+		delay 0.9
 		my assertFront(procName)
-		set addItem to missing value
-		tell application "System Events"
-			tell process procName
-				repeat with k from 1 to (count of menu items of theMenu)
-					try
-						if ((title of menu item k of theMenu) as text) starts with "Add to" then
-							set addItem to menu item k of theMenu
-							exit repeat
-						end if
-					end try
-				end repeat
-			end tell
-		end tell
-		if addItem is missing value then error "The row's menu has no Add to entry (it has:" & my titlesOf(theMenu) & ")."
-		set subMenu to missing value
-		tell application "System Events"
-			tell process procName
-				try
-					click addItem
-					delay 0.7
-					set subMenu to menu 1 of addItem
-					set subSize to count of menu items of subMenu
-				on error
-					set subMenu to missing value
-				end try
-			end tell
-		end tell
-		if subMenu is missing value then error "The Add to entry did not open its list of playlists."
 
-		set stepName to "choose the playlist"
-		my assertFront(procName)
-		set chosen to 0
-		set nameCount to 0
-		set nameHits to 0
+		set stepName to "choose Add to and the playlist"
+		-- Add to is the first entry; its list holds the libraries (the one shown now is greyed out and skipped by the arrow keys),
+		-- then the playlists in ProPresenter's order. First enabled entry + (other libraries) + (the playlist's place).
 		tell application "System Events"
-			tell process procName
-				repeat with k from 1 to subSize
-					try
-						set tt to (title of menu item k of subMenu) as text
-						if tt is not "" and tt is not "missing value" then
-							set nameCount to nameCount + 1
-							if my sameText(tt, playlistName) then
-								set nameHits to nameHits + 1
-								set chosen to k
-							end if
-						end if
-					end try
-				end repeat
-			end tell
-		end tell
-		if nameCount > 0 then
-			-- The entries have names: only the one named like the playlist, and only when exactly one is.
-			if nameHits is not 1 then error "The Add to list has " & nameHits & " entries named \"" & my shortText(playlistName) & "\" (it has:" & my titlesOf(subMenu) & ")."
-		else
-			-- No names: by place, and only when the list is exactly as long as the playlists are many.
-			if subSize is not playlistCount then error "The Add to list has " & subSize & " entries but ProPresenter lists " & playlistCount & " playlists, so the playlist cannot be told from its place."
-			set chosen to playlistIndex + 1
-		end if
-		tell application "System Events"
-			tell process procName
-				click menu item chosen of subMenu
-			end tell
+			key code 125
+			delay 0.4
+			key code 124
+			delay 0.7
+			repeat ((libraryCount - 1) + playlistIndex) times
+				key code 125
+				delay 0.25
+			end repeat
+			key code 36
 		end tell
 		delay 1.2
 
 		-- From here on the song IS in the playlist: nothing below is an error, it only says why it was not moved.
 		set stepName to "find the song in the playlist"
 		try
+			-- The lower list of the sidebar shows ONE thing: the library or the playlist that is selected. Select the playlist.
+			my assertFront(procName)
+			tell application "System Events"
+				tell process procName
+					set els to entire contents of window "ProPresenter"
+				end tell
+			end tell
+			set plRows to my rowsNamed(els, playlistName)
+			if (count of plRows) is not 1 then return "ADDED|The playlist \"" & my shortText(playlistName) & "\" is not exactly once in the sidebar, so the song was not moved."
+			set pr to item 1 of plRows
+			do shell script "/usr/bin/xcrun swift " & quoted form of (scriptDir & "click.swift") & " " & ((item 2 of pr) + ((item 4 of pr) div 2)) & " " & ((item 3 of pr) + ((item 5 of pr) div 2))
+			delay 1.5
+			my assertFront(procName)
 			tell application "System Events"
 				tell process procName
 					set els to entire contents of window "ProPresenter"
@@ -275,21 +234,20 @@ on run argv
 			set seen to my rowsNamed(els, itemName)
 			set playlistRow to missing value
 			repeat with r in seen
-				set dx to (item 2 of r) - (item 2 of libraryRow)
-				set dy to (item 3 of r) - (item 3 of libraryRow)
-				if dx < 0 then set dx to -dx
-				if dy < 0 then set dy to -dy
-				if dx > 4 or dy > 4 then set playlistRow to contents of r
+				if playlistRow is missing value then
+					set playlistRow to contents of r
+				else if (item 3 of r) > (item 3 of playlistRow) then
+					set playlistRow to contents of r
+				end if
 			end repeat
 			if afterName is "" then return "ADDED"
 			if playlistRow is missing value then return "ADDED|The song's row is not in the playlist panel on screen, so it was not moved."
 			set candidates to my rowsNamed(els, afterName)
 			set afterRow to missing value
 			repeat with c in candidates
-				set cx to (item 2 of c) - (item 2 of playlistRow)
-				if cx < 0 then set cx to -cx
+				-- A header and a song start at different x in the playlist panel: only "above the song" counts.
 				set aboveBy to (item 3 of playlistRow) - (item 3 of c)
-				if cx <= 8 and aboveBy > 0 then
+				if aboveBy > 0 then
 					if afterRow is missing value then
 						set afterRow to contents of c
 					else if (item 3 of c) > (item 3 of afterRow) then
@@ -304,7 +262,7 @@ on run argv
 			my assertFront(procName)
 			set fromX to (item 2 of playlistRow) + 10
 			set fromY to (item 3 of playlistRow) + ((item 5 of playlistRow) div 2)
-			set toY to (item 3 of afterRow) + (item 5 of afterRow) + 2
+			set toY to (item 3 of afterRow) + (item 5 of afterRow) + 4
 			return "DRAG|" & fromX & "|" & fromY & "|" & fromX & "|" & toY
 		on error msg
 			return "ADDED|The song was added, but its place could not be worked out: " & my shortText(msg)

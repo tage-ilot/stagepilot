@@ -171,6 +171,7 @@ mod tests {
                 crate::link::screen::PLAYLIST_ADD,
             ),
             ("CLICK_SWIFT", crate::link::screen::CLICK_SWIFT),
+            ("RCLICK_SWIFT", crate::link::screen::RCLICK_SWIFT),
             ("DRAG_SWIFT", crate::link::screen::DRAG_SWIFT),
         ] {
             assert!(

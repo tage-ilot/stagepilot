@@ -234,14 +234,30 @@ to a playlist, triggering it and restarting ProPresenter register nothing; four 
 screen StagePilot may use (unlocked, Accessibility allowed, nothing live, no song playing, one screen job at a time) the run does
 this instead of stopping: (1) the songs ProPresenter HAS opened are written with one `PUT` (a playlist that holds an unopened copy
 can not be written any more, so this comes first); (2) each unopened copy is added through the screen (`playlist_add.applescript`:
-right-click the song's row in the library list, **Add to**, the playlist; ProPresenter puts it at the END of the playlist) and its row
+a REAL right click on the song's row in the library list (`rclick.swift`; AppleScript's `AXShowMenu` opens nothing on 19.0.1), then
+the keyboard: Down (Add to), Right (its list), Down x ((libraries - 1) + the playlist's place), Return; ProPresenter puts the song at
+the END of the playlist; the library is selected again before EVERY song, and afterwards the script clicks the playlist's own sidebar
+row, because the lower sidebar list shows one thing at a time) and its row
 is dragged right after the item that comes before it in the plan (`drag.swift`: mouse down, 25 small steps over about 0.8 s, mouse
 up); (3) after every add the playlist is read through the API and the job stops with a plain sentence unless exactly one new item
 with that name appeared; (4) the whole playlist is read back and every difference from the plan is listed (`differences`). The Add to
-entries have no names on ProPresenter 19.0.1, so the entry is chosen by the playlist's place, and only when the submenu has
-exactly as many entries as ProPresenter lists playlists; any other count stops with nothing added. A copy that could not be added
+entries have no names on ProPresenter 19.0.1 (and `menu 1` does not exist), so the list is walked by arrow keys: it holds the
+LIBRARIES first (the open one is greyed out and skipped), then the playlists in ProPresenter's order. The script therefore gets the
+number of libraries (`GET /v1/libraries`) and the folder of the screen programs; playlists inside folders, no Playback library or
+odd counts stop with nothing added (a wrong count would choose a library). The playlist is always read back and a song is reported
+as added only when it is in the planned place. Measured on the iMac: about 25 s per song. A copy that could not be added
 keeps the `not_opened` status and its hand-written sentence, after the reason. Windows keeps the old message and no screen step is
-tried. The helper has the same steps as `POST /playlist-add` (helper 0.1.3).
+tried. The helper has the same steps as `POST /playlist-add` (helper 0.1.4, which also takes `libraries`).
+
+**Copies listed WITHOUT an id (BUILD-17).** On ProPresenter 19.0.1 a copy StagePilot made is listed in `GET /v1/library/<Playback>`
+by its plain file name with an EMPTY `uuid` (copies ProPresenter opened and saved are listed with a uuid and `- [ Playback ]`).
+After the Playback library was selected on screen once and `unopened_wait` (4 s) passed, such a copy is no longer waited for:
+it is "listed, not opened". No playlist write is tried for it (the API cannot name it): the copies that DO have an id are written
+with one `PUT` first, then each listed-without-id copy goes through the screen add above (macOS only; Windows, a locked screen or
+no permission keep `needs_library_open` — *ProPresenter has not loaded this song's copy yet.* — with the reason added), and the
+playlist is read back. A copy that is not listed at all keeps `needs_library_open` and is never sent to the screen. A song is
+reported as added only when the read-back shows its item where the plan put it with the arrangement `Playback`; otherwise its
+status is `failed` with code `not_in_place`, and a run in which no copy could be added ends as `needs_library_open`, not `done`.
 
 **Safety conditions** (checked again when the change is applied): the Presenter Link is Ready; no song is playing in
 StagePilot (Playback says playing, or StagePilot's countdown runs), checked before anything starts and again before every song

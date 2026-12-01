@@ -29,6 +29,9 @@ pub struct Timing {
     pub select_after: Duration,
     /// After this long without an id the song is reported as not loaded.
     pub give_up: Duration,
+    /// A copy ProPresenter LISTS (by its file name) but gives no id: this long after the library was selected on screen it is
+    /// no longer waited for; it goes to the screen add.
+    pub unopened_wait: Duration,
     /// How long ProPresenter is given before the playlist is read back.
     pub read_back: Duration,
     /// ProPresenter answers 403 for a song until MultiTracks has authorised it (usually the second attempt): a 403 is asked again,
@@ -44,6 +47,7 @@ impl Default for Timing {
             poll: Duration::from_secs(2),
             select_after: Duration::from_secs(10),
             give_up: Duration::from_secs(30),
+            unopened_wait: Duration::from_secs(4),
             read_back: Duration::from_secs(10),
             authorise_tries: 3,
             authorise_wait: Duration::from_secs(3),
@@ -58,6 +62,7 @@ impl Timing {
             poll: Duration::from_millis(5),
             select_after: Duration::from_millis(25),
             give_up: Duration::from_millis(80),
+            unopened_wait: Duration::from_millis(15),
             read_back: Duration::from_millis(1),
             authorise_tries: 3,
             authorise_wait: Duration::from_millis(2),
@@ -260,6 +265,7 @@ pub const NOT_AUTHORISED_WORDS: &str =
     "ProPresenter says this song is not authorised by MultiTracks; it may refuse to show.";
 const OPEN_LIBRARY_ONCE: &str =
     "Open the Playback library in ProPresenter once, then press Try again.";
+const NOT_LOADED_TEXT: &str = "ProPresenter has not loaded this song's copy yet.";
 const NO_IMPORT_DO: &str = "Press Continue to use the default, or fix the import and try it again.";
 
 /// A song that cannot go on: a code, the real reason in a sentence and one line that says what to do.
@@ -929,8 +935,8 @@ impl AddSongs {
                     .map(|stem| (s.ref_id.clone(), stem.clone()))
             })
             .collect();
-        let mut uuids = match self.wait_loaded(&run, &wait_for).await {
-            Ok(found) => found,
+        let (mut uuids, listed_only) = match self.wait_loaded(&run, &wait_for).await {
+            Ok(loaded) => (loaded.found, loaded.listed_only),
             Err(Waited::Api(error)) => {
                 run.say(None, Step::Load, StepState::Failed, error.words());
                 return Ok(done(
@@ -949,17 +955,23 @@ impl AddSongs {
                     format!("{text} The playlist was not changed; the copies that were made are kept and used next time."),
                 ));
             }
-            Err(Waited::Missing { found, missing }) => {
+            Err(Waited::Missing {
+                found,
+                missing,
+                listed_only: no_id,
+            }) => {
                 // The songs ProPresenter has not loaded wait; the loaded ones are still written.
                 for result in &mut results {
                     if missing.contains(&result.ref_id) {
                         result.status = SongStatus::NotLoaded;
                         result.code = Some("needs_library_open".into());
-                        result.text = "ProPresenter has not loaded this song's copy yet.".into();
+                        result.text = NOT_LOADED_TEXT.into();
                     }
                 }
-                run.say(None, Step::Load, StepState::Failed, OPEN_LIBRARY_ONCE);
-                found
+                if !missing.is_empty() {
+                    run.say(None, Step::Load, StepState::Failed, OPEN_LIBRARY_ONCE);
+                }
+                (found, no_id)
             }
         };
 
@@ -1066,17 +1078,44 @@ impl AddSongs {
         let mut added: Vec<Value> = Vec::new();
         let mut added_refs: Vec<String> = Vec::new();
         let mut expected: Vec<String> = Vec::new();
+        let mut idless: Vec<(String, String)> = Vec::new();
         for song in &active {
             let Some(stem) = stems.get(&song.ref_id) else {
-                continue;
-            };
-            let Some(uuid) = uuids.get(&song.ref_id) else {
                 continue;
             };
             let slot = results
                 .iter()
                 .position(|r| r.ref_id == song.ref_id)
                 .unwrap_or(0);
+            let Some(uuid) = uuids.get(&song.ref_id) else {
+                // ProPresenter lists the copy but gives it no id: it cannot be written to the playlist by id. It goes in through
+                // ProPresenter's screen after the other songs (unless the screen cannot be used: then it waits, as before).
+                if listed_only.contains(&song.ref_id) {
+                    let arrangement = arrangements
+                        .get(&song.ref_id)
+                        .cloned()
+                        .unwrap_or_else(|| PLAYBACK_ARRANGEMENT.to_string());
+                    if items.iter().any(|i| item_name(i) == *stem) {
+                        results[slot].status = SongStatus::AlreadyThere;
+                        results[slot].text = "Already in the playlist; left as it is.".into();
+                        continue;
+                    }
+                    expected.push(arrangement.clone());
+                    added_refs.push(song.ref_id.clone());
+                    added.push(json!({
+                        "id": {"uuid": "", "name": stem, "index": 0},
+                        "type": "presentation",
+                        "is_hidden": false,
+                        "is_pco": false,
+                        "presentation_info": {"presentation_uuid": "", "arrangement_name": arrangement}
+                    }));
+                    idless.push((song.ref_id.clone(), stem.clone()));
+                    results[slot].status = SongStatus::NotLoaded;
+                    results[slot].code = Some("needs_library_open".into());
+                    results[slot].text = NOT_LOADED_TEXT.into();
+                }
+                continue;
+            };
             if !present.insert(uuid.to_ascii_uppercase()) {
                 results[slot].status = SongStatus::AlreadyThere;
                 results[slot].text = "Already in the playlist; left as it is.".into();
@@ -1116,6 +1155,59 @@ impl AddSongs {
             }));
             results[slot].status = SongStatus::Added;
             results[slot].text = "Added to the playlist.".into();
+        }
+        // Copies ProPresenter lists without an id (and any copy it lists with an id but has not opened) cannot go in by the API:
+        // the opened songs are written first, then these are added through ProPresenter's own screen (macOS only).
+        if !idless.is_empty() {
+            let mut not_opened = idless.clone();
+            not_opened.extend(
+                self.unopened_copies(&active, &stems, &uuids, &results)
+                    .await,
+            );
+            let triples: Vec<(String, Value, String)> = added_refs
+                .iter()
+                .zip(&added)
+                .zip(&expected)
+                .map(|((r, i), a)| (r.clone(), i.clone(), a.clone()))
+                .collect();
+            let job = ScreenJob {
+                plan,
+                items: &items,
+                at,
+                added: &triples,
+                unopened: &not_opened,
+            };
+            match self
+                .add_by_screen(&run, &job, guard, &mut results, &mut report)
+                .await
+            {
+                Ok((outcome, message)) => return Ok(done(report, results, outcome, message)),
+                Err(Unavailable(why)) => {
+                    // Nothing was touched: the songs ProPresenter gave no id wait (as before), the others are written below.
+                    let text = match why {
+                        Some(why) => format!(
+                            "{NOT_LOADED_TEXT} StagePilot could not add it on ProPresenter's screen: {why}"
+                        ),
+                        None => NOT_LOADED_TEXT.to_string(),
+                    };
+                    for (ref_id, _) in &idless {
+                        if let Some(result) = results.iter_mut().find(|r| &r.ref_id == ref_id) {
+                            result.text = text.clone();
+                        }
+                    }
+                    run.say(None, Step::Load, StepState::Failed, OPEN_LIBRARY_ONCE);
+                    let keep: Vec<bool> = added_refs
+                        .iter()
+                        .map(|r| !idless.iter().any(|(i, _)| i == r))
+                        .collect();
+                    let mut flags = keep.iter();
+                    added_refs.retain(|_| *flags.next().unwrap_or(&true));
+                    let mut flags = keep.iter();
+                    added.retain(|_| *flags.next().unwrap_or(&true));
+                    let mut flags = keep.iter();
+                    expected.retain(|_| *flags.next().unwrap_or(&true));
+                }
+            }
         }
         if added.is_empty() {
             run.say(
@@ -1644,14 +1736,17 @@ impl AddSongs {
     }
 
     /// Waits until every `(ref_id, file)` has an id in ProPresenter's Playback library. Selects the library on screen once.
+    /// A copy ProPresenter lists by its file name but gives no id is "listed, not opened": it is waited for until the library was
+    /// selected and [`Timing::unopened_wait`] passed, then it is handed back in `listed_only` (the screen add takes it). A copy
+    /// that is not listed at all stays missing.
     async fn wait_loaded(
         &self,
         run: &Run<'_>,
         wanted: &[(String, String)],
-    ) -> Result<HashMap<String, String>, Waited> {
+    ) -> Result<Loaded, Waited> {
         let mut found: HashMap<String, String> = HashMap::new();
         if wanted.is_empty() {
-            return Ok(found);
+            return Ok(Loaded::default());
         }
         run.say(
             None,
@@ -1660,36 +1755,63 @@ impl AddSongs {
             "Waiting for ProPresenter to load the copies.",
         );
         let started = tokio::time::Instant::now();
-        let mut selected = false;
+        let mut selected_at: Option<tokio::time::Instant> = None;
         let mut listed = false;
         let mut last_error: Option<ApiError> = None;
+        // Listed with no id in the newest listing.
+        let mut no_id: Vec<String> = Vec::new();
         loop {
             match self.playback_entries().await {
                 Ok(entries) => {
                     listed = true;
+                    no_id.clear();
                     for (ref_id, stem) in wanted {
-                        if let Some(uuid) = entry_for(&entries, stem) {
-                            found.insert(ref_id.clone(), uuid);
+                        match listing_of(&entries, PLAYBACK_LIBRARY, stem) {
+                            Listing::Id(uuid) => {
+                                found.insert(ref_id.clone(), uuid);
+                            }
+                            Listing::NoId => no_id.push(ref_id.clone()),
+                            Listing::Absent => {}
                         }
                     }
+                    no_id.retain(|r| !found.contains_key(r));
                 }
                 Err(error) => last_error = Some(error),
             }
-            if found.len() == wanted.len() {
-                run.say(
-                    None,
-                    Step::Load,
-                    StepState::Done,
-                    "ProPresenter has loaded the copies.",
-                );
-                return Ok(found);
+            let settled = selected_at.is_some_and(|at| at.elapsed() >= self.timing.unopened_wait);
+            if found.len() == wanted.len() || (settled && found.len() + no_id.len() == wanted.len())
+            {
+                if no_id.is_empty() {
+                    run.say(
+                        None,
+                        Step::Load,
+                        StepState::Done,
+                        "ProPresenter has loaded the copies.",
+                    );
+                } else {
+                    run.say(
+                        None,
+                        Step::Load,
+                        StepState::Note,
+                        format!(
+                            "ProPresenter lists {} cop{} but has not opened {}.",
+                            no_id.len(),
+                            if no_id.len() == 1 { "y" } else { "ies" },
+                            if no_id.len() == 1 { "it" } else { "them" }
+                        ),
+                    );
+                }
+                return Ok(Loaded {
+                    found,
+                    listed_only: no_id,
+                });
             }
             let waited = started.elapsed();
             if waited >= self.timing.give_up {
                 break;
             }
-            if !selected && waited >= self.timing.select_after {
-                selected = true;
+            if selected_at.is_none() && waited >= self.timing.select_after {
+                selected_at = Some(tokio::time::Instant::now());
                 if let Err(Failure { text, .. }) = self.screen_is_free().await {
                     return Err(Waited::Live(text));
                 }
@@ -1709,12 +1831,22 @@ impl AddSongs {
                 return Err(Waited::Api(error));
             }
         }
+        // Time is up. What is listed without an id after the library was selected is listed, not opened; the rest is missing.
+        let listed_only: Vec<String> = if selected_at.is_some() {
+            no_id
+        } else {
+            Vec::new()
+        };
         let missing = wanted
             .iter()
-            .filter(|(r, _)| !found.contains_key(r))
+            .filter(|(r, _)| !found.contains_key(r) && !listed_only.contains(r))
             .map(|(r, _)| r.clone())
             .collect();
-        Err(Waited::Missing { found, missing })
+        Err(Waited::Missing {
+            found,
+            missing,
+            listed_only,
+        })
     }
 
     /// `propresenter-playlist-backups/<playlist>-<time>.json`, the newest [`KEEP_BACKUPS`] kept.
@@ -1773,20 +1905,51 @@ impl AddSongs {
     }
 }
 
+/// What the wait for ProPresenter's library listing ended with.
+#[derive(Default)]
+struct Loaded {
+    /// `ref_id` -> the copy's id.
+    found: HashMap<String, String>,
+    /// Listed by file name with no id, still so after the library was selected and a short wait: the screen add takes them.
+    listed_only: Vec<String>,
+}
+
 enum Waited {
-    /// ProPresenter loaded `found` and has not loaded `missing`: the first are still written.
+    /// ProPresenter loaded `found` and has not loaded `missing`: the first are still written. `listed_only` are listed with no id.
     Missing {
         found: HashMap<String, String>,
         missing: Vec<String>,
+        listed_only: Vec<String>,
     },
     Api(ApiError),
     /// ProPresenter is showing something (or would not say): the screen was not touched. The words for the person.
     Live(String),
 }
 
-/// The id of the entry for a file in ProPresenter's listing of the Playback library.
-fn entry_for(entries: &[LibraryEntry], stem: &str) -> Option<String> {
-    entry_in(entries, PLAYBACK_LIBRARY, stem)
+/// How ProPresenter lists a file of a library.
+enum Listing {
+    Id(String),
+    /// Listed by its plain file name with an empty id: ProPresenter has not opened it.
+    NoId,
+    Absent,
+}
+
+fn listing_of(entries: &[LibraryEntry], library: &str, stem: &str) -> Listing {
+    let mut seen = false;
+    for entry in entries.iter().filter(|e| e.display_name(library) == stem) {
+        match entry.uuid.as_deref().filter(|u| !u.is_empty()) {
+            Some(uuid) => return Listing::Id(uuid.to_string()),
+            // ProPresenter lists a copy it has not opened by its plain file name, with an empty id (measured, 19.0.1). An entry
+            // WITH the library tag and no id is one it is still loading: it is not counted as listed.
+            None if entry.name == stem => seen = true,
+            None => {}
+        }
+    }
+    if seen {
+        Listing::NoId
+    } else {
+        Listing::Absent
+    }
 }
 
 /// The id of the entry for a file in ProPresenter's listing of the named library.
