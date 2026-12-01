@@ -468,3 +468,10 @@ test("the release is wired to the Developer ID path: entitlements, usage text, w
   for (const name of Object.keys(SECRETS)) assert.ok(docs.includes(name), `docs list ${name}`);
   assert.ok(docs.includes("scripts/notarize_macos_release.sh --dry-run"));
 });
+
+test("the entitlements file is well-formed XML: a double dash inside a comment makes macOS refuse it and Developer ID signing fails", () => {
+  const plist = read("desktop/src-tauri/entitlements.plist");
+  for (const [, body] of plist.matchAll(/<!--([\s\S]*?)-->/g)) assert.ok(!body.includes("--"), "no -- inside an XML comment");
+  assert.ok(plist.includes("<key>com.apple.security.device.audio-input</key>"));
+  assert.ok(plist.includes("<key>com.apple.security.automation.apple-events</key>"));
+});
