@@ -58,6 +58,9 @@ pub struct WantedSong {
     pub key: Option<String>,
     /// The arrangement Playback plays: its sections in order, repeats included.
     pub sections: Vec<String>,
+    /// The slide numbers of Playback's lyric cues for the song, in time order (empty: none known). When they fit the song file the
+    /// copy's arrangement is built from them (groups in the order they are cued, repeats as cued), not from the section names.
+    pub cues: Vec<u32>,
     /// The rental ran out.
     pub rental_expired: bool,
     /// Only the title is known (the person has no Playback data for it): the song is added AS IT IS, the one entry of

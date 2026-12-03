@@ -67,6 +67,7 @@ fn wanted(ref_id: &str, title: &str, position: u32, id: Option<u64>, names: &[&s
         content_type_id: None,
         key: Some("Eb".to_string()),
         sections: sections(names),
+        cues: Vec::new(),
         rental_expired: false,
         as_is: false,
         plan_name: None,
@@ -84,6 +85,7 @@ fn titled(ref_id: &str, title: &str, position: u32) -> WantedSong {
         content_type_id: None,
         key: None,
         sections: Vec::new(),
+        cues: Vec::new(),
         rental_expired: false,
         as_is: true,
         plan_name: None,
@@ -290,6 +292,86 @@ async fn a_copy_is_planned_for_a_song_that_is_in_songs_and_nothing_is_written() 
     assert_eq!(
         rig.engine.preview(&req).await.unwrap().plan_id,
         plan.plan_id
+    );
+}
+
+#[tokio::test]
+async fn a_song_with_cues_gets_an_arrangement_built_from_them_and_the_preview_says_so() {
+    let rig = rig(Loading::Immediately);
+    // Alpha: 0 Count Off, 1 Intro, 2 Verse 1, 3 Chorus, 4 Bridge, one slide each. The cues play Verse 1, Chorus, Bridge, Chorus and
+    // slide 1 (the Intro's, cued although Playback's sections have no Intro).
+    let mut song = wanted(
+        "11",
+        "Alpha",
+        1,
+        Some(1001),
+        &["Count Off", "Verse 1", "Chorus", "Bridge", "Chorus"],
+    );
+    song.cues = vec![2, 3, 4, 3, 1];
+    let req = request(&rig, vec![song], worship());
+    let plan = rig.engine.preview(&req).await.unwrap();
+    let plan_song = &plan.songs[0];
+    assert_eq!(plan_song.action, SongAction::Copy);
+    assert!(
+        plan_song.notes.iter().any(|n| n
+            .contains("built from Playback's lyric cues, not from the section names: 5 entries")),
+        "{:?}",
+        plan_song.notes
+    );
+    assert_eq!(
+        plan_song
+            .mapping
+            .iter()
+            .map(|m| m.group.clone().unwrap_or_default())
+            .collect::<Vec<_>>(),
+        ["", "Verse 1", "Chorus", "Bridge", "Chorus"]
+    );
+    // No cues: the names decide, with no such note.
+    let names = request(
+        &rig,
+        vec![wanted(
+            "11",
+            "Alpha",
+            1,
+            Some(1001),
+            &["Count Off", "Intro", "Verse 1", "Chorus"],
+        )],
+        worship(),
+    );
+    let plan = rig.engine.preview(&names).await.unwrap();
+    assert!(plan.songs[0]
+        .notes
+        .iter()
+        .all(|n| !n.contains("lyric cues")));
+}
+
+#[tokio::test]
+async fn the_copy_made_for_a_song_with_cues_plays_the_cue_sequence() {
+    let rig = rig(Loading::Immediately);
+    let mut song = wanted(
+        "11",
+        "Alpha",
+        1,
+        Some(1001),
+        &["Count Off", "Verse 1", "Chorus", "Bridge", "Chorus"],
+    );
+    song.cues = vec![2, 3, 4, 3, 1];
+    let req = request(&rig, vec![song], worship());
+    let plan = rig.engine.preview(&req).await.unwrap();
+    let done = rig
+        .engine
+        .apply(&req, &plan.plan_id, &[], &Quiet, &Log::default())
+        .await
+        .unwrap();
+    assert_eq!(done.outcome, ApplyOutcome::Done, "{done:#?}");
+    let files = rig.host.files_of("Playback");
+    assert_eq!(files.len(), 1);
+    let copy = stagepilot_propresenter::pro_file::Song::read(&files[0].1).unwrap();
+    let selected = copy.selected_arrangement().unwrap();
+    assert_eq!(selected.name, "Playback");
+    assert_eq!(
+        copy.arrangement_group_names(selected),
+        ["", "Verse 1", "Chorus", "Bridge", "Chorus"]
     );
 }
 

@@ -112,6 +112,26 @@ pub struct SongMap {
     usual_lines: Option<usize>,
 }
 
+/// The groups of a song file in file order as the follower counts them.
+pub fn file_groups(song: &Song) -> Vec<FileGroup> {
+    song.groups
+        .iter()
+        .map(|g| FileGroup {
+            uuid: g.uuid.clone(),
+            name: g.name.clone(),
+            cues: g.cue_ids.len(),
+            has_text: g.cue_has_text.clone(),
+            // A slide with no visible text shows no line, whatever the file's text element holds.
+            lines: g
+                .cue_lines
+                .iter()
+                .zip(&g.cue_has_text)
+                .map(|(lines, text)| if *text { (*lines).max(1) } else { 0 })
+                .collect(),
+        })
+        .collect()
+}
+
 /// Version of [`SongMap::arrangement_hash`]. A binding saved with an older one is rebuilt, not reported as changed.
 pub const HASH_VERSION: u8 = 2;
 
@@ -160,23 +180,7 @@ impl SongMap {
         {
             return Err(MapError::PlaybackNotSelected);
         }
-        let groups: Vec<FileGroup> = song
-            .groups
-            .iter()
-            .map(|g| FileGroup {
-                uuid: g.uuid.clone(),
-                name: g.name.clone(),
-                cues: g.cue_ids.len(),
-                has_text: g.cue_has_text.clone(),
-                // A slide with no visible text shows no line, whatever the file's text element holds.
-                lines: g
-                    .cue_lines
-                    .iter()
-                    .zip(&g.cue_has_text)
-                    .map(|(lines, text)| if *text { (*lines).max(1) } else { 0 })
-                    .collect(),
-            })
-            .collect();
+        let groups = file_groups(song);
         let entries = arrangement
             .group_ids
             .iter()

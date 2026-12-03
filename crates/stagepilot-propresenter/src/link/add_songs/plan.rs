@@ -6,7 +6,7 @@ use super::{
 };
 use crate::link::api::{ApiError, LibraryEntry, PlaylistRef};
 use crate::link::{HostInfo, IndexEntry, LibraryFile, LinkError, PLAYBACK_LIBRARY, SONGS_LIBRARY};
-use crate::pro_file::{parse_key, resolve, unmapped_names, How, Mapped, Song};
+use crate::pro_file::{parse_key, resolve_for, unmapped_names, How, Mapped, Song};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -555,7 +555,7 @@ impl AddSongs {
         });
         for copy in copies.iter().take(MAX_COPIES_LOOKED_AT) {
             if let Some(song) = self.song_of(&copy.library, &copy.file).await {
-                if song.already_plays(&wanted.sections, wanted.key.as_deref()) {
+                if song.already_plays_with(&wanted.sections, &wanted.cues, wanted.key.as_deref()) {
                     plan.action = SongAction::Reuse;
                     plan.file = Some(stem(&copy.file).to_string());
                     plan.source = Some(format!("{PLAYBACK_LIBRARY} / {}", copy.file));
@@ -695,16 +695,19 @@ impl AddSongs {
         struct Candidate {
             entry: IndexEntry,
             mapping: Vec<Mapped>,
+            /// The mapping is the cue sequence's (see `pro_file::resolve_by_cues`).
+            from_cues: bool,
             full: bool,
         }
         let mut read: Vec<Candidate> = Vec::new();
         for entry in candidates {
             if let Some(song) = self.song_of(&entry.library, &entry.file).await {
-                let mapping = resolve(&song, &wanted.sections);
+                let (mapping, from_cues) = resolve_for(&song, &wanted.sections, &wanted.cues);
                 let full = song.arrangements.iter().any(|a| a.name == "Full");
                 read.push(Candidate {
                     entry: entry.clone(),
                     mapping,
+                    from_cues,
                     full,
                 });
             }
@@ -785,6 +788,12 @@ impl AddSongs {
             ));
             return plan;
         }
+        if chosen.from_cues {
+            plan.notes.push(cue_arrangement_note(
+                chosen.mapping.len(),
+                wanted.sections.len(),
+            ));
+        }
         plan.guesses = guesses_of(&chosen.mapping);
         // The guesses are listed on their own (`guesses`); the other lines are notes.
         plan.notes.extend(
@@ -811,6 +820,13 @@ impl AddSongs {
         plan.source_file = Some((chosen.entry.library.clone(), chosen.entry.file.clone()));
         plan
     }
+}
+
+/// What the preview says when the copy's arrangement comes from Playback's lyric cues.
+pub(crate) fn cue_arrangement_note(entries: usize, sections: usize) -> String {
+    format!(
+        "The copy's arrangement is built from Playback's lyric cues, not from the section names: {entries} entries, in the order the cues play them (Playback's own list has {sections} sections). A group the cues never use is left out."
+    )
 }
 
 pub(crate) fn how_word(how: How) -> &'static str {

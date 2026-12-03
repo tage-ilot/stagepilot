@@ -123,28 +123,11 @@ pub fn exact(
     })
 }
 
-/// The cues of one song when the file has extra slides: Playback numbers the ORIGINAL layout, in file-group order, with no extras;
-/// the file has `extras` more cues. A slide `s` is the file's cue `s + d(s)`, where `d(s)` is the number of extra cues in front of
-/// it, so `d` never decreases from one slide to the next.
-///
-/// 1. For each distinct slide the shifts `0..=extras` that stay inside the file are possible. The placement that puts most slides
-///    on cues with text wins (blank slides are the likely extras), then the smallest shifts, with `d` never decreasing.
-/// 2. The cues are then placed by the walk on the file cues `s + d`. A cue on a group the arrangement does not play is a stray.
-/// 3. A group with no cue (never sampled, like the Count Off) takes the previous shift; a group before the first one that has cues
-///    takes that one's shift when the groups in between hold only blank slides, else 0.
-///
-/// `Err(mismatch)` when more than half of the cues are strays; the song is then not followed by cues.
-pub fn align(
-    map: &SongMap,
-    sections: &[Section],
-    sorted: &[LyricCue],
-    extras: usize,
-    mismatch: CueProblem,
-) -> Result<CuePlan, CueProblem> {
+/// The shift `d(s)` of each slide number (in `slides`, distinct and ascending) when the file has up to `extras` more cues than the
+/// numbers say: slide `s` is the file's cue `s + d(s)`. Shifts never decrease along the slides; the placement that puts most slides on
+/// cues with text wins (blank slides are the likely extras), then the smallest shifts. `None` when no shift fits inside the file.
+pub fn shifts(map: &SongMap, slides: &[u32], extras: usize) -> Option<BTreeMap<u32, usize>> {
     let total = map.cue_total();
-    let mut slides: Vec<u32> = sorted.iter().map(|c| c.slide).collect();
-    slides.sort_unstable();
-    slides.dedup();
     let on_text = |slide: u32, d: usize| {
         let raw = slide as usize + d;
         map.group_of_raw(raw)
@@ -181,17 +164,41 @@ pub fn align(
             }
         }
     }
-    let last = slides.len().checked_sub(1).ok_or(mismatch.clone())?;
+    let last = slides.len().checked_sub(1)?;
     let mut d = (0..width)
         .filter_map(|d| best[last][d].map(|value| (value, d)))
         .max_by_key(|(value, d)| (*value, std::cmp::Reverse(*d)))
-        .map(|(_, d)| d)
-        .ok_or(mismatch.clone())?;
+        .map(|(_, d)| d)?;
     let mut shift_of: BTreeMap<u32, usize> = BTreeMap::new();
     for i in (0..slides.len()).rev() {
         shift_of.insert(slides[i], d);
         d = from[i][d];
     }
+    Some(shift_of)
+}
+
+/// The cues of one song when the file has extra slides: Playback numbers the ORIGINAL layout, in file-group order, with no extras;
+/// the file has `extras` more cues. A slide `s` is the file's cue `s + d(s)`, where `d(s)` is the number of extra cues in front of
+/// it, so `d` never decreases from one slide to the next.
+///
+/// 1. For each distinct slide the shifts `0..=extras` that stay inside the file are possible. The placement that puts most slides
+///    on cues with text wins (blank slides are the likely extras), then the smallest shifts, with `d` never decreasing.
+/// 2. The cues are then placed by the walk on the file cues `s + d`. A cue on a group the arrangement does not play is a stray.
+/// 3. A group with no cue (never sampled, like the Count Off) takes the previous shift; a group before the first one that has cues
+///    takes that one's shift when the groups in between hold only blank slides, else 0.
+///
+/// `Err(mismatch)` when more than half of the cues are strays; the song is then not followed by cues.
+pub fn align(
+    map: &SongMap,
+    sections: &[Section],
+    sorted: &[LyricCue],
+    extras: usize,
+    mismatch: CueProblem,
+) -> Result<CuePlan, CueProblem> {
+    let mut slides: Vec<u32> = sorted.iter().map(|c| c.slide).collect();
+    slides.sort_unstable();
+    slides.dedup();
+    let shift_of = shifts(map, &slides, extras).ok_or(mismatch.clone())?;
     let raw_of = |c: &LyricCue| c.slide as usize + shift_of.get(&c.slide).copied().unwrap_or(0);
     let entries = walk(map, sorted, &|c| map.group_of_raw(raw_of(c)));
     let (steps, skipped) = steps_of(map, sections, sorted, &entries, &raw_of);

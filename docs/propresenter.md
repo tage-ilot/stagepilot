@@ -176,6 +176,13 @@ section does not warn about it. Planning Center names go in **as they are** in P
    never blocks, needs no tick and does not stop the button; if it is wrong the person fixes the arrangement in
    ProPresenter by hand. Every id inside the copy is new (consistently), its dates are now, its name is unchanged and everything StagePilot does not know about in the
    file is copied as it was, byte for byte.
+   **When the song has Playback lyric cues that fit the file, the `Playback` arrangement is built from the cues, not from the names**
+   (a name does not say which of several same-named groups is meant: The Christ And Cornerstone's two Bridge groups came out as the
+   first one twice, and 8 cues had no slide). A cue names its slide, a slide is in one group, so the arrangement is the groups in the
+   order the cues play them: a group cued again after another, or from its first slide again, is a repeat (an entry of its own), a
+   group no cue uses is left out, and so is a group no Playback section is named after (a cut Intro whose cues Playback kept). Count
+   Off is always the first entry. The preview says so (*The copy's arrangement is built from Playback's lyric cues, not from the
+   section names: N entries ...*). Without cues, or with cues that do not fit the file's slides, the names decide as before.
 4. If a copy that **already plays what Playback plays now, in the same key** is in the Playback library, it is used and nothing
    new is made. When several files in `Songs` carry the number, the one with a `Full` arrangement whose groups match is used;
    when more than one qualifies StagePilot first applies **one rule, no guessing**: if the song's title (Playback's title when

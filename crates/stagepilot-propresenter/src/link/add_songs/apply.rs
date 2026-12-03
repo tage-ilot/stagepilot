@@ -8,7 +8,7 @@ use super::{
 };
 use crate::link::api::{retry_while_unauthorised, ApiError, LibraryEntry};
 use crate::link::{ImportRequest, LinkError, SelectOutcome, PLAYBACK_LIBRARY, SONGS_LIBRARY};
-use crate::pro_file::{build_copy_for, CopyRequest, KeyOutcome, ProError};
+use crate::pro_file::{build_copy_for_cues, CopyRequest, KeyOutcome, ProError};
 use serde::Serialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -1496,7 +1496,7 @@ impl AddSongs {
                 .map_err(|e| link_failure("Reading the song", &e))?;
             // A copy made by a way out carries Playback's number, so the Auto-Presenter finds it by the exact Playback song.
             let licence = song.via.map(|_| id);
-            let copy = build_copy_for(
+            let copy = build_copy_for_cues(
                 &source,
                 &CopyRequest {
                     sections: &wanted.sections,
@@ -1505,6 +1505,7 @@ impl AddSongs {
                     now,
                 },
                 licence,
+                &wanted.cues,
                 &mut next,
             )
             .map_err(|e| match e {
@@ -1731,7 +1732,7 @@ impl AddSongs {
         };
         crate::pro_file::Song::read(&bytes).is_ok_and(|song| {
             song.multitracks_id == Some(id)
-                && song.already_plays(&wanted.sections, wanted.key.as_deref())
+                && song.already_plays_with(&wanted.sections, &wanted.cues, wanted.key.as_deref())
         })
     }
 

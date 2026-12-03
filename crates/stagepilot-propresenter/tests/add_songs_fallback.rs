@@ -42,6 +42,7 @@ fn wanted(ref_id: &str, title: &str, position: u32, id: u64, names: &[&str]) -> 
         content_type_id: None,
         key: Some("Eb".to_string()),
         sections: names.iter().map(|s| (*s).to_string()).collect(),
+        cues: Vec::new(),
         rental_expired: false,
         as_is: false,
         plan_name: None,
