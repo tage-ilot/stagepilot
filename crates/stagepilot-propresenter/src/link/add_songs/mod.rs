@@ -52,6 +52,8 @@ pub struct WantedSong {
     pub position: u32,
     /// The MultiTracks number.
     pub content_id: Option<u64>,
+    /// Playback's content type of the item (`None`: not known). Only a song has a MultiTracks song number: see [`not_a_song`].
+    pub content_type_id: Option<u32>,
     /// Playback's key text.
     pub key: Option<String>,
     /// The arrangement Playback plays: its sections in order, repeats included.
@@ -69,6 +71,17 @@ pub struct WantedSong {
     /// Playback's Lyrics Bus lines per slide for this song (1, 2 or 4): the Import dialog's "Lines Per Slide" is set to it so the
     /// imported file's slides match Playback's cue numbers. `None` (not known) leaves ProPresenter's 1.
     pub lines_per_slide: Option<u8>,
+}
+
+/// Playback's content type of a MultiTracks song (the helper's `content_type_id`).
+pub const SONG_CONTENT_TYPE: u32 = 26;
+/// The two other content types the helper treats as songs (a row of the first type is looked up under the second): not refused.
+const OTHER_SONG_CONTENT_TYPES: [u32; 2] = [13, 32];
+
+/// Whether Playback says this item is not a song (a soundbed, a pad...): its `content_id` is then Playback's own number, not a
+/// MultiTracks song number, so a Search for it finds another song or none. `false` when the type is not known.
+pub fn not_a_song(content_type_id: Option<u32>) -> bool {
+    content_type_id.is_some_and(|t| t != SONG_CONTENT_TYPE && !OTHER_SONG_CONTENT_TYPES.contains(&t))
 }
 
 /// Where in the playlist the songs go.

@@ -113,6 +113,31 @@ class ImportScript(unittest.TestCase):
         self.assertIn('return "ERR|" & stepName & "|" & msg', self.text)
         self.assertIn('click button "Cancel" of dlg', handler(self.text, "closeEverything"))
 
+    def test_every_error_exit_closes_the_search_panel_first_and_a_panel_that_stays_is_said(self):
+        # One handler answers every error of `run`, and it closes everything BEFORE it answers: a Search panel left open makes the
+        # next run's Search click CLOSE it (the button toggles). That includes a title that does not match the song asked for.
+        run = self.text[self.text.index("on run argv"):]
+        handler_at = run.index("on error msg")
+        body, on_error = run[:handler_at], run[handler_at:]
+        self.assertEqual(on_error.count('return "ERR|'), 1)
+        self.assertLess(on_error.index("my closeEverything(procName)"), on_error.index('return "ERR|'))
+        self.assertIn("The Search panel could not be closed", on_error)
+        # Nothing before the handler answers ERR by itself or returns anything but the success line.
+        self.assertNotIn('"ERR|', body)
+        self.assertEqual(set(re.findall(r'^\s*return (.*)$', body, re.M)), {'"OK|" & songName & ".pro"'})
+        self.assertIn('error "The search shows another song', body)
+        # No `try` around an error statement swallows it before the handler: the title check is not inside one.
+        title_check = body.index('error "The search shows another song')
+        opened = len(re.findall(r"^\s*try$", body[:title_check], re.M)) - len(re.findall(r"^\s*end try$", body[:title_check], re.M))
+        self.assertEqual(opened, 1, "only run's own try is open at the title check")
+        # The panel is closed by its own close button, then by the toolbar's Search button (it toggles), then by a Close button.
+        close = handler(self.text, "closeEverything")
+        self.assertIn('subrole of b is "AXCloseButton"', close)
+        self.assertIn('click button "Search" of toolbar 1 of window "ProPresenter"', close)
+        self.assertIn('is "Close"', close)
+        self.assertIn("my findWindow(procName, \"AXFloatingWindow\") is missing value", close)
+        self.assertNotRegex(close, r"keystroke|key code")
+
     def test_the_number_must_be_digits_before_anything_is_typed(self):
         self.assertIn('"0123456789" does not contain (ch as text)', self.text)
         self.assertLess(self.text.index('"0123456789" does not contain'), self.text.index('set stepName to "find ProPresenter"'))

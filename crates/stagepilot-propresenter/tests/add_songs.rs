@@ -64,6 +64,7 @@ fn wanted(ref_id: &str, title: &str, position: u32, id: Option<u64>, names: &[&s
         title: title.to_string(),
         position,
         content_id: id,
+        content_type_id: None,
         key: Some("Eb".to_string()),
         sections: sections(names),
         rental_expired: false,
@@ -80,6 +81,7 @@ fn titled(ref_id: &str, title: &str, position: u32) -> WantedSong {
         title: title.to_string(),
         position,
         content_id: None,
+        content_type_id: None,
         key: None,
         sections: Vec::new(),
         rental_expired: false,
@@ -422,6 +424,29 @@ async fn a_song_not_in_propresenter_is_imported_then_copied_when_it_can_be() {
     );
     assert_eq!(song.file.as_deref(), Some("New Song (feat Someone) (1)"));
     assert!(plan.can_import);
+    // An item Playback gives a content type that is not a song's (a soundbed) has no MultiTracks song number: Search would find
+    // another song, so nothing is offered, and the reason says why in plain words.
+    let mut soundbed = wanted("1", "Soft Piano Soundbed", 1, Some(70), &["Intro"]);
+    soundbed.content_type_id = Some(30);
+    let plan = rig
+        .engine
+        .preview(&request(&rig, vec![soundbed], Place::End))
+        .await
+        .unwrap();
+    let song = &plan.songs[0];
+    assert_ne!(song.action, SongAction::ImportThenCopy);
+    assert_ne!(song.action, SongAction::NeedsFallback);
+    assert!(
+        song.reason.as_deref().unwrap_or_default().starts_with(
+            "Playback's id 70 is not a MultiTracks song number: this item is a soundbed/other content type"
+        ),
+        "{:?}",
+        song.reason
+    );
+    // The songs' own types (26, and 13 or 32 which the helper treats as songs) and an unknown type are not refused.
+    for kind in [Some(26), Some(13), Some(32), None] {
+        assert!(!stagepilot_propresenter::link::add_songs::not_a_song(kind));
+    }
     // A title that another song already has is imported under another name.
     let plan = rig
         .engine

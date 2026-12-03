@@ -1125,6 +1125,7 @@ impl PlaybackLibrary {
         let mut scratch = stagepilot_playback::library::LibrarySong {
             setlist_song_id: Some(id),
             content_id: None,
+            content_type_id: None,
             position: 1,
             title: String::new(),
             key: None,

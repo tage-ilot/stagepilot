@@ -5,7 +5,8 @@
 -- It touches only: the menu entry Window > ProPresenter (only when ProPresenter's main window is closed), the Search button, the Search panel (its MultiTracks choice, its text field, its one result row,
 -- its close button) and the Import dialog (Name, Library (set to Songs), Playlist, Lines Per Slide, Import, Cancel). Nothing else.
 -- At any unexpected thing it stops, presses Cancel on an Import dialog if one is open, closes the Search panel
--- and prints ERR|<step>|<reason>. On success it prints OK|<name>.pro once the Import dialog has gone.
+-- and prints ERR|<step>|<reason> (every error exit goes through the one handler at the end of `run`, which closes the panel first; when it
+-- cannot be closed the reason says so). On success it prints OK|<name>.pro once the Import dialog has gone.
 -- Nothing is typed blind: before EVERY keystroke the script checks that ProPresenter is the front app and that the
 -- field meant to receive it has the keyboard (assertFocus); after typing it reads the field back and it must hold exactly
 -- what was typed (the song number; the name), the Import dialog's other text fields must still hold what they held before
@@ -187,6 +188,10 @@ on resultTexts(fw)
 	return out
 end resultTexts
 
+-- Presses Cancel on an Import dialog if one is open and makes sure the Search panel is closed, whatever stopped the script (also a
+-- refused title: the panel is never left open, because the Search button TOGGLES it and the next run would then close it). The
+-- panel is closed by its own close button, else by the toolbar's Search button (the one that opened it), else by a button of the
+-- panel that says Close; nothing is typed. Returns true when no Search panel is left.
 on closeEverything(procName)
 	tell application "System Events"
 		tell process procName
@@ -197,19 +202,41 @@ on closeEverything(procName)
 					delay 0.5
 				end try
 			end if
-			set fw to my findWindow(procName, "AXFloatingWindow")
-			if fw is not missing value then
-				try
-					repeat with b in (buttons of fw)
-						if subrole of b is "AXCloseButton" then
-							click b
-							exit repeat
-						end if
-					end repeat
-				end try
-			end if
 		end tell
 	end tell
+	repeat with attempt from 1 to 3
+		set fw to my findWindow(procName, "AXFloatingWindow")
+		if fw is missing value then return true
+		tell application "System Events"
+			tell process procName
+				if attempt is 1 then
+					try
+						repeat with b in (buttons of fw)
+							if subrole of b is "AXCloseButton" then
+								click b
+								exit repeat
+							end if
+						end repeat
+					end try
+				else if attempt is 2 then
+					try
+						click button "Search" of toolbar 1 of window "ProPresenter"
+					end try
+				else
+					try
+						repeat with b in (buttons of fw)
+							if ((title of b as text) is "Close" or (description of b as text) is "Close") then
+								click b
+								exit repeat
+							end if
+						end repeat
+					end try
+				end if
+			end tell
+		end tell
+		delay 0.6
+	end repeat
+	return (my findWindow(procName, "AXFloatingWindow") is missing value)
 end closeEverything
 
 -- The Import dialog's Lines Per Slide slider reads exactly `wantN` (1, 2 or 4).
@@ -598,9 +625,11 @@ on run argv
 		my closeEverything(procName)
 		return "OK|" & songName & ".pro"
 	on error msg
+		set closed to false
 		try
-			my closeEverything(procName)
+			set closed to my closeEverything(procName)
 		end try
+		if not closed then set msg to msg & " The Search panel could not be closed: close it in ProPresenter before the next import."
 		return "ERR|" & stepName & "|" & msg
 	end try
 end run

@@ -608,6 +608,14 @@ impl AddSongs {
         world: &World,
         taken: &mut BTreeSet<String>,
     ) -> SongPlan {
+        if super::not_a_song(wanted.content_type_id) {
+            // Nothing is offered: a Search by this number can only find another song, and no way out can make a song of it.
+            plan.reason = Some(format!(
+                "Playback's id {} is not a MultiTracks song number: this item is a soundbed/other content type, so it cannot be imported through ProPresenter's Search.",
+                wanted.content_id.map_or_else(|| "?".to_string(), |id| id.to_string())
+            ));
+            return plan;
+        }
         if !world.info.can_import {
             // Not stuck: the song is not added by this change and waits for its offered default (Continue).
             plan.action = SongAction::NeedsFallback;

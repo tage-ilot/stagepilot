@@ -350,6 +350,11 @@ pub struct LibrarySong {
     /// has; null when the helper gave none. The ProPresenter Link finds the song in ProPresenter by it.
     #[ts(type = "number | null")]
     pub content_id: Option<u64>,
+    /// Playback's content type of the item (the helper's `content_type_id`): a MultiTracks song is 26. Not sent to the window;
+    /// the ProPresenter Link reads it to tell an item that has no MultiTracks song number (a soundbed) from a song.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub content_type_id: Option<u32>,
     /// Place in the Playback setlist, from 1.
     pub position: u32,
     pub title: String,
@@ -767,6 +772,8 @@ fn parse_song(item: &Value, index: usize) -> Option<LibrarySong> {
         setlist_song_id: whole_number(item.get("setlist_song_id")),
         content_id: whole_number(item.get("content_id"))
             .and_then(|n| u64::try_from(n).ok().filter(|n| *n > 0)),
+        content_type_id: whole_number(item.get("content_type_id"))
+            .and_then(|n| u32::try_from(n).ok().filter(|n| *n > 0)),
         position: count_of(item, "order")
             .filter(|n| *n > 0)
             .unwrap_or_else(|| u32::try_from(index + 1).unwrap_or(u32::MAX)),
@@ -1438,6 +1445,7 @@ mod tests {
         LibrarySong {
             setlist_song_id: Some(i64::from(order) + 100),
             content_id: None,
+            content_type_id: None,
             position: order,
             title: title.into(),
             key: Some("G".into()),
@@ -1688,6 +1696,19 @@ mod tests {
             (two.key.clone(), two.bpm, two.scan_length_s),
             (None, None, None)
         );
+    }
+
+    #[test]
+    fn the_content_type_of_an_item_is_read_and_is_not_sent_to_the_window() {
+        let song = parse_song(
+            &json!({"title": "Soft Piano Soundbed", "content_id": 70, "content_type_id": 30}),
+            0,
+        )
+        .expect("a song");
+        assert_eq!((song.content_id, song.content_type_id), (Some(70), Some(30)));
+        assert!(serde_json::to_value(&song).unwrap().get("content_type_id").is_none());
+        let none = parse_song(&json!({"title": "A", "content_id": 5}), 0).expect("a song");
+        assert_eq!(none.content_type_id, None);
     }
 
     /// The countdown length of one setlist item: (scan_length_s, countdown_length_s, length_source).

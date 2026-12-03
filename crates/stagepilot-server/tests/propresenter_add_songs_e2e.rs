@@ -61,6 +61,7 @@ fn lib_song(
     LibrarySong {
         setlist_song_id: Some(sid),
         content_id: Some(content),
+        content_type_id: None,
         position,
         title: title.to_string(),
         key: Some(key.to_string()),

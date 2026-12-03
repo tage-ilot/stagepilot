@@ -39,6 +39,7 @@ fn wanted(ref_id: &str, title: &str, position: u32, id: u64, names: &[&str]) -> 
         title: title.to_string(),
         position,
         content_id: Some(id),
+        content_type_id: None,
         key: Some("Eb".to_string()),
         sections: names.iter().map(|s| (*s).to_string()).collect(),
         rental_expired: false,
