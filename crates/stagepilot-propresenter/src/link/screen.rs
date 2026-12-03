@@ -806,6 +806,56 @@ mod tests {
         assert_eq!(screen.locked().await, None);
     }
 
+    /// The script's contract (BUILD-20): a Search panel left open after a refusal blocks the next import, so EVERY error exit of
+    /// `import_song.applescript` must run the cleanup first. The script has one handler for all of them, so this reads the script:
+    /// the whole of `run` after the argument check is inside one `try`, the only `ERR|` answer is the handler's, and that handler
+    /// closes the panel before it answers.
+    #[test]
+    fn every_error_exit_of_the_import_script_runs_the_cleanup() {
+        let script = IMPORT_SONG;
+        let run_at = script
+            .find("on run argv")
+            .expect("the script has a run handler");
+        let run = &script[run_at..script.find("end run").expect("run ends")];
+        // The try opens before anything can fail (the argument check is the first thing in it).
+        let try_at = run.find("\ttry\n").expect("run has a try");
+        let first_error = run.find("error \"").expect("run can stop with an error");
+        assert!(try_at < first_error, "an error is raised outside the try");
+        assert!(
+            run[..try_at].lines().all(|l| l.trim().is_empty()
+                || l.trim_start().starts_with("on run")
+                || l.trim_start().starts_with("set ")),
+            "something other than two variables comes before the try"
+        );
+        // One handler, at the end, answering ERR.
+        assert_eq!(run.matches("\ton error msg").count(), 1);
+        assert_eq!(
+            run.matches("ERR|").count(),
+            1,
+            "an error answer outside the handler skips the cleanup"
+        );
+        let handler = &run[run.find("\ton error msg").unwrap()..];
+        let close_at = handler
+            .find("closeEverything(procName)")
+            .expect("the handler closes the panel");
+        let answer_at = handler
+            .find("return \"ERR|")
+            .expect("the handler answers ERR");
+        assert!(
+            close_at < answer_at,
+            "the handler answers before it closes the panel"
+        );
+        // The handler has no way out before the cleanup: no return, no error above it.
+        assert!(!handler[..close_at].contains("return "));
+        assert!(!handler[..close_at].contains("error \""));
+        // Nothing else in the script answers ERR (the helpers raise errors, they never answer).
+        assert_eq!(script.matches("\"ERR|").count(), 1);
+        // The cleanup is also what a success runs, before OK.
+        assert!(run
+            .find("my closeEverything(procName)\n\t\treturn \"OK|")
+            .is_some());
+    }
+
     #[test]
     fn every_screen_step_is_written_to_the_log_with_its_answer_and_its_time() {
         let lines = crate::link::log_capture::capture(|| {

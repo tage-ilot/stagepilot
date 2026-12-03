@@ -165,15 +165,15 @@ describe("the Presenter Link states", { timeout: 450000 }, () => {
     await waitFor(() => expect(within(li).getAllByRole("radio").map((radio) => radio.getAttribute("aria-checked"))).toEqual(["false", "true"]), WAIT);
   });
 
-  it("a Playback item that is not a song is a plain row: Other item, nothing to import, and the other songs still go", async () => {
+  it("a Playback item that is not a song is a plain row: Other item, nothing to import, no pick and no failure", async () => {
     draw();
-    await waitFor(() => expect(hook("not-a-song", "add-songs-preview")()).toBeInTheDocument(), WAIT);
-    const rows = within(sample("not-a-song")).getAllByTestId("add-songs-preview-song");
-    const firm = rows.find((row) => row.textContent?.includes("Firm Foundation"))!;
-    expect(firm).toHaveTextContent("Other item");
-    expect(firm).toHaveTextContent("Playback item: nothing to import");
-    expect(within(sample("not-a-song")).getByTestId("add-songs-summary")).toHaveTextContent("3 to add");
-    expect(within(sample("not-a-song")).getByTestId("add-songs-summary")).not.toHaveTextContent("can't");
+    await waitFor(() => expect(hook("not-a-song", "add-songs-summary")()).toBeInTheDocument(), WAIT);
+    // 2 go in, 1 cannot be mapped (Firm Foundation); the soundbed is counted as none of these.
+    expect(hook("not-a-song", "add-songs-summary")()).toHaveTextContent("2 to add \u00B7 1 can't map");
+    const row = within(sample("not-a-song")).getByText("Soft Piano Soundbed").closest("li")!;
+    expect(row).toHaveTextContent("Other item");
+    expect(row).toHaveTextContent("Playback item: nothing to import");
+    expect(within(row as HTMLElement).queryByRole("radio")).toBeNull();
   });
 
   it("every status in one preview: the four of the old screenshot, then will import, can't map, no mtID, check, ready and new copy", async () => {

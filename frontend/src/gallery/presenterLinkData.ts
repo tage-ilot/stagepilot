@@ -85,9 +85,9 @@ export const PREVIEW_PLAYBACK_STOPPED = planOf([
   row({ ref_id: REF(2), title: "Gratitude", content_id: 31877, key: "A", action: "reuse", file: "Gratitude (1)" }),
   row({ ref_id: REF(3), title: "Firm Foundation", content_id: 8412, key: "E", action: "blocked", file: null, reason: "These sections have no group with that name in the song: Bridge. Nothing is made for this song." }),
 ]);
-/** The same four with Firm Foundation as a Playback item that is not a song (a soundbed, content type 33): a plain row, nothing to import, no pick and no failure. */
-export const PREVIEW_NOT_A_SONG = planOf(PREVIEW_PLAYBACK_STOPPED.songs.map((s) => (s.title === "Firm Foundation"
-  ? row({ ref_id: REF(3), title: "Firm Foundation", content_id: 8412, content_type_id: 33, action: "not_a_song", file: null, source: null, reason: "Playback item, not a song: nothing to import." })
+/** The same four with Gratitude as a Playback item that is not a song (a soundbed, content type 33): a plain row, nothing to import, no pick and no failure; the blocked song still stops the preview. */
+export const PREVIEW_NOT_A_SONG = planOf(PREVIEW_PLAYBACK_STOPPED.songs.map((s) => (s.title === "Gratitude"
+  ? row({ ref_id: REF(2), title: "Soft Piano Soundbed", content_id: 70, content_type_id: 33, action: "not_a_song", file: null, source: null, reason: "Playback item, not a song: nothing to import." })
   : s)));
 /** The preview with EVERY status (the four of Hunter's screenshot first, then the rest): one chip and at most one short phrase each. */
 const MAC = "ProPresenter does not have this song and it cannot be imported from here. Importing a song needs a Mac; this computer is not one.";

@@ -329,7 +329,9 @@ mod tests {
 
     /// Verse (slides 0-1) and Chorus (2-3) on an arrangement that cut 10 s out of the Verse's front: Count Off 0-5 (original 0-5),
     /// Verse 5-15 (original 15-25), Chorus 15-25 (original 25-35).
-    fn song() -> (SongMap, Vec<Section>, Vec<Option<(f64, f64)>>) {
+    type Song = (SongMap, Vec<Section>, Vec<Option<(f64, f64)>>);
+
+    fn song() -> Song {
         let (sections, original) = cut_once();
         let map = SongMap::new(
             vec![group("Count Off", 1), group("Verse", 2), group("Chorus", 2)],
