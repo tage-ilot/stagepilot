@@ -345,6 +345,8 @@ pub struct Schedule {
     pub playback_lines: Option<usize>,
     /// The highest slide number among the cues given, whether or not they were used (for the plan's summary line).
     pub cue_max_slide: Option<u32>,
+    /// Cues not used because their slide is in a group the `Playback` arrangement does not play (0 when all are used).
+    pub skipped_cues: usize,
 }
 
 /// The section position `k` for a time: the latest section with `start - 2 s <= time_s` that the time is also before the end of.
@@ -401,6 +403,8 @@ pub struct Alignment {
 #[derive(Debug, Clone, PartialEq)]
 pub struct CuePlan {
     pub steps: Vec<Step>,
+    /// Cues left out because their slide is in a group the `Playback` arrangement does not play (see [`drop_unplayed`]).
+    pub skipped: usize,
     /// `None` for the exact layout (nothing was added to the file).
     pub alignment: Option<Alignment>,
 }
@@ -488,17 +492,24 @@ fn exact_or_aligned(
     if total == 0 || numbered > total {
         return Err(mismatch);
     }
+    let extras = total - numbered;
+    if extras > MAX_EXTRA_CUES {
+        return Err(mismatch);
+    }
+    // Cues for slides of a group the Playback arrangement does not play (Playback's template puts the song's Intro lines inside the
+    // first verse) cannot be fired: there is no slide number for them. A few are left out and counted (the status says so); many
+    // are not a few lines but a template that does not fit, and the cues are refused as before.
+    let (kept, skipped) = drop_unplayed(map, sorted, extras);
+    let sorted = kept.as_slice();
     if numbered != total {
-        let extras = total - numbered;
-        if extras > MAX_EXTRA_CUES {
-            return Err(mismatch);
-        }
-        return align(map, sections, sorted, extras, mismatch);
+        return align(map, sections, sorted, extras, mismatch).map(|plan| CuePlan { skipped, ..plan });
     }
     let sections_of = if map.arrangement.len() == sections.len() {
-        assign(map, sections, sorted, &|g| map.groups[g].cues)?
+        assign(map, sections, sorted, &|g| map.groups[g].cues, &|slide| {
+            map.group_of_raw(slide as usize)
+        })?
     } else {
-        late_sections(sections, sorted)?
+        late_sections(sections, sorted, &|_, _| false)?
     };
     let mut steps = Vec::with_capacity(sorted.len());
     for (cue, k) in sorted.iter().zip(sections_of) {
@@ -521,7 +532,30 @@ fn exact_or_aligned(
     Ok(CuePlan {
         steps,
         alignment: None,
+        skipped,
     })
+}
+
+/// Most cues (and at most one in ten) that may be left out for lying in a group the arrangement does not play.
+const MAX_UNPLAYED_CUES: usize = 8;
+
+/// The cues without those whose slide is in a group the `Playback` arrangement does not play at all (whatever the `extras` the file
+/// has in front of it), and how many that was. Everything is kept when they are more than [`MAX_UNPLAYED_CUES`] or a tenth of the cues.
+fn drop_unplayed(map: &SongMap, sorted: &[LyricCue], extras: usize) -> (Vec<LyricCue>, usize) {
+    let unplayed = |cue: &LyricCue| {
+        (0..=extras).all(|d| {
+            map.group_of_raw(cue.slide as usize + d)
+                .is_some_and(|g| !map.arrangement.contains(&g))
+        })
+    };
+    let count = sorted.iter().filter(|c| unplayed(c)).count();
+    if count == 0 || count > MAX_UNPLAYED_CUES || count * 10 > sorted.len() {
+        return (sorted.to_vec(), 0);
+    }
+    (
+        sorted.iter().filter(|c| !unplayed(c)).copied().collect(),
+        count,
+    )
 }
 
 /// The section position of a cue by its time, or why it has none.
@@ -539,12 +573,15 @@ fn section_for(sections: &[Section], cue: &LyricCue) -> Result<usize, CueProblem
 }
 
 /// The section a cue could belong to, looking up to [`SECTION_LEAD_MAX_S`] ahead: the section `section_for` finds, or the next
-/// one when the cue comes within that time of its start and an earlier cue already sits in the section `section_for` finds or
-/// later (so this cue is not the first of that section, and may well be the first slide of the next one). A section's own first
-/// cue is never moved on, however short the section.
+/// one when the cue comes within that time of its start and either an earlier cue already sits in the section `section_for`
+/// finds or later (so this cue is not the first of that section, and may well be the first slide of the next one), or the cue's
+/// slide is one the section it falls in does not hold but the next one does (`starts_next`: the Count Off holds only its blank
+/// slide, so the first lyric cue a bar early belongs to the first verse, even though no cue came before it). A section's own
+/// first cue is never moved on, however short the section.
 pub(super) fn late_sections(
     sections: &[Section],
     sorted: &[LyricCue],
+    starts_next: &dyn Fn(&LyricCue, usize) -> bool,
 ) -> Result<Vec<usize>, CueProblem> {
     let mut placed: Vec<usize> = Vec::with_capacity(sorted.len());
     for cue in sorted {
@@ -552,13 +589,26 @@ pub(super) fn late_sections(
         let far = sections
             .get(k + 1)
             .is_some_and(|next| next.start - SECTION_LEAD_MAX_S <= cue.time_s);
-        placed.push(if far && placed.last().is_some_and(|before| *before >= k) {
-            k + 1
-        } else {
-            k
-        });
+        let moves = far
+            && (placed.last().is_some_and(|before| *before >= k) || starts_next(cue, k));
+        placed.push(if moves { k + 1 } else { k });
     }
     Ok(placed)
+}
+
+/// Whether a cue in section position `k` belongs to the section after it by its slide alone: the file group its slide is in (the
+/// `group_of` of the numbering the cues use) is not the one section `k` plays and is the one section `k + 1` plays.
+fn plays_next(
+    map: &SongMap,
+    group_of: &dyn Fn(u32) -> Option<usize>,
+    cue: &LyricCue,
+    k: usize,
+) -> bool {
+    let Some(group) = group_of(cue.slide) else {
+        return false;
+    };
+    map.arrangement.get(k).is_some_and(|here| *here != group)
+        && map.arrangement.get(k + 1) == Some(&group)
 }
 
 /// The arrangement entry (the section) of each cue. A cue just before the next section starts and still inside the one before
@@ -570,8 +620,11 @@ pub(super) fn assign(
     sections: &[Section],
     sorted: &[LyricCue],
     room: &dyn Fn(usize) -> usize,
+    group_of: &dyn Fn(u32) -> Option<usize>,
 ) -> Result<Vec<usize>, CueProblem> {
-    let late = late_sections(sections, sorted)?;
+    let late = late_sections(sections, sorted, &|cue, k| {
+        plays_next(map, group_of, cue, k)
+    })?;
     let mut entry: Vec<usize> = Vec::with_capacity(sorted.len());
     let mut seen: Vec<Option<(u32, u32)>> = vec![None; sections.len()];
     for (i, cue) in sorted.iter().enumerate() {
@@ -666,7 +719,16 @@ pub fn align(
 ) -> Result<CuePlan, CueProblem> {
     // Which sections each cue could be in: the one `section_at` finds and the one before it when the cue is also before that
     // one's end.
-    let late = late_sections(sections, sorted)?;
+    // With extra cues in the file a slide number `s` is the file's cue `s + d`, `d` in `0..=extras`: the cue is only known to
+    // belong elsewhere when every one of those lands outside the section's group.
+    let group_of = |slide: u32| {
+        let mut groups = (0..=extras).map(|d| map.group_of_raw(slide as usize + d));
+        let first = groups.next()?;
+        groups.all(|g| g == first).then_some(first).flatten()
+    };
+    let late = late_sections(sections, sorted, &|cue, k| {
+        plays_next(map, &group_of, cue, k)
+    })?;
     let early: Vec<Option<usize>> = sorted
         .iter()
         .zip(&late)
@@ -931,6 +993,7 @@ impl Search<'_> {
             }
         }
         CuePlan {
+            skipped: 0,
             steps,
             alignment: Some(Alignment {
                 extras: self.extras,
@@ -1053,6 +1116,7 @@ pub fn build_schedule(
             alignment: plan.alignment,
             playback_lines,
             cue_max_slide,
+            skipped_cues: plan.skipped,
         }),
         Err(problem) => Ok(Schedule {
             source: Source::Bars,
@@ -1062,6 +1126,7 @@ pub fn build_schedule(
             alignment: None,
             playback_lines,
             cue_max_slide,
+            skipped_cues: 0,
         }),
     }
 }
@@ -1095,6 +1160,8 @@ pub fn schedule_for_song(
 
 #[cfg(test)]
 mod align_tests;
+#[cfg(test)]
+mod count_off_tests;
 #[cfg(test)]
 mod lines_tests;
 #[cfg(test)]

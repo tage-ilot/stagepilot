@@ -42,7 +42,7 @@ pub fn by_sections(
     if map.arrangement.len() != sections.len() || sorted.is_empty() {
         return Err(mismatch);
     }
-    let entry = super::late_sections(sections, sorted)?;
+    let entry = super::late_sections(sections, sorted, &|_, _| false)?;
     let mut in_section: Vec<Vec<usize>> = vec![Vec::new(); sections.len()];
     for (i, k) in entry.iter().enumerate() {
         in_section[*k].push(i);
@@ -133,6 +133,7 @@ pub fn by_sections(
     }
     let check_section = steps.first().map_or(0, |s| s.section_index);
     Ok(CuePlan {
+        skipped: 0,
         steps,
         alignment: Some(Alignment {
             extras: 0,

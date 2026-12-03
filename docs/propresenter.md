@@ -743,6 +743,7 @@ Each plan song says, in the words of the screen:
 | `cues_aligned` | Following by Playback cues, aligned with extra slides (check the first slide of Intro) |
 | `cues_by_lines` | Aligned by lines (Playback 2 per slide, the file 1 per slide) (followed by cues; `advice`: Matching the template is still best: in Playback choose a ProPresenter 1 Line Template for this song) |
 | `cues_by_section` | Aligned by section (Playback has fewer slides than the file) (followed by cues; `advice`: Matching the template is still best: in Playback choose a ProPresenter 1 Line Template for this song) |
+| `cues_skipping` | Following by Playback cues, 4 cues left out (slides the Playback arrangement does not play, like an Intro group) (followed by cues) |
 | `bars` | Following by bars (no Playback cues) (`advice`: No cues: in Playback choose a ProPresenter 1 Line Template for this song; the 2 or 4 Line Template when the file's slides have 2 or 4 lines) |
 | `cues_do_not_match` | Cues do not match the file (cues go to slide N, file has M cues) (followed by bars; `advice`: In Playback choose the ProPresenter 2 Line Template for this song) |
 | `bars_cues_unusable` | Following by bars (cues not used: a cue after the song end / a cue is in no section / ...) |

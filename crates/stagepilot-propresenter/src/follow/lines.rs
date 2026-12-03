@@ -55,7 +55,12 @@ fn assign(
     sorted: &[LyricCue],
     shape: &Shape,
 ) -> Result<Vec<usize>, CueProblem> {
-    super::assign(map, sections, sorted, &|g| shape.slides[g])
+    super::assign(map, sections, sorted, &|g| shape.slides[g], &|slide| {
+        // The last group that has slides and starts at or before this slide number.
+        (0..shape.slides.len())
+            .rev()
+            .find(|g| shape.slides[*g] > 0 && shape.start[*g] <= slide as usize)
+    })
 }
 
 /// The lowest and highest slide played in each file group, over every section that holds the group.
@@ -256,6 +261,7 @@ pub fn by_lines(
     }
     let check_section = steps.first().map_or(0, |s| s.section_index);
     Ok(CuePlan {
+        skipped: 0,
         steps,
         alignment: Some(Alignment {
             extras: 0,

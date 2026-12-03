@@ -80,6 +80,11 @@ pub enum Readiness {
     /// Followed by cues whose count per section is not the file's, whatever the lines (a real 4 Line series): each section's
     /// slides are spread over the file's slides of that section. Check.
     CuesBySection,
+    /// Followed by cues, but `skipped` of them are for slides of a group the `Playback` arrangement does not play (Playback's
+    /// template shows such lines inside another section): those are not fired and the slide before stays up. Check.
+    CuesSkipping {
+        skipped: usize,
+    },
     /// Followed by bars; `Some` is the test the cues failed (`None`: it has no cues, which is the plain case).
     Bars(Option<CueProblem>),
     NotInPlayback,
@@ -110,6 +115,10 @@ impl Readiness {
                 "Aligned by lines (Playback {playback} per slide, the file {file} per slide)"
             ),
             Self::CuesBySection => CUES_BY_SECTION.to_string(),
+            Self::CuesSkipping { skipped } => format!(
+                "{FOLLOWING_BY_CUES}, {skipped} cue{} left out (slides the Playback arrangement does not play, like an Intro group)",
+                if *skipped == 1 { "" } else { "s" }
+            ),
             Self::Bars(None | Some(CueProblem::NoCues | CueProblem::TooFew { .. })) => {
                 FOLLOWING_BY_BARS.to_string()
             }
@@ -163,7 +172,8 @@ impl Readiness {
             Self::Cues
             | Self::CuesAligned { .. }
             | Self::CuesByLines { .. }
-            | Self::CuesBySection => Some("cues"),
+            | Self::CuesBySection
+            | Self::CuesSkipping { .. } => Some("cues"),
             Self::Bars(_) => Some("bars"),
             _ => None,
         }
@@ -176,6 +186,7 @@ impl Readiness {
             Self::CuesAligned { .. } => "cues_aligned",
             Self::CuesByLines { .. } => "cues_by_lines",
             Self::CuesBySection => "cues_by_section",
+            Self::CuesSkipping { .. } => "cues_skipping",
             Self::Bars(None | Some(CueProblem::NoCues | CueProblem::TooFew { .. })) => "bars",
             Self::Bars(Some(CueProblem::Mismatch { .. })) => "cues_do_not_match",
             Self::Bars(Some(_)) => "bars_cues_unusable",
@@ -390,6 +401,11 @@ impl Preparer {
                     let not_authorised = self.not_authorised(api, &uuid).await;
                     let readiness = match prepared.schedule.source {
                         Source::Cues => match &prepared.schedule.alignment {
+                            None if prepared.schedule.skipped_cues > 0 => {
+                                Readiness::CuesSkipping {
+                                    skipped: prepared.schedule.skipped_cues,
+                                }
+                            }
                             None => Readiness::Cues,
                             Some(Alignment {
                                 lines: Some(fit), ..
