@@ -502,7 +502,8 @@ fn exact_or_aligned(
     let (kept, skipped) = drop_unplayed(map, sorted, extras);
     let sorted = kept.as_slice();
     if numbered != total {
-        return align(map, sections, sorted, extras, mismatch).map(|plan| CuePlan { skipped, ..plan });
+        return align(map, sections, sorted, extras, mismatch)
+            .map(|plan| CuePlan { skipped, ..plan });
     }
     let sections_of = if map.arrangement.len() == sections.len() {
         assign(map, sections, sorted, &|g| map.groups[g].cues, &|slide| {
@@ -589,8 +590,8 @@ pub(super) fn late_sections(
         let far = sections
             .get(k + 1)
             .is_some_and(|next| next.start - SECTION_LEAD_MAX_S <= cue.time_s);
-        let moves = far
-            && (placed.last().is_some_and(|before| *before >= k) || starts_next(cue, k));
+        let moves =
+            far && (placed.last().is_some_and(|before| *before >= k) || starts_next(cue, k));
         placed.push(if moves { k + 1 } else { k });
     }
     Ok(placed)

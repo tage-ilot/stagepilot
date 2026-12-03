@@ -285,6 +285,9 @@ pub(crate) struct World {
     /// The files of the Playback library with their times.
     pub playback: Vec<LibraryFile>,
     pub playlist: PlaylistRef,
+    /// How many playlists ProPresenter lists under this playlist's name (1: the name is its own). ProPresenter's API cannot delete a
+    /// playlist, so a test's leftovers make this more than 1; its screen finds a playlist by name only.
+    pub same_name: usize,
     pub playlist_json: Value,
     /// The Playback library as ProPresenter lists it (when it lists it).
     pub entries: Vec<LibraryEntry>,
@@ -307,9 +310,14 @@ impl AddSongs {
         };
         let playlists = self.api.playlists().await.map_err(PlanError::Api)?;
         let playlist = playlists
-            .into_iter()
+            .iter()
             .find(|p| p.uuid.eq_ignore_ascii_case(playlist_id))
+            .cloned()
             .ok_or(PlanError::PlaylistNotFound)?;
+        let same_name = playlists
+            .iter()
+            .filter(|p| p.name.trim().eq_ignore_ascii_case(playlist.name.trim()))
+            .count();
         let playlist_json = self
             .api
             .playlist(&playlist.uuid)
@@ -325,6 +333,7 @@ impl AddSongs {
             index,
             playback,
             playlist,
+            same_name,
             playlist_json,
             entries,
             songs: Vec::new(),
@@ -420,6 +429,12 @@ impl AddSongs {
         if already > 0 {
             warnings.push(format!(
                 "{already} of these songs are already in the playlist and will not be added again."
+            ));
+        }
+        if world.same_name > 1 {
+            warnings.push(format!(
+                "ProPresenter has {} playlists named \"{}\" (its API cannot delete a playlist, so leftovers of a test pile up). StagePilot writes to the one you chose, but ProPresenter's screen finds a playlist by its name only: a song added through the screen cannot be moved into place while the name is not unique. Rename or delete the others in ProPresenter first.",
+                world.same_name, world.playlist.name
             ));
         }
         let playlist = PlaylistPlan {

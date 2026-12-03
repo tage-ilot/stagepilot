@@ -38,7 +38,7 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-__version__ = "0.1.4"
+__version__ = "0.1.5"
 
 HOME = os.path.expanduser("~")
 APP_SUPPORT = os.path.join(HOME, "Library", "Application Support", "ProPresenterLink")
@@ -1515,7 +1515,8 @@ PLAYLIST_ADD_APPLESCRIPT = r'''-- ProPresenter Link: add ONE song to a playlist 
 -- not opened, which its API refuses in a playlist.
 -- Arguments: 1 the library (it is already selected on screen), 2 the song's row (the file's name without .pro), 3 the playlist's name,
 -- 4 the playlist's place among the playlists from 0, 5 how many playlists ProPresenter lists, 6 the item the song goes right after
--- ("" leaves it at the end). Values are only ever compared with what is on screen, never typed.
+-- ("" leaves it at the end), 7 the folder of the screen programs, 8 how many libraries ProPresenter lists, 9 (optional) "move": only
+-- move a song that is already in the playlist. Values are only ever compared with what is on screen, never typed.
 -- It touches only: the menu entry Window > ProPresenter (only when ProPresenter's main window is closed), the one row named like the song (a right-click menu on it), that menu's Add to entry and ONE entry of its submenu.
 -- It presses Escape to close that menu at an unexpected thing. It types nothing else and clicks nothing else.
 -- The mouse drag itself is made by drag.swift (a real mouse event), from the two points this script prints.
@@ -1655,7 +1656,7 @@ on run argv
 	set procName to "ProPresenter"
 	set stepName to "start"
 	try
-		if (count of argv) is not 8 then error "The script needs the library, the song, the playlist, its place, how many playlists there are, the item to go after, the folder of the screen programs and how many libraries there are."
+		if (count of argv) is not 8 and (count of argv) is not 9 then error "The script needs the library, the song, the playlist, its place, how many playlists there are, the item to go after, the folder of the screen programs and how many libraries there are (and \"move\" to only move a song that is already in the playlist)."
 		set libraryName to item 1 of argv
 		set itemName to item 2 of argv
 		set playlistName to item 3 of argv
@@ -1664,6 +1665,9 @@ on run argv
 		set afterName to item 6 of argv
 		set scriptDir to item 7 of argv
 		set libraryCount to (item 8 of argv) as integer
+		-- A ninth argument "move": the song is already in the playlist (a first try could not move it): nothing is added again, the
+		-- playlist is selected again and only the place of the song's row is worked out.
+		set moveOnly to ((count of argv) is 9 and (item 9 of argv) is "move")
 		if itemName is "" or playlistName is "" then error "The song or the playlist has no name."
 		if playlistIndex < 0 or playlistCount < 1 or playlistIndex >= playlistCount then error "The playlist's place is not valid."
 
@@ -1675,6 +1679,7 @@ on run argv
 		my ensureMainWindow(procName)
 		my assertFront(procName)
 
+		if not moveOnly then
 		set stepName to "find the song's row"
 		tell application "System Events"
 			tell process procName
@@ -1720,6 +1725,7 @@ on run argv
 			key code 36
 		end tell
 		delay 1.2
+		end if
 
 		-- From here on the song IS in the playlist: nothing below is an error, it only says why it was not moved.
 		set stepName to "find the song in the playlist"
@@ -2044,7 +2050,8 @@ def playlist_add(request):
             _, step, message = (line.split("|", 2) + ["", ""])[:3]
             raise Refused(502, "screen", "The add stopped at the step \"%s\": %s" % (step, message))
         if line == "ADDED" or line.startswith("ADDED|"):
-            return {"moved": False}
+            why = line[len("ADDED|"):].strip()[:300] if line.startswith("ADDED|") else ""
+            return {"moved": False, "not_moved": why} if why else {"moved": False}
         parts = line.split("|")
         if parts[0] != "DRAG" or len(parts) != 5 or not all(p.isdigit() and int(p) < 20000 for p in parts[1:]):
             raise Refused(502, "screen", "The screen script gave an answer that was not understood.")

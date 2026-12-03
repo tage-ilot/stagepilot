@@ -658,6 +658,7 @@ async fn a_look_that_macos_holds_is_joined_not_repeated_and_giving_up_does_not_s
 struct RecordingScreen {
     imports: Mutex<Vec<ImportRequest>>,
     adds: Mutex<Vec<ScreenAdd>>,
+    moves: Mutex<Vec<ScreenAdd>>,
     target: Mutex<Option<PathBuf>>,
 }
 
@@ -680,9 +681,13 @@ impl Screen for RecordingScreen {
         }
         Ok(())
     }
-    async fn playlist_add(&self, request: &ScreenAdd) -> Result<(), LinkError> {
+    async fn playlist_add(&self, request: &ScreenAdd) -> Result<Option<String>, LinkError> {
         self.adds.lock().unwrap().push(request.clone());
-        Ok(())
+        Ok(None)
+    }
+    async fn playlist_move(&self, request: &ScreenAdd) -> Result<Option<String>, LinkError> {
+        self.moves.lock().unwrap().push(request.clone());
+        Ok(Some("a reason".into()))
     }
     async fn select_library(&self, _: &str) -> SelectOutcome {
         SelectOutcome {
@@ -763,7 +768,20 @@ async fn adding_to_a_playlist_on_screen_checks_its_names_and_uses_the_screen_onc
         libraries: 2,
         after: Some("Worship".into()),
     };
-    assert_eq!(host.playlist_add_by_screen(&ask).await, Ok(()));
+    assert_eq!(host.playlist_add_by_screen(&ask).await, Ok(None));
+    // Moving a song that is already there uses the screen's move and keeps its reason; the same name checks apply.
+    assert_eq!(
+        host.playlist_move_by_screen(&ask).await,
+        Ok(Some("a reason".to_string()))
+    );
+    assert_eq!(screen.moves.lock().unwrap().len(), 1);
+    assert!(host
+        .playlist_move_by_screen(&ScreenAdd {
+            item: "a\nb".into(),
+            ..ask.clone()
+        })
+        .await
+        .is_err());
     assert_eq!(*screen.adds.lock().unwrap(), vec![ask.clone()]);
     for bad in [
         ScreenAdd {

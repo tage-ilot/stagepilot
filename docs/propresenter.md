@@ -247,7 +247,7 @@ number of libraries (`GET /v1/libraries`) and the folder of the screen programs;
 odd counts stop with nothing added (a wrong count would choose a library). The playlist is always read back and a song is reported
 as added only when it is in the planned place. Measured on the iMac: about 25 s per song. A copy that could not be added
 keeps the `not_opened` status and its hand-written sentence, after the reason. Windows keeps the old message and no screen step is
-tried. The helper has the same steps as `POST /playlist-add` (helper 0.1.4, which also takes `libraries`).
+tried. The helper has the same steps as `POST /playlist-add` (helper 0.1.5, which also takes `libraries` and answers `not_moved` with the reason a song was not moved).
 
 **Copies listed WITHOUT an id (BUILD-17).** On ProPresenter 19.0.1 a copy StagePilot made is listed in `GET /v1/library/<Playback>`
 by its plain file name with an EMPTY `uuid` (copies ProPresenter opened and saved are listed with a uuid and `- [ Playback ]`).

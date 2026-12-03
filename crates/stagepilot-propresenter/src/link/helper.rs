@@ -593,7 +593,10 @@ impl ProPresenterHost for HelperHost {
             .ok_or(LinkError::Unreadable)
     }
 
-    async fn playlist_add_by_screen(&self, request: &ScreenAdd) -> Result<(), LinkError> {
+    async fn playlist_add_by_screen(
+        &self,
+        request: &ScreenAdd,
+    ) -> Result<Option<String>, LinkError> {
         let body = json!({
             "library": library_name(&request.library)?,
             "item": screen_name(&request.item)?,
@@ -608,7 +611,7 @@ impl ProPresenterHost for HelperHost {
         });
         self.post_json("/playlist-add", &body, PLAYLIST_ADD_TIME)
             .await
-            .map(|_| ())
+            .map(|answer| super::companion::not_moved(&answer))
     }
 
     async fn select_library(&self, name: &str) -> Result<SelectOutcome, LinkError> {

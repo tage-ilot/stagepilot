@@ -631,7 +631,10 @@ impl ProPresenterHost for LocalHost {
         Ok(self.screen.select_library(name).await)
     }
 
-    async fn playlist_add_by_screen(&self, request: &ScreenAdd) -> Result<(), LinkError> {
+    async fn playlist_add_by_screen(
+        &self,
+        request: &ScreenAdd,
+    ) -> Result<Option<String>, LinkError> {
         library_name(&request.library)?;
         screen_name(&request.item)?;
         screen_name(&request.playlist)?;
@@ -651,6 +654,31 @@ impl ProPresenterHost for LocalHost {
             ));
         };
         self.screen.playlist_add(request).await
+    }
+
+    async fn playlist_move_by_screen(
+        &self,
+        request: &ScreenAdd,
+    ) -> Result<Option<String>, LinkError> {
+        library_name(&request.library)?;
+        screen_name(&request.item)?;
+        screen_name(&request.playlist)?;
+        if let Some(after) = &request.after {
+            screen_name(after)?;
+        }
+        let (can_control, blocker) = self.screen.access().await;
+        if !can_control {
+            return Err(LinkError::CannotImport(
+                blocker.unwrap_or_else(|| NOT_A_MAC.to_string()),
+            ));
+        }
+        // One screen job at a time, the same lock as an import.
+        let Ok(_one_at_a_time) = self.one_import.try_lock() else {
+            return Err(LinkError::Busy(
+                "Another job is using ProPresenter's screen right now.".into(),
+            ));
+        };
+        self.screen.playlist_move(request).await
     }
 
     async fn screen_locked(&self) -> Option<bool> {

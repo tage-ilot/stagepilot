@@ -401,11 +401,9 @@ impl Preparer {
                     let not_authorised = self.not_authorised(api, &uuid).await;
                     let readiness = match prepared.schedule.source {
                         Source::Cues => match &prepared.schedule.alignment {
-                            None if prepared.schedule.skipped_cues > 0 => {
-                                Readiness::CuesSkipping {
-                                    skipped: prepared.schedule.skipped_cues,
-                                }
-                            }
+                            None if prepared.schedule.skipped_cues > 0 => Readiness::CuesSkipping {
+                                skipped: prepared.schedule.skipped_cues,
+                            },
                             None => Readiness::Cues,
                             Some(Alignment {
                                 lines: Some(fit), ..

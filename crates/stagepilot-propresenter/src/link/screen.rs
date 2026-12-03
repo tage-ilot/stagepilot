@@ -68,9 +68,17 @@ pub trait Screen: Send + Sync {
         .await
     }
     /// Adds a song to a playlist through ProPresenter's own screen and moves its row (see `ProPresenterHost::playlist_add_by_screen`).
-    async fn playlist_add(&self, _request: &ScreenAdd) -> Result<(), LinkError> {
+    /// `Ok(None)`: it is in place; `Ok(Some(why))`: it was added but the script could not move it, and says why.
+    async fn playlist_add(&self, _request: &ScreenAdd) -> Result<Option<String>, LinkError> {
         Err(LinkError::CannotImport(
             "Adding a song to a playlist on screen is not possible from here.".into(),
+        ))
+    }
+    /// Only moves a song that is already in the playlist (the playlist is selected again first), the way `playlist_add` does after
+    /// it has added it. A separate job so that a Companion that does not know it refuses it instead of adding the song again.
+    async fn playlist_move(&self, _request: &ScreenAdd) -> Result<Option<String>, LinkError> {
+        Err(LinkError::CannotImport(
+            "Moving a song in a playlist on screen is not possible from here.".into(),
         ))
     }
     /// Best effort selection of a library row.
@@ -201,6 +209,60 @@ impl MacScreen {
         tokio::time::sleep(Duration::from_millis(1200)).await;
     }
 
+    /// The playlist script (adds the song, or with `move_only` only moves it) and, when it asks for one, the drag.
+    async fn playlist_job(
+        &self,
+        request: &ScreenAdd,
+        move_only: bool,
+    ) -> Result<Option<String>, LinkError> {
+        if !cfg!(target_os = "macos") {
+            return Err(LinkError::CannotImport(NOT_A_MAC.to_string()));
+        }
+        self.step_allowed().await.map_err(LinkError::CannotImport)?;
+        // The script right-clicks and clicks through these two small programs, which sit beside it; it gets their folder.
+        self.script("rclick.swift", RCLICK_SWIFT)
+            .and_then(|_| self.script("click.swift", CLICK_SWIFT))
+            .map_err(|_| LinkError::Io("The screen programs could not be prepared.".into()))?;
+        let folder = format!("{}/", self.dir.display());
+        let args = playlist_add_args(request, &folder, move_only);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        // ProPresenter must be the front app before anything is clicked.
+        self.activate_propresenter().await;
+        let line = self
+            .run(
+                "playlist_add.applescript",
+                PLAYLIST_ADD,
+                &args,
+                PLAYLIST_ADD_TIMEOUT,
+            )
+            .await?;
+        match parse_playlist_add_answer(&line)? {
+            AddAnswer::Added(why) => Ok(why),
+            AddAnswer::Drag(drag) => {
+                let script = self
+                    .script("drag.swift", DRAG_SWIFT)
+                    .map_err(|_| LinkError::Io("The drag program could not be prepared.".into()))?;
+                let run = tokio::process::Command::new("/usr/bin/xcrun")
+                    .arg("swift")
+                    .arg(script)
+                    .args(drag.args())
+                    .stdin(std::process::Stdio::null())
+                    .kill_on_drop(true)
+                    .output();
+                match tokio::time::timeout(PLAYLIST_ADD_TIMEOUT, run).await {
+                    Ok(Ok(output)) if output.status.success() => Ok(None),
+                    Ok(Ok(output)) if output.status.code() == Some(NOT_TRUSTED_EXIT) => {
+                        Err(LinkError::CannotImport(NO_ACCESS.to_string()))
+                    }
+                    _ => Err(LinkError::Screen {
+                        step: "move the song".into(),
+                        message: "The song's row could not be dragged to its place.".into(),
+                    }),
+                }
+            }
+        }
+    }
+
     /// The last line osascript printed.
     async fn run(
         &self,
@@ -325,53 +387,12 @@ impl Screen for MacScreen {
         parse_import_answer(&line)
     }
 
-    async fn playlist_add(&self, request: &ScreenAdd) -> Result<(), LinkError> {
-        if !cfg!(target_os = "macos") {
-            return Err(LinkError::CannotImport(NOT_A_MAC.to_string()));
-        }
-        self.step_allowed().await.map_err(LinkError::CannotImport)?;
-        // The script right-clicks and clicks through these two small programs, which sit beside it; it gets their folder.
-        self.script("rclick.swift", RCLICK_SWIFT)
-            .and_then(|_| self.script("click.swift", CLICK_SWIFT))
-            .map_err(|_| LinkError::Io("The screen programs could not be prepared.".into()))?;
-        let folder = format!("{}/", self.dir.display());
-        let args = playlist_add_args(request, &folder);
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        // ProPresenter must be the front app before anything is clicked.
-        self.activate_propresenter().await;
-        let line = self
-            .run(
-                "playlist_add.applescript",
-                PLAYLIST_ADD,
-                &args,
-                PLAYLIST_ADD_TIMEOUT,
-            )
-            .await?;
-        match parse_playlist_add_answer(&line)? {
-            None => Ok(()),
-            Some(drag) => {
-                let script = self
-                    .script("drag.swift", DRAG_SWIFT)
-                    .map_err(|_| LinkError::Io("The drag program could not be prepared.".into()))?;
-                let run = tokio::process::Command::new("/usr/bin/xcrun")
-                    .arg("swift")
-                    .arg(script)
-                    .args(drag.args())
-                    .stdin(std::process::Stdio::null())
-                    .kill_on_drop(true)
-                    .output();
-                match tokio::time::timeout(PLAYLIST_ADD_TIMEOUT, run).await {
-                    Ok(Ok(output)) if output.status.success() => Ok(()),
-                    Ok(Ok(output)) if output.status.code() == Some(NOT_TRUSTED_EXIT) => {
-                        Err(LinkError::CannotImport(NO_ACCESS.to_string()))
-                    }
-                    _ => Err(LinkError::Screen {
-                        step: "move the song".into(),
-                        message: "The song's row could not be dragged to its place.".into(),
-                    }),
-                }
-            }
-        }
+    async fn playlist_add(&self, request: &ScreenAdd) -> Result<Option<String>, LinkError> {
+        self.playlist_job(request, false).await
+    }
+
+    async fn playlist_move(&self, request: &ScreenAdd) -> Result<Option<String>, LinkError> {
+        self.playlist_job(request, true).await
     }
 
     async fn locked(&self) -> Option<bool> {
@@ -516,9 +537,10 @@ pub fn import_args(request: &ImportRequest) -> Vec<String> {
 
 /// The arguments of `playlist_add.applescript`: the library, the song's row, the playlist, its place among the playlists, how many
 /// playlists there are, the item the song goes after (empty: it stays at the end), the folder of the screen programs (with a
-/// trailing slash) and how many libraries ProPresenter lists (the Add to list holds them before the playlists).
-pub fn playlist_add_args(request: &ScreenAdd, programs: &str) -> Vec<String> {
-    vec![
+/// trailing slash), how many libraries ProPresenter lists (the Add to list holds them before the playlists) and, for a song that is
+/// already in the playlist, `move`: only its place is worked out.
+pub fn playlist_add_args(request: &ScreenAdd, programs: &str, move_only: bool) -> Vec<String> {
+    let mut args = vec![
         request.library.clone(),
         request.item.clone(),
         request.playlist.clone(),
@@ -527,7 +549,11 @@ pub fn playlist_add_args(request: &ScreenAdd, programs: &str) -> Vec<String> {
         request.after.clone().unwrap_or_default(),
         programs.to_string(),
         request.libraries.to_string(),
-    ]
+    ];
+    if move_only {
+        args.push("move".to_string());
+    }
+    args
 }
 
 /// The two points of the drag `playlist_add.applescript` asks for (`DRAG|x1|y1|x2|y2`).
@@ -549,17 +575,31 @@ impl Drag {
     }
 }
 
+/// What `playlist_add.applescript` answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AddAnswer {
+    /// The song is in the playlist and nothing is to be dragged; `Some` says why the script could not move it.
+    Added(Option<String>),
+    /// The song's row must now be dragged.
+    Drag(Drag),
+}
+
 /// `playlist_add.applescript`'s answer: `ADDED` (the song is where it should be), `DRAG|x1|y1|x2|y2` (the song's row must now be
 /// dragged from the first point to the second) or `ERR|<step>|<why>`.
-pub fn parse_playlist_add_answer(line: &str) -> Result<Option<Drag>, LinkError> {
-    if line == "ADDED" || line.starts_with("ADDED|") {
-        return Ok(None);
+pub fn parse_playlist_add_answer(line: &str) -> Result<AddAnswer, LinkError> {
+    if line == "ADDED" {
+        return Ok(AddAnswer::Added(None));
+    }
+    if let Some(why) = line.strip_prefix("ADDED|") {
+        // The song is in the playlist; the script says why it could not move it. Kept, never dropped.
+        let why: String = why.trim().chars().take(300).collect();
+        return Ok(AddAnswer::Added((!why.is_empty()).then_some(why)));
     }
     if let Some(rest) = line.strip_prefix("DRAG|") {
         let numbers: Option<Vec<i64>> = rest.split('|').map(|n| n.parse().ok()).collect();
         if let Some([x1, y1, x2, y2]) = numbers.as_deref() {
             if [x1, y1, x2, y2].iter().all(|n| (0..20_000).contains(*n)) {
-                return Ok(Some(Drag {
+                return Ok(AddAnswer::Drag(Drag {
                     from: (*x1, *y1),
                     to: (*x2, *y2),
                 }));
@@ -755,14 +795,22 @@ mod tests {
 
     #[test]
     fn the_answers_of_the_playlist_script_are_read_by_their_first_word() {
-        assert_eq!(parse_playlist_add_answer("ADDED"), Ok(None));
+        assert_eq!(
+            parse_playlist_add_answer("ADDED"),
+            Ok(AddAnswer::Added(None))
+        );
+        // The reason the song was not moved is kept, not dropped.
         assert_eq!(
             parse_playlist_add_answer("ADDED|It was not moved."),
-            Ok(None)
+            Ok(AddAnswer::Added(Some("It was not moved.".into())))
+        );
+        assert_eq!(
+            parse_playlist_add_answer("ADDED|"),
+            Ok(AddAnswer::Added(None))
         );
         assert_eq!(
             parse_playlist_add_answer("DRAG|130|841|130|781"),
-            Ok(Some(Drag {
+            Ok(AddAnswer::Drag(Drag {
                 from: (130, 841),
                 to: (130, 781)
             }))
@@ -938,10 +986,11 @@ mod tests {
             libraries: 3,
             after: None,
         };
-        let add = playlist_add_args(
-            &add,
-            "/Users/x/Library/Application Support/StagePilot/propresenter-link/",
-        );
+        let folder = "/Users/x/Library/Application Support/StagePilot/propresenter-link/";
+        let moving = playlist_add_args(&add, folder, true);
+        assert_eq!(moving.len(), 9);
+        assert_eq!(moving[8], "move");
+        let add = playlist_add_args(&add, folder, false);
         assert_eq!(
             add,
             [

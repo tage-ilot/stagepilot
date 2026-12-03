@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **The Auto-Presenter follows a song whose first lyric cue comes a bar early, inside the Count Off.** Playback sends a verse's first slide up to a bar before the verse; when that is the very first cue of the song it landed in the Count Off and was not moved on to the verse (only later cues were). It now goes to the section that plays its slide. Cues for slides of a group the Playback arrangement does not play at all (The Christ And Cornerstone has two Intro slides cued inside Verse 1) used to send the whole song back to bars with "a cue is in no section"; up to eight of them (and at most a tenth of the cues) are now left out and the status says how many ("Following by Playback cues, 4 cues left out").
+- **The Search import never leaves ProPresenter's Search panel open.** After a refusal (for example "The search shows another song") the panel stayed open and the next import's Search click closed it. The panel is now closed by its close button, then by the toolbar Search button; when it cannot be closed the message says so. A Playback item whose content type is not a song's (a soundbed) is no longer offered a Search import: the preview says "Playback's id 70 is not a MultiTracks song number: this item is a soundbed/other content type".
+- **The screen add says why it could not move a song, and tries once more.** The reason the script gave is now in the job ("Added, but not moved: ..."). A song the read-back finds in the wrong place is moved once more (only the drag, the playlist selected again first) before it is reported, with the reason. The preview says when ProPresenter has two playlists with the same name, because ProPresenter's screen finds a playlist by name only. The ProPresenter Link helper is 0.1.5 for the same change (signature emptied; the release machine signs it).
+
 ## [2.46.1] - 2026-12-01
 
 StagePilot 2.46.1 makes the Presenter Link add songs to a ProPresenter playlist on a real Mac, and it is the first release signed with a Developer ID and notarized by Apple. After this update macOS asks once to allow StagePilot again (Accessibility, and the Microphone for lighting); StagePilot raises the prompt itself.

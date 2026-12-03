@@ -1705,8 +1705,14 @@ mod tests {
             0,
         )
         .expect("a song");
-        assert_eq!((song.content_id, song.content_type_id), (Some(70), Some(30)));
-        assert!(serde_json::to_value(&song).unwrap().get("content_type_id").is_none());
+        assert_eq!(
+            (song.content_id, song.content_type_id),
+            (Some(70), Some(30))
+        );
+        assert!(serde_json::to_value(&song)
+            .unwrap()
+            .get("content_type_id")
+            .is_none());
         let none = parse_song(&json!({"title": "A", "content_id": 5}), 0).expect("a song");
         assert_eq!(none.content_type_id, None);
     }

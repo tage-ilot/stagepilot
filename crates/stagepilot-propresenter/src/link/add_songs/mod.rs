@@ -81,7 +81,8 @@ const OTHER_SONG_CONTENT_TYPES: [u32; 2] = [13, 32];
 /// Whether Playback says this item is not a song (a soundbed, a pad...): its `content_id` is then Playback's own number, not a
 /// MultiTracks song number, so a Search for it finds another song or none. `false` when the type is not known.
 pub fn not_a_song(content_type_id: Option<u32>) -> bool {
-    content_type_id.is_some_and(|t| t != SONG_CONTENT_TYPE && !OTHER_SONG_CONTENT_TYPES.contains(&t))
+    content_type_id
+        .is_some_and(|t| t != SONG_CONTENT_TYPE && !OTHER_SONG_CONTENT_TYPES.contains(&t))
 }
 
 /// Where in the playlist the songs go.

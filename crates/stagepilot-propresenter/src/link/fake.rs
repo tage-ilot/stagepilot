@@ -39,6 +39,14 @@ struct State {
     #[allow(clippy::type_complexity)]
     screen_add_effect:
         Option<std::sync::Arc<dyn Fn(&ScreenAdd) -> Result<(), LinkError> + Send + Sync>>,
+    /// What every screen add answers besides success: why the song was not moved (`None`: nothing).
+    screen_add_why: Option<String>,
+    /// Every move of a song that is already in the playlist, as asked, what it answers and what it does in the world of the test.
+    screen_moves: Vec<ScreenAdd>,
+    screen_move_error: Option<LinkError>,
+    #[allow(clippy::type_complexity)]
+    screen_move_effect:
+        Option<std::sync::Arc<dyn Fn(&ScreenAdd) -> Result<(), LinkError> + Send + Sync>>,
     selected: Vec<String>,
     select_tries: bool,
     select_detail: Option<String>,
@@ -179,6 +187,29 @@ impl FakeHost {
         effect: impl Fn(&ScreenAdd) -> Result<(), LinkError> + Send + Sync + 'static,
     ) {
         self.lock().screen_add_effect = Some(std::sync::Arc::new(effect));
+    }
+
+    /// Every screen add answers that the song was added but not moved, for this reason (`None` clears it).
+    pub fn say_screen_adds_not_moved(&self, why: Option<&str>) {
+        self.lock().screen_add_why = why.map(str::to_string);
+    }
+
+    /// The moves of a song already in a playlist, as they were asked.
+    pub fn screen_moves(&self) -> Vec<ScreenAdd> {
+        self.lock().screen_moves.clone()
+    }
+
+    /// Every move on screen fails with this (`None` clears it).
+    pub fn fail_screen_moves(&self, error: Option<LinkError>) {
+        self.lock().screen_move_error = error;
+    }
+
+    /// What a move on screen does to the test's world. Without it nothing happens.
+    pub fn on_screen_move(
+        &self,
+        effect: impl Fn(&ScreenAdd) -> Result<(), LinkError> + Send + Sync + 'static,
+    ) {
+        self.lock().screen_move_effect = Some(std::sync::Arc::new(effect));
     }
 
     /// The libraries `select_library` was asked for.
@@ -388,7 +419,10 @@ impl ProPresenterHost for FakeHost {
         Ok(file)
     }
 
-    async fn playlist_add_by_screen(&self, request: &ScreenAdd) -> Result<(), LinkError> {
+    async fn playlist_add_by_screen(
+        &self,
+        request: &ScreenAdd,
+    ) -> Result<Option<String>, LinkError> {
         let mut s = self.begin(format!(
             "playlist_add_by_screen({},{},{})",
             request.library, request.item, request.playlist
@@ -406,10 +440,39 @@ impl ProPresenterHost for FakeHost {
         }
         s.screen_adds.push(request.clone());
         let effect = s.screen_add_effect.clone();
+        let why = s.screen_add_why.clone();
         drop(s);
         match effect {
-            Some(effect) => effect(request),
-            None => Ok(()),
+            Some(effect) => effect(request).map(|()| why),
+            None => Ok(why),
+        }
+    }
+
+    async fn playlist_move_by_screen(
+        &self,
+        request: &ScreenAdd,
+    ) -> Result<Option<String>, LinkError> {
+        let mut s = self.begin(format!(
+            "playlist_move_by_screen({},{},{})",
+            request.library, request.item, request.playlist
+        ))?;
+        library_name(&request.library)?;
+        screen_name(&request.item)?;
+        screen_name(&request.playlist)?;
+        if let Some(error) = s.screen_move_error.clone() {
+            return Err(error);
+        }
+        if !s.can_import {
+            return Err(LinkError::CannotImport(s.blocker.clone().unwrap_or_else(
+                || "StagePilot may not control ProPresenter on screen.".into(),
+            )));
+        }
+        s.screen_moves.push(request.clone());
+        let effect = s.screen_move_effect.clone();
+        drop(s);
+        match effect {
+            Some(effect) => effect(request).map(|()| None),
+            None => Ok(None),
         }
     }
 

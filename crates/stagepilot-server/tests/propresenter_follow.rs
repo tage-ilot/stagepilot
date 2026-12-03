@@ -81,6 +81,7 @@ fn library_song(with_cues: bool) -> LibrarySong {
     let mut song = LibrarySong {
         setlist_song_id: Some(11),
         content_id: Some(777),
+        content_type_id: None,
         position: 1,
         title: "Test Song".to_string(),
         key: Some("Eb".to_string()),

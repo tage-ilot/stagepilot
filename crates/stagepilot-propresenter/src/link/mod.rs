@@ -304,10 +304,27 @@ pub trait ProPresenterHost: Send + Sync {
 
     /// Adds `request.item` of the library `request.library` to the playlist through ProPresenter's OWN screen (right-click, Add to,
     /// the playlist) and moves it after `request.after` by dragging its row. macOS only. For a copy ProPresenter lists but has
-    /// not opened, which its API refuses in a playlist. The caller reads the playlist back to see what happened.
-    async fn playlist_add_by_screen(&self, _request: &ScreenAdd) -> Result<(), LinkError> {
+    /// not opened, which its API refuses in a playlist. The caller reads the playlist back to see what happened. `Ok(Some(why))`:
+    /// the song was added but the screen script could not move it, and says why.
+    async fn playlist_add_by_screen(
+        &self,
+        _request: &ScreenAdd,
+    ) -> Result<Option<String>, LinkError> {
         Err(LinkError::CannotImport(
             "This ProPresenter computer cannot add a song to a playlist on screen from here."
+                .into(),
+        ))
+    }
+
+    /// Only the move of `playlist_add_by_screen`, for a song that is already in the playlist: the playlist is selected again and the
+    /// row dragged after `request.after`. Nothing is added. A computer that cannot do it (an older helper or Companion) refuses,
+    /// so a song is never added twice.
+    async fn playlist_move_by_screen(
+        &self,
+        _request: &ScreenAdd,
+    ) -> Result<Option<String>, LinkError> {
+        Err(LinkError::CannotImport(
+            "This ProPresenter computer cannot move a song in a playlist on screen from here."
                 .into(),
         ))
     }

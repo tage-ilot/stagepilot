@@ -60,7 +60,9 @@ fn christ(count_off_slides: usize) -> (SongMap, Vec<Section>, Vec<LyricCue>) {
             } else {
                 pair[1].as_u64().unwrap() as usize
             };
-            let slides = (0..n).map(|c| (g != 0).then(|| format!("g{g}c{c}"))).collect();
+            let slides = (0..n)
+                .map(|c| (g != 0).then(|| format!("g{g}c{c}")))
+                .collect();
             (g as u32, pair[0].as_str().unwrap().to_string(), slides)
         })
         .collect();
@@ -93,7 +95,10 @@ fn the_first_cue_a_bar_inside_the_count_off_belongs_to_the_first_verse() {
     assert_eq!(schedule.steps.len(), 93);
     assert_eq!(schedule.cue_max_slide, Some(70));
     let first = &schedule.steps[0];
-    assert_eq!((first.raw, first.section_index, first.flat_index), (3, 1, 1));
+    assert_eq!(
+        (first.raw, first.section_index, first.flat_index),
+        (3, 1, 1)
+    );
     // Every other cue of the song is on a section that plays its group, in time order.
     let used: Vec<&LyricCue> = cues.iter().filter(|c| c.slide > 2).collect();
     for (step, cue) in schedule.steps.iter().zip(used) {

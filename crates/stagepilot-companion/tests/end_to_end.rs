@@ -22,6 +22,8 @@ struct FakeScreen {
     locked: Mutex<Option<bool>>,
     import_answer: Mutex<String>,
     slow: Mutex<Duration>,
+    /// Why every add says its song was not moved (`None`: it was).
+    not_moved: Mutex<Option<String>>,
 }
 
 impl FakeScreen {
@@ -32,6 +34,7 @@ impl FakeScreen {
             locked: Mutex::new(Some(false)),
             import_answer: Mutex::new("OK|Song.pro".into()),
             slow: Mutex::new(Duration::ZERO),
+            not_moved: Mutex::new(None),
         })
     }
     fn calls(&self) -> Vec<String> {
@@ -72,7 +75,14 @@ impl Screen for FakeScreen {
         let answer = self.import_answer.lock().unwrap().clone();
         parse_import_answer(&answer)
     }
-    async fn playlist_add(&self, request: &ScreenAdd) -> Result<(), LinkError> {
+    async fn playlist_move(&self, request: &ScreenAdd) -> Result<Option<String>, LinkError> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("move {}|{}", request.item, request.playlist));
+        Ok(self.not_moved.lock().unwrap().clone())
+    }
+    async fn playlist_add(&self, request: &ScreenAdd) -> Result<Option<String>, LinkError> {
         self.calls.lock().unwrap().push(format!(
             "add {}|{}|{}|{}|{}|{:?}",
             request.library,
@@ -82,7 +92,7 @@ impl Screen for FakeScreen {
             request.playlists,
             request.after
         ));
-        Ok(())
+        Ok(self.not_moved.lock().unwrap().clone())
     }
     async fn select_library(&self, name: &str) -> SelectOutcome {
         self.calls.lock().unwrap().push(format!("select {name}"));
@@ -236,12 +246,29 @@ async fn stagepilot_drives_the_screen_through_the_companion() {
         })
         .await
         .unwrap();
+    // The reason a song was not moved crosses the wire, for an add and for the move that tries again.
+    *rig.screen.not_moved.lock().unwrap() =
+        Some("The playlist is not exactly once in the sidebar.".into());
+    let ask = ScreenAdd {
+        library: "Playback".into(),
+        item: "Song Name".into(),
+        playlist: "Sunday".into(),
+        playlist_index: 1,
+        playlists: 3,
+        libraries: 2,
+        after: Some("Last".into()),
+    };
+    let why = Some("The playlist is not exactly once in the sidebar.".to_string());
+    assert_eq!(screen.playlist_add(&ask).await.unwrap(), why);
+    assert_eq!(screen.playlist_move(&ask).await.unwrap(), why);
     assert_eq!(
         rig.screen.calls(),
         vec![
             "select Playback".to_string(),
             "import 123456|Song Name|Sunday|Song|Some(2)".to_string(),
             "add Playback|Song Name|Sunday|1|3|Some(\"Last\")".to_string(),
+            "add Playback|Song Name|Sunday|1|3|Some(\"Last\")".to_string(),
+            "move Song Name|Sunday".to_string(),
         ]
     );
 }
@@ -439,7 +466,8 @@ async fn the_companion_refuses_every_operation_that_is_not_in_its_list() {
             "screen_is_free",
             "select_library",
             "search_import",
-            "playlist_add"
+            "playlist_add",
+            "playlist_move"
         ]
     );
     let time = real_seconds();
