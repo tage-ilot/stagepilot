@@ -496,6 +496,8 @@ fn counts_prefix(results: &[SongResult]) -> String {
 
 pub(super) struct Run<'a> {
     progress: &'a dyn Progress,
+    /// When the job started: every step of it is written to the backend log with the milliseconds since (BUILD-20).
+    started: std::time::Instant,
 }
 
 impl Run<'_> {
@@ -507,6 +509,16 @@ impl Run<'_> {
         text: impl Into<String>,
     ) {
         let text = text.into();
+        // The 12/2 run that left three songs in the wrong place left no line in the log: every step, its state and its words are now
+        // written, so a run can be read afterwards. Songs and playlists are named; nothing secret ever is in a step.
+        tracing::info!(
+            song = song.unwrap_or(""),
+            step = ?step,
+            state = ?state,
+            text = %crate::link::screen::loggable(&text),
+            elapsed_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            "presenter_link_add_step"
+        );
         self.progress.event(Event {
             song: song.map(str::to_string),
             step,
@@ -619,7 +631,10 @@ impl AddSongs {
                     && s.action != SongAction::NotASong
             })
             .collect();
-        let run = Run { progress };
+        let run = Run {
+            progress,
+            started: std::time::Instant::now(),
+        };
         let mut results: Vec<SongResult> = plan
             .songs
             .iter()
@@ -2082,4 +2097,49 @@ fn not_opened_sentence(names: &[String], playlist: &str) -> String {
         "ProPresenter has {} in its Playback library but has not opened {it} yet, so {they} cannot go in the playlist from here. In ProPresenter click the Playback library, {right_click}, choose Add to > \"{playlist}\", then press Try again.",
         quoted_names(names)
     )
+}
+
+#[cfg(test)]
+mod log_tests {
+    use super::*;
+
+    struct Nobody;
+    impl Progress for Nobody {
+        fn event(&self, _: Event) {}
+    }
+
+    #[test]
+    fn every_step_of_the_job_is_written_to_the_log() {
+        let lines = crate::link::log_capture::capture(|| {
+            let run = Run {
+                progress: &Nobody,
+                started: std::time::Instant::now(),
+            };
+            run.say(
+                Some("11"),
+                Step::Playlist,
+                StepState::Note,
+                "\"Holy Forever (1)\": Added, but not moved: ProPresenter is not the front app, so nothing was clicked.",
+            );
+            run.say(
+                None,
+                Step::ReadBack,
+                StepState::Done,
+                "Read the playlist back.",
+            );
+        });
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].level, "INFO");
+        assert_eq!(lines[0].message, "presenter_link_add_step");
+        assert_eq!(lines[0].field("song"), Some("11"));
+        assert_eq!(lines[0].field("step"), Some("Playlist"));
+        assert_eq!(lines[0].field("state"), Some("Note"));
+        assert!(
+            lines[0].field("text").is_some_and(
+                |t| t.contains("Added, but not moved: ProPresenter is not the front app")
+            )
+        );
+        assert!(lines[0].field("elapsed_ms").is_some());
+        assert_eq!(lines[1].field("song"), Some(""));
+    }
 }

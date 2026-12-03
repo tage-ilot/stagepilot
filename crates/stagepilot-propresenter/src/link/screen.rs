@@ -242,6 +242,7 @@ impl MacScreen {
                 let script = self
                     .script("drag.swift", DRAG_SWIFT)
                     .map_err(|_| LinkError::Io("The drag program could not be prepared.".into()))?;
+                let started = Instant::now();
                 let run = tokio::process::Command::new("/usr/bin/xcrun")
                     .arg("swift")
                     .arg(script)
@@ -250,14 +251,34 @@ impl MacScreen {
                     .kill_on_drop(true)
                     .output();
                 match tokio::time::timeout(PLAYLIST_ADD_TIMEOUT, run).await {
-                    Ok(Ok(output)) if output.status.success() => Ok(None),
+                    // A success exit only means the mouse events were posted: where the row ended up is the read-back's to say. The
+                    // program says where the pointer was when it let go; when that is not the place asked for, the job says so.
+                    Ok(Ok(output)) if output.status.success() => {
+                        let said = String::from_utf8_lossy(&output.stdout);
+                        let report = parse_drag_output(&said, drag.to);
+                        log_screen_step("drag.swift", &report.words(drag), started.elapsed());
+                        Ok(report.not_where_asked(drag))
+                    }
                     Ok(Ok(output)) if output.status.code() == Some(NOT_TRUSTED_EXIT) => {
+                        log_screen_step(
+                            "drag.swift",
+                            "macOS does not trust StagePilot (exit 3)",
+                            started.elapsed(),
+                        );
                         Err(LinkError::CannotImport(NO_ACCESS.to_string()))
                     }
-                    _ => Err(LinkError::Screen {
-                        step: "move the song".into(),
-                        message: "The song's row could not be dragged to its place.".into(),
-                    }),
+                    other => {
+                        let why = match &other {
+                            Ok(Ok(output)) => format!("failed, exit {:?}", output.status.code()),
+                            Ok(Err(_)) => "could not be started".to_string(),
+                            Err(_) => "no answer in time (timeout)".to_string(),
+                        };
+                        log_screen_step("drag.swift", &why, started.elapsed());
+                        Err(LinkError::Screen {
+                            step: "move the song".into(),
+                            message: "The song's row could not be dragged to its place.".into(),
+                        })
+                    }
                 }
             }
         }
@@ -271,6 +292,7 @@ impl MacScreen {
         args: &[&str],
         limit: Duration,
     ) -> Result<String, LinkError> {
+        let started = Instant::now();
         let path = self
             .script(name, text)
             .map_err(|_| LinkError::Io("The screen scripts could not be written.".into()))?;
@@ -282,29 +304,35 @@ impl MacScreen {
             .output();
         let output = match tokio::time::timeout(limit, child).await {
             Err(_) => {
+                log_screen_step(name, "no answer in time (timeout)", started.elapsed());
                 return Err(LinkError::Timeout(
                     "ProPresenter did not answer on screen in time.".into(),
-                ))
+                ));
             }
             Ok(Err(_)) => {
+                log_screen_step(name, "could not be started", started.elapsed());
                 return Err(LinkError::Io(
                     "The screen scripts could not be started on this computer.".into(),
-                ))
+                ));
             }
             Ok(Ok(output)) => output,
         };
         let stdout = String::from_utf8_lossy(&output.stdout);
-        if let Some(line) = stdout.lines().rev().find(|line| !line.trim().is_empty()) {
-            return Ok(line.trim().to_string());
-        }
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if ["assistive", "not allowed", "-25211", "-1719"]
-            .iter()
-            .any(|needle| stderr.contains(needle))
-        {
-            return Ok("ERR|accessibility|macOS refused the screen script.".to_string());
-        }
-        Ok("ERR|run|The screen script stopped without an answer.".to_string())
+        let answer = if let Some(line) = stdout.lines().rev().find(|line| !line.trim().is_empty()) {
+            line.trim().to_string()
+        } else {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            if ["assistive", "not allowed", "-25211", "-1719"]
+                .iter()
+                .any(|needle| stderr.contains(needle))
+            {
+                "ERR|accessibility|macOS refused the screen script.".to_string()
+            } else {
+                "ERR|run|The screen script stopped without an answer.".to_string()
+            }
+        };
+        log_screen_step(name, &answer, started.elapsed());
+        Ok(answer)
     }
 }
 
@@ -452,6 +480,7 @@ impl Screen for MacScreen {
         let Ok(click) = self.script("click.swift", CLICK_SWIFT) else {
             return untried("The click could not be prepared.");
         };
+        let started = Instant::now();
         let run = tokio::process::Command::new("/usr/bin/xcrun")
             .arg("swift")
             .arg(click)
@@ -461,12 +490,29 @@ impl Screen for MacScreen {
             .kill_on_drop(true)
             .output();
         match tokio::time::timeout(Duration::from_secs(90), run).await {
-            Ok(Ok(output)) if output.status.success() => SelectOutcome {
-                tried: true,
-                detail: None,
-            },
-            Ok(Ok(output)) => untried(&click_detail(output.status.code())),
-            _ => untried("The click could not be made."),
+            Ok(Ok(output)) if output.status.success() => {
+                log_screen_step(
+                    "click.swift",
+                    &format!("clicked the library row at {x},{y}"),
+                    started.elapsed(),
+                );
+                SelectOutcome {
+                    tried: true,
+                    detail: None,
+                }
+            }
+            Ok(Ok(output)) => {
+                log_screen_step(
+                    "click.swift",
+                    &format!("failed, exit {:?}", output.status.code()),
+                    started.elapsed(),
+                );
+                untried(&click_detail(output.status.code()))
+            }
+            _ => {
+                log_screen_step("click.swift", "could not be made", started.elapsed());
+                untried("The click could not be made.")
+            }
         }
     }
 }
@@ -647,6 +693,87 @@ pub fn screen_is_locked(ioreg: &str) -> bool {
     })
 }
 
+/// The name the backend log gives every screen step.
+pub const SCREEN_STEP_LOG: &str = "presenter_link_screen_step";
+
+/// An answer as it goes in the log: one line of at most 300 characters, control characters shown as `?`. The arguments of a step (a
+/// song's name, a playlist) may be in an answer; nothing secret ever is (the helper's key is never an argument of a screen step).
+pub fn loggable(answer: &str) -> String {
+    let mut out: String = answer
+        .chars()
+        .take(300)
+        .map(|c| if c.is_control() { '?' } else { c })
+        .collect();
+    if answer.chars().count() > 300 {
+        out.push_str("...");
+    }
+    out
+}
+
+/// Writes one screen step to the backend log at info level: the step (the script or program), what it answered and how long it took.
+/// Every step of every screen job goes through here, so a failed run can be read afterwards (the 12/2 run left nothing).
+pub fn log_screen_step(step: &str, answer: &str, elapsed: Duration) {
+    let elapsed_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
+    tracing::info!(
+        step = %step,
+        answer = %loggable(answer),
+        elapsed_ms,
+        "{}",
+        SCREEN_STEP_LOG
+    );
+}
+
+/// What `drag.swift` printed: where the pointer was when it let go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DragReport {
+    /// The place the row was dropped, as the program reported it (`None`: it did not say).
+    pub dropped: Option<(i64, i64)>,
+}
+
+/// Pixels the pointer may differ from the asked-for point and still count as dropped there.
+const DROP_SLACK: i64 = 4;
+
+/// The `dropped X Y` the program ends its line with (`dragged X1 Y1 X2 Y2 dropped X Y`).
+pub fn parse_drag_output(output: &str, _asked: (i64, i64)) -> DragReport {
+    let dropped = output.lines().rev().find_map(|line| {
+        let mut words = line.split_whitespace().skip_while(|w| *w != "dropped");
+        words.next()?;
+        let x = words.next()?.parse::<f64>().ok()?;
+        let y = words.next()?.parse::<f64>().ok()?;
+        (x.is_finite() && y.is_finite()).then_some((x.round() as i64, y.round() as i64))
+    });
+    DragReport { dropped }
+}
+
+impl DragReport {
+    /// One line for the log: where the drag went and where it ended.
+    pub fn words(&self, asked: Drag) -> String {
+        match self.dropped {
+            Some((x, y)) => format!(
+                "dragged {},{} to {},{}; dropped at {x},{y}",
+                asked.from.0, asked.from.1, asked.to.0, asked.to.1
+            ),
+            None => format!(
+                "dragged {},{} to {},{}; the program did not say where it dropped",
+                asked.from.0, asked.from.1, asked.to.0, asked.to.1
+            ),
+        }
+    }
+
+    /// `Some` (to be told in the job) when the pointer let go somewhere other than the place asked for: the drag cannot have worked.
+    /// A drop where it was asked proves nothing either: only the playlist read back says where the song is.
+    pub fn not_where_asked(&self, asked: Drag) -> Option<String> {
+        let (x, y) = self.dropped?;
+        let near = |a: i64, b: i64| (a - b).abs() <= DROP_SLACK;
+        (!near(x, asked.to.0) || !near(y, asked.to.1)).then(|| {
+            format!(
+                "The drag let go at {x},{y}, not at {},{} where the song's row had to go.",
+                asked.to.0, asked.to.1
+            )
+        })
+    }
+}
+
 /// `FOUND|x|y` as two whole numbers.
 pub fn parse_found(line: &str) -> Option<(i64, i64)> {
     let mut parts = line.split('|');
@@ -677,6 +804,75 @@ mod tests {
         ));
         assert!(!screen.select_library("Playback").await.tried);
         assert_eq!(screen.locked().await, None);
+    }
+
+    #[test]
+    fn every_screen_step_is_written_to_the_log_with_its_answer_and_its_time() {
+        let lines = crate::link::log_capture::capture(|| {
+            log_screen_step(
+                "playlist_add.applescript",
+                "ADDED|The playlist \"Sunday\" was not found.",
+                Duration::from_millis(1234),
+            );
+            log_screen_step(
+                "drag.swift",
+                "line one\nline\ttwo",
+                Duration::from_millis(5),
+            );
+        });
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].level, "INFO");
+        assert_eq!(lines[0].message, SCREEN_STEP_LOG);
+        assert_eq!(lines[0].field("step"), Some("playlist_add.applescript"));
+        assert_eq!(
+            lines[0].field("answer"),
+            Some("ADDED|The playlist \"Sunday\" was not found.")
+        );
+        assert_eq!(lines[0].field("elapsed_ms"), Some("1234"));
+        // One line, no control characters.
+        assert_eq!(lines[1].field("answer"), Some("line one?line?two"));
+        assert_eq!(lines[1].field("elapsed_ms"), Some("5"));
+        // A long answer is cut.
+        let long = "x".repeat(500);
+        assert_eq!(loggable(&long).len(), 303);
+        assert!(loggable(&long).ends_with("..."));
+    }
+
+    #[test]
+    fn the_drag_says_where_it_dropped_and_a_wrong_place_is_told() {
+        let asked = Drag {
+            from: (130, 841),
+            to: (130, 781),
+        };
+        // Where it was asked: nothing to tell (only the playlist read back says where the song is).
+        let there = parse_drag_output(
+            "dragged 130.0 841.0 130.0 781.0 dropped 130 781\n",
+            asked.to,
+        );
+        assert_eq!(there.dropped, Some((130, 781)));
+        assert_eq!(there.not_where_asked(asked), None);
+        assert_eq!(
+            there.words(asked),
+            "dragged 130,841 to 130,781; dropped at 130,781"
+        );
+        // A pixel or two off is still there.
+        let near = parse_drag_output("dragged 1 2 3 4 dropped 132 779", asked.to);
+        assert_eq!(near.not_where_asked(asked), None);
+        // Elsewhere: said.
+        let elsewhere =
+            parse_drag_output("dragged 130.0 841.0 130.0 781.0 dropped 640 200", asked.to);
+        assert_eq!(
+            elsewhere.not_where_asked(asked).as_deref(),
+            Some("The drag let go at 640,200, not at 130,781 where the song's row had to go.")
+        );
+        // An older program (or one that did not say) gives no place: the log says so, the job says nothing.
+        let silent = parse_drag_output("dragged 130.0 841.0 130.0 781.0", asked.to);
+        assert_eq!(silent.dropped, None);
+        assert_eq!(silent.not_where_asked(asked), None);
+        assert!(silent.words(asked).contains("did not say where it dropped"));
+        // The program prints it.
+        assert!(DRAG_SWIFT.contains("\"dropped\""));
+        assert!(DRAG_SWIFT.contains("CGEvent(source: nil)?.location"));
     }
 
     #[test]

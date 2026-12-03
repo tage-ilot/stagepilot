@@ -26,6 +26,8 @@ pub mod fake;
 pub mod folder_scope;
 pub mod helper;
 pub mod local;
+#[cfg(test)]
+pub(crate) mod log_capture;
 pub mod paths;
 pub mod protobuf;
 pub mod screen;

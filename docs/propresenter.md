@@ -256,6 +256,16 @@ as added only when it is in the planned place. Measured on the iMac: about 25 s 
 keeps the `not_opened` status and its hand-written sentence, after the reason. Windows keeps the old message and no screen step is
 tried. The helper has the same steps as `POST /playlist-add` (helper 0.1.5, which also takes `libraries` and answers `not_moved` with the reason a song was not moved).
 
+**What the log says (BUILD-20).** Every screen step is written to the backend log at info level, so a run that left a song in the wrong
+place can be read afterwards (the 12/2 run left no line): `presenter_link_screen_step` with `step` (the script or program:
+`playlist_add.applescript`, `drag.swift`, `click.swift`, `select_library.applescript`, `import_song.applescript`), `answer` (what it
+printed, one line, at most 300 characters) and `elapsed_ms`; and `presenter_link_add_step` for every step of the job (`song`, `step`,
+`state`, `text`, `elapsed_ms`). The `ADDED|<why>` answers of `playlist_add.applescript` are in the line, so which of its five
+branches fired is known. The drag program prints where the pointer was when it let go (`dropped X Y`); a drop away from the asked-for
+point is told in the job (*The drag let go at X,Y, not at ...*). The program's exit code only says the mouse events were posted: whether
+the song is in its place is decided by reading the playlist back through the API, and a song found elsewhere is moved once more (the
+playlist selected again first) before it is reported with the reason.
+
 **Copies listed WITHOUT an id (BUILD-17).** On ProPresenter 19.0.1 a copy StagePilot made is listed in `GET /v1/library/<Playback>`
 by its plain file name with an EMPTY `uuid` (copies ProPresenter opened and saved are listed with a uuid and `- [ Playback ]`).
 After the Playback library was selected on screen once and `unopened_wait` (4 s) passed, such a copy is no longer waited for:
