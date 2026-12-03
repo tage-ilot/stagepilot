@@ -21,7 +21,7 @@ describe("the Auto-Presenter states", { timeout: 120000 }, () => {
   it("lists every state, as the task names them", () => {
     draw();
     const ids = Array.from(document.querySelectorAll('[data-group="auto-presenter"] [data-sample]')).map((node) => node.getAttribute("data-sample")?.replace("auto-presenter-", ""));
-    expect(ids).toEqual(["off", "starts-folded", "following", "folded", "held", "paused", "no-cues", "mismatch", "aligned", "not-authorised", "not-followed", "locked-library", "locked-keychain", "locked-link", "waiting", "timing-changed", "timing", "timing-error"]);
+    expect(ids).toEqual(["off", "starts-folded", "following", "folded", "held", "paused", "no-cues", "mismatch", "aligned", "repaired", "not-authorised", "not-followed", "locked-library", "locked-keychain", "locked-link", "waiting", "timing-changed", "timing", "timing-error"]);
   });
 
   it("a song MultiTracks has not authorised: a warning chip and one sentence on its row, the song still followed", async () => {
@@ -72,6 +72,19 @@ describe("the Auto-Presenter states", { timeout: 120000 }, () => {
     await waitFor(() => expect(chips("mismatch")).toEqual(["Cues do not match the file (cues go to slide 30, file has 54 cues)", "Arrangement was changed in ProPresenter", "Not in the ProPresenter playlist", "Following by Playback cues"]), WAIT);
     expect(within(sample("mismatch")).getByTestId("follow-song-fix")).toHaveTextContent("ProPresenter 2 Line Template");
     await waitFor(() => expect(chips("aligned")[1]).toBe("Following by Playback cues, aligned with extra slides (check the first slide of Verse 1)"), WAIT);
+  });
+
+  it("repaired: the chip says what was done to the cues, in brackets, with a ! mark and no template tip", async () => {
+    draw();
+    await waitFor(() => expect(chips("repaired")).toEqual([
+      "Following by Playback cues",
+      "Following by Playback cues (4 cues of a cut section skipped)",
+      "Following by Playback cues (the cues were made while this song was not loaded in Playback: times repaired; 1 cue of a cut section skipped)",
+      "Following by Playback cues",
+    ]), WAIT);
+    const marks = within(sample("repaired")).getAllByTestId("follow-song-chip").map((chip) => chip.textContent?.charAt(0));
+    expect(marks).toEqual(["\u2713", "!", "!", "\u2713"]);
+    expect(within(sample("repaired")).queryAllByTestId("follow-song-fix")).toHaveLength(0);
   });
 
   it("locked: visibly locked with ONE reason; a switch saved as on says Waiting for ... and claims nothing", async () => {

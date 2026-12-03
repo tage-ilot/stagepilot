@@ -568,13 +568,29 @@ selected one. A song that was edited since, or whose arrangement is something el
 2. **Bars** (when a song has no usable cues). The first slide of a section is shown when the section starts and the section's other text
    slides are spread evenly over it. Blank and background-only slides are shown with the slide after them.
 
-Cues are used only when they fit the file: at least three, every cue falls in a section, and the slide numbers fit the file's slides
-(next section). Otherwise StagePilot says which test failed (for example "Cues do not match the file (cues go to slide 30, file has 54
-cues)") and follows by bars.
+Cues are used only when they fit the file: at least three are placed, and the slide numbers fit the file's slides (next section).
+Otherwise StagePilot says which test failed (for example "Cues do not match the file (cues go to slide 30, file has 54 cues)") and
+follows by bars.
 
-ProPresenter's slide numbers count the slides of the SELECTED arrangement, so a chorus that is played twice has its slides twice.
-StagePilot turns a cue's number (which counts the slides of the file once each) into ProPresenter's number from the song file, taking the
-play of the group nearest the section Playback is in. That is why repeated sections and groups with the same name stay right.
+**A cue is placed by its slide and the arrangement's order, never by its time.** Playback sends a section's first slide up to a bar early
+and MultiTracks' section map and its lyric cues are authored apart, so a section found by time is not reliable; the cue already names its
+slide. ProPresenter's slide numbers count the slides of the SELECTED arrangement, so a chorus that is played twice has its slides twice.
+StagePilot sorts the cues by time and walks the arrangement with a pointer (the entry of the last placed cue, first the start): a cue whose
+slide the pointer's entry holds stays there; else it goes to the first later entry that holds it; else (a repeated lyric) to the nearest
+entry that holds it; else no entry of the arrangement shows that slide (the lyrics of a section the arrangement cut, like an Intro) and
+the cue is skipped and counted. Which play of a repeated group is meant never changes what the audience sees (the same group is the same
+text). Time only says WHEN to show the slide.
+
+**Which clock the cues use.** Playback writes the lyric cues when the template is chosen and maps them through the song's arrangement (its
+cuts) only if that song is the loaded song at that moment. A list made while the song was not loaded is on the original recording's
+clock (the last cue of one real song was at 533 s on an arrangement 514 s long); the same list made while loaded is on the arranged one.
+An arrangement with nothing cut has one clock. With cuts: a cue later than the arrangement's end proves the original clock, and every time
+is mapped through the arrangement's own pieces (a cue inside a cut within 4 s of the next kept start goes that same distance before it;
+any other cue inside a cut is skipped). When no cue is past the end, the section names are compared with the slides' group names for
+both readings and, when they do not say, the tail (the last cue against the end of the song); one reading is used only when it is
+clearly better, otherwise the song is followed by bars and the status says `cannot tell which clock these cues use`. The status says what
+was done: `Following by Playback cues (the cues were made while this song was not loaded in Playback: times repaired; 1 cue of a cut
+section skipped)`.
 
 ### Extra slides in the song file
 
@@ -584,11 +600,11 @@ shows the right lyric slide.
 
 - **Nothing added** (the highest slide number plus one is the file's slide count): the slide number is the file's slide index, exactly as
   before.
-- **Up to 8 more slides in the file than Playback numbers**: the numbers are matched to the file group by group. A cue near the start of
-  the next section belongs to the section before it only when its slide number is the one after the cue before and that section's group
-  still has room (if that is not clear, the way that puts the most cues on slides with text wins). Within a group, the slides Playback
-  counts are taken to be the slides that have text: a blank slide is the likely extra one. The slide shown is therefore the lyric slide
-  Playback meant, whatever slides were added around it.
+- **Up to 8 more slides in the file than Playback numbers** (also the slides Playback's template never cues, like the last chorus
+  lines of a long song): the numbers are matched to the file. Each slide number may sit up to that many slides further on in the file,
+  never earlier than the slide before it; the way that puts the most slides on slides with text wins, then the smallest shifts. Within a
+  group, the slides Playback counts are taken to be the slides that have text: a blank slide is the likely extra one. The slide shown
+  is therefore the lyric slide Playback meant, whatever slides were added around it.
 - **Check.** Such a song is still followed by cues but says `Following by Playback cues, aligned with extra slides (check the first slide of
   <section>)`. Look at that section's first slide the first time: the section named is where a slide inside a group had to be guessed, else
   the first section that has a cue.
@@ -743,10 +759,11 @@ Each plan song says, in the words of the screen:
 | `cues_aligned` | Following by Playback cues, aligned with extra slides (check the first slide of Intro) |
 | `cues_by_lines` | Aligned by lines (Playback 2 per slide, the file 1 per slide) (followed by cues; `advice`: Matching the template is still best: in Playback choose a ProPresenter 1 Line Template for this song) |
 | `cues_by_section` | Aligned by section (Playback has fewer slides than the file) (followed by cues; `advice`: Matching the template is still best: in Playback choose a ProPresenter 1 Line Template for this song) |
-| `cues_skipping` | Following by Playback cues, 4 cues left out (slides the Playback arrangement does not play, like an Intro group) (followed by cues) |
+| `cues_skipping` | Following by Playback cues (4 cues of a cut section skipped) (followed by cues; also after the base words of an aligned song) |
+| `cues_repaired` | Following by Playback cues (the cues were made while this song was not loaded in Playback: times repaired; 1 cue of a cut section skipped) (followed by cues) |
 | `bars` | Following by bars (no Playback cues) (`advice`: No cues: in Playback choose a ProPresenter 1 Line Template for this song; the 2 or 4 Line Template when the file's slides have 2 or 4 lines) |
 | `cues_do_not_match` | Cues do not match the file (cues go to slide N, file has M cues) (followed by bars; `advice`: In Playback choose the ProPresenter 2 Line Template for this song) |
-| `bars_cues_unusable` | Following by bars (cues not used: a cue after the song end / a cue is in no section / ...) |
+| `bars_cues_unusable` | Following by bars (cues not used: a cue after the song end / cannot tell which clock these cues use / ...) |
 | `arrangement_changed` | Arrangement was changed in ProPresenter |
 | `not_in_playlist` | Not in the ProPresenter playlist |
 | `link_not_ready` | ProPresenter Link not ready |
@@ -773,8 +790,8 @@ While the Presentation panel is open the window reads the status every 2 seconds
 ### What has not been tried on the real rig
 
 Everything above was tested against fakes (a fake ProPresenter that numbers slides like the real one, and the recorded numbers of one real
-song). Still to measure with a real ProPresenter and Playback: how far Playback's cues come before the lyric (the offset to set), the 2
-second lead used to place a cue in a section, ProPresenter's own answers to `/v1/presentation/active` and `/v1/presentation/slide_index`
+song). Still to measure with a real ProPresenter and Playback: how far Playback's cues come before the lyric (the offset to set), the
+repaired clock of a song that was not loaded when its template was chosen, ProPresenter's own answers to `/v1/presentation/active` and `/v1/presentation/slide_index`
 while a song is shown, how long a trigger takes, that `/trigger` really follows the selected arrangement for a repeated group in a Presenter
 Link copy, and how it behaves with a real operator clicking. Bars are spread evenly: snapping them to the song's bar lines needs the beat grid,
 which the plan does not carry yet.

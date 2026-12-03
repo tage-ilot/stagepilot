@@ -22,6 +22,10 @@ const NO_CUES_TWO: Verdict = { ...NO_CUES, advice: "No cues: in Playback choose 
 const NO_CUES_ODD: Verdict = { ...NO_CUES, advice: "No cues: in Playback choose a ProPresenter Line Template that matches the file for this song", lines_per_slide: 3, template: null };
 const MISMATCH: Verdict = { code: "cues_do_not_match", text: "Cues do not match the file (cues go to slide 30, file has 54 cues)", following: "bars", advice: "In Playback choose the ProPresenter 2 Line Template for this song", lines_per_slide: 2, template: "ProPresenter 2 Line Template" };
 const ALIGNED: Verdict = { code: "cues_aligned", text: "Following by Playback cues, aligned with extra slides (check the first slide of Verse 1)", following: "cues" };
+/** The cues were made while the song was not loaded in Playback (the original recording's clock): the times were repaired and the one cue of a cut section skipped. */
+const REPAIRED: Verdict = { code: "cues_repaired", text: "Following by Playback cues (the cues were made while this song was not loaded in Playback: times repaired; 1 cue of a cut section skipped)", following: "cues" };
+/** A cut Intro's cues are skipped; the clock was right. */
+const SKIPPING: Verdict = { code: "cues_skipping", text: "Following by Playback cues (4 cues of a cut section skipped)", following: "cues" };
 /** Playback counts 2 lines per slide, the file 1: followed by lines, a Check with the tip to match the template. */
 const BY_LINES: Verdict = { code: "cues_by_lines", text: "Aligned by lines (Playback 2 per slide, the file 1 per slide)", following: "cues", advice: "Matching the template is still best: in Playback choose a ProPresenter 1 Line Template for this song", lines_per_slide: 1, playback_lines: 2, template: "ProPresenter 1 Line Template" };
 /** MultiTracks has not authorised the file: ProPresenter answers 403. A warning on the row; the song is still followed by cues. */
@@ -49,6 +53,7 @@ export const FOLLOW_STATUS = {
   noCues: status({ state: "ready", message: "Nothing to follow", songs: songs(NO_CUES, NO_CUES_TWO, CUES, NO_CUES_ODD) }),
   notAuthorised: status({ ...playing, state: "following", message: "Following by Playback cues", slide: 2, songs: songs(CUES, NOT_AUTHORISED, CUES, NO_CUES) }),
   aligned: status({ ...playing, state: "following", message: "Following by Playback cues", slide: 2, songs: songs(CUES, ALIGNED, BY_LINES, CUES) }),
+  repaired: status({ ...playing, state: "following", message: "Following by Playback cues", slide: 2, songs: songs(CUES, SKIPPING, REPAIRED, CUES) }),
   mismatch: status({ state: "idle", songs: songs(MISMATCH, CHANGED, NOT_IN_LIST, CUES) }),
   notFollowed: status({ state: "not_followed", message: "Arrangement was changed in ProPresenter", song: { key: "k2", title: "Battle Belongs" }, songs: songs(CUES, CHANGED, CUES, NO_CUES) }),
   linkGone: status({ enabled: false, state: "off", message: "Switch is off", songs: songs(LINK_GONE) }),
