@@ -410,6 +410,7 @@ impl AddSongs {
             .filter(|s| {
                 !s.action.is_stuck()
                     && s.action != SongAction::NeedsFallback
+                    && s.action != SongAction::NotASong
                     && !s.already_in_playlist
             })
             .count();
@@ -489,6 +490,7 @@ impl AddSongs {
                 .unwrap_or_else(|| wanted.title.clone()),
             position: wanted.position,
             content_id: wanted.content_id,
+            content_type_id: wanted.content_type_id,
             action: SongAction::Blocked,
             file: None,
             source: None,
@@ -514,6 +516,13 @@ impl AddSongs {
         };
         if wanted.as_is {
             return Self::plan_as_is(plan, wanted, world, in_playlist, pick);
+        }
+        // An item that is not a song has no MultiTracks song number whatever ProPresenter's library holds: no file is looked up by
+        // it, nothing is imported, nothing is copied. A plain row, not a failure.
+        if super::not_a_song(wanted.content_type_id) {
+            plan.action = SongAction::NotASong;
+            plan.reason = Some(format!("{}.", super::NOT_A_SONG_ROW));
+            return plan;
         }
         let Some(id) = wanted.content_id else {
             return stuck(
@@ -623,14 +632,6 @@ impl AddSongs {
         world: &World,
         taken: &mut BTreeSet<String>,
     ) -> SongPlan {
-        if super::not_a_song(wanted.content_type_id) {
-            // Nothing is offered: a Search by this number can only find another song, and no way out can make a song of it.
-            plan.reason = Some(format!(
-                "Playback's id {} is not a MultiTracks song number: this item is a soundbed/other content type, so it cannot be imported through ProPresenter's Search.",
-                wanted.content_id.map_or_else(|| "?".to_string(), |id| id.to_string())
-            ));
-            return plan;
-        }
         if !world.info.can_import {
             // Not stuck: the song is not added by this change and waits for its offered default (Continue).
             plan.action = SongAction::NeedsFallback;

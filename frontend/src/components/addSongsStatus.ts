@@ -7,7 +7,7 @@ import type { Tone } from "./ui/types";
  * short phrase per song. The long sentences the engine sends are kept as the chip's hover text and for a screen reader (`detail`); the page
  * itself shows only the chip and the phrase. The words are listed, one line each, in docs/propresenter.md.
  */
-export type StatusKey = "in_playlist" | "ready" | "new_copy" | "will_import" | "cant_import" | "pick_one" | "cant_map" | "no_mtid" | "check" | "skipped" | "needs_choice";
+export type StatusKey = "in_playlist" | "ready" | "new_copy" | "will_import" | "cant_import" | "pick_one" | "cant_map" | "no_mtid" | "check" | "skipped" | "needs_choice" | "not_a_song";
 
 export interface StatusWords { word: string; /** A glyph that carries the state next to the word (never colour alone). */ mark: string; tone: Tone }
 
@@ -24,6 +24,8 @@ export const STATUS: Record<StatusKey, StatusWords> = {
   check: { word: "Check", mark: "?", tone: "info" },
   skipped: { word: "Skipped", mark: "\u2212", tone: "idle" },
   needs_choice: { word: "Your choice", mark: "?", tone: "warning" },
+  // Playback says the item is not a song (a soundbed, a click track): a plain row, never a pick or a failure.
+  not_a_song: { word: "Other item", mark: "\u2212", tone: "idle" },
 };
 
 export interface SongStatus extends StatusWords {
@@ -103,6 +105,7 @@ export function songStatus(song: AddSongsSong, skipped = false): SongStatus {
   const detail = songDetail(song);
   const make = (key: StatusKey, phrase: string | null = null, files: string[] = []): SongStatus => ({ key, ...STATUS[key], phrase, files, detail });
   if (skipped) return make("skipped");
+  if (song.action === "not_a_song") return make("not_a_song", "Playback item: nothing to import");
   if (song.action === "needs_choice") return make("pick_one", null, song.choices);
   // No file has Playback's number and the import cannot be tried now: the song waits for its offered default (never stuck).
   if (song.action === "needs_fallback") return make("needs_choice", song.offer?.default ? "Default ready" : "Pick another or skip");
@@ -142,6 +145,7 @@ export function summaryParts(statuses: readonly StatusKey[]): string[] {
     [only("no_mtid"), "no mtID"],
     [only("needs_choice"), "need your choice"],
     [only("pick_one"), "pick one"],
+    [only("not_a_song"), "not songs"],
   ];
   return parts.filter(([n], index) => index === 0 || n > 0).map(([n, words]) => `${n} ${words}`);
 }

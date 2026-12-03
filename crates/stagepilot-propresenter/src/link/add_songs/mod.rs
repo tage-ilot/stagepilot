@@ -76,16 +76,18 @@ pub struct WantedSong {
     pub lines_per_slide: Option<u8>,
 }
 
-/// Playback's content type of a MultiTracks song (the helper's `content_type_id`).
+/// Playback's content type of a MultiTracks song (the helper's `content_type_id`): the only one offered for import. The others
+/// measured: 12 click tracks, 33 soundbeds, 13, 18 and 44 other items.
 pub const SONG_CONTENT_TYPE: u32 = 26;
-/// The two other content types the helper treats as songs (a row of the first type is looked up under the second): not refused.
-const OTHER_SONG_CONTENT_TYPES: [u32; 2] = [13, 32];
 
-/// Whether Playback says this item is not a song (a soundbed, a pad...): its `content_id` is then Playback's own number, not a
-/// MultiTracks song number, so a Search for it finds another song or none. `false` when the type is not known.
+/// What the plan says of an item Playback does not give as a song: the row, with no pick and no failure.
+pub const NOT_A_SONG_ROW: &str = "Playback item, not a song: nothing to import";
+
+/// Whether Playback says this item is not a song (a soundbed, a click track...): its `content_id` is then Playback's own number,
+/// not a MultiTracks song number, so a lookup or a Search for it finds another song or none (a soundbed with id 70 was offered as
+/// MultiTracks song 70, "Our God Saves"). `false` when the type is not known.
 pub fn not_a_song(content_type_id: Option<u32>) -> bool {
-    content_type_id
-        .is_some_and(|t| t != SONG_CONTENT_TYPE && !OTHER_SONG_CONTENT_TYPES.contains(&t))
+    content_type_id.is_some_and(|t| t != SONG_CONTENT_TYPE)
 }
 
 /// Where in the playlist the songs go.
@@ -180,6 +182,9 @@ pub enum SongAction {
     NeedsFallback,
     /// Nothing can be done for this song, and `reason` says why.
     Blocked,
+    /// Playback says the item is not a song (a soundbed, a click track): there is nothing to import or copy. It is a plain row, not
+    /// stuck and not a failure; the rest of the setlist still applies.
+    NotASong,
 }
 
 impl SongAction {
@@ -255,6 +260,9 @@ pub struct SongPlan {
     pub position: u32,
     #[ts(type = "number | null")]
     pub content_id: Option<u64>,
+    /// Playback's content type of the item (the helper's `content_type_id`; a MultiTracks song is 26); `None` when not known.
+    #[ts(type = "number | null")]
+    pub content_type_id: Option<u32>,
     pub action: SongAction,
     /// The Playback-library file that will be used (reuse) or made (copy), without `.pro`.
     pub file: Option<String>,

@@ -506,11 +506,12 @@ impl Run<'_> {
         state: StepState,
         text: impl Into<String>,
     ) {
+        let text = text.into();
         self.progress.event(Event {
             song: song.map(str::to_string),
             step,
             state,
-            text: text.into(),
+            text,
         });
     }
 }
@@ -578,6 +579,7 @@ impl AddSongs {
             !skip.contains(&s.ref_id)
                 && !s.action.is_stuck()
                 && s.action != SongAction::NeedsFallback
+                && s.action != SongAction::NotASong
                 && !s.already_in_playlist
         }) {
             return Err(ApplyRefusal::NothingToAdd);
@@ -611,7 +613,11 @@ impl AddSongs {
         let active: Vec<&SongPlan> = plan
             .songs
             .iter()
-            .filter(|s| !skip.contains(&s.ref_id) && !s.action.is_stuck())
+            .filter(|s| {
+                !skip.contains(&s.ref_id)
+                    && !s.action.is_stuck()
+                    && s.action != SongAction::NotASong
+            })
             .collect();
         let run = Run { progress };
         let mut results: Vec<SongResult> = plan
@@ -620,7 +626,10 @@ impl AddSongs {
             .map(|s| SongResult {
                 ref_id: s.ref_id.clone(),
                 title: s.title.clone(),
-                status: if skip.contains(&s.ref_id) || s.action.is_stuck() {
+                status: if skip.contains(&s.ref_id)
+                    || s.action.is_stuck()
+                    || s.action == SongAction::NotASong
+                {
                     SongStatus::Skipped
                 } else if s.already_in_playlist {
                     SongStatus::AlreadyThere
@@ -628,7 +637,9 @@ impl AddSongs {
                     SongStatus::NotTried
                 },
                 file: s.file.clone().filter(|_| !s.action.is_stuck()),
-                text: if skip.contains(&s.ref_id) {
+                text: if s.action == SongAction::NotASong {
+                    format!("{}.", super::NOT_A_SONG_ROW)
+                } else if skip.contains(&s.ref_id) {
                     "Left out.".into()
                 } else if s.already_in_playlist {
                     "Already in the playlist; left as it is.".into()

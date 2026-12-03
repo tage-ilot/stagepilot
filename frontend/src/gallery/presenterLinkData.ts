@@ -65,14 +65,15 @@ export const withoutPlayback = (): PlaybackLibraryController => libraryControlle
 
 // ---- what the routes answer --------------------------------------------------------------------------------------------------
 const row = (over: Partial<AddSongsSong> & Pick<AddSongsSong, "ref_id" | "title">): AddSongsSong => ({
-  position: 1, content_id: null, action: "copy", file: `${over.title} (1)`, source: `Songs / ${over.title}.pro`, import_as: null, reason: null, choices: [], offer: null, via: null, chosen_by: null, chosen_file: null, notes: [], mapping: [], guesses: [], sections: 7, key: null, already_in_playlist: false, ...over,
+  position: 1, content_id: null, content_type_id: null, action: "copy", file: `${over.title} (1)`, source: `Songs / ${over.title}.pro`, import_as: null, reason: null, choices: [], offer: null, via: null, chosen_by: null, chosen_file: null, notes: [], mapping: [], guesses: [], sections: 7, key: null, already_in_playlist: false, ...over,
 });
 const planOf = (songs: AddSongsSong[]): AddSongsPlan => {
   const stuck = songs.filter((s) => s.action === "blocked" || s.action === "needs_choice").length;
+  const notSongs = songs.filter((s) => s.action === "not_a_song").length;
   return {
     plan_id: "0123456789abcdef0123456789abcdef",
     playlist: { id: "PL-SUNDAY", name: "Sunday Morning Service", folder: null, place: "at the end of the section under the header \"Worship\"", insert_at: 4, total_items: 9, before: "Welcome song", after: "Message", untouched: 9, blocked: null, items_hash: "abc" },
-    songs, to_add: songs.length - stuck, stuck, needs_choice: 0, preflight: null, can_apply: songs.length - stuck > 0, propresenter: "ProPresenter 19.0.1 (API v1)", can_import: true, warnings: [],
+    songs, to_add: songs.length - stuck - notSongs, stuck, needs_choice: 0, preflight: null, can_apply: songs.length - stuck - notSongs > 0, propresenter: "ProPresenter 19.0.1 (API v1)", can_import: true, warnings: [],
   };
 };
 const GUESS = { section: "Interlude", position: 3, uses: 3, group_name: "Interlude", group_index: 2, groups: 2, rule: "last_reused", text: "Interlude (3rd use) uses the 2nd \"Interlude\" group: check it in ProPresenter." };
@@ -84,6 +85,10 @@ export const PREVIEW_PLAYBACK_STOPPED = planOf([
   row({ ref_id: REF(2), title: "Gratitude", content_id: 31877, key: "A", action: "reuse", file: "Gratitude (1)" }),
   row({ ref_id: REF(3), title: "Firm Foundation", content_id: 8412, key: "E", action: "blocked", file: null, reason: "These sections have no group with that name in the song: Bridge. Nothing is made for this song." }),
 ]);
+/** The same four with Firm Foundation as a Playback item that is not a song (a soundbed, content type 33): a plain row, nothing to import, no pick and no failure. */
+export const PREVIEW_NOT_A_SONG = planOf(PREVIEW_PLAYBACK_STOPPED.songs.map((s) => (s.title === "Firm Foundation"
+  ? row({ ref_id: REF(3), title: "Firm Foundation", content_id: 8412, content_type_id: 33, action: "not_a_song", file: null, source: null, reason: "Playback item, not a song: nothing to import." })
+  : s)));
 /** The preview with EVERY status (the four of Hunter's screenshot first, then the rest): one chip and at most one short phrase each. */
 const MAC = "ProPresenter does not have this song and it cannot be imported from here. Importing a song needs a Mac; this computer is not one.";
 export const PREVIEW_ALL_STATUSES = planOf([

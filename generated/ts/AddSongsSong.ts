@@ -6,7 +6,11 @@ import type { AddSongsGuess } from "./AddSongsGuess";
 import type { AddSongsMapping } from "./AddSongsMapping";
 import type { AddSongsOffer } from "./AddSongsOffer";
 
-export type AddSongsSong = { ref_id: string, title: string, position: number, content_id: number | null, action: AddSongsAction, 
+export type AddSongsSong = { ref_id: string, title: string, position: number, content_id: number | null, 
+/**
+ * Playback's content type of the item (the helper's `content_type_id`; a MultiTracks song is 26); `None` when not known.
+ */
+content_type_id: number | null, action: AddSongsAction, 
 /**
  * The Playback-library file that will be used (reuse) or made (copy), without `.pro`.
  */

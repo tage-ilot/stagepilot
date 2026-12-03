@@ -477,6 +477,7 @@ word is the status: colour never carries it alone.
 | `? Pick one` | preview, cards | the file names, one per line (the card has the buttons) | more than one file in ProPresenter is this song and no file name is its title; pick one on the card |
 | `! Can't map` | preview, result | `Missing: Bridge 2` | these sections have no group of that name in the song |
 | `! No mtID` | preview | none | Playback gave no MultiTracks number for the song |
+| `− Other item` | preview, result | `Playback item: nothing to import` (the whole sentence, `Playback item, not a song: nothing to import`, is the chip's hover text and the result line) | Playback's content type for the item is not a MultiTracks song's (26): a soundbed (33), a click track (12), other items (13, 18, 44). Its id is Playback's own number, never a MultiTracks song number, so nothing is looked up, imported or copied for it (a soundbed with id 70 was once offered as MultiTracks song 70, "Our God Saves"). It is a plain row: no pick, no failure, the rest of the setlist still applies. `content_type_id` is in the plan (`songs[].content_type_id`) |
 | `? Check` | preview, cards, result | `Interlude (3rd use): 2nd group` | a section fit more than one group and one was picked: look at it in ProPresenter (never blocks) |
 | `− Skipped` | preview, result | none | left out on purpose (**Skip those and import the rest**) |
 | `✓ Added` | result | none | the song is in the playlist now |
