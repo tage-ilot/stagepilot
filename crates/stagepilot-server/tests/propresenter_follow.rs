@@ -55,6 +55,7 @@ fn sections() -> Vec<LibrarySection> {
         name: (*name).to_string(),
         start: *start,
         end: *end,
+        original: None,
     })
     .collect()
 }

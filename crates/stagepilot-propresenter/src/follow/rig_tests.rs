@@ -81,11 +81,12 @@ const FOUR_LINE_CUES: [usize; 19] = [0, 1, 4, 4, 3, 1, 4, 4, 3, 1, 2, 2, 2, 1, 1
 fn four_line() -> (Vec<Section>, Vec<LyricCue>) {
     let (sections, one) = read(ONE_LINE);
     let layout = layout();
-    let map = SongMap::from_song(&layout.song()).unwrap();
-    let schedule = build_schedule(&map, &sections, &one, None).unwrap();
+    // The real 4 Line series is described per Playback section, so the 1 Line cues are put in sections by TIME here (the oracle of
+    // how Playback numbered them), not by the walk.
+    let in_section = super::by_time::late_sections(&sections, &one, &|_, _| false).unwrap();
     let mut per_section: Vec<Vec<f64>> = vec![Vec::new(); sections.len()];
-    for step in &schedule.steps {
-        per_section[step.section_index].push(step.time_s);
+    for (cue, k) in one.iter().zip(in_section) {
+        per_section[k].push(cue.time_s);
     }
     let mut start: Vec<Option<usize>> = vec![None; layout.groups.len()];
     let mut next = 0;
@@ -166,10 +167,9 @@ fn the_real_4_line_series_is_followed_by_section_and_shows_every_slide_once_in_o
     let alignment = schedule.alignment.as_ref().expect("an alignment");
     assert!(alignment.by_section, "{alignment:?}");
     assert_eq!(alignment.lines, None);
-    let (_, one) = series(1);
-    let reference = build_schedule(&map, &sections, &one, None).unwrap();
     let flat = |s: &Schedule| s.steps.iter().map(|x| x.flat_index).collect::<Vec<_>>();
-    assert_eq!(flat(&schedule), flat(&reference));
+    // Every slide of the arrangement (the Count Off's blank is slide 0) once, in order.
+    assert_eq!(flat(&schedule), (1..=92).collect::<Vec<_>>());
     // Never before its cue's section's own range, never out of time order.
     assert!(schedule
         .steps
@@ -296,18 +296,29 @@ fn the_first_slide_of_a_repeat_goes_to_that_repeat_not_the_one_before() {
         .filter(|s| (287.0..318.0).contains(&s.time_s))
         .map(|s| (s.time_s, s.flat_index))
         .collect();
+    // The first Tag is played three times in a row with the same two slides (76, 77), the second Tag once (78, 79 in the file's
+    // order; slides 82 to 84 follow). Placed by order, a repeat of the slides the entry holds stays in that entry: the same slide
+    // text is shown wherever the repeat is, so the flat numbers are the first play's, not the third's.
     let want = [
         (287.486, 76),
         (293.224, 77),
-        (294.246, 78),
-        (299.984, 79),
-        (301.007, 80),
-        (306.745, 81),
+        (294.246, 76),
+        (299.984, 77),
+        (301.007, 76),
+        (306.745, 77),
         (307.627, 82),
         (313.478, 83),
         (315.15, 84),
     ];
     assert_eq!(tags, want);
+    // What the audience sees is the same either way: the text of each flat slide is the text of the cue's own raw slide.
+    for step in &schedule.steps {
+        assert_eq!(
+            map.group_of_raw(step.raw),
+            map.arrangement().get(step.section_index).copied(),
+            "{step:?}"
+        );
+    }
     // Every step's section is the repeat its flat slide belongs to (arrangement order).
     for step in &schedule.steps {
         let entry = step.section_index;

@@ -12,8 +12,8 @@
 //!   `[j * n, (j + 1) * n)` of the group, and the file cues that hold those lines are fired, in turn and evenly spaced when
 //!   there are several, never twice in a row. Blank cues have no lines, so slides someone added to the file never matter.
 //!
-//! Both work on top of the same section-by-time rule as [`super::cue_plan`] (a cue just before a section starts goes by
-//! continuity and by room).
+//! Both work on the section-by-time evidence of [`super::by_time`] (a cue just before a section starts goes by continuity and by
+//! room): a template that does not number the file's slides one to one has no slide identity to walk by.
 
 use super::{Alignment, CuePlan, CueProblem, LyricCue, Section, SongMap, Step, StepKind};
 
@@ -55,7 +55,7 @@ fn assign(
     sorted: &[LyricCue],
     shape: &Shape,
 ) -> Result<Vec<usize>, CueProblem> {
-    super::assign(map, sections, sorted, &|g| shape.slides[g], &|slide| {
+    super::by_time::assign(map, sections, sorted, &|g| shape.slides[g], &|slide| {
         // The last group that has slides and starts at or before this slide number.
         (0..shape.slides.len())
             .rev()
@@ -252,6 +252,7 @@ pub fn by_lines(
                 flat_index: map.entry_base[k] + inside,
                 raw: map.group_start[g] + inside,
                 section_index: k,
+                playback_section: k,
                 kind: StepKind::Cue,
             });
         }
@@ -259,9 +260,10 @@ pub fn by_lines(
     if steps.is_empty() {
         return Err(mismatch);
     }
-    let check_section = steps.first().map_or(0, |s| s.section_index);
+    let check_section = steps.first().map_or(0, |s| s.playback_section);
     Ok(CuePlan {
         skipped: 0,
+        repaired: false,
         steps,
         alignment: Some(Alignment {
             extras: 0,

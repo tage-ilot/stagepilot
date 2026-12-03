@@ -512,6 +512,7 @@ fn song_inputs(
                         playback_song_id: None,
                         content_id: None,
                         sections: Vec::new(),
+                        original: Vec::new(),
                         cues: Vec::new(),
                     })
                     .collect()
@@ -539,6 +540,9 @@ fn song_inputs(
                             })
                             .collect()
                     })
+                    .unwrap_or_default(),
+                original: own
+                    .map(|l| l.sections.iter().map(|s| s.original).collect())
                     .unwrap_or_default(),
                 cues: own
                     .map(|l| {

@@ -338,6 +338,12 @@ pub struct LibrarySection {
     pub name: String,
     pub start: f64,
     pub end: f64,
+    /// The part of the original recording this section plays, `(from, to)` in seconds (the helper's `orig_start + trim_start` and
+    /// `orig_end - trim_end`); `None` when the helper did not give them. Not sent to the window: following uses it to tell which
+    /// clock a cue list was made on.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub original: Option<(f64, f64)>,
 }
 
 /// One song of a Playback setlist as far as StagePilot shows it.
@@ -872,6 +878,20 @@ fn section_second(value: Option<&Value>) -> Option<f64> {
     (n.is_finite() && (0.0..=MAX_SECTION_SECONDS).contains(&n)).then_some(n)
 }
 
+/// The part of the original recording a section plays: `orig_start + trim_start` to `orig_end - trim_end`. `None` unless both
+/// ends are numbers and the piece is not empty.
+fn original_span(entry: &Value) -> Option<(f64, f64)> {
+    let number = |key: &str| {
+        entry
+            .get(key)
+            .and_then(Value::as_f64)
+            .filter(|n| n.is_finite())
+    };
+    let from = number("orig_start")? + number("trim_start").unwrap_or(0.0);
+    let to = number("orig_end")? - number("trim_end").unwrap_or(0.0);
+    (from >= 0.0 && to > from).then_some((from, to))
+}
+
 /// `arrangement_detail.sections[]` as `{name, start, end}` in playing order. An entry whose times are
 /// missing, not numbers, negative, over a day or with its end not after its start is left out; a name
 /// is trimmed and cut at 40 characters (a missing one is "Section"); at most 200 are kept.
@@ -906,6 +926,7 @@ pub fn parse_sections(sections: &Value) -> Vec<LibrarySection> {
                 },
                 start,
                 end,
+                original: original_span(entry),
             })
         })
         .take(MAX_SECTIONS)

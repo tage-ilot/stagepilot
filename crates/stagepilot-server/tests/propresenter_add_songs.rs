@@ -70,6 +70,7 @@ fn lib_song(
                 name: (*name).to_string(),
                 start: i as f64 * 10.0,
                 end: i as f64 * 10.0 + 9.0,
+                original: None,
             })
             .collect(),
         artwork: None,

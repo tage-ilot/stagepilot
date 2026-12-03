@@ -232,18 +232,21 @@ fn repeated_chorus_refrain_and_bridge_sections_map_to_the_right_entries() {
     assert_eq!(at(112.16).section_index, 10);
     assert_eq!(at(114.69).section_index, 10);
     assert_eq!(at(209.0).section_index, 18);
-    assert_eq!(at(217.07).section_index, 19);
+    // Entries 18 and 19 are the same group played twice in a row: the cues of the second play are the same slides, which entry 18
+    // already holds, so they stay there (the audience sees the same text; the entry after them, 20, is the next group).
+    assert_eq!(at(217.07).section_index, 18);
     assert_eq!(at(225.16).section_index, 20);
-    // The Bridges: the first group (raw 29..33) is played twice, entries 12 and 13, the second group (34..38) once.
+    // The Bridges: the first group (raw 29..33) is played twice in a row, entries 12 and 13, the second group (34..38) once. The
+    // second play's cues are the slides entry 12 already holds, so they stay there: the same text is shown.
     assert_eq!(at(124.33).section_index, 12);
-    assert_eq!(at(140.46).section_index, 13);
+    assert_eq!(at(140.46).section_index, 12);
     assert_eq!(at(156.88).section_index, 14);
-    // Flat positions after a repeat are shifted by it: the slide fired for the second Bridge is further on than its raw cue.
+    // The slide fired for the second Bridge is the first Bridge's slide of the same raw cue (identical text).
     let second_bridge = at(140.46);
     assert_eq!(second_bridge.raw, 29);
-    assert_eq!(second_bridge.flat_index, map.flat_index(13, 29).unwrap());
-    assert!(second_bridge.flat_index > at(124.33).flat_index);
-    assert_eq!(second_bridge.flat_index - at(124.33).flat_index, 5);
+    assert_eq!(second_bridge.flat_index, map.flat_index(12, 29).unwrap());
+    // The first Bridge slide of both plays is the same flat slide.
+    assert_eq!(second_bridge.flat_index, at(124.33).flat_index);
 }
 
 #[test]
@@ -305,22 +308,20 @@ fn a_slide_past_the_end_of_the_file_is_a_mismatch_too() {
 }
 
 #[test]
-fn a_cue_in_no_section_or_after_the_song_end_sends_the_song_to_bars() {
+fn a_cue_in_a_gap_between_sections_is_followed_and_one_after_the_song_end_sends_the_song_to_bars() {
     let song = song(&[("A", text(2)), ("B", text(2))], &[0, 1]);
     let gap = [section("A", 0.0, 10.0), section("B", 30.0, 40.0)];
-    // 15 s lies after A's end and more than 2 s before B's start.
+    // 15 s lies after A's end and more than 2 s before B's start. A cue names its slide: time says only when to fire it.
     let cues = [cue(1.0, 0), cue(4.0, 1), cue(15.0, 2), cue(35.0, 3)];
     let got = schedule_for_song(&song, &gap, &cues, None).unwrap();
-    assert_eq!(got.source, Source::Bars);
-    let problem = got.cue_problem.unwrap();
+    assert_eq!(got.source, Source::Cues);
     assert_eq!(
-        problem,
-        CueProblem::NoSection {
-            time_s: 15.0,
-            slide: 2
-        }
+        got.steps
+            .iter()
+            .map(|s| (s.time_s, s.flat_index, s.section_index))
+            .collect::<Vec<_>>(),
+        [(1.0, 0, 0), (4.0, 1, 0), (15.0, 2, 1), (35.0, 3, 1)]
     );
-    assert_eq!(problem.words(), "a cue is in no section");
     // A cue after the end of the last section.
     let sections = [section("A", 0.0, 10.0), section("B", 10.0, 20.0)];
     let cues = [cue(1.0, 0), cue(4.0, 1), cue(11.0, 2), cue(25.0, 3)];
@@ -334,7 +335,7 @@ fn a_cue_in_no_section_or_after_the_song_end_sends_the_song_to_bars() {
         }
     );
     assert_eq!(problem.words(), "cue after the song end");
-    // A cue only 2 s before a section's start is that section's (cues lead the lyric).
+    // A cue 2 s before a section's start is that section's (cues lead the lyric).
     let cues = [cue(1.0, 0), cue(4.0, 1), cue(8.0, 2), cue(15.0, 3)];
     let got = schedule_for_song(&song, &sections, &cues, None).unwrap();
     assert_eq!(got.source, Source::Cues);

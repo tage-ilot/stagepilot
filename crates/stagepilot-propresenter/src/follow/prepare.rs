@@ -8,7 +8,7 @@ use super::binding::{
     LookError, PlaylistItem,
 };
 use super::{
-    build_schedule, Alignment, CueProblem, LyricCue, Schedule, Section, Source, Unfollowable,
+    build_schedule_in, Alignment, CueProblem, LyricCue, Schedule, Section, Source, Unfollowable,
     HASH_VERSION,
 };
 use crate::link::api::{ApiError, ProPresenterApi};
@@ -60,6 +60,9 @@ pub struct SongInput {
     /// The MultiTracks number.
     pub content_id: Option<u64>,
     pub sections: Vec<Section>,
+    /// Per section, the part of the original recording it plays, `(from, to)` seconds (empty when not known): with it a cue list made
+    /// on the original clock is repaired ([`super::clock`]).
+    pub original: Vec<Option<(f64, f64)>>,
     pub cues: Vec<LyricCue>,
 }
 
@@ -80,10 +83,12 @@ pub enum Readiness {
     /// Followed by cues whose count per section is not the file's, whatever the lines (a real 4 Line series): each section's
     /// slides are spread over the file's slides of that section. Check.
     CuesBySection,
-    /// Followed by cues, but `skipped` of them are for slides of a group the `Playback` arrangement does not play (Playback's
-    /// template shows such lines inside another section): those are not fired and the slide before stays up. Check.
-    CuesSkipping {
-        skipped: usize,
+    /// Followed by cues, with something to say about them: the list was on the original recording's clock and its times were
+    /// repaired, and/or `skipped` cues were left out (their slide is in no entry of the arrangement, like a cut Intro's lyrics, or
+    /// they lie inside a cut): those are not fired and the slide before stays up. `base` is how the cues were matched to the file.
+    CuesNoted {
+        base: Box<Readiness>,
+        notes: CueNotes,
     },
     /// Followed by bars; `Some` is the test the cues failed (`None`: it has no cues, which is the plain case).
     Bars(Option<CueProblem>),
@@ -96,6 +101,37 @@ pub enum Readiness {
     /// Playback's Library Link does not answer, so the song's sections and cues are not known.
     LibraryNotReady,
     SwitchOff,
+}
+
+/// What was done to a cue list on the way to following it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CueNotes {
+    /// The cues were made while the song was not loaded in Playback: their times were mapped through the arrangement's cuts.
+    pub repaired: bool,
+    /// Cues left out: no slide of the arrangement shows them, or they lie inside a cut.
+    pub skipped: usize,
+}
+
+impl CueNotes {
+    /// The words in brackets after the status: `the cues were made while this song was not loaded in Playback: times repaired; 1 cue
+    /// of a cut section skipped`.
+    pub fn words(&self) -> String {
+        let mut parts = Vec::new();
+        if self.repaired {
+            parts.push(
+                "the cues were made while this song was not loaded in Playback: times repaired"
+                    .to_string(),
+            );
+        }
+        if self.skipped > 0 {
+            parts.push(format!(
+                "{} cue{} of a cut section skipped",
+                self.skipped,
+                if self.skipped == 1 { "" } else { "s" }
+            ));
+        }
+        parts.join("; ")
+    }
 }
 
 impl Readiness {
@@ -115,10 +151,7 @@ impl Readiness {
                 "Aligned by lines (Playback {playback} per slide, the file {file} per slide)"
             ),
             Self::CuesBySection => CUES_BY_SECTION.to_string(),
-            Self::CuesSkipping { skipped } => format!(
-                "{FOLLOWING_BY_CUES}, {skipped} cue{} left out (slides the Playback arrangement does not play, like an Intro group)",
-                if *skipped == 1 { "" } else { "s" }
-            ),
+            Self::CuesNoted { base, notes } => format!("{} ({})", base.text(), notes.words()),
             Self::Bars(None | Some(CueProblem::NoCues | CueProblem::TooFew { .. })) => {
                 FOLLOWING_BY_BARS.to_string()
             }
@@ -158,6 +191,7 @@ impl Readiness {
                 "In Playback choose {} for this song",
                 template_phrase(lines)
             )),
+            Self::CuesNoted { base, .. } => base.advice_for(lines),
             Self::CuesByLines { .. } | Self::CuesBySection => Some(format!(
                 "Matching the template is still best: in Playback choose {} for this song",
                 template_phrase(lines)
@@ -173,7 +207,7 @@ impl Readiness {
             | Self::CuesAligned { .. }
             | Self::CuesByLines { .. }
             | Self::CuesBySection
-            | Self::CuesSkipping { .. } => Some("cues"),
+            | Self::CuesNoted { .. } => Some("cues"),
             Self::Bars(_) => Some("bars"),
             _ => None,
         }
@@ -186,7 +220,8 @@ impl Readiness {
             Self::CuesAligned { .. } => "cues_aligned",
             Self::CuesByLines { .. } => "cues_by_lines",
             Self::CuesBySection => "cues_by_section",
-            Self::CuesSkipping { .. } => "cues_skipping",
+            Self::CuesNoted { notes, .. } if notes.repaired => "cues_repaired",
+            Self::CuesNoted { .. } => "cues_skipping",
             Self::Bars(None | Some(CueProblem::NoCues | CueProblem::TooFew { .. })) => "bars",
             Self::Bars(Some(CueProblem::Mismatch { .. })) => "cues_do_not_match",
             Self::Bars(Some(_)) => "bars_cues_unusable",
@@ -401,9 +436,6 @@ impl Preparer {
                     let not_authorised = self.not_authorised(api, &uuid).await;
                     let readiness = match prepared.schedule.source {
                         Source::Cues => match &prepared.schedule.alignment {
-                            None if prepared.schedule.skipped_cues > 0 => Readiness::CuesSkipping {
-                                skipped: prepared.schedule.skipped_cues,
-                            },
                             None => Readiness::Cues,
                             Some(Alignment {
                                 lines: Some(fit), ..
@@ -423,6 +455,20 @@ impl Preparer {
                             },
                         },
                         Source::Bars => Readiness::Bars(prepared.schedule.cue_problem.clone()),
+                    };
+                    let readiness = {
+                        let notes = CueNotes {
+                            repaired: prepared.schedule.clock_repaired,
+                            skipped: prepared.schedule.skipped_cues,
+                        };
+                        if readiness.following() == Some("cues") && notes != CueNotes::default() {
+                            Readiness::CuesNoted {
+                                base: Box::new(readiness),
+                                notes,
+                            }
+                        } else {
+                            readiness
+                        }
                     };
                     out.push(SongStatus {
                         key: song.key.clone(),
@@ -554,8 +600,8 @@ impl Preparer {
         } else if map.arrangement_hash() != binding.arrangement_hash {
             return Err(Readiness::ArrangementChanged);
         }
-        let schedule =
-            build_schedule(map, &song.sections, &song.cues, None).map_err(|e| match e {
+        let schedule = build_schedule_in(map, &song.sections, &song.original, &song.cues, None)
+            .map_err(|e| match e {
                 Unfollowable::NoSections => Readiness::NoSections,
                 Unfollowable::ArrangementDiffers { .. } => Readiness::SectionsChanged,
                 Unfollowable::File(_) => Readiness::ArrangementChanged,
@@ -581,4 +627,63 @@ async fn find_all_in(
     playlist_id: &str,
 ) -> Result<Vec<Binding>, LookError> {
     bindings_in_playlist(host, api, cache, playlist_id, None).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn noted(base: Readiness, repaired: bool, skipped: usize) -> Readiness {
+        Readiness::CuesNoted {
+            base: Box::new(base),
+            notes: CueNotes { repaired, skipped },
+        }
+    }
+
+    #[test]
+    fn the_status_says_what_was_done_to_the_cues() {
+        assert_eq!(
+            noted(Readiness::Cues, true, 1).text(),
+            "Following by Playback cues (the cues were made while this song was not loaded in Playback: times repaired; 1 cue of a cut section skipped)"
+        );
+        assert_eq!(
+            noted(Readiness::Cues, true, 0).text(),
+            "Following by Playback cues (the cues were made while this song was not loaded in Playback: times repaired)"
+        );
+        assert_eq!(
+            noted(Readiness::Cues, false, 4).text(),
+            "Following by Playback cues (4 cues of a cut section skipped)"
+        );
+        assert_eq!(
+            noted(
+                Readiness::CuesAligned {
+                    section: "Verse 1".into()
+                },
+                false,
+                1
+            )
+            .text(),
+            "Following by Playback cues, aligned with extra slides (check the first slide of Verse 1) (1 cue of a cut section skipped)"
+        );
+    }
+
+    #[test]
+    fn the_codes_and_the_follow_kind_of_a_noted_song() {
+        assert_eq!(noted(Readiness::Cues, true, 0).code(), "cues_repaired");
+        assert_eq!(noted(Readiness::Cues, true, 2).code(), "cues_repaired");
+        assert_eq!(noted(Readiness::Cues, false, 2).code(), "cues_skipping");
+        assert_eq!(noted(Readiness::Cues, false, 2).following(), Some("cues"));
+        assert_eq!(noted(Readiness::Cues, false, 2).advice(), None);
+    }
+
+    #[test]
+    fn a_list_whose_clock_is_unknown_says_so_and_is_followed_by_bars() {
+        let readiness = Readiness::Bars(Some(CueProblem::ClockUnknown));
+        assert_eq!(
+            readiness.text(),
+            "Following by bars (cues not used: cannot tell which clock these cues use)"
+        );
+        assert_eq!(readiness.code(), "bars_cues_unusable");
+        assert_eq!(readiness.following(), Some("bars"));
+    }
 }
