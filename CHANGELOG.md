@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [2.46.2-rc.1] - 2026-12-03
+
+Release candidate. This is the first build whose backend is the Rust server linked into the app (no bundled Python). It is published as a GitHub pre-release, is never offered to installed apps by the updater, and the stable line stays on v2.41.1.
+
 ### Fixed
 
 - **The Auto-Presenter places each lyric cue by its slide, in the arrangement's order, not by its time.** Playback sends a section's first slide up to a bar early and MultiTracks' section map and its lyric cues are authored apart, so a section found by time could never be reliable. A cue now stays in the entry that holds its slide, else goes to the next entry that does, else (a repeated lyric) the nearest one; a cue whose slide no entry shows (an Intro the arrangement cut) is skipped and counted. On the three real songs of the December 6 set this places 67 of 67 (Holy Forever), 93 of 97 (The Christ And Cornerstone, the 4 skipped are the cut Intro's) and 132 of 133 (Jesus Be The Name, the skipped one is the cut Intro's slide).
