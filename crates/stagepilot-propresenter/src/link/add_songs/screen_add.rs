@@ -185,6 +185,8 @@ impl AddSongs {
         let mut stopped: Option<String> = None;
         let mut said_select = false;
         let mut screen_done: Vec<(String, String)> = Vec::new();
+        // Why the screen could not move a song it added: (`ref_id`, the script's words).
+        let mut not_moved: Vec<(String, String)> = Vec::new();
         let mut kept: Vec<(String, Value, String)> = Vec::new();
         for (ref_id, item, arrangement) in job.added {
             let name = item_name(item);
@@ -243,9 +245,22 @@ impl AddSongs {
                 libraries: u32::try_from(libraries.len()).unwrap_or(u32::MAX),
                 after,
             };
-            if let Err(error) = self.host.playlist_add_by_screen(&asked).await {
-                stopped = Some(error.words());
-                continue;
+            match self.host.playlist_add_by_screen(&asked).await {
+                Ok(Some(why)) => {
+                    // The song is in the playlist; the script says why it could not move it. Said in the job row, never dropped.
+                    run.say(
+                        Some(ref_id),
+                        Step::Playlist,
+                        StepState::Note,
+                        format!("\"{name}\": Added, but not moved: {why}"),
+                    );
+                    not_moved.push((ref_id.clone(), why));
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    stopped = Some(error.words());
+                    continue;
+                }
             }
             tokio::time::sleep(self.timing.read_back).await;
             let now = match self.api.playlist(&job.plan.playlist.id).await {
@@ -325,11 +340,98 @@ impl AddSongs {
                 item["id"]["index"] = serde_json::json!(index);
             }
         }
-        let back = self
-            .api
-            .playlist(&job.plan.playlist.id)
-            .await
-            .map(|value| items_of(&value));
+        let read_back = || async {
+            self.api
+                .playlist(&job.plan.playlist.id)
+                .await
+                .map(|value| items_of(&value))
+        };
+        let in_place = |back: &[Value], n: usize, name: &str, arrangement: &str| {
+            back.get(at + n).is_some_and(|got| {
+                item_name(got) == name
+                    && got["presentation_info"]["arrangement_name"]
+                        .as_str()
+                        .unwrap_or_default()
+                        == arrangement
+            })
+        };
+        let mut back = read_back().await;
+        // A song the screen added that the read-back shows in the wrong place is moved ONCE more before it is reported: it is
+        // already in the playlist, so only the drag is tried (the script selects the playlist again first). The item above it in
+        // the plan is what it must follow.
+        for (n, (ref_id, item, arrangement)) in kept.iter().enumerate() {
+            let name = item_name(item);
+            if !screen_done.iter().any(|(r, _)| r == ref_id)
+                || back
+                    .as_ref()
+                    .is_ok_and(|b| in_place(b, n, &name, arrangement))
+            {
+                continue;
+            }
+            let Some(above) = (at + n)
+                .checked_sub(1)
+                .and_then(|i| expected_list.get(i))
+                .map(item_name)
+            else {
+                continue;
+            };
+            if guard.check().is_err() || self.screen_is_free().await.is_err() {
+                continue;
+            }
+            run.say(
+                Some(ref_id),
+                Step::Playlist,
+                StepState::Note,
+                format!("\"{name}\" is not in its place after the first try: moving it once more."),
+            );
+            let again = ScreenAdd {
+                library: PLAYBACK_LIBRARY.to_string(),
+                item: name.clone(),
+                playlist: playlist_name.clone(),
+                playlist_index: u32::try_from(place).unwrap_or(u32::MAX),
+                playlists: u32::try_from(playlists.len()).unwrap_or(u32::MAX),
+                libraries: u32::try_from(libraries.len()).unwrap_or(u32::MAX),
+                after: Some(above),
+            };
+            match self.host.playlist_move_by_screen(&again).await {
+                Ok(Some(why)) => {
+                    run.say(
+                        Some(ref_id),
+                        Step::Playlist,
+                        StepState::Note,
+                        format!("\"{name}\": the second try could not move it either: {why}"),
+                    );
+                    not_moved.retain(|(r, _)| r != ref_id);
+                    not_moved.push((ref_id.clone(), why));
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    run.say(
+                        Some(ref_id),
+                        Step::Playlist,
+                        StepState::Note,
+                        format!(
+                            "\"{name}\": the second try could not be made: {}",
+                            error.words()
+                        ),
+                    );
+                }
+            }
+            tokio::time::sleep(self.timing.read_back).await;
+            back = read_back().await;
+            if back
+                .as_ref()
+                .is_ok_and(|b| in_place(b, n, &name, arrangement))
+            {
+                not_moved.retain(|(r, _)| r != ref_id);
+                run.say(
+                    Some(ref_id),
+                    Step::Playlist,
+                    StepState::Done,
+                    format!("\"{name}\" is in its place after the second try."),
+                );
+            }
+        }
         let differences = match &back {
             Ok(back) => compare(&expected_list, at, &expected, back),
             Err(error) => vec![format!(
@@ -344,15 +446,7 @@ impl AddSongs {
             let name = item_name(item);
             let right = back
                 .as_ref()
-                .ok()
-                .and_then(|b| b.get(at + n))
-                .is_some_and(|got| {
-                    item_name(got) == name
-                        && got["presentation_info"]["arrangement_name"]
-                            .as_str()
-                            .unwrap_or_default()
-                            == arrangement
-                });
+                .is_ok_and(|b| in_place(b, n, &name, arrangement));
             if right {
                 continue;
             }
@@ -363,6 +457,11 @@ impl AddSongs {
                     result.text = format!(
                         "\"{name}\" is not where the plan put it in the playlist \"{playlist_name}\" (or ProPresenter's playlist could not be checked). Look at the playlist in ProPresenter."
                     );
+                    if let Some((_, why)) = not_moved.iter().find(|(r, _)| r == ref_id) {
+                        result
+                            .text
+                            .push_str(&format!(" Added, but not moved: {why}"));
+                    }
                     screen_done.retain(|(r, _)| r != ref_id);
                 }
             }

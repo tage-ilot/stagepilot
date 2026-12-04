@@ -157,6 +157,8 @@ export function songSentence(song: AddSongsSong, library: Pick<LibrarySong, "sec
       return `New copy ${quoted(file)} with Playback's order (${orderWords(song, library)}).${inList}`;
     case "import_then_copy":
       return `Will be loaded from ProPresenter search first${song.import_as ? ` (as ${quoted(song.import_as)})` : ""}, then a new copy ${quoted(file)} with Playback's order (${orderWords(song, library)}).`;
+    case "not_a_song":
+      return `${NOT_A_SONG_ROW}.`;
     case "needs_fallback":
       return `${song.reason ?? "ProPresenter has no file with this song's MultiTracks number and cannot import it now."} ${song.offer?.default ? `Default: ${song.offer.text}` : "Pick another song or skip it."}`;
     case "needs_choice":
@@ -330,6 +332,8 @@ export const SONGS_NOT_LISTED = "StagePilot could not read ProPresenter's Songs 
 /** The one short phrase of a copy made by a way out the person chose. */
 export const VIA_PHRASE: Record<"same_title" | "pick", string> = { same_title: "Same title, other number", pick: "The song you picked" };
 /** The warning chip on a song ProPresenter answers 403 for (MultiTracks has not authorised it), and its one sentence. */
+/** The row of a Playback item that is not a song (a soundbed, a click track): nothing to import, no pick, no failure. The backend says the same. */
+export const NOT_A_SONG_ROW = "Playback item, not a song: nothing to import";
 export const NOT_AUTHORISED_WORD = "Not authorised";
 export const NOT_AUTHORISED_WORDS = "ProPresenter says this song is not authorised by MultiTracks; it may refuse to show.";
 /** Codes of a result that come from the import on screen: their alternative is `Try the import again`. */

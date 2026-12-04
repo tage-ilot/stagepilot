@@ -38,7 +38,7 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-__version__ = "0.1.4"
+__version__ = "0.1.5"
 
 HOME = os.path.expanduser("~")
 APP_SUPPORT = os.path.join(HOME, "Library", "Application Support", "ProPresenterLink")
@@ -816,7 +816,8 @@ IMPORT_SONG_APPLESCRIPT = r'''-- ProPresenter Link: import ONE song through ProP
 -- It touches only: the menu entry Window > ProPresenter (only when ProPresenter's main window is closed), the Search button, the Search panel (its MultiTracks choice, its text field, its one result row,
 -- its close button) and the Import dialog (Name, Library (set to Songs), Playlist, Lines Per Slide, Import, Cancel). Nothing else.
 -- At any unexpected thing it stops, presses Cancel on an Import dialog if one is open, closes the Search panel
--- and prints ERR|<step>|<reason>. On success it prints OK|<name>.pro once the Import dialog has gone.
+-- and prints ERR|<step>|<reason> (every error exit goes through the one handler at the end of `run`, which closes the panel first; when it
+-- cannot be closed the reason says so). On success it prints OK|<name>.pro once the Import dialog has gone.
 -- Nothing is typed blind: before EVERY keystroke the script checks that ProPresenter is the front app and that the
 -- field meant to receive it has the keyboard (assertFocus); after typing it reads the field back and it must hold exactly
 -- what was typed (the song number; the name), the Import dialog's other text fields must still hold what they held before
@@ -998,6 +999,10 @@ on resultTexts(fw)
 	return out
 end resultTexts
 
+-- Presses Cancel on an Import dialog if one is open and makes sure the Search panel is closed, whatever stopped the script (also a
+-- refused title: the panel is never left open, because the Search button TOGGLES it and the next run would then close it). The
+-- panel is closed by its own close button, else by the toolbar's Search button (the one that opened it), else by a button of the
+-- panel that says Close; nothing is typed. Returns true when no Search panel is left.
 on closeEverything(procName)
 	tell application "System Events"
 		tell process procName
@@ -1008,19 +1013,41 @@ on closeEverything(procName)
 					delay 0.5
 				end try
 			end if
-			set fw to my findWindow(procName, "AXFloatingWindow")
-			if fw is not missing value then
-				try
-					repeat with b in (buttons of fw)
-						if subrole of b is "AXCloseButton" then
-							click b
-							exit repeat
-						end if
-					end repeat
-				end try
-			end if
 		end tell
 	end tell
+	repeat with attempt from 1 to 3
+		set fw to my findWindow(procName, "AXFloatingWindow")
+		if fw is missing value then return true
+		tell application "System Events"
+			tell process procName
+				if attempt is 1 then
+					try
+						repeat with b in (buttons of fw)
+							if subrole of b is "AXCloseButton" then
+								click b
+								exit repeat
+							end if
+						end repeat
+					end try
+				else if attempt is 2 then
+					try
+						click button "Search" of toolbar 1 of window "ProPresenter"
+					end try
+				else
+					try
+						repeat with b in (buttons of fw)
+							if ((title of b as text) is "Close" or (description of b as text) is "Close") then
+								click b
+								exit repeat
+							end if
+						end repeat
+					end try
+				end if
+			end tell
+		end tell
+		delay 0.6
+	end repeat
+	return (my findWindow(procName, "AXFloatingWindow") is missing value)
 end closeEverything
 
 -- The Import dialog's Lines Per Slide slider reads exactly `wantN` (1, 2 or 4).
@@ -1409,9 +1436,11 @@ on run argv
 		my closeEverything(procName)
 		return "OK|" & songName & ".pro"
 	on error msg
+		set closed to false
 		try
-			my closeEverything(procName)
+			set closed to my closeEverything(procName)
 		end try
+		if not closed then set msg to msg & " The Search panel could not be closed: close it in ProPresenter before the next import."
 		return "ERR|" & stepName & "|" & msg
 	end try
 end run
@@ -1486,7 +1515,8 @@ PLAYLIST_ADD_APPLESCRIPT = r'''-- ProPresenter Link: add ONE song to a playlist 
 -- not opened, which its API refuses in a playlist.
 -- Arguments: 1 the library (it is already selected on screen), 2 the song's row (the file's name without .pro), 3 the playlist's name,
 -- 4 the playlist's place among the playlists from 0, 5 how many playlists ProPresenter lists, 6 the item the song goes right after
--- ("" leaves it at the end). Values are only ever compared with what is on screen, never typed.
+-- ("" leaves it at the end), 7 the folder of the screen programs, 8 how many libraries ProPresenter lists, 9 (optional) "move": only
+-- move a song that is already in the playlist. Values are only ever compared with what is on screen, never typed.
 -- It touches only: the menu entry Window > ProPresenter (only when ProPresenter's main window is closed), the one row named like the song (a right-click menu on it), that menu's Add to entry and ONE entry of its submenu.
 -- It presses Escape to close that menu at an unexpected thing. It types nothing else and clicks nothing else.
 -- The mouse drag itself is made by drag.swift (a real mouse event), from the two points this script prints.
@@ -1626,7 +1656,7 @@ on run argv
 	set procName to "ProPresenter"
 	set stepName to "start"
 	try
-		if (count of argv) is not 8 then error "The script needs the library, the song, the playlist, its place, how many playlists there are, the item to go after, the folder of the screen programs and how many libraries there are."
+		if (count of argv) is not 8 and (count of argv) is not 9 then error "The script needs the library, the song, the playlist, its place, how many playlists there are, the item to go after, the folder of the screen programs and how many libraries there are (and \"move\" to only move a song that is already in the playlist)."
 		set libraryName to item 1 of argv
 		set itemName to item 2 of argv
 		set playlistName to item 3 of argv
@@ -1635,6 +1665,9 @@ on run argv
 		set afterName to item 6 of argv
 		set scriptDir to item 7 of argv
 		set libraryCount to (item 8 of argv) as integer
+		-- A ninth argument "move": the song is already in the playlist (a first try could not move it): nothing is added again, the
+		-- playlist is selected again and only the place of the song's row is worked out.
+		set moveOnly to ((count of argv) is 9 and (item 9 of argv) is "move")
 		if itemName is "" or playlistName is "" then error "The song or the playlist has no name."
 		if playlistIndex < 0 or playlistCount < 1 or playlistIndex >= playlistCount then error "The playlist's place is not valid."
 
@@ -1646,6 +1679,7 @@ on run argv
 		my ensureMainWindow(procName)
 		my assertFront(procName)
 
+		if not moveOnly then
 		set stepName to "find the song's row"
 		tell application "System Events"
 			tell process procName
@@ -1691,6 +1725,7 @@ on run argv
 			key code 36
 		end tell
 		delay 1.2
+		end if
 
 		-- From here on the song IS in the playlist: nothing below is an error, it only says why it was not moved.
 		set stepName to "find the song in the playlist"
@@ -1804,7 +1839,9 @@ print("rclicked", x, y)
 '''
 DRAG_SWIFT = r'''// ProPresenter Link: drag with the left mouse button from one screen point to another, the way a hand does: press at the first
 // point, move in 25 small steps over about 0.8 seconds, release at the second. Used to move a playlist row.
-// Run as `xcrun swift drag.swift X1 Y1 X2 Y2`. It drags once and prints "dragged X1 Y1 X2 Y2". Nothing else.
+// Run as `xcrun swift drag.swift X1 Y1 X2 Y2`. It drags once and prints "dragged X1 Y1 X2 Y2 dropped X Y": X Y is where the pointer
+// was a moment after the button was released (BUILD-20), so the caller can say where the drop happened. That the events were posted
+// proves nothing about where the row ended up: only the playlist read back says it.
 import Foundation
 import CoreGraphics
 import ApplicationServices
@@ -1836,7 +1873,9 @@ for step in 1...steps {
 }
 usleep(250_000)
 post(.leftMouseUp, x2, y2)
-print("dragged", x1, y1, x2, y2)
+usleep(150_000)
+let here = CGEvent(source: nil)?.location ?? CGPoint(x: -1, y: -1)
+print("dragged", x1, y1, x2, y2, "dropped", Int(here.x.rounded()), Int(here.y.rounded()))
 '''
 # ===== END screen scripts =====
 SCRIPTS = {"check_access.applescript": CHECK_ACCESS_APPLESCRIPT, "import_song.applescript": IMPORT_SONG_APPLESCRIPT,
@@ -2015,7 +2054,8 @@ def playlist_add(request):
             _, step, message = (line.split("|", 2) + ["", ""])[:3]
             raise Refused(502, "screen", "The add stopped at the step \"%s\": %s" % (step, message))
         if line == "ADDED" or line.startswith("ADDED|"):
-            return {"moved": False}
+            why = line[len("ADDED|"):].strip()[:300] if line.startswith("ADDED|") else ""
+            return {"moved": False, "not_moved": why} if why else {"moved": False}
         parts = line.split("|")
         if parts[0] != "DRAG" or len(parts) != 5 or not all(p.isdigit() and int(p) < 20000 for p in parts[1:]):
             raise Refused(502, "screen", "The screen script gave an answer that was not understood.")

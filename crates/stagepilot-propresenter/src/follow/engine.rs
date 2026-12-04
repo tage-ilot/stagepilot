@@ -708,7 +708,7 @@ impl Follower {
         let steps = &prepared.schedule.steps;
         let reached = steps.partition_point(|s| s.time_s <= at);
         let (wanted, section, cue_s) = match reached.checked_sub(1).and_then(|i| steps.get(i)) {
-            Some(step) => (step.flat_index, step.section_index, Some(step.time_s)),
+            Some(step) => (step.flat_index, step.playback_section, Some(step.time_s)),
             None => (0, 0, None),
         };
 

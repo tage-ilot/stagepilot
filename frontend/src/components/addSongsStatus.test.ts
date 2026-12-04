@@ -9,6 +9,7 @@ const MISSING = [{ section: "Bridge 2", group: null, how: "missing", line: "No g
 
 /** Every status the preview can show, with the song the engine would send for it. */
 const CASES: { name: string; song: AddSongsSong; key: StatusKey; chip: string; phrase: string | null }[] = [
+  { name: "a Playback item that is not a song", song: song({ action: "not_a_song", file: null, content_id: 70, content_type_id: 33, reason: "Playback item, not a song: nothing to import." }), key: "not_a_song", chip: "Other item", phrase: "Playback item: nothing to import" },
   { name: "already in the playlist", song: song({ action: "reuse", file: "Holy Forever (1)", already_in_playlist: true }), key: "in_playlist", chip: "In playlist", phrase: null },
   { name: "a copy exists and will be added", song: song({ action: "reuse", file: "Holy Forever (1)" }), key: "ready", chip: "Ready", phrase: "Copy exists" },
   { name: "a title-only song goes in as it is", song: song({ action: "as_is", file: "Holy Forever" }), key: "ready", chip: "Ready", phrase: "Used as is" },
@@ -55,13 +56,13 @@ describe("every status of the preview is ONE chip and at most one short phrase",
 
   it("every chip word is short, and is one of the documented words", () => {
     const words = Object.values(STATUS).map((entry) => entry.word);
-    expect(words).toEqual(["In playlist", "Ready", "New copy", "Will import", "Can't import", "Pick one", "Can't map", "No mtID", "Check", "Skipped", "Your choice"]);
+    expect(words).toEqual(["In playlist", "Ready", "New copy", "Will import", "Can't import", "Pick one", "Can't map", "No mtID", "Check", "Skipped", "Your choice", "Other item"]);
     for (const word of words) expect(word.split(" ").length).toBeLessThanOrEqual(2);
   });
 
   it("uses the status tones: green for done, teal for news, red only for what stops a song, grey for skipped", () => {
     expect(Object.fromEntries(Object.entries(STATUS).map(([key, entry]) => [key, entry.tone]))).toEqual({
-      in_playlist: "success", ready: "info", new_copy: "info", will_import: "info", cant_import: "danger", pick_one: "warning", cant_map: "danger", no_mtid: "danger", check: "info", skipped: "idle", needs_choice: "warning",
+      in_playlist: "success", ready: "info", new_copy: "info", will_import: "info", cant_import: "danger", pick_one: "warning", cant_map: "danger", no_mtid: "danger", check: "info", skipped: "idle", needs_choice: "warning", not_a_song: "idle",
     });
   });
 

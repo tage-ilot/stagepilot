@@ -779,6 +779,12 @@ impl Song {
     /// Whether the selected arrangement plays exactly these sections (same groups by name, same order) and, when the key can
     /// be understood, is in this key. This is "the copy already says what Playback plays now".
     pub fn already_plays(&self, sections: &[String], key: Option<&str>) -> bool {
+        self.already_plays_with(sections, &[], key)
+    }
+
+    /// [`Self::already_plays`] for a copy whose arrangement was built from Playback's lyric cues (`cues`: their slide numbers in time
+    /// order, empty when the song has none): then the arrangement to compare with is the cue sequence's, not the section names.
+    pub fn already_plays_with(&self, sections: &[String], cues: &[u32], key: Option<&str>) -> bool {
         let Some(selected) = self.selected_arrangement() else {
             return false;
         };
@@ -790,9 +796,32 @@ impl Song {
         if have.len() != selected.group_ids.len() {
             return false;
         }
-        let want: Vec<String> = sections.iter().map(|s| section_key(s)).collect();
+        let mapping = resolve_by_cues(self, sections, cues);
+        let want: Vec<String> = match &mapping {
+            Some(mapping) => mapping
+                .iter()
+                .map(|m| normalise(m.group_name.as_deref().unwrap_or_default()))
+                .collect(),
+            None => sections.iter().map(|s| section_key(s)).collect(),
+        };
         if have != want || want.is_empty() {
             return false;
+        }
+        // Names are not enough when several groups share one: The Christ And Cornerstone's two Bridges. A copy built from the section
+        // names plays the first Bridge twice, the cues play both, and the two lists read the same by name. When the cues give the
+        // groups themselves, the copy must play those very groups (a copy older than the cue-built arrangement is made again).
+        if let Some(mapping) = &mapping {
+            let ids: Option<Vec<&str>> = mapping.iter().map(|m| m.group_uuid.as_deref()).collect();
+            if let Some(ids) = ids {
+                if ids.len() != selected.group_ids.len()
+                    || !ids
+                        .iter()
+                        .zip(&selected.group_ids)
+                        .all(|(want, have)| want.eq_ignore_ascii_case(have))
+                {
+                    return false;
+                }
+            }
         }
         match key.and_then(parse_key) {
             Some(wanted) => self.music.user == Some(wanted),
@@ -1086,6 +1115,117 @@ pub fn resolve(song: &Song, sections: &[String]) -> Vec<Mapped> {
             }
         })
         .collect()
+}
+
+/// The arrangement the copy gets: Playback's lyric cues as the groups they name, in the order they are cued (BUILD-20, root cause R4).
+///
+/// A copy built from the section NAMES loses which group is meant when several groups share a name: The Christ And Cornerstone's
+/// two Bridge groups came out as the first Bridge twice, and 8 cues had no entry. A cue names its slide, a slide is in exactly one
+/// group, so the cue sequence is the arrangement: groups in the order they are cued, a group cued again after another (or from its
+/// first slide again) as a repeat, a group no cue uses left out. A group no Playback section is named after is a cut section's
+/// (The Christ And Cornerstone's Intro, cued inside Verse 1): its cues are left out too. Count Off is always the first entry.
+///
+/// `slides` are the cues' slide numbers in time order. `None` (the section names are used) when there are fewer than
+/// [`crate::follow::MIN_CUES`] cues or their numbers do not fit the file (see [`crate::follow::walk::shifts`]).
+pub fn resolve_by_cues(song: &Song, sections: &[String], slides: &[u32]) -> Option<Vec<Mapped>> {
+    use crate::follow::{file_groups, walk, FileGroup, SongMap, MAX_EXTRA_CUES, MIN_CUES};
+    if slides.len() < MIN_CUES || sections.is_empty() {
+        return None;
+    }
+    let mut groups = file_groups(song);
+    let blank = song
+        .groups
+        .iter()
+        .position(|g| normalise(&g.name).is_empty());
+    // A file with no blank group gets one in front, with one blank slide: Count Off is slide 0 as Playback's cues assume.
+    if blank.is_none() {
+        groups.insert(
+            0,
+            FileGroup {
+                uuid: String::new(),
+                name: String::new(),
+                cues: 1,
+                has_text: vec![false],
+                lines: vec![0],
+            },
+        );
+    }
+    let blank_group = blank.unwrap_or(0);
+    let map = SongMap::new(groups, Vec::new()).ok()?;
+    let total = map.cue_total();
+    let numbered = *slides.iter().max()? as usize + 1;
+    if numbered > total || total - numbered > MAX_EXTRA_CUES {
+        return None;
+    }
+    let mut distinct = slides.to_vec();
+    distinct.sort_unstable();
+    distinct.dedup();
+    let shift = walk::shifts(&map, &distinct, total - numbered)?;
+    let named: std::collections::HashSet<String> =
+        sections.iter().map(|s| section_key(s)).collect();
+    let mut entries: Vec<usize> = Vec::new();
+    let mut last: Option<(usize, usize)> = None;
+    for slide in slides {
+        let raw = *slide as usize + shift.get(slide).copied().unwrap_or(0);
+        let Some(group) = map.group_of_raw(raw) else {
+            continue;
+        };
+        if group != blank_group && !named.contains(&normalise(&map.groups()[group].name)) {
+            continue;
+        }
+        let again = match last {
+            Some((before, at)) => {
+                before != group || raw < at || (raw == at && map.groups()[group].cues == 1)
+            }
+            None => true,
+        };
+        if again {
+            entries.push(group);
+        }
+        last = Some((group, raw));
+    }
+    if entries.first() != Some(&blank_group) {
+        entries.insert(0, blank_group);
+    }
+    let made_blank = blank.is_none();
+    Some(
+        entries
+            .into_iter()
+            .map(|group| {
+                // With a blank group made by the copy, its index in `map` is one more than in the song's own list.
+                let own = if made_blank {
+                    group.checked_sub(1)
+                } else {
+                    Some(group)
+                };
+                let found = own.and_then(|g| song.groups.get(g));
+                let name = map.groups()[group].name.clone();
+                Mapped {
+                    section: if name.trim().is_empty() {
+                        "Count Off".to_string()
+                    } else {
+                        name.clone()
+                    },
+                    how: if found.is_none() {
+                        How::AddedCountOff
+                    } else {
+                        How::Full
+                    },
+                    group_uuid: found.map(|g| g.uuid.clone()),
+                    group_name: Some(name),
+                    guess: None,
+                }
+            })
+            .collect(),
+    )
+}
+
+/// [`resolve`], or the cue sequence's arrangement ([`resolve_by_cues`]) when the song has cues that fit the file. The flag says which.
+pub fn resolve_for(song: &Song, sections: &[String], cues: &[u32]) -> (Vec<Mapped>, bool) {
+    match resolve_by_cues(song, sections, cues) {
+        Some(mapping) => (mapping, true),
+        None => (resolve(song, sections), false),
+    }
 }
 
 /// Which of several groups with one name the `turn`th use (from 0) of that name takes, when Playback uses the name `uses`
@@ -1430,8 +1570,20 @@ pub fn build_copy_for(
     licence: Option<u64>,
     new_uuid: &mut dyn FnMut() -> String,
 ) -> Result<Copy, ProError> {
+    build_copy_for_cues(source, request, licence, &[], new_uuid)
+}
+
+/// [`build_copy_for`] with the song's lyric cues (their slide numbers in time order): when they fit the file the new arrangement is
+/// built from them ([`resolve_by_cues`]), else from the section names as before.
+pub fn build_copy_for_cues(
+    source: &[u8],
+    request: &CopyRequest<'_>,
+    licence: Option<u64>,
+    cues: &[u32],
+    new_uuid: &mut dyn FnMut() -> String,
+) -> Result<Copy, ProError> {
     let song = Song::read(source)?;
-    let mapping = resolve(&song, request.sections);
+    let (mapping, _) = resolve_for(&song, request.sections, cues);
     if request.sections.is_empty() || mapping.iter().any(|m| !m.is_mapped()) {
         return Err(ProError::Unmapped(mapping));
     }

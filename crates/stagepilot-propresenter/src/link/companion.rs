@@ -38,12 +38,13 @@ pub const MIN_COMPANION_VERSION: &str = "0.1.0";
 pub const COMPANION_INSTALL_URL: &str = "https://github.com/tage-ilot/stagepilot/releases/latest";
 
 /// The only things the Companion does. Everything else is refused, signed or not.
-pub const OPERATIONS: [&str; 5] = [
+pub const OPERATIONS: [&str; 6] = [
     "check_access",
     "screen_is_free",
     "select_library",
     "search_import",
     "playlist_add",
+    "playlist_move",
 ];
 
 pub const HEADER_TIME: &str = "X-SPC-Time";
@@ -155,6 +156,15 @@ pub fn validate_import(request: &ImportRequest) -> Result<ImportRequest, LinkErr
             .transpose()?,
         lines_per_slide: request.lines_per_slide.map(lines_per_slide).transpose()?,
     })
+}
+
+/// Why the Companion could not move the song it added (`not_moved` of its answer; an older Companion sends none).
+pub fn not_moved(answer: &serde_json::Value) -> Option<String> {
+    answer
+        .get("not_moved")
+        .and_then(serde_json::Value::as_str)
+        .map(|why| why.chars().take(300).collect::<String>())
+        .filter(|why| !why.trim().is_empty())
 }
 
 /// A playlist add with its names checked.
@@ -547,9 +557,17 @@ impl Screen for CompanionScreen {
             .map(|_| ())
     }
 
-    async fn playlist_add(&self, request: &ScreenAdd) -> Result<(), LinkError> {
+    async fn playlist_add(&self, request: &ScreenAdd) -> Result<Option<String>, LinkError> {
         let body = serde_json::to_value(request).map_err(|_| LinkError::Unreadable)?;
-        self.call("playlist_add", &body, ADD_TIME).await.map(|_| ())
+        let answer = self.call("playlist_add", &body, ADD_TIME).await?;
+        Ok(not_moved(&answer))
+    }
+
+    async fn playlist_move(&self, request: &ScreenAdd) -> Result<Option<String>, LinkError> {
+        let body = serde_json::to_value(request).map_err(|_| LinkError::Unreadable)?;
+        // A Companion that does not know the job answers 404 and nothing happens (it never adds the song again).
+        let answer = self.call("playlist_move", &body, ADD_TIME).await?;
+        Ok(not_moved(&answer))
     }
 
     async fn select_library(&self, name: &str) -> SelectOutcome {

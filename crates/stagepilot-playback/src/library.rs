@@ -338,6 +338,12 @@ pub struct LibrarySection {
     pub name: String,
     pub start: f64,
     pub end: f64,
+    /// The part of the original recording this section plays, `(from, to)` in seconds (the helper's `orig_start + trim_start` and
+    /// `orig_end - trim_end`); `None` when the helper did not give them. Not sent to the window: following uses it to tell which
+    /// clock a cue list was made on.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub original: Option<(f64, f64)>,
 }
 
 /// One song of a Playback setlist as far as StagePilot shows it.
@@ -350,6 +356,11 @@ pub struct LibrarySong {
     /// has; null when the helper gave none. The ProPresenter Link finds the song in ProPresenter by it.
     #[ts(type = "number | null")]
     pub content_id: Option<u64>,
+    /// Playback's content type of the item (the helper's `content_type_id`): a MultiTracks song is 26. Not sent to the window;
+    /// the ProPresenter Link reads it to tell an item that has no MultiTracks song number (a soundbed) from a song.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub content_type_id: Option<u32>,
     /// Place in the Playback setlist, from 1.
     pub position: u32,
     pub title: String,
@@ -767,6 +778,8 @@ fn parse_song(item: &Value, index: usize) -> Option<LibrarySong> {
         setlist_song_id: whole_number(item.get("setlist_song_id")),
         content_id: whole_number(item.get("content_id"))
             .and_then(|n| u64::try_from(n).ok().filter(|n| *n > 0)),
+        content_type_id: whole_number(item.get("content_type_id"))
+            .and_then(|n| u32::try_from(n).ok().filter(|n| *n > 0)),
         position: count_of(item, "order")
             .filter(|n| *n > 0)
             .unwrap_or_else(|| u32::try_from(index + 1).unwrap_or(u32::MAX)),
@@ -865,6 +878,20 @@ fn section_second(value: Option<&Value>) -> Option<f64> {
     (n.is_finite() && (0.0..=MAX_SECTION_SECONDS).contains(&n)).then_some(n)
 }
 
+/// The part of the original recording a section plays: `orig_start + trim_start` to `orig_end - trim_end`. `None` unless both
+/// ends are numbers and the piece is not empty.
+fn original_span(entry: &Value) -> Option<(f64, f64)> {
+    let number = |key: &str| {
+        entry
+            .get(key)
+            .and_then(Value::as_f64)
+            .filter(|n| n.is_finite())
+    };
+    let from = number("orig_start")? + number("trim_start").unwrap_or(0.0);
+    let to = number("orig_end")? - number("trim_end").unwrap_or(0.0);
+    (from >= 0.0 && to > from).then_some((from, to))
+}
+
 /// `arrangement_detail.sections[]` as `{name, start, end}` in playing order. An entry whose times are
 /// missing, not numbers, negative, over a day or with its end not after its start is left out; a name
 /// is trimmed and cut at 40 characters (a missing one is "Section"); at most 200 are kept.
@@ -899,6 +926,7 @@ pub fn parse_sections(sections: &Value) -> Vec<LibrarySection> {
                 },
                 start,
                 end,
+                original: original_span(entry),
             })
         })
         .take(MAX_SECTIONS)
@@ -1438,6 +1466,7 @@ mod tests {
         LibrarySong {
             setlist_song_id: Some(i64::from(order) + 100),
             content_id: None,
+            content_type_id: None,
             position: order,
             title: title.into(),
             key: Some("G".into()),
@@ -1688,6 +1717,25 @@ mod tests {
             (two.key.clone(), two.bpm, two.scan_length_s),
             (None, None, None)
         );
+    }
+
+    #[test]
+    fn the_content_type_of_an_item_is_read_and_is_not_sent_to_the_window() {
+        let song = parse_song(
+            &json!({"title": "Soft Piano Soundbed", "content_id": 70, "content_type_id": 30}),
+            0,
+        )
+        .expect("a song");
+        assert_eq!(
+            (song.content_id, song.content_type_id),
+            (Some(70), Some(30))
+        );
+        assert!(serde_json::to_value(&song)
+            .unwrap()
+            .get("content_type_id")
+            .is_none());
+        let none = parse_song(&json!({"title": "A", "content_id": 5}), 0).expect("a song");
+        assert_eq!(none.content_type_id, None);
     }
 
     /// The countdown length of one setlist item: (scan_length_s, countdown_length_s, length_source).

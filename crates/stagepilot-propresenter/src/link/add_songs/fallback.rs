@@ -8,7 +8,7 @@
 use super::plan::{clean_name, same_key, stem, World};
 use super::{AddSongs, Fallback, FallbackKind, FallbackOffer, SongPlan, WantedSong};
 use crate::link::{IndexEntry, PLAYBACK_LIBRARY, SONGS_LIBRARY};
-use crate::pro_file::{resolve, How};
+use crate::pro_file::{resolve_for, How};
 use serde::Serialize;
 use ts_rs::TS;
 
@@ -90,7 +90,7 @@ impl AddSongs {
     ) -> Option<&'a IndexEntry> {
         for entry in files {
             if let Some(song) = self.song_of(&entry.library, &entry.file).await {
-                let mapping = resolve(&song, &wanted.sections);
+                let (mapping, _) = resolve_for(&song, &wanted.sections, &wanted.cues);
                 if !mapping.is_empty() && mapping.iter().all(|m| m.how == How::Full) {
                     return Some(entry);
                 }
@@ -168,7 +168,13 @@ impl AddSongs {
                     );
                     return plan;
                 };
-                let mapping = resolve(&song, &wanted.sections);
+                let (mapping, from_cues) = resolve_for(&song, &wanted.sections, &wanted.cues);
+                if from_cues {
+                    plan.notes.push(super::plan::cue_arrangement_note(
+                        mapping.len(),
+                        wanted.sections.len(),
+                    ));
+                }
                 plan.mapping = mapping
                     .iter()
                     .map(|m| super::MappingLine {

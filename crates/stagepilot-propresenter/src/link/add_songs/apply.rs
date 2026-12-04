@@ -8,7 +8,7 @@ use super::{
 };
 use crate::link::api::{retry_while_unauthorised, ApiError, LibraryEntry};
 use crate::link::{ImportRequest, LinkError, SelectOutcome, PLAYBACK_LIBRARY, SONGS_LIBRARY};
-use crate::pro_file::{build_copy_for, CopyRequest, KeyOutcome, ProError};
+use crate::pro_file::{build_copy_for_cues, CopyRequest, KeyOutcome, ProError};
 use serde::Serialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -496,6 +496,8 @@ fn counts_prefix(results: &[SongResult]) -> String {
 
 pub(super) struct Run<'a> {
     progress: &'a dyn Progress,
+    /// When the job started: every step of it is written to the backend log with the milliseconds since (BUILD-20).
+    started: std::time::Instant,
 }
 
 impl Run<'_> {
@@ -506,11 +508,22 @@ impl Run<'_> {
         state: StepState,
         text: impl Into<String>,
     ) {
+        let text = text.into();
+        // The 12/2 run that left three songs in the wrong place left no line in the log: every step, its state and its words are now
+        // written, so a run can be read afterwards. Songs and playlists are named; nothing secret ever is in a step.
+        tracing::info!(
+            song = song.unwrap_or(""),
+            step = ?step,
+            state = ?state,
+            text = %crate::link::screen::loggable(&text),
+            elapsed_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            "presenter_link_add_step"
+        );
         self.progress.event(Event {
             song: song.map(str::to_string),
             step,
             state,
-            text: text.into(),
+            text,
         });
     }
 }
@@ -578,6 +591,7 @@ impl AddSongs {
             !skip.contains(&s.ref_id)
                 && !s.action.is_stuck()
                 && s.action != SongAction::NeedsFallback
+                && s.action != SongAction::NotASong
                 && !s.already_in_playlist
         }) {
             return Err(ApplyRefusal::NothingToAdd);
@@ -611,16 +625,26 @@ impl AddSongs {
         let active: Vec<&SongPlan> = plan
             .songs
             .iter()
-            .filter(|s| !skip.contains(&s.ref_id) && !s.action.is_stuck())
+            .filter(|s| {
+                !skip.contains(&s.ref_id)
+                    && !s.action.is_stuck()
+                    && s.action != SongAction::NotASong
+            })
             .collect();
-        let run = Run { progress };
+        let run = Run {
+            progress,
+            started: std::time::Instant::now(),
+        };
         let mut results: Vec<SongResult> = plan
             .songs
             .iter()
             .map(|s| SongResult {
                 ref_id: s.ref_id.clone(),
                 title: s.title.clone(),
-                status: if skip.contains(&s.ref_id) || s.action.is_stuck() {
+                status: if skip.contains(&s.ref_id)
+                    || s.action.is_stuck()
+                    || s.action == SongAction::NotASong
+                {
                     SongStatus::Skipped
                 } else if s.already_in_playlist {
                     SongStatus::AlreadyThere
@@ -628,7 +652,9 @@ impl AddSongs {
                     SongStatus::NotTried
                 },
                 file: s.file.clone().filter(|_| !s.action.is_stuck()),
-                text: if skip.contains(&s.ref_id) {
+                text: if s.action == SongAction::NotASong {
+                    format!("{}.", super::NOT_A_SONG_ROW)
+                } else if skip.contains(&s.ref_id) {
                     "Left out.".into()
                 } else if s.already_in_playlist {
                     "Already in the playlist; left as it is.".into()
@@ -1496,7 +1522,7 @@ impl AddSongs {
                 .map_err(|e| link_failure("Reading the song", &e))?;
             // A copy made by a way out carries Playback's number, so the Auto-Presenter finds it by the exact Playback song.
             let licence = song.via.map(|_| id);
-            let copy = build_copy_for(
+            let copy = build_copy_for_cues(
                 &source,
                 &CopyRequest {
                     sections: &wanted.sections,
@@ -1505,6 +1531,7 @@ impl AddSongs {
                     now,
                 },
                 licence,
+                &wanted.cues,
                 &mut next,
             )
             .map_err(|e| match e {
@@ -1731,7 +1758,7 @@ impl AddSongs {
         };
         crate::pro_file::Song::read(&bytes).is_ok_and(|song| {
             song.multitracks_id == Some(id)
-                && song.already_plays(&wanted.sections, wanted.key.as_deref())
+                && song.already_plays_with(&wanted.sections, &wanted.cues, wanted.key.as_deref())
         })
     }
 
@@ -2070,4 +2097,49 @@ fn not_opened_sentence(names: &[String], playlist: &str) -> String {
         "ProPresenter has {} in its Playback library but has not opened {it} yet, so {they} cannot go in the playlist from here. In ProPresenter click the Playback library, {right_click}, choose Add to > \"{playlist}\", then press Try again.",
         quoted_names(names)
     )
+}
+
+#[cfg(test)]
+mod log_tests {
+    use super::*;
+
+    struct Nobody;
+    impl Progress for Nobody {
+        fn event(&self, _: Event) {}
+    }
+
+    #[test]
+    fn every_step_of_the_job_is_written_to_the_log() {
+        let lines = crate::link::log_capture::capture(|| {
+            let run = Run {
+                progress: &Nobody,
+                started: std::time::Instant::now(),
+            };
+            run.say(
+                Some("11"),
+                Step::Playlist,
+                StepState::Note,
+                "\"Holy Forever (1)\": Added, but not moved: ProPresenter is not the front app, so nothing was clicked.",
+            );
+            run.say(
+                None,
+                Step::ReadBack,
+                StepState::Done,
+                "Read the playlist back.",
+            );
+        });
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].level, "INFO");
+        assert_eq!(lines[0].message, "presenter_link_add_step");
+        assert_eq!(lines[0].field("song"), Some("11"));
+        assert_eq!(lines[0].field("step"), Some("Playlist"));
+        assert_eq!(lines[0].field("state"), Some("Note"));
+        assert!(
+            lines[0].field("text").is_some_and(
+                |t| t.contains("Added, but not moved: ProPresenter is not the front app")
+            )
+        );
+        assert!(lines[0].field("elapsed_ms").is_some());
+        assert_eq!(lines[1].field("song"), Some(""));
+    }
 }

@@ -64,8 +64,10 @@ fn wanted(ref_id: &str, title: &str, position: u32, id: Option<u64>, names: &[&s
         title: title.to_string(),
         position,
         content_id: id,
+        content_type_id: None,
         key: Some("Eb".to_string()),
         sections: sections(names),
+        cues: Vec::new(),
         rental_expired: false,
         as_is: false,
         plan_name: None,
@@ -80,8 +82,10 @@ fn titled(ref_id: &str, title: &str, position: u32) -> WantedSong {
         title: title.to_string(),
         position,
         content_id: None,
+        content_type_id: None,
         key: None,
         sections: Vec::new(),
+        cues: Vec::new(),
         rental_expired: false,
         as_is: true,
         plan_name: None,
@@ -292,6 +296,134 @@ async fn a_copy_is_planned_for_a_song_that_is_in_songs_and_nothing_is_written() 
 }
 
 #[tokio::test]
+async fn a_song_with_cues_gets_an_arrangement_built_from_them_and_the_preview_says_so() {
+    let rig = rig(Loading::Immediately);
+    // Alpha: 0 Count Off, 1 Intro, 2 Verse 1, 3 Chorus, 4 Bridge, one slide each. The cues play Verse 1, Chorus, Bridge, Chorus and
+    // slide 1 (the Intro's, cued although Playback's sections have no Intro).
+    let mut song = wanted(
+        "11",
+        "Alpha",
+        1,
+        Some(1001),
+        &["Count Off", "Verse 1", "Chorus", "Bridge", "Chorus"],
+    );
+    song.cues = vec![2, 3, 4, 3, 1];
+    let req = request(&rig, vec![song], worship());
+    let plan = rig.engine.preview(&req).await.unwrap();
+    let plan_song = &plan.songs[0];
+    assert_eq!(plan_song.action, SongAction::Copy);
+    assert!(
+        plan_song.notes.iter().any(|n| n
+            .contains("built from Playback's lyric cues, not from the section names: 5 entries")),
+        "{:?}",
+        plan_song.notes
+    );
+    assert_eq!(
+        plan_song
+            .mapping
+            .iter()
+            .map(|m| m.group.clone().unwrap_or_default())
+            .collect::<Vec<_>>(),
+        ["", "Verse 1", "Chorus", "Bridge", "Chorus"]
+    );
+    // No cues: the names decide, with no such note.
+    let names = request(
+        &rig,
+        vec![wanted(
+            "11",
+            "Alpha",
+            1,
+            Some(1001),
+            &["Count Off", "Intro", "Verse 1", "Chorus"],
+        )],
+        worship(),
+    );
+    let plan = rig.engine.preview(&names).await.unwrap();
+    assert!(plan.songs[0]
+        .notes
+        .iter()
+        .all(|n| !n.contains("lyric cues")));
+}
+
+#[tokio::test]
+async fn the_copy_made_for_a_song_with_cues_plays_the_cue_sequence() {
+    let rig = rig(Loading::Immediately);
+    let mut song = wanted(
+        "11",
+        "Alpha",
+        1,
+        Some(1001),
+        &["Count Off", "Verse 1", "Chorus", "Bridge", "Chorus"],
+    );
+    song.cues = vec![2, 3, 4, 3, 1];
+    let req = request(&rig, vec![song], worship());
+    let plan = rig.engine.preview(&req).await.unwrap();
+    let done = rig
+        .engine
+        .apply(&req, &plan.plan_id, &[], &Quiet, &Log::default())
+        .await
+        .unwrap();
+    assert_eq!(done.outcome, ApplyOutcome::Done, "{done:#?}");
+    let files = rig.host.files_of("Playback");
+    assert_eq!(files.len(), 1);
+    let copy = stagepilot_propresenter::pro_file::Song::read(&files[0].1).unwrap();
+    let selected = copy.selected_arrangement().unwrap();
+    assert_eq!(selected.name, "Playback");
+    assert_eq!(
+        copy.arrangement_group_names(selected),
+        ["", "Verse 1", "Chorus", "Bridge", "Chorus"]
+    );
+}
+
+#[tokio::test]
+async fn an_item_that_is_not_a_song_is_a_plain_row_even_when_a_song_has_its_number_and_the_rest_is_applied(
+) {
+    let rig = rig(Loading::Immediately);
+    // Playback's soundbed has content id 1001, which is also the MultiTracks number of Alpha in ProPresenter: the type says it is
+    // not a song, so Alpha is NOT copied for it.
+    let mut soundbed = wanted("21", "Soft Piano Soundbed", 1, Some(1001), &["Intro"]);
+    soundbed.content_type_id = Some(33);
+    let song = wanted("22", "Beta", 2, Some(1002), &["Intro", "Verse 1", "Chorus"]);
+    let req = request(&rig, vec![soundbed, song], worship());
+    let plan = rig.engine.preview(&req).await.unwrap();
+    assert_eq!(plan.songs[0].action, SongAction::NotASong);
+    assert_eq!(plan.songs[0].file, None);
+    assert_eq!(plan.songs[0].content_type_id, Some(33));
+    assert_eq!(plan.songs[1].action, SongAction::Copy);
+    assert_eq!((plan.stuck, plan.needs_choice, plan.to_add), (0, 0, 1));
+    assert!(plan.can_apply);
+    // Nothing needs to be left out: the plain row is no failure and no pick, and the song is added.
+    let report = rig
+        .engine
+        .apply(&req, &plan.plan_id, &[], &Quiet, &Log::default())
+        .await
+        .unwrap();
+    assert_eq!(report.outcome, ApplyOutcome::Done, "{report:#?}");
+    assert_eq!(
+        report.songs[0].text,
+        "Playback item, not a song: nothing to import."
+    );
+    assert_eq!(
+        report.songs[0].status,
+        stagepilot_propresenter::link::add_songs::SongStatus::Skipped
+    );
+    let files: Vec<String> = rig
+        .host
+        .files_of("Playback")
+        .into_iter()
+        .map(|(n, _)| n)
+        .collect();
+    assert_eq!(files, ["Beta (1).pro"], "no copy was made for the soundbed");
+    // Alone it is nothing to add.
+    let mut only = wanted("21", "Soft Piano Soundbed", 1, Some(1001), &["Intro"]);
+    only.content_type_id = Some(12);
+    let req = request(&rig, vec![only], worship());
+    let plan = rig.engine.preview(&req).await.unwrap();
+    assert_eq!(plan.songs[0].action, SongAction::NotASong);
+    assert!(!plan.can_apply);
+}
+
+#[tokio::test]
 async fn the_copy_number_is_the_lowest_unused_one_across_every_library() {
     let other = |id: u64| song_numbered("Other", id, id as u32);
     let host = Arc::new(
@@ -422,6 +554,36 @@ async fn a_song_not_in_propresenter_is_imported_then_copied_when_it_can_be() {
     );
     assert_eq!(song.file.as_deref(), Some("New Song (feat Someone) (1)"));
     assert!(plan.can_import);
+    // An item Playback gives a content type that is not a song's (a soundbed) has no MultiTracks song number: Search would find
+    // another song, so nothing is offered, and the reason says why in plain words.
+    let mut soundbed = wanted("1", "Soft Piano Soundbed", 1, Some(70), &["Intro"]);
+    soundbed.content_type_id = Some(30);
+    let plan = rig
+        .engine
+        .preview(&request(&rig, vec![soundbed], Place::End))
+        .await
+        .unwrap();
+    let song = &plan.songs[0];
+    assert_eq!(song.action, SongAction::NotASong);
+    assert_eq!(song.content_type_id, Some(30));
+    assert!(
+        !song.action.is_stuck(),
+        "a plain row, never a pick or a failure"
+    );
+    assert_eq!(
+        song.reason.as_deref(),
+        Some("Playback item, not a song: nothing to import.")
+    );
+    // Only a MultiTracks song (26) and an unknown type are offered an import: the other types measured (12 click tracks, 33
+    // soundbeds, 13, 18 and 44 others) are not songs.
+    for kind in [Some(26), None] {
+        assert!(!stagepilot_propresenter::link::add_songs::not_a_song(kind));
+    }
+    for kind in [12, 13, 18, 30, 32, 33, 44] {
+        assert!(stagepilot_propresenter::link::add_songs::not_a_song(Some(
+            kind
+        )));
+    }
     // A title that another song already has is imported under another name.
     let plan = rig
         .engine

@@ -5,7 +5,7 @@
 //!   time, nonce and the body's hash. The `Host` header must name this computer's loopback address (a web page cannot reach the
 //!   Companion through a name that points at 127.0.0.1). A wrong key, an old or future time and a repeated request are answered
 //!   `401` and nothing is done.
-//! * **What it may do.** `check_access`, `screen_is_free`, `select_library`, `search_import`, `playlist_add` ([`OPERATIONS`]);
+//! * **What it may do.** `check_access`, `screen_is_free`, `select_library`, `search_import`, `playlist_add`, `playlist_move` ([`OPERATIONS`]);
 //!   any other path, signed or not, is refused. It never runs a script or a command it was sent: the scripts are the ones bundled
 //!   in `stagepilot-propresenter`, started by its `MacScreen`, and every value passes the checks of `validate_*` first.
 //! * **One screen job at a time**, like the Presenter Link on the ProPresenter computer.
@@ -307,6 +307,7 @@ fn read_job(operation: &str, bytes: &[u8]) -> Result<Job, LinkError> {
     match operation {
         "select_library" => validate_library(&parse::<LibraryBody>(bytes)?.name).map(Job::Select),
         "search_import" => validate_import(&parse::<ImportRequest>(bytes)?).map(Job::Import),
+        "playlist_move" => validate_add(&parse::<ScreenAdd>(bytes)?).map(Job::Move),
         _ => validate_add(&parse::<ScreenAdd>(bytes)?).map(Job::Add),
     }
 }
@@ -352,7 +353,15 @@ async fn run(companion: &Companion, operation: &str, bytes: &[u8]) -> Response {
                     Err(error) => failure(&error),
                 },
                 Job::Add(request) => match screen.playlist_add(&request).await {
-                    Ok(()) => json_response(StatusCode::OK, &json!({ "ok": true })),
+                    Ok(why) => {
+                        json_response(StatusCode::OK, &json!({ "ok": true, "not_moved": why }))
+                    }
+                    Err(error) => failure(&error),
+                },
+                Job::Move(request) => match screen.playlist_move(&request).await {
+                    Ok(why) => {
+                        json_response(StatusCode::OK, &json!({ "ok": true, "not_moved": why }))
+                    }
                     Err(error) => failure(&error),
                 },
             }
@@ -364,6 +373,7 @@ enum Job {
     Select(String),
     Import(ImportRequest),
     Add(ScreenAdd),
+    Move(ScreenAdd),
 }
 
 /// Listens on `127.0.0.1`, on `preferred` when it is free and on a random port otherwise. Returns the listener and its port.

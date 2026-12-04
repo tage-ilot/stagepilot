@@ -437,7 +437,7 @@ fn cues_that_stop_short_of_the_file_are_refused_with_and_without_extra_slides() 
 }
 
 #[test]
-fn cues_that_fit_no_way_of_adding_slides_are_refused() {
+fn cues_are_placed_by_their_slide_not_by_a_time_rule_when_sections_and_cues_disagree() {
     // Background group (not played), then A and B of three slides each: 7 cues in the file, Playback numbers 0 to 5.
     let song = |groups: &[(u32, &str, usize)]| {
         let mut built = SyntheticSong::new("Refused").id(5);
@@ -470,10 +470,6 @@ fn cues_that_fit_no_way_of_adding_slides_are_refused() {
             })
             .collect()
     };
-    let mismatch = CueProblem::Mismatch {
-        max_slide: 5,
-        file_cues: 7,
-    };
     let map = SongMap::from_song(&song).unwrap();
     // The numbers as they should be: fine (the extra is the background group in front).
     let good = at(&[
@@ -485,10 +481,18 @@ fn cues_that_fit_no_way_of_adding_slides_are_refused() {
         (17.0, 5),
     ]);
     assert!(cue_steps(&map, &sections, &good).is_ok());
-    // Four slides in a group of three cannot be explained by any extra slide.
-    let crowded = at(&[(1.0, 0), (2.0, 1), (3.0, 2), (5.5, 3), (14.0, 4), (17.0, 5)]);
-    assert_eq!(cue_steps(&map, &sections, &crowded), Err(mismatch.clone()));
-    // The same slide in two groups.
+    // B's first slide cued while A still runs (3 s and 5.5 s into A's 10 s): the cue names its slide, so it is B's, wherever it
+    // fires. Before BUILD-20 a time rule refused this as "four slides in a group of three".
+    let early = at(&[(1.0, 0), (2.0, 1), (3.0, 2), (5.5, 3), (14.0, 4), (17.0, 5)]);
+    let steps = cue_steps(&map, &sections, &early).unwrap();
+    assert_eq!(
+        steps
+            .iter()
+            .map(|s| (s.raw, s.flat_index))
+            .collect::<Vec<_>>(),
+        [(1, 0), (2, 1), (3, 2), (4, 3), (5, 4), (6, 5)]
+    );
+    // A slide cued twice in two places is the same slide: it shows the same text both times, and is never another slide.
     let twice = at(&[
         (1.0, 0),
         (4.0, 1),
@@ -497,7 +501,9 @@ fn cues_that_fit_no_way_of_adding_slides_are_refused() {
         (14.0, 4),
         (17.0, 5),
     ]);
-    assert_eq!(cue_steps(&map, &sections, &twice), Err(mismatch));
+    let steps = cue_steps(&map, &sections, &twice).unwrap();
+    assert_eq!(steps[3].raw, 3);
+    assert_eq!(steps[3].flat_index, 2);
 }
 
 #[test]

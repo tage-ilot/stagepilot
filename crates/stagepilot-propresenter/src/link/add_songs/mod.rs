@@ -52,10 +52,15 @@ pub struct WantedSong {
     pub position: u32,
     /// The MultiTracks number.
     pub content_id: Option<u64>,
+    /// Playback's content type of the item (`None`: not known). Only a song has a MultiTracks song number: see [`not_a_song`].
+    pub content_type_id: Option<u32>,
     /// Playback's key text.
     pub key: Option<String>,
     /// The arrangement Playback plays: its sections in order, repeats included.
     pub sections: Vec<String>,
+    /// The slide numbers of Playback's lyric cues for the song, in time order (empty: none known). When they fit the song file the
+    /// copy's arrangement is built from them (groups in the order they are cued, repeats as cued), not from the section names.
+    pub cues: Vec<u32>,
     /// The rental ran out.
     pub rental_expired: bool,
     /// Only the title is known (the person has no Playback data for it): the song is added AS IT IS, the one entry of
@@ -69,6 +74,20 @@ pub struct WantedSong {
     /// Playback's Lyrics Bus lines per slide for this song (1, 2 or 4): the Import dialog's "Lines Per Slide" is set to it so the
     /// imported file's slides match Playback's cue numbers. `None` (not known) leaves ProPresenter's 1.
     pub lines_per_slide: Option<u8>,
+}
+
+/// Playback's content type of a MultiTracks song (the helper's `content_type_id`): the only one offered for import. The others
+/// measured: 12 click tracks, 33 soundbeds, 13, 18 and 44 other items.
+pub const SONG_CONTENT_TYPE: u32 = 26;
+
+/// What the plan says of an item Playback does not give as a song: the row, with no pick and no failure.
+pub const NOT_A_SONG_ROW: &str = "Playback item, not a song: nothing to import";
+
+/// Whether Playback says this item is not a song (a soundbed, a click track...): its `content_id` is then Playback's own number,
+/// not a MultiTracks song number, so a lookup or a Search for it finds another song or none (a soundbed with id 70 was offered as
+/// MultiTracks song 70, "Our God Saves"). `false` when the type is not known.
+pub fn not_a_song(content_type_id: Option<u32>) -> bool {
+    content_type_id.is_some_and(|t| t != SONG_CONTENT_TYPE)
 }
 
 /// Where in the playlist the songs go.
@@ -163,6 +182,9 @@ pub enum SongAction {
     NeedsFallback,
     /// Nothing can be done for this song, and `reason` says why.
     Blocked,
+    /// Playback says the item is not a song (a soundbed, a click track): there is nothing to import or copy. It is a plain row, not
+    /// stuck and not a failure; the rest of the setlist still applies.
+    NotASong,
 }
 
 impl SongAction {
@@ -238,6 +260,9 @@ pub struct SongPlan {
     pub position: u32,
     #[ts(type = "number | null")]
     pub content_id: Option<u64>,
+    /// Playback's content type of the item (the helper's `content_type_id`; a MultiTracks song is 26); `None` when not known.
+    #[ts(type = "number | null")]
+    pub content_type_id: Option<u32>,
     pub action: SongAction,
     /// The Playback-library file that will be used (reuse) or made (copy), without `.pro`.
     pub file: Option<String>,

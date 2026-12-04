@@ -643,8 +643,10 @@ fn wanted(
         title: song.title.clone(),
         position: song.position,
         content_id: song.content_id,
+        content_type_id: song.content_type_id,
         key: song.key.clone(),
         sections: song.sections.iter().map(|s| s.name.clone()).collect(),
+        cues: song.lyric_cues.iter().map(|c| c.slide).collect(),
         rental_expired: song
             .rental_expires_utc
             .as_deref()
@@ -718,8 +720,10 @@ fn title_songs(titles: &[String]) -> Vec<WantedSong> {
             title: title.clone(),
             position,
             content_id: None,
+            content_type_id: None,
             key: None,
             sections: Vec::new(),
+            cues: Vec::new(),
             rental_expired: false,
             as_is: true,
             plan_name: None,

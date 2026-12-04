@@ -177,6 +177,7 @@ fn inputs(with_cues: bool) -> Vec<SongInput> {
             playback_song_id: Some(11),
             content_id: Some(1001),
             sections: f.sections.clone(),
+            original: Vec::new(),
             cues: if with_cues {
                 f.cues.clone()
             } else {
@@ -189,6 +190,7 @@ fn inputs(with_cues: bool) -> Vec<SongInput> {
             playback_song_id: Some(12),
             content_id: Some(1002),
             sections: plain_sections(),
+            original: Vec::new(),
             cues: Vec::new(),
         },
         SongInput {
@@ -197,6 +199,7 @@ fn inputs(with_cues: bool) -> Vec<SongInput> {
             playback_song_id: Some(13),
             content_id: Some(1003),
             sections: plain_sections(),
+            original: Vec::new(),
             cues: Vec::new(),
         },
     ]
@@ -1267,6 +1270,7 @@ async fn the_advice_names_the_template_that_fits_the_file() {
             playback_song_id: Some(13),
             content_id: Some(1003),
             sections: plain_sections(),
+            original: Vec::new(),
             cues,
         };
         // No cues.

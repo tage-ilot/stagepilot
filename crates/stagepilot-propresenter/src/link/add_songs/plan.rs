@@ -6,7 +6,7 @@ use super::{
 };
 use crate::link::api::{ApiError, LibraryEntry, PlaylistRef};
 use crate::link::{HostInfo, IndexEntry, LibraryFile, LinkError, PLAYBACK_LIBRARY, SONGS_LIBRARY};
-use crate::pro_file::{parse_key, resolve, unmapped_names, How, Mapped, Song};
+use crate::pro_file::{parse_key, resolve_for, unmapped_names, How, Mapped, Song};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -285,6 +285,9 @@ pub(crate) struct World {
     /// The files of the Playback library with their times.
     pub playback: Vec<LibraryFile>,
     pub playlist: PlaylistRef,
+    /// How many playlists ProPresenter lists under this playlist's name (1: the name is its own). ProPresenter's API cannot delete a
+    /// playlist, so a test's leftovers make this more than 1; its screen finds a playlist by name only.
+    pub same_name: usize,
     pub playlist_json: Value,
     /// The Playback library as ProPresenter lists it (when it lists it).
     pub entries: Vec<LibraryEntry>,
@@ -307,9 +310,14 @@ impl AddSongs {
         };
         let playlists = self.api.playlists().await.map_err(PlanError::Api)?;
         let playlist = playlists
-            .into_iter()
+            .iter()
             .find(|p| p.uuid.eq_ignore_ascii_case(playlist_id))
+            .cloned()
             .ok_or(PlanError::PlaylistNotFound)?;
+        let same_name = playlists
+            .iter()
+            .filter(|p| p.name.trim().eq_ignore_ascii_case(playlist.name.trim()))
+            .count();
         let playlist_json = self
             .api
             .playlist(&playlist.uuid)
@@ -325,6 +333,7 @@ impl AddSongs {
             index,
             playback,
             playlist,
+            same_name,
             playlist_json,
             entries,
             songs: Vec::new(),
@@ -401,6 +410,7 @@ impl AddSongs {
             .filter(|s| {
                 !s.action.is_stuck()
                     && s.action != SongAction::NeedsFallback
+                    && s.action != SongAction::NotASong
                     && !s.already_in_playlist
             })
             .count();
@@ -420,6 +430,12 @@ impl AddSongs {
         if already > 0 {
             warnings.push(format!(
                 "{already} of these songs are already in the playlist and will not be added again."
+            ));
+        }
+        if world.same_name > 1 {
+            warnings.push(format!(
+                "ProPresenter has {} playlists named \"{}\" (its API cannot delete a playlist, so leftovers of a test pile up). StagePilot writes to the one you chose, but ProPresenter's screen finds a playlist by its name only: a song added through the screen cannot be moved into place while the name is not unique. Rename or delete the others in ProPresenter first.",
+                world.same_name, world.playlist.name
             ));
         }
         let playlist = PlaylistPlan {
@@ -474,6 +490,7 @@ impl AddSongs {
                 .unwrap_or_else(|| wanted.title.clone()),
             position: wanted.position,
             content_id: wanted.content_id,
+            content_type_id: wanted.content_type_id,
             action: SongAction::Blocked,
             file: None,
             source: None,
@@ -499,6 +516,13 @@ impl AddSongs {
         };
         if wanted.as_is {
             return Self::plan_as_is(plan, wanted, world, in_playlist, pick);
+        }
+        // An item that is not a song has no MultiTracks song number whatever ProPresenter's library holds: no file is looked up by
+        // it, nothing is imported, nothing is copied. A plain row, not a failure.
+        if super::not_a_song(wanted.content_type_id) {
+            plan.action = SongAction::NotASong;
+            plan.reason = Some(format!("{}.", super::NOT_A_SONG_ROW));
+            return plan;
         }
         let Some(id) = wanted.content_id else {
             return stuck(
@@ -540,7 +564,7 @@ impl AddSongs {
         });
         for copy in copies.iter().take(MAX_COPIES_LOOKED_AT) {
             if let Some(song) = self.song_of(&copy.library, &copy.file).await {
-                if song.already_plays(&wanted.sections, wanted.key.as_deref()) {
+                if song.already_plays_with(&wanted.sections, &wanted.cues, wanted.key.as_deref()) {
                     plan.action = SongAction::Reuse;
                     plan.file = Some(stem(&copy.file).to_string());
                     plan.source = Some(format!("{PLAYBACK_LIBRARY} / {}", copy.file));
@@ -672,16 +696,19 @@ impl AddSongs {
         struct Candidate {
             entry: IndexEntry,
             mapping: Vec<Mapped>,
+            /// The mapping is the cue sequence's (see `pro_file::resolve_by_cues`).
+            from_cues: bool,
             full: bool,
         }
         let mut read: Vec<Candidate> = Vec::new();
         for entry in candidates {
             if let Some(song) = self.song_of(&entry.library, &entry.file).await {
-                let mapping = resolve(&song, &wanted.sections);
+                let (mapping, from_cues) = resolve_for(&song, &wanted.sections, &wanted.cues);
                 let full = song.arrangements.iter().any(|a| a.name == "Full");
                 read.push(Candidate {
                     entry: entry.clone(),
                     mapping,
+                    from_cues,
                     full,
                 });
             }
@@ -762,6 +789,12 @@ impl AddSongs {
             ));
             return plan;
         }
+        if chosen.from_cues {
+            plan.notes.push(cue_arrangement_note(
+                chosen.mapping.len(),
+                wanted.sections.len(),
+            ));
+        }
         plan.guesses = guesses_of(&chosen.mapping);
         // The guesses are listed on their own (`guesses`); the other lines are notes.
         plan.notes.extend(
@@ -788,6 +821,13 @@ impl AddSongs {
         plan.source_file = Some((chosen.entry.library.clone(), chosen.entry.file.clone()));
         plan
     }
+}
+
+/// What the preview says when the copy's arrangement comes from Playback's lyric cues.
+pub(crate) fn cue_arrangement_note(entries: usize, sections: usize) -> String {
+    format!(
+        "The copy's arrangement is built from Playback's lyric cues, not from the section names: {entries} entries, in the order the cues play them (Playback's own list has {sections} sections). A group the cues never use is left out."
+    )
 }
 
 pub(crate) fn how_word(how: How) -> &'static str {

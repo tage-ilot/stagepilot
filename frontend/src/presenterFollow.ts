@@ -8,7 +8,7 @@ export type FollowState = "off" | "idle" | "ready" | "following" | "held" | "pau
 
 /** The verdict code of one plan song (`songs[].code`). */
 export type FollowCode =
-  | "cues" | "cues_aligned" | "cues_by_lines" | "cues_by_section" | "bars" | "cues_do_not_match" | "bars_cues_unusable" | "arrangement_changed" | "not_in_playlist" | "link_not_ready" | "switch_off"
+  | "cues" | "cues_aligned" | "cues_by_lines" | "cues_by_section" | "cues_skipping" | "cues_repaired" | "bars" | "cues_do_not_match" | "bars_cues_unusable" | "arrangement_changed" | "not_in_playlist" | "link_not_ready" | "switch_off"
   | "not_in_playback" | "sections_changed" | "no_sections" | "library_not_ready";
 
 export interface FollowSong {
@@ -142,6 +142,10 @@ const CHIP: Record<FollowCode, Omit<StatusWords, "word">> = {
   cues_by_lines: { mark: "!", tone: "warning" },
   // Followed by cues whose count per section is not the file's (a real 4 Line series): each section is spread over its slides. Also a Check, never a block.
   cues_by_section: { mark: "!", tone: "warning" },
+  // Followed by cues, but a few cues are for a section the arrangement cut (an Intro group): those are skipped and counted. A Check.
+  cues_skipping: { mark: "!", tone: "warning" },
+  // Followed by cues made while the song was not loaded in Playback: their times were mapped through the arrangement's cuts (and cues of a cut section may be skipped). A Check.
+  cues_repaired: { mark: "!", tone: "warning" },
   bars: { mark: "~", tone: "info" },
   cues_do_not_match: { mark: "!", tone: "warning" },
   bars_cues_unusable: { mark: "~", tone: "info" },

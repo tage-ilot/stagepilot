@@ -77,6 +77,17 @@ describe("a song's chip", () => {
     expect(twoLine).toMatchObject({ lines_per_slide: 2, template: "ProPresenter 2 Line Template" });
   });
 
+  it("marks a song followed by cues that were repaired or partly skipped as one to check, with what was done in the backend's words", () => {
+    const [repaired, skipping] = followSongs(
+      { code: "cues_repaired", text: "Following by Playback cues (the cues were made while this song was not loaded in Playback: times repaired; 1 cue of a cut section skipped)" },
+      { code: "cues_skipping", text: "Following by Playback cues (4 cues of a cut section skipped)" },
+    );
+    expect(songChipWords(repaired!)).toEqual({ word: "Following by Playback cues (the cues were made while this song was not loaded in Playback: times repaired; 1 cue of a cut section skipped)", mark: "!", tone: "warning" });
+    expect(songChipWords(skipping!)).toEqual({ word: "Following by Playback cues (4 cues of a cut section skipped)", mark: "!", tone: "warning" });
+    expect(hasNoCues(repaired!)).toBe(false);
+    expect(songPhrase(skipping!)).toBeNull();
+  });
+
   it("marks a song followed section by section (a 4 Line series that is no whole number of lines) as one to check, with the tip", () => {
     const [bySection] = followSongs({ code: "cues_by_section", text: "Aligned by section (Playback has fewer slides than the file)", advice: "Matching the template is still best: in Playback choose a ProPresenter 1 Line Template for this song", lines_per_slide: 1, playback_lines: null, template: "ProPresenter 1 Line Template" });
     expect(songChipWords(bySection!)).toEqual({ word: "Aligned by section (Playback has fewer slides than the file)", mark: "!", tone: "warning" });

@@ -19,7 +19,7 @@ describe("the Presenter Link states", { timeout: 450000 }, () => {
   it("lists every state, as the task names them", () => {
     draw();
     const ids = Array.from(document.querySelectorAll('[data-group="presenter-link"] [data-sample]')).map((node) => node.getAttribute("data-sample")?.replace("presenter-link-", ""));
-    expect(ids).toEqual(["closed-ready", "closed-some", "closed-none", "closed-playing", "closed-no-songs", "open", "forced-preview", "forced-importing", "forced-finished", "no-playlists", "options", "end-of-playlist", "no-sections", "two-headers", "names", "playback", "mixed", "no-songs", "playback-stopped", "pick-one", "picked", "picked-by-name", "statuses", "playing", "swap", "previewing", "progress", "result", "result-differs", "result-stopped", "result-names", "choice", "choice-no-default", "choice-pick", "choice-skipped", "choice-continued", "choice-reasons", "preflight", "preflight-ready", "not-authorised", "live", "library", "try-again", "this-computer", "not-ready"]);
+    expect(ids).toEqual(["closed-ready", "closed-some", "closed-none", "closed-playing", "closed-no-songs", "open", "forced-preview", "forced-importing", "forced-finished", "no-playlists", "options", "end-of-playlist", "no-sections", "two-headers", "names", "playback", "mixed", "no-songs", "playback-stopped", "pick-one", "picked", "picked-by-name", "statuses", "not-a-song", "playing", "swap", "previewing", "progress", "result", "result-differs", "result-stopped", "result-names", "choice", "choice-no-default", "choice-pick", "choice-skipped", "choice-continued", "choice-reasons", "preflight", "preflight-ready", "not-authorised", "live", "library", "try-again", "this-computer", "not-ready"]);
   });
 
   it("the fold: every closed state is folded and says whether the songs can be imported; the others are open for what they show", async () => {
@@ -163,6 +163,17 @@ describe("the Presenter Link states", { timeout: 450000 }, () => {
     expect(within(li).getByTestId("add-songs-using-chip").getAttribute("title")).toContain("its name matches the Playback title");
     within(li).getByRole("button", { name: "Firm Foundation: change the file" }).click();
     await waitFor(() => expect(within(li).getAllByRole("radio").map((radio) => radio.getAttribute("aria-checked"))).toEqual(["false", "true"]), WAIT);
+  });
+
+  it("a Playback item that is not a song is a plain row: Other item, nothing to import, no pick and no failure", async () => {
+    draw();
+    await waitFor(() => expect(hook("not-a-song", "add-songs-summary")()).toBeInTheDocument(), WAIT);
+    // 2 go in, 1 cannot be mapped (Firm Foundation); the soundbed is counted as none of these.
+    expect(hook("not-a-song", "add-songs-summary")()).toHaveTextContent("2 to add \u00B7 1 can't map");
+    const row = within(sample("not-a-song")).getByText("Soft Piano Soundbed").closest("li")!;
+    expect(row).toHaveTextContent("Other item");
+    expect(row).toHaveTextContent("Playback item: nothing to import");
+    expect(within(row as HTMLElement).queryByRole("radio")).toBeNull();
   });
 
   it("every status in one preview: the four of the old screenshot, then will import, can't map, no mtID, check, ready and new copy", async () => {

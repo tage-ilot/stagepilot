@@ -567,5 +567,27 @@ class UpdateTests(Base):
         self.assertEqual(self.rig.json("GET", "/health")[1]["last_update_error"], "Version 0.2.0 would not start, so version 0.1.0 was put back.")
 
 
+class PlaylistAddAnswer(unittest.TestCase):
+    """`playlist_add` keeps the reason the script gives when it could not move a song (`ADDED|<why>`), and answers nothing extra
+    when there is none. The script itself is a stand-in: no Mac."""
+
+    def ask(self, line):
+        from unittest import mock
+        request = {"library": "Playback", "item": "Song (1)", "playlist": "Sunday", "playlist_index": 0, "playlists": 2,
+                   "libraries": 2, "after": "Worship"}
+        with mock.patch.object(ppl, "is_mac", return_value=True), mock.patch.object(ppl, "accessibility", return_value=(True, None)), \
+                mock.patch.object(ppl, "script_path", return_value="/x/script"), mock.patch.object(ppl, "run_script", return_value=line), \
+                mock.patch.object(ppl.subprocess, "run"), mock.patch.object(ppl.time, "sleep"):
+            return ppl.playlist_add(request)
+
+    def test_the_reason_a_song_was_not_moved_is_kept(self):
+        why = "The playlist \"Sunday\" is not exactly once in the sidebar, so the song was not moved."
+        self.assertEqual(self.ask("ADDED|" + why), {"moved": False, "not_moved": why})
+
+    def test_a_song_that_is_where_it_belongs_has_no_reason(self):
+        self.assertEqual(self.ask("ADDED"), {"moved": False})
+        self.assertEqual(self.ask("ADDED|"), {"moved": False})
+
+
 if __name__ == "__main__":
     unittest.main()

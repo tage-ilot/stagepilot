@@ -4,7 +4,7 @@
 use serde_json::{json, Value};
 use stagepilot_propresenter::link::add_songs::{
     AddSongs, ApplyOutcome, ApplyReport, CheckState, Event, Fallback, FallbackKind, Guard, Place,
-    PlanRequest, Progress, SongAction, SongStatus, Timing, WantedSong,
+    PlanRequest, Progress, SongAction, SongStatus, StepState, Timing, WantedSong,
 };
 use stagepilot_propresenter::link::api::fake::{entry_uuid, FakeApi, Loading};
 use stagepilot_propresenter::link::api::Layers;
@@ -39,8 +39,10 @@ fn wanted(ref_id: &str, title: &str, position: u32, id: u64, names: &[&str]) -> 
         title: title.to_string(),
         position,
         content_id: Some(id),
+        content_type_id: None,
         key: Some("Eb".to_string()),
         sections: names.iter().map(|s| (*s).to_string()).collect(),
+        cues: Vec::new(),
         rental_expired: false,
         as_is: false,
         plan_name: None,
@@ -1591,4 +1593,137 @@ async fn playlists_in_folders_stop_the_screen_add_before_anything_is_clicked() {
         playlist_names(&rig),
         ["Worship", "Fathers House", "Message"]
     );
+}
+
+// ---- BUILD-19: why a song was not moved, one more try, and two playlists with one name -----------------------------------------
+
+const NOT_MOVED_WHY: &str =
+    "The playlist \"Sunday\" is not exactly once in the sidebar, so the song was not moved.";
+
+/// The screen adds the song at the END of the playlist and cannot move it (what the iMac's script answers `ADDED|<why>` for).
+fn screen_adds_without_moving(rig: &Rig) {
+    let (api, playlist) = (rig.api.clone(), rig.playlist.clone());
+    rig.host.on_screen_add(move |ask| {
+        if !api.add_with_arrangement(&playlist, &ask.library, &ask.item, "Playback") {
+            return Err(LinkError::Screen {
+                step: "find the song's row".into(),
+                message: "The song's row is not in the list on screen.".into(),
+            });
+        }
+        Ok(())
+    });
+    rig.host.say_screen_adds_not_moved(Some(NOT_MOVED_WHY));
+}
+
+async fn apply_with_log(rig: &Rig, req: &PlanRequest) -> (ApplyReport, Vec<Event>) {
+    let plan = rig.engine.preview(req).await.unwrap();
+    let log = Log::default();
+    let report = rig
+        .engine
+        .apply(req, &plan.plan_id, &[], &Quiet, &log)
+        .await
+        .unwrap();
+    let events = log.0.lock().unwrap().clone();
+    (report, events)
+}
+
+#[tokio::test]
+async fn the_reason_a_song_was_not_moved_is_in_the_job_and_the_move_is_tried_once_more() {
+    let rig = unopened_rig();
+    screen_adds_without_moving(&rig);
+    // The second try (only the drag, nothing added again) puts each song after the item above it.
+    let (api, playlist) = (rig.api.clone(), rig.playlist.clone());
+    rig.host.on_screen_move(move |ask| {
+        api.move_after(&playlist, &ask.item, ask.after.as_deref());
+        Ok(())
+    });
+    let (report, events) = apply_with_log(&rig, &request(&rig, mixed_songs())).await;
+    assert_eq!(report.outcome, ApplyOutcome::Done, "{report:#?}");
+    assert!(report.differences.is_empty(), "{:?}", report.differences);
+    assert_eq!(
+        playlist_names(&rig),
+        [
+            "Worship",
+            ITG_COPY,
+            "Goodness of God (1)",
+            "Fathers House",
+            "Message"
+        ]
+    );
+    // The job row says it, with the script's own words.
+    let rows: Vec<&Event> = events
+        .iter()
+        .filter(|e| e.text.contains("Added, but not moved: "))
+        .collect();
+    assert_eq!(rows.len(), 2, "{events:#?}");
+    assert!(rows
+        .iter()
+        .all(|e| e.text.contains(NOT_MOVED_WHY) && e.state == StepState::Note));
+    assert!(events
+        .iter()
+        .any(|e| e.text.contains("is in its place after the second try")));
+    // Added once each; moved once each, after the item above it in the plan.
+    assert_eq!(rig.host.screen_adds().len(), 2);
+    let moves = rig.host.screen_moves();
+    assert_eq!(moves.len(), 2, "{moves:?}");
+    assert_eq!(moves[0].item, ITG_COPY);
+    assert_eq!(moves[0].after.as_deref(), Some("Worship"));
+    assert_eq!(moves[1].item, "Goodness of God (1)");
+    assert_eq!(moves[1].after.as_deref(), Some(ITG_COPY));
+}
+
+#[tokio::test]
+async fn a_song_that_stays_in_the_wrong_place_after_the_second_try_is_reported_with_the_reason() {
+    let rig = unopened_rig();
+    screen_adds_without_moving(&rig);
+    // The second try does nothing either.
+    let report = apply(&rig, &request(&rig, mixed_songs())).await;
+    assert_eq!(
+        report.outcome,
+        ApplyOutcome::DoneWithDifferences,
+        "{report:#?}"
+    );
+    assert!(!report.differences.is_empty());
+    for id in ["1", "2"] {
+        let song = report.songs.iter().find(|s| s.ref_id == id).unwrap();
+        assert_eq!(song.status, SongStatus::Failed, "{id}");
+        assert_eq!(song.code.as_deref(), Some("not_in_place"));
+        assert!(
+            song.text
+                .contains(&format!("Added, but not moved: {NOT_MOVED_WHY}")),
+            "{}",
+            song.text
+        );
+    }
+    // Once, not in a loop: one move per song.
+    assert_eq!(rig.host.screen_moves().len(), 2);
+}
+
+#[tokio::test]
+async fn two_playlists_with_the_same_name_are_said_in_the_preview() {
+    let rig = unopened_rig();
+    let one = rig
+        .engine
+        .preview(&request(&rig, mixed_songs()))
+        .await
+        .unwrap();
+    assert!(
+        !one.warnings.iter().any(|w| w.contains("playlists named")),
+        "{:?}",
+        one.warnings
+    );
+    // A leftover of an earlier test: ProPresenter's API cannot delete a playlist.
+    rig.api.add_playlist("Sunday", None, vec![]);
+    let two = rig
+        .engine
+        .preview(&request(&rig, mixed_songs()))
+        .await
+        .unwrap();
+    let warning = two
+        .warnings
+        .iter()
+        .find(|w| w.contains("playlists named \"Sunday\""))
+        .unwrap_or_else(|| panic!("{:?}", two.warnings));
+    assert!(warning.contains("has 2 playlists"), "{warning}");
+    assert!(warning.contains("by its name only"), "{warning}");
 }

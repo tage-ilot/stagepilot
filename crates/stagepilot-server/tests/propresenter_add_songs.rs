@@ -49,6 +49,7 @@ fn lib_song(
     LibrarySong {
         setlist_song_id: Some(sid),
         content_id: content,
+        content_type_id: None,
         position,
         title: title.to_string(),
         key: Some("Eb".to_string()),
@@ -69,6 +70,7 @@ fn lib_song(
                 name: (*name).to_string(),
                 start: i as f64 * 10.0,
                 end: i as f64 * 10.0 + 9.0,
+                original: None,
             })
             .collect(),
         artwork: None,
