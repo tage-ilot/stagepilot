@@ -378,3 +378,39 @@ fn the_copy_of_jesus_from_the_cues_has_a_play_for_every_repeat() {
         assert_eq!(backward_jumps(&schedule), 0, "{json}");
     }
 }
+
+/// REVIEW (BUILD-20): the copies already in the library were built from the section NAMES. Christ's lists the first Bridge twice;
+/// the cues play both Bridge groups. The two arrangements have the same group NAMES, so a comparison by name takes the old copy for
+/// the current one and the add says "nothing new is made": the copy that hides 8 cues stays. It must be told apart.
+#[test]
+fn an_old_name_built_copy_is_not_taken_for_the_one_the_cues_give() {
+    let (old_copy, _) = made_up("christ-cornerstone-file-structure.txt");
+    let real = song(
+        "christ-cornerstone-file-structure.txt",
+        "christ-cornerstone-song.json",
+    );
+    let sections: Vec<String> = real.sections.iter().map(|s| s.name.clone()).collect();
+    let mut cues = real.cues.clone();
+    cues.sort_by(|a, b| a.time_s.total_cmp(&b.time_s));
+    let slides: Vec<u32> = cues.iter().map(|c| c.slide).collect();
+    assert!(
+        !old_copy.already_plays_with(&sections, &slides, None),
+        "the old name-built copy (Bridge twice) was taken for the arrangement the cues give"
+    );
+    // And the copy the cues give is still taken for itself.
+    let (entries, map, _) = from_cues(
+        "christ-cornerstone-file-structure.txt",
+        "christ-cornerstone-song.json",
+    );
+    let mut built = SyntheticSong::new("Corpus").id(1).seed(9);
+    for (g, group) in map.groups().iter().enumerate() {
+        let texts: Vec<Option<String>> = (0..group.cues)
+            .map(|c| group.has_text[c].then(|| format!("g{g}c{c}")))
+            .collect();
+        let slides: Vec<Option<&str>> = texts.iter().map(Option::as_deref).collect();
+        built = built.group_with_key(g as u32 + 1, &group.name, &slides);
+    }
+    let bytes = built.arrangement("Playback", &entries).selected(0).build();
+    let right_copy = ProSong::read(&bytes).unwrap();
+    assert!(right_copy.already_plays_with(&sections, &slides, None));
+}

@@ -13,7 +13,8 @@
 //!   when it is at least twice as good as the other. MultiTracks' section names and its lyric groups are authored apart, so for some
 //!   songs the names say nothing (Jesus Be The Name: 30 % against 44 %); then the second look is the tail: the last lyric cue
 //!   (the Ending slide) comes a few seconds before the end of the clock it was made on (7 to 13 s in all three songs measured), so
-//!   the reading that leaves the clearly shorter tail (at least half as long, and at most [`MAX_TAIL_S`]) is the clock. When neither
+//!   the reading whose tail is the only one no longer than [`MAX_TAIL_S`] is the clock (when both are that short, the shorter one
+//!   proves nothing: a list on the original clock whose cut is shorter than the usual tail looks the same). When neither
 //!   look is clear the clock is not known and the song is followed by bars.
 //!
 //! A cue that lies inside a CUT of the original recording has no place on the arranged clock. Playback anchors such a cue before
@@ -30,8 +31,8 @@ pub struct Segment {
     pub start: f64,
 }
 
-/// The longest tail (the last cue to the end of the song) a reading may leave and still count as the clock the cues were made on.
-const MAX_TAIL_S: f64 = 30.0;
+/// The longest tail (the last cue to the end of the song) that an Ending slide leaves (3.9 to 13.4 s measured on four songs).
+const MAX_TAIL_S: f64 = 20.0;
 
 /// Slack when comparing seconds that went through a database and the helper.
 const EPS: f64 = 0.02;
@@ -219,7 +220,11 @@ pub fn repair(
     if a > 0.0 && a >= 2.0 * b {
         return Ok(plain());
     }
-    // The names do not say: look at how long the song goes on after its last cue on each clock.
+    // The names do not say: look at how long the song goes on after its last cue on each clock. A song ends a few seconds after its
+    // Ending slide (3.9 to 13.4 s in the four songs measured); a tail longer than [`MAX_TAIL_S`] is not an Ending slide's. A reading
+    // is taken only when it is the ONLY one with such a tail. When both are plausible (a small cut, or a list on the original clock
+    // whose cut is shorter than the usual tail) the shorter tail proves nothing: following the wrong clock fires every slide after
+    // the cut late, so the song is followed by bars instead (reviewed: a cut of 8 s on the original clock came out as "as it is").
     let tail = |readings: &[(f64, u32)]| {
         readings
             .iter()
@@ -229,9 +234,10 @@ pub fn repair(
             })
             .map(|last| end - last)
     };
-    match (tail(&as_is), tail(&mapped)) {
-        (Some(ta), Some(tb)) if tb >= 2.0 * ta && ta <= MAX_TAIL_S => Ok(plain()),
-        (Some(ta), Some(tb)) if ta >= 2.0 * tb && tb <= MAX_TAIL_S => Ok(remapped()),
+    let plausible = |tail: Option<f64>| tail.is_some_and(|t| (0.0..=MAX_TAIL_S).contains(&t));
+    match (plausible(tail(&as_is)), plausible(tail(&mapped))) {
+        (true, false) => Ok(plain()),
+        (false, true) => Ok(remapped()),
         _ => Err(CueProblem::ClockUnknown),
     }
 }
@@ -401,7 +407,8 @@ mod tests {
         let map2 =
             SongMap::new(vec![group("Other", 1), group("Elsewhere", 4)], vec![0, 1]).unwrap();
         let _ = map;
-        let cues = [cue(6.0, 1), cue(8.0, 2), cue(9.0, 3)];
+        // All three cues are early: the song goes on 22 s after the last one on either reading.
+        let cues = [cue(1.0, 1), cue(2.0, 2), cue(3.0, 3)];
         assert_eq!(
             repair(&map2, &sections, &original, &cues),
             Err(CueProblem::ClockUnknown)
@@ -413,16 +420,56 @@ mod tests {
     }
 
     #[test]
-    fn the_tail_decides_when_the_names_do_not() {
-        let (_, sections, original) = song();
-        // Names that match nothing on either reading; the last cue is 2 s before the end as it is, 12 s mapped.
+    fn the_tail_decides_only_when_one_reading_has_an_endings_tail() {
+        // Count Off 0-5 (original 0-5), Verse arranged 5-15 (original 25-35, a 20 s cut), Chorus arranged 15-25 (original 35-45).
+        let sections = vec![
+            section("Count Off", 0.0, 5.0),
+            section("Verse", 5.0, 15.0),
+            section("Chorus", 15.0, 25.0),
+        ];
+        let original = vec![Some((0.0, 5.0)), Some((25.0, 35.0)), Some((35.0, 45.0))];
         let map = SongMap::new(vec![group("Other", 1), group("Elsewhere", 4)], vec![0, 1]).unwrap();
-        let cues = [cue(6.0, 1), cue(8.0, 2), cue(23.0, 3)];
+        // Names match nothing. As it is the last cue is 2 s before the end; mapped through the cut it would be 21 s before it:
+        // only the first reading has an Ending slide's tail.
+        let cues = [cue(3.0, 1), cue(4.0, 2), cue(23.0, 3)];
         let got = repair(&map, &sections, &original, &cues).unwrap();
         assert!(!got.repaired);
-        // And the other way: as it is the last cue is 19 s before the end, mapped 9 s.
+        // Past the end proves the original clock (that is not the tail's doing).
         let cues = [cue(6.0, 1), cue(8.0, 2), cue(26.0, 3)];
-        // (26 s is on the original clock: past the 25 s end, so this is the plain "past the end" proof.)
         assert!(repair(&map, &sections, &original, &cues).unwrap().repaired);
+    }
+
+    #[test]
+    fn when_both_tails_are_plausible_the_song_is_followed_by_bars() {
+        // A 10 s cut: as it is the last cue is 2 s before the end, mapped 12 s: both could be an Ending slide's tail, so the shorter
+        // one proves nothing (an original-clock list with a cut shorter than the usual tail looks exactly like this).
+        let (_, sections, original) = song();
+        let map = SongMap::new(vec![group("Other", 1), group("Elsewhere", 4)], vec![0, 1]).unwrap();
+        let cues = [cue(6.0, 1), cue(8.0, 2), cue(23.0, 3)];
+        assert_eq!(
+            repair(&map, &sections, &original, &cues),
+            Err(CueProblem::ClockUnknown)
+        );
+    }
+
+    /// An original-clock list with a SMALL cut and no cue past the end. Count Off 0-5, Verse arranged 5-15
+    /// (original 13-23: an 8 s cut), Chorus arranged 15-25 (original 23-33). Names say nothing. The list is on the ORIGINAL clock
+    /// (the last cue is 10 s before the original end, at 23 s), so reading it as it is would fire every slide after the cut 8 s late.
+    /// Either repairing it or refusing (bars) is acceptable; following it as it is is not.
+    #[test]
+    fn small_cut_on_the_original_clock_is_never_followed_as_it_is() {
+        let sections = vec![
+            section("Count Off", 0.0, 5.0),
+            section("Verse", 5.0, 15.0),
+            section("Chorus", 15.0, 25.0),
+        ];
+        let original = vec![Some((0.0, 5.0)), Some((13.0, 23.0)), Some((23.0, 33.0))];
+        let map = SongMap::new(vec![group("Other", 1), group("Elsewhere", 4)], vec![0, 1]).unwrap();
+        let cues = [cue(14.0, 1), cue(18.0, 2), cue(23.0, 3)];
+        match repair(&map, &sections, &original, &cues) {
+            Ok(got) => assert!(got.repaired, "followed as it is: {got:?}"),
+            Err(CueProblem::ClockUnknown) => {}
+            Err(other) => panic!("{other:?}"),
+        }
     }
 }

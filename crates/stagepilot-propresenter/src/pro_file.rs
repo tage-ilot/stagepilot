@@ -796,7 +796,8 @@ impl Song {
         if have.len() != selected.group_ids.len() {
             return false;
         }
-        let want: Vec<String> = match resolve_by_cues(self, sections, cues) {
+        let mapping = resolve_by_cues(self, sections, cues);
+        let want: Vec<String> = match &mapping {
             Some(mapping) => mapping
                 .iter()
                 .map(|m| normalise(m.group_name.as_deref().unwrap_or_default()))
@@ -805,6 +806,22 @@ impl Song {
         };
         if have != want || want.is_empty() {
             return false;
+        }
+        // Names are not enough when several groups share one: The Christ And Cornerstone's two Bridges. A copy built from the section
+        // names plays the first Bridge twice, the cues play both, and the two lists read the same by name. When the cues give the
+        // groups themselves, the copy must play those very groups (a copy older than the cue-built arrangement is made again).
+        if let Some(mapping) = &mapping {
+            let ids: Option<Vec<&str>> = mapping.iter().map(|m| m.group_uuid.as_deref()).collect();
+            if let Some(ids) = ids {
+                if ids.len() != selected.group_ids.len()
+                    || !ids
+                        .iter()
+                        .zip(&selected.group_ids)
+                        .all(|(want, have)| want.eq_ignore_ascii_case(have))
+                {
+                    return false;
+                }
+            }
         }
         match key.and_then(parse_key) {
             Some(wanted) => self.music.user == Some(wanted),
