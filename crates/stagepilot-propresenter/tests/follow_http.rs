@@ -74,6 +74,32 @@ async fn a_playlist_item_and_a_slide_are_triggered_by_get_on_the_documented_path
 }
 
 #[tokio::test]
+async fn focused_item_reads_only_the_focused_playlist_endpoint() {
+    let (base, seen) = serve(vec![(
+        "/v1/playlist/focused",
+        200,
+        r#"{"playlist":{"uuid":"PL","name":"Sunday","index":1},"item":{"uuid":"IT","name":"Song","index":4}}"#,
+    )]);
+    let focused = HttpApi::at(&base).focused_item().await.unwrap().unwrap();
+    assert_eq!(focused.playlist_uuid, "PL");
+    assert_eq!(focused.item_name, "Song");
+    assert_eq!(focused.item_index, 4);
+    assert_eq!(*seen.lock().unwrap(), ["GET /v1/playlist/focused HTTP/1.1"]);
+}
+
+#[tokio::test]
+async fn selection_requires_a_known_state_for_every_layer() {
+    let (base, _) = serve(vec![(
+        "/v1/status/layers",
+        200,
+        r#"{"slide":false,"media":false,"announcements":false,"props":false,"messages":false,"video_input":false}"#,
+    )]);
+    let api = HttpApi::at(&base);
+    assert!(api.layers().await.unwrap().on_screen().is_empty());
+    assert_eq!(api.all_layers().await, Err(ApiError::Unreadable));
+}
+
+#[tokio::test]
 async fn where_it_is_is_read_from_the_three_answers() {
     let (base, _) = serve(vec![
         (
@@ -110,6 +136,7 @@ async fn where_it_is_is_read_from_the_three_answers() {
         api.slide_position().await.unwrap(),
         Some(SlidePosition {
             presentation_uuid: "PU".into(),
+            presentation_name: "Song".into(),
             index: 13
         })
     );

@@ -22,9 +22,11 @@
 
 use super::binding::playlist_items;
 use super::prepare::Prepared;
-use crate::link::api::{retry_while_unauthorised, ApiError, ProPresenterApi, SlidePosition};
+use crate::link::api::{
+    retry_while_unauthorised, ActivePresentation, ApiError, ProPresenterApi, SlidePosition,
+};
 use serde::Serialize;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use ts_rs::TS;
@@ -33,6 +35,17 @@ use ts_rs::TS;
 pub const HOLD_REASON: &str = "Paused: someone changed the slide in ProPresenter";
 /// The summary while Playback is not playing the song (stopped or paused): nothing is being followed at that moment.
 pub const READY_WAITING: &str = "Ready: waiting for Playback to play the song";
+/// What a person is told to do when ProPresenter would not show a song (it answered 403 to the trigger, every try).
+pub const NOT_SHOWN_ADVICE: &str =
+    "In ProPresenter click the song once in the playlist, or restart ProPresenter, then press Try again.";
+/// The code of that verdict in the status (`songs[].code`).
+pub const NOT_SHOWN_CODE: &str = "not_shown";
+
+/// `ProPresenter would not show {title} (it answered 403)`: the words of the song's chip (and of the failed trigger).
+pub fn not_shown_words(title: &str) -> String {
+    format!("ProPresenter would not show {title} (it answered 403)")
+}
+
 /// How many triggers the status keeps.
 pub const RECENT_TRIGGERS: usize = 20;
 /// A slide that the poll did not see this long after the trigger is given up (its record keeps no `seen_ms`).
@@ -239,6 +252,9 @@ pub struct FollowHandle {
     status: Arc<Mutex<FollowStatus>>,
     try_again: Arc<AtomicBool>,
     recent: Arc<Mutex<Vec<TriggerRecord>>>,
+    /// Songs ProPresenter would not show (the item trigger answered 403 after every try): song key -> title. A song leaves it when
+    /// its item is shown.
+    not_shown: Arc<Mutex<BTreeMap<String, String>>>,
 }
 
 impl Default for FollowHandle {
@@ -250,6 +266,7 @@ impl Default for FollowHandle {
             ))),
             try_again: Arc::new(AtomicBool::new(false)),
             recent: Arc::new(Mutex::new(Vec::new())),
+            not_shown: Arc::new(Mutex::new(BTreeMap::new())),
         }
     }
 }
@@ -268,6 +285,16 @@ impl FollowHandle {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone()
+    }
+
+    /// The songs ProPresenter would not show, as (key, title): each of them says so in the status (`not_shown`).
+    pub fn not_shown_songs(&self) -> Vec<(String, String)> {
+        self.not_shown
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .map(|(key, title)| (key.clone(), title.clone()))
+            .collect()
     }
 
     /// Asks the follower to clear a failure pause (the next step does it).
@@ -310,6 +337,10 @@ struct Run {
     /// The last time the item was shown, the song's presentation was not seen on screen within `settle_s`. ProPresenter may still
     /// have taken it (late), so before the item is triggered again the active presentation is read once more.
     item_unsure: bool,
+    /// The song's title while ProPresenter answers 403 to its item trigger, every try (`None`: it does not, or has not been asked).
+    not_shown: Option<String>,
+    /// The presentation the last poll found on screen (to log a change once, when it is not the song's).
+    seen_presentation: Option<String>,
 }
 
 impl Run {
@@ -331,6 +362,8 @@ impl Run {
             seen_starts: 0,
             signal_at: None,
             item_unsure: false,
+            not_shown: None,
+            seen_presentation: None,
         }
     }
 
@@ -361,6 +394,8 @@ enum FireError {
     Api(ApiError),
     NotInPlaylist,
     Wrong,
+    /// The item trigger still answered 403 after every try: the song's title.
+    NotShown(String),
 }
 
 impl FireError {
@@ -369,6 +404,7 @@ impl FireError {
             Self::Api(e) => e.words(),
             Self::NotInPlaylist => "The song is not in the ProPresenter playlist any more.".into(),
             Self::Wrong => "ProPresenter did not show the song's presentation.".into(),
+            Self::NotShown(title) => not_shown_words(title),
         }
     }
 }
@@ -396,22 +432,61 @@ async fn fire_item(
         .find(|i| i.presentation_uuid == binding.presentation_uuid)
         .ok_or(FireError::NotInPlaylist)?;
     let sent = clock();
-    retry_while_unauthorised(
+    let triggered = retry_while_unauthorised(
         timing.authorise_tries,
         std::time::Duration::from_secs_f64(timing.authorise_wait_s.clamp(0.0, 10.0)),
         |_| {},
         || api.trigger_playlist_item(&binding.playlist_id, item.index),
     )
-    .await?;
+    .await;
+    match triggered {
+        Ok(()) => {}
+        // Still 403 after every try: the song is named, so the status can say which one and what to do.
+        Err(ApiError::Status(403)) => return Err(FireError::NotShown(prepared.title.clone())),
+        Err(other) => return Err(other.into()),
+    }
     let answer = clock() - sent;
     let began = std::time::Instant::now();
+    // What was on screen at each poll, when it changed: the trail that explains a flip.
+    let mut trail: Vec<(Option<ActivePresentation>, u64)> = Vec::new();
     loop {
-        if matches!(api.active_presentation().await?, Some(uuid) if uuid == binding.presentation_uuid)
+        let active = api.active_presentation_identity().await?;
+        if active
+            .as_ref()
+            .is_some_and(|p| p.uuid == binding.presentation_uuid)
         {
+            // The previous presentation may normally linger. Two distinct wrong presentations mean it flipped while settling.
+            if let Some((Some(wrong), at_ms)) = trail.last() {
+                if trail
+                    .iter()
+                    .any(|(p, _)| p.as_ref().is_some_and(|p| p.uuid != wrong.uuid))
+                {
+                    log_wrong_presentation(
+                        prepared,
+                        &item.name,
+                        Some(wrong),
+                        *at_ms as f64 / 1000.0,
+                        &trail,
+                    );
+                }
+            }
             return Ok((sent, answer));
+        }
+        if trail.last().is_none_or(|(seen, _)| *seen != active) {
+            trail.push((
+                active.clone(),
+                ((clock() - sent).max(0.0) * 1000.0).round() as u64,
+            ));
         }
         let waited = began.elapsed().as_secs_f64();
         if waited >= timing.settle_s {
+            log_wrong_presentation(
+                prepared,
+                &item.name,
+                active.as_ref(),
+                clock() - sent,
+                &trail,
+            );
             return Err(FireError::Wrong);
         }
         let step = timing
@@ -420,6 +495,36 @@ async fn fire_item(
             .min(timing.settle_s - waited);
         tokio::time::sleep(std::time::Duration::from_secs_f64(step.max(0.001))).await;
     }
+}
+
+/// Writes down (warn) that the presentation on screen after the item trigger is not the one asked for: the song, the uuid and name
+/// asked for, the uuid and name found, how long after the trigger, and the presentations seen while waiting.
+fn log_wrong_presentation(
+    prepared: &Prepared,
+    asked_name: &str,
+    found: Option<&ActivePresentation>,
+    since_trigger_s: f64,
+    trail: &[(Option<ActivePresentation>, u64)],
+) {
+    let seen: Vec<String> = trail
+        .iter()
+        .map(|(p, at_ms)| {
+            format!(
+                "{} at {at_ms} ms",
+                p.as_ref().map_or("nothing", |p| p.uuid.as_str())
+            )
+        })
+        .collect();
+    tracing::warn!(
+        song = %prepared.title,
+        asked_uuid = %prepared.binding.presentation_uuid,
+        asked_name = %asked_name,
+        found_uuid = %found.map_or("nothing", |p| p.uuid.as_str()),
+        found_name = %found.map_or("", |p| p.name.as_str()),
+        elapsed_ms = (since_trigger_s.max(0.0) * 1000.0).round() as u64,
+        seen = %seen.join(", "),
+        "presenter_follow_presentation_not_the_one_asked"
+    );
 }
 
 /// Seconds on a steady clock; measures how long ProPresenter takes (the engine's own `now` is the caller's).
@@ -443,7 +548,14 @@ struct Recorder {
     records: VecDeque<TriggerRecord>,
     seq: u32,
     pending: Vec<Pending>,
+    last_triggered: Option<LastTriggered>,
     changed: bool,
+}
+
+struct LastTriggered {
+    name: String,
+    uuid: String,
+    sent_at: f64,
 }
 
 /// One trigger as it left, before it is written down.
@@ -457,6 +569,7 @@ struct Sent<'a> {
     answer_s: f64,
     now: f64,
     presentation: &'a str,
+    presentation_name: &'a str,
 }
 
 impl Recorder {
@@ -466,6 +579,7 @@ impl Recorder {
             records: VecDeque::new(),
             seq: 0,
             pending: Vec::new(),
+            last_triggered: None,
             changed: false,
         }
     }
@@ -484,6 +598,11 @@ impl Recorder {
             seen_ms: None,
         };
         if sent.ok {
+            self.last_triggered = Some(LastTriggered {
+                name: sent.presentation_name.to_owned(),
+                uuid: sent.presentation.to_owned(),
+                sent_at: sent.now,
+            });
             self.pending.push(Pending {
                 seq: record.seq,
                 sent_at: sent.now,
@@ -570,6 +689,31 @@ pub struct Follower {
     run: Option<Run>,
     handle: FollowHandle,
     rec: Recorder,
+    /// The times of the last lines that said the presentation was changed by someone else (at most five in ten seconds).
+    flips: FlipLog,
+}
+
+/// At most [`FLIP_LINES`] lines per [`FLIP_WINDOW_S`] seconds (on the engine's clock).
+const FLIP_LINES: usize = 5;
+const FLIP_WINDOW_S: f64 = 10.0;
+
+#[derive(Default)]
+struct FlipLog {
+    at: VecDeque<f64>,
+}
+
+impl FlipLog {
+    /// Whether a line may be written now; when it may, it is counted.
+    fn allow(&mut self, now: f64) -> bool {
+        while self.at.front().is_some_and(|t| now - t >= FLIP_WINDOW_S) {
+            self.at.pop_front();
+        }
+        if self.at.len() >= FLIP_LINES {
+            return false;
+        }
+        self.at.push_back(now);
+        true
+    }
 }
 
 impl Follower {
@@ -585,6 +729,7 @@ impl Follower {
             run: None,
             handle,
             rec: Recorder::new(steady_clock()),
+            flips: FlipLog::default(),
         }
     }
 
@@ -603,8 +748,14 @@ impl Follower {
     pub fn switch_off(&mut self) {
         self.run = None;
         self.rec.drop_pending();
+        self.rec.last_triggered = None;
         self.publish_recent();
         self.handle.try_again.store(false, Ordering::SeqCst);
+        self.handle
+            .not_shown
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
         self.handle
             .set(FollowStatus::bare(FollowState::Off, "Switch is off"));
     }
@@ -614,6 +765,26 @@ impl Follower {
         self.run = None;
         self.rec.drop_pending();
         self.publish_recent();
+    }
+
+    /// The song that is being followed says whether ProPresenter would not show it; the others keep what they said until they are shown.
+    fn publish_not_shown(&self) {
+        let Some(run) = self.run.as_ref() else {
+            return;
+        };
+        let mut shown = self
+            .handle
+            .not_shown
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        match &run.not_shown {
+            Some(title) => {
+                shown.insert(run.key.clone(), title.clone());
+            }
+            None => {
+                shown.remove(&run.key);
+            }
+        }
     }
 
     fn publish_recent(&mut self) {
@@ -627,6 +798,7 @@ impl Follower {
     pub async fn step(&mut self, api: &dyn ProPresenterApi, input: &Input<'_>) {
         let status = self.drive(api, input).await;
         self.publish_recent();
+        self.publish_not_shown();
         self.handle.set(status);
     }
 
@@ -726,6 +898,29 @@ impl Follower {
                 match api.slide_position().await {
                     Ok(position) => {
                         self.rec.seen(now, position.as_ref());
+                        if let (Some(p), Some(last)) =
+                            (position.as_ref(), self.rec.last_triggered.as_ref())
+                        {
+                            // Written once per change, and only when it is not the song StagePilot showed: whoever or whatever
+                            // changed it, the log says which presentation, which slide and how long after our last trigger.
+                            let changed =
+                                run.seen_presentation.as_deref() != Some(&p.presentation_uuid);
+                            if changed && p.presentation_uuid != last.uuid && self.flips.allow(now)
+                            {
+                                tracing::info!(
+                                    song = %song.title,
+                                    last_triggered_uuid = %last.uuid,
+                                    last_triggered_name = %last.name,
+                                    found_uuid = %p.presentation_uuid,
+                                    found_name = %p.presentation_name,
+                                    slide = p.index,
+                                    since_our_trigger_ms = ((now - last.sent_at).max(0.0) * 1000.0).round() as u64,
+                                    "presenter_follow_presentation_changed_by_someone_else"
+                                );
+                            }
+                        }
+                        run.seen_presentation =
+                            position.as_ref().map(|p| p.presentation_uuid.clone());
                         if let (Some(expected), true) =
                             (run.last_fired, now - run.last_fire_at >= timing.grace_s)
                         {
@@ -789,12 +984,16 @@ impl Follower {
         timing: &Timing,
     ) -> Result<(), FireError> {
         let presentation = prepared.binding.presentation_uuid.as_str();
+        let file = prepared.binding.file.as_str();
+        let presentation_name = file.strip_suffix(".pro").unwrap_or(file);
         // An earlier try was not seen in time: it may have worked after all. An item that is on screen now is never triggered
         // again (that would restart its first slide and background).
         if run.item_unsure {
             if let Some(uuid) = api.active_presentation().await? {
                 if uuid == presentation {
                     run.item_unsure = false;
+                    run.not_shown = None;
+                    run.seen_presentation = Some(uuid);
                     return Ok(());
                 }
             }
@@ -802,8 +1001,15 @@ impl Follower {
         let began = (rec.clock)();
         let result = fire_item(api, prepared, &rec.clock, timing).await;
         run.item_unsure = matches!(result, Err(FireError::Wrong));
+        run.not_shown = match &result {
+            Err(FireError::NotShown(title)) => Some(title.clone()),
+            Ok(_) => None,
+            // Another failure says nothing new about the 403.
+            Err(_) => run.not_shown.take(),
+        };
         match &result {
             Ok((sent, answer)) => {
+                run.seen_presentation = Some(presentation.to_owned());
                 let late_s = run
                     .signal_at
                     .take()
@@ -818,6 +1024,7 @@ impl Follower {
                     answer_s: *answer,
                     now: now + (sent - tick_clock),
                     presentation,
+                    presentation_name,
                 });
             }
             Err(_) => {
@@ -832,6 +1039,7 @@ impl Follower {
                     answer_s: spent,
                     now,
                     presentation,
+                    presentation_name,
                 });
             }
         }
@@ -935,6 +1143,11 @@ impl Follower {
             answer_s,
             now: now + (before - tick_clock),
             presentation: &prepared.binding.presentation_uuid,
+            presentation_name: prepared
+                .binding
+                .file
+                .strip_suffix(".pro")
+                .unwrap_or(&prepared.binding.file),
         });
         match result {
             Ok(()) => {
@@ -971,11 +1184,14 @@ impl Follower {
         if run.paused {
             status.state = FollowState::Paused;
             status.section = None;
-            status.message = format!(
-                "Paused: ProPresenter did not take {} slide changes in a row ({}) Following starts again with the next song, or press Try again.",
-                run.failures,
-                run.last_error.clone().unwrap_or_default()
-            );
+            status.message = match &run.not_shown {
+                Some(title) => format!("Paused: ProPresenter would not show {title}. {NOT_SHOWN_ADVICE}"),
+                None => format!(
+                    "Paused: ProPresenter did not take {} slide changes in a row ({}) Following starts again with the next song, or press Try again.",
+                    run.failures,
+                    run.last_error.clone().unwrap_or_default()
+                ),
+            };
         } else if run.hold.is_some() {
             status.state = FollowState::Held;
             status.hold_reason = Some(HOLD_REASON.to_string());
@@ -998,4 +1214,24 @@ struct Want {
     cue_s: Option<f64>,
     /// The position with the offset.
     at: f64,
+}
+
+#[cfg(test)]
+mod flip_log_tests {
+    use super::FlipLog;
+
+    /// At most five lines in ten seconds: the sixth waits for the oldest to be ten seconds old.
+    #[test]
+    fn at_most_five_flip_lines_in_ten_seconds() {
+        let mut log = FlipLog::default();
+        let allowed: Vec<bool> = [0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 9.9]
+            .iter()
+            .map(|t| log.allow(*t))
+            .collect();
+        assert_eq!(allowed, [true, true, true, true, true, false, false]);
+        // The window moves on: the first line is 10 s old at 10.0, so one more line is allowed, then the second ages out.
+        assert!(log.allow(10.0));
+        assert!(!log.allow(10.1));
+        assert!(log.allow(10.5));
+    }
 }

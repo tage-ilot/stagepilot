@@ -28,7 +28,8 @@ use stagepilot_core::config::ProPresenterSettings;
 use stagepilot_playback::library::{LibraryPlan, LibraryState};
 use stagepilot_propresenter::follow::binding::BindingStore;
 use stagepilot_propresenter::follow::engine::{
-    FollowHandle, FollowState, Follower, Input, PlaybackNow, SongView, Timing,
+    not_shown_words, FollowHandle, FollowState, Follower, Input, PlaybackNow, SongView, Timing,
+    NOT_SHOWN_ADVICE, NOT_SHOWN_CODE,
 };
 use stagepilot_propresenter::follow::prepare::{
     template_name, Preparer, Readiness, SongInput, SongStatus,
@@ -428,7 +429,7 @@ impl FollowService {
     pub fn status_json(&self, rt: &Runtime) -> Value {
         let follow = self.config(rt).settings.presenter_follow.clone();
         let status = self.handle.status();
-        let songs: Vec<Value> = if follow.enabled {
+        let mut songs: Vec<Value> = if follow.enabled {
             lock(&self.inner)
                 .snapshot
                 .songs
@@ -459,6 +460,9 @@ impl FollowService {
                     .unwrap_or_default()
             })
         };
+        if follow.enabled {
+            say_which_songs_would_not_show(&mut songs, &self.handle.not_shown_songs());
+        }
         json!({
             "enabled": follow.enabled,
             "offset_ms": follow.offset_ms,
@@ -474,6 +478,18 @@ impl FollowService {
             // status poll first saw the slide (milliseconds). For the rig.
             "recent_triggers": self.handle.recent_triggers(),
         })
+    }
+}
+
+/// A song whose item trigger still answered 403 after every try says so in its own chip: the code `not_shown`, the words that name the
+/// song, and what to do. The rest of its verdict (how it is followed) stays as it was.
+fn say_which_songs_would_not_show(songs: &mut [Value], not_shown: &[(String, String)]) {
+    for (key, title) in not_shown {
+        if let Some(song) = songs.iter_mut().find(|s| s["key"].as_str() == Some(key)) {
+            song["code"] = json!(NOT_SHOWN_CODE);
+            song["text"] = json!(not_shown_words(title));
+            song["advice"] = json!(NOT_SHOWN_ADVICE);
+        }
     }
 }
 
@@ -575,4 +591,34 @@ pub fn routes() -> Router<Rt> {
     Router::new()
         .route("/api/v1/propresenter-follow/status", get(status))
         .route("/api/v1/propresenter-follow/try-again", post(try_again))
+}
+
+#[cfg(test)]
+mod not_shown_tests {
+    use super::*;
+
+    #[test]
+    fn a_song_that_would_not_show_says_so_in_its_chip_and_the_others_keep_theirs() {
+        let mut songs = vec![
+            json!({"key": "a", "title": "Oh My Soul", "code": "cues", "text": "Following by cues", "advice": null, "following": "cues"}),
+            json!({"key": "b", "title": "Second Song", "code": "bars", "text": "Following by bars", "advice": null, "following": "bars"}),
+        ];
+        say_which_songs_would_not_show(&mut songs, &[("a".into(), "Oh My Soul".into())]);
+        assert_eq!(songs[0]["code"], "not_shown");
+        assert_eq!(
+            songs[0]["text"],
+            "ProPresenter would not show Oh My Soul (it answered 403)"
+        );
+        assert_eq!(
+            songs[0]["advice"],
+            "In ProPresenter click the song once in the playlist, or restart ProPresenter, then press Try again."
+        );
+        // How it is followed is not changed; the other song is untouched.
+        assert_eq!(songs[0]["following"], "cues");
+        assert_eq!(songs[1]["code"], "bars");
+        assert_eq!(songs[1]["text"], "Following by bars");
+        // A key the list does not hold changes nothing.
+        say_which_songs_would_not_show(&mut songs, &[("gone".into(), "Gone".into())]);
+        assert_eq!(songs[1]["code"], "bars");
+    }
 }

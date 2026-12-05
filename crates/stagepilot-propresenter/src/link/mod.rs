@@ -129,6 +129,15 @@ pub struct ScreenAdd {
     pub after: Option<String>,
 }
 
+/// One row of a playlist that is selected on ProPresenter's screen with a single click (it is not shown, not triggered).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenSelect {
+    /// The playlist's name (its row in the sidebar is clicked first when the item's row is not on screen).
+    pub playlist: String,
+    /// The item's row, as ProPresenter lists it in the playlist (the file's name without `.pro`).
+    pub item: String,
+}
+
 /// What `select_library` did.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SelectOutcome {
@@ -328,6 +337,15 @@ pub trait ProPresenterHost: Send + Sync {
         Err(LinkError::CannotImport(
             "This ProPresenter computer cannot move a song in a playlist on screen from here."
                 .into(),
+        ))
+    }
+
+    /// Selects ONE row of a playlist on screen with a single mouse click (never a double click, never Return or Space: nothing is
+    /// shown or triggered). A computer that cannot (not a Mac, an older helper or Companion) refuses with `CannotImport`, and nothing
+    /// was clicked. The caller checks that the click took (`GET /v1/playlist/focused`).
+    async fn select_item_by_screen(&self, _request: &ScreenSelect) -> Result<(), LinkError> {
+        Err(LinkError::CannotImport(
+            "This ProPresenter computer cannot select a playlist row on screen from here.".into(),
         ))
     }
 
