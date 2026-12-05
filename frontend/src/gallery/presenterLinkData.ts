@@ -64,7 +64,10 @@ export const withPlayback = (count = 4): PlaybackLibraryController => ({ ...libr
 export const withoutPlayback = (): PlaybackLibraryController => libraryController(libraryOf("not_installed"));
 
 // ---- what the routes answer --------------------------------------------------------------------------------------------------
+const WILL_FOLLOW = { works: true, code: "cues", text: "Following by Playback cues", advice: null };
+const NO_LYRIC_CUES = { works: false, code: "no_cues", text: "Not available: Playback has no lyric cues for this song", advice: "In Playback open the song, Lyrics Bus, and choose a ProPresenter 1 Line Template. If Playback only offers \"Request Production Cues\", MultiTracks has not made cues for this song yet." };
 const row = (over: Partial<AddSongsSong> & Pick<AddSongsSong, "ref_id" | "title">): AddSongsSong => ({
+  auto_presenter: over.action && over.action !== "copy" && over.action !== "reuse" ? { works: false, code: "not_in_playlist", text: "Not in the ProPresenter playlist", advice: null } : WILL_FOLLOW,
   position: 1, content_id: null, content_type_id: null, action: "copy", file: `${over.title} (1)`, source: `Songs / ${over.title}.pro`, import_as: null, reason: null, choices: [], offer: null, via: null, chosen_by: null, chosen_file: null, notes: [], mapping: [], guesses: [], sections: 7, key: null, already_in_playlist: false, ...over,
 });
 const planOf = (songs: AddSongsSong[]): AddSongsPlan => {
@@ -81,7 +84,7 @@ const GUESS = { section: "Interlude", position: 3, uses: 3, group_name: "Interlu
 /** Four Playback songs: one needs a guess (still goes in), one cannot be added (the preview stops there). */
 export const PREVIEW_PLAYBACK_STOPPED = planOf([
   row({ ref_id: REF(0), title: "Holy Forever", content_id: 43302, key: "G", mapping: [{ section: "Verse 1", group: "Verse 1", how: "full", line: null }] }),
-  row({ ref_id: REF(1), title: "Battle Belongs", content_id: 23126, key: "Ab", file: "Battle Belongs (2)", guesses: [GUESS], mapping: [{ section: "Interlude", group: "Interlude", how: "guessed", line: GUESS.text }] }),
+  row({ ref_id: REF(1), title: "Battle Belongs", content_id: 23126, key: "Ab", auto_presenter: NO_LYRIC_CUES, file: "Battle Belongs (2)", guesses: [GUESS], mapping: [{ section: "Interlude", group: "Interlude", how: "guessed", line: GUESS.text }] }),
   row({ ref_id: REF(2), title: "Gratitude", content_id: 31877, key: "A", action: "reuse", file: "Gratitude (1)" }),
   row({ ref_id: REF(3), title: "Firm Foundation", content_id: 8412, key: "E", action: "blocked", file: null, reason: "These sections have no group with that name in the song: Bridge. Nothing is made for this song." }),
 ]);
@@ -144,7 +147,7 @@ const done = (over: Partial<AddSongsReport> = {}): AddSongsReport => ({
   outcome: "done", message: "Added 4 song(s) to the playlist \"Sunday Morning Service\" and read it back: all as planned.", version: "ProPresenter 19.0.1 (API v1)",
   backup: "/home/church/.config/StagePilot/propresenter-playlist-backups/Sunday Morning Service-20261122-081500.json", songs: [], differences: [], playlist_changed: true, ...over,
 });
-const resultOf = (ref_id: string, title: string, status: AddSongsReport["songs"][number]["status"], text = "Added to the playlist.", guesses: AddSongsReport["songs"][number]["guesses"] = []) => ({ ref_id, title, status, file: `${title} (1)`, text, code: null, guesses, do_this: null, offer: null, warning: null, via: null });
+const resultOf = (ref_id: string, title: string, status: AddSongsReport["songs"][number]["status"], text = "Added to the playlist.", guesses: AddSongsReport["songs"][number]["guesses"] = []) => ({ auto_presenter: status === "added" || status === "already_there" ? WILL_FOLLOW : NO_LYRIC_CUES, ref_id, title, status, file: `${title} (1)`, text, code: null, guesses, do_this: null, offer: null, warning: null, via: null });
 const job = (over: Partial<AddSongsJob>): AddSongsJob => ({ id: "fedcba9876543210fedcba9876543210", plan_id: "0123456789abcdef0123456789abcdef", state: "running", started_at: "2026-11-22T08:15:00Z", steps: [], songs: [], events: [], report: null, error: null, ...over });
 
 export const JOB_RUNNING = job({

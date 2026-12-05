@@ -101,6 +101,14 @@ export function presenterSummary({ songs, ready, playing = false, importing = fa
 export const playlistLabel = (playlist: Pick<ProPresenterPlaylist, "name" | "folder">) =>
   playlist.folder ? `${playlist.folder} / ${playlist.name}` : playlist.name;
 
+/** The verdict is advisory: the add action is independent of whether Auto-Presenter can follow the copy. */
+export function autoPresenterWords(verdict: AddSongsSong["auto_presenter"]): string {
+  if (verdict.works) return "Auto-Presenter: will follow this song";
+  const reason = verdict.text.replace(/^Not available: /, "");
+  const sentence = (text: string) => /[.!?]$/.test(text) ? text : `${text}.`;
+  return `Auto-Presenter: not available. ${sentence(reason)}${verdict.advice ? ` ${sentence(verdict.advice)}` : ""}`;
+}
+
 /** The names of Playback's sections in playing order, as many as fit one line: `Verse 1, Chorus, Verse 2, Chorus, \u2026 (14 sections)`. */
 export function orderWords(song: Pick<AddSongsSong, "sections">, library: Pick<LibrarySong, "sections"> | null | undefined, spoken = 4): string {
   const names = (library?.sections ?? []).map((section) => section.name.trim() || "Count Off");

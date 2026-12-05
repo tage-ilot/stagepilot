@@ -9,8 +9,8 @@ use stagepilot_propresenter::follow::engine::{
     FollowState, Follower, Input, PlaybackNow, SongView, Timing, HOLD_REASON,
 };
 use stagepilot_propresenter::follow::prepare::{
-    Preparer, Readiness, SongInput, SongStatus, ARRANGEMENT_CHANGED, FOLLOWING_BY_BARS,
-    FOLLOWING_BY_CUES, LINK_NOT_READY, NOT_IN_PLAYLIST,
+    Preparer, Readiness, SongInput, SongStatus, ARRANGEMENT_CHANGED, FOLLOWING_BY_CUES,
+    LINK_NOT_READY, NOT_IN_PLAYLIST, NO_CUES_TEXT,
 };
 use stagepilot_propresenter::follow::{LyricCue, Section, HASH_VERSION};
 use stagepilot_propresenter::link::api::fake::{entry_uuid, FakeApi, Loading, Trigger};
@@ -191,7 +191,10 @@ fn inputs(with_cues: bool) -> Vec<SongInput> {
             content_id: Some(1002),
             sections: plain_sections(),
             original: Vec::new(),
-            cues: Vec::new(),
+            cues: [(4.0, 1), (8.0, 2), (12.0, 3), (16.0, 4), (20.0, 5)]
+                .into_iter()
+                .map(|(time_s, slide)| LyricCue { time_s, slide })
+                .collect(),
         },
         SongInput {
             key: "plain".into(),
@@ -342,7 +345,7 @@ async fn the_real_song_is_followed_through_play_pause_seek_loop_stop_new_song_an
     assert_eq!(log(&rig.api).len(), count);
     assert_eq!(rig.api.raw_on_screen(), Some(8));
 
-    // A new song starts: its playlist item is shown (item 1) and the bars take over from there (flat slide 1 at 4 s).
+    // A new song starts: its playlist item is shown (item 1) and its cues take over from there (flat slide 1 at 4 s).
     let mut clock = Clock::start(0.0);
     advance(&mut follower, &rig.api, second, &mut clock, 5.0, true, 0).await;
     assert_eq!(&log(&rig.api)[count..], strings(&["item:1", "slide:1"]));
@@ -386,32 +389,35 @@ async fn every_cue_of_the_real_song_shows_the_raw_cue_playback_meant() {
 }
 
 #[tokio::test]
-async fn a_song_with_no_cues_is_followed_by_bars_and_says_so() {
+async fn a_song_with_no_cues_triggers_nothing_and_the_next_song_follows() {
     let rig = rig();
     let all = songs(&rig, true).await;
-    let plain = &all[2];
-    assert_eq!(plain.readiness_text, FOLLOWING_BY_BARS);
     let mut follower = Follower::new(Timing::default());
     let mut clock = Clock::start(0.0);
-    advance(&mut follower, &rig.api, plain, &mut clock, 22.0, true, 0).await;
-    // Verse (4 s to 12 s): two slides at 4 s and 8 s. Chorus (12 s to 24 s): three slides at 12 s, 16 s and 20 s.
+    advance(&mut follower, &rig.api, &all[2], &mut clock, 22.0, true, 0).await;
+    assert!(rig.api.calls().is_empty(), "{:?}", rig.api.calls());
+    assert_eq!(follower.handle().status().state, FollowState::NotFollowed);
     assert_eq!(
-        log(&rig.api),
-        strings(&["item:2", "slide:1", "slide:2", "slide:3", "slide:4", "slide:5"])
+        follower.handle().status().message,
+        "Not available: Playback has no lyric cues for this song"
     );
-    assert_eq!(rig.api.raw_on_screen(), Some(5), "the last chorus slide");
+
+    clock.position = 0.0;
+    advance(&mut follower, &rig.api, &all[0], &mut clock, 9.0, true, 0).await;
+    assert_eq!(log(&rig.api), strings(&["item:0", "slide:1", "slide:2"]));
+    assert_eq!(follower.handle().status().state, FollowState::Following);
 }
 
 #[tokio::test]
-async fn a_cue_less_oh_my_soul_goes_to_bars_too() {
+async fn seeking_into_a_cue_less_song_triggers_nothing() {
     let rig = rig();
     let all = songs(&rig, false).await;
-    assert_eq!(all[0].readiness_text, FOLLOWING_BY_BARS);
+    assert_eq!(all[0].readiness_text, NO_CUES_TEXT);
     let mut follower = Follower::new(Timing::default());
     let mut clock = Clock::start(4.5);
     advance(&mut follower, &rig.api, &all[0], &mut clock, 0.2, true, 0).await;
-    // Intro starts at 4.03 s: its first slide (flat 1) is wanted at 4.5 s.
-    assert_eq!(log(&rig.api), strings(&["item:0", "slide:1"]));
+    assert!(rig.api.calls().is_empty());
+    assert_eq!(follower.handle().status().state, FollowState::NotFollowed);
 }
 
 #[tokio::test]
@@ -419,14 +425,14 @@ async fn the_offset_moves_every_slide_change() {
     for (offset_ms, first_at) in [(0, 4.0), (500, 3.5), (-500, 4.5), (2000, 2.0)] {
         let rig = rig();
         let all = songs(&rig, true).await;
-        let plain = &all[2];
+        let second = &all[1];
         let mut follower = Follower::new(Timing::default());
         let mut clock = Clock::start(0.0);
         // Up to just before the slide: only the item.
         advance(
             &mut follower,
             &rig.api,
-            plain,
+            second,
             &mut clock,
             first_at - 0.15,
             true,
@@ -435,13 +441,13 @@ async fn the_offset_moves_every_slide_change() {
         .await;
         assert_eq!(
             log(&rig.api),
-            strings(&["item:2"]),
+            strings(&["item:1"]),
             "offset {offset_ms}: too early"
         );
         advance(
             &mut follower,
             &rig.api,
-            plain,
+            second,
             &mut clock,
             0.3,
             true,
@@ -450,7 +456,7 @@ async fn the_offset_moves_every_slide_change() {
         .await;
         assert_eq!(
             log(&rig.api),
-            strings(&["item:2", "slide:1"]),
+            strings(&["item:1", "slide:1"]),
             "offset {offset_ms}: the slide is due at {first_at} s"
         );
     }
@@ -811,7 +817,7 @@ async fn songs_are_found_in_the_active_playlist_and_the_binding_is_remembered() 
     let readiness: Vec<String> = statuses.iter().map(|s| s.readiness.text()).collect();
     assert_eq!(
         readiness,
-        vec![FOLLOWING_BY_CUES, FOLLOWING_BY_BARS, FOLLOWING_BY_BARS]
+        vec![FOLLOWING_BY_CUES, FOLLOWING_BY_CUES, NO_CUES_TEXT]
     );
     let remembered = rig.store.all();
     assert_eq!(remembered.len(), 3);
@@ -841,7 +847,9 @@ async fn a_remembered_binding_needs_no_active_playlist_and_follows_the_item_when
         .preparer
         .prepare(&*rig.host, &*rig.api, &inputs(true), true)
         .await;
-    assert!(statuses.iter().all(|s| s.prepared.is_some()));
+    assert!(statuses[..2].iter().all(|s| s.prepared.is_some()));
+    assert_eq!(statuses[2].readiness.code(), "no_cues");
+    assert!(statuses[2].prepared.is_none());
     assert!(!rig.api.calls().iter().any(|c| c == "active_playlist"));
     // A header put in front moves every item by one: the items are found again where they are now.
     let mut items: Vec<Value> = rig.api.stored(&rig.playlist);
@@ -970,7 +978,7 @@ async fn an_arrangement_changed_after_the_song_was_added_is_not_followed() {
 }
 
 #[tokio::test]
-async fn cues_that_do_not_fit_the_file_are_said_in_plain_words_and_the_song_goes_by_bars() {
+async fn cues_that_do_not_fit_the_file_are_said_in_plain_words_and_not_followed() {
     let rig = rig();
     rig.api.focus_playlist(&rig.playlist, 0);
     let mut odd = inputs(true);
@@ -982,19 +990,19 @@ async fn cues_that_do_not_fit_the_file_are_said_in_plain_words_and_the_song_goes
         .await;
     assert_eq!(
         statuses[0].readiness.text(),
-        "Cues do not match the file (cues go to slide 30, file has 54 cues)"
+        "Not available: the cues do not match the file (cues go to slide 30, file has 54 cues)"
     );
-    assert_eq!(statuses[0].readiness.following(), Some("bars"));
-    assert!(statuses[0].prepared.is_some());
-    // No cues at all: bars, with the advice for Playback.
+    assert_eq!(statuses[0].readiness.following(), None);
+    assert!(statuses[0].prepared.is_none());
+    // No cues at all: not available, with the advice for Playback.
     let statuses = rig
         .preparer
         .prepare(&*rig.host, &*rig.api, &inputs(false), true)
         .await;
-    assert_eq!(statuses[0].readiness.text(), FOLLOWING_BY_BARS);
+    assert_eq!(statuses[0].readiness.text(), NO_CUES_TEXT);
     assert_eq!(
         statuses[0].readiness.advice().as_deref(),
-        Some("No cues: in Playback choose a ProPresenter 1 Line Template for this song")
+        Some("In Playback open the song, Lyrics Bus, and choose a ProPresenter 1 Line Template. If Playback only offers \"Request Production Cues\", MultiTracks has not made cues for this song yet.")
     );
     // Playback gives no sections, or sections that no longer fit the copy.
     let mut odd = inputs(true);
@@ -1279,7 +1287,7 @@ async fn the_advice_names_the_template_that_fits_the_file() {
             .await;
         assert_eq!(
             no_cues[0].advice().as_deref(),
-            Some(format!("No cues: in Playback choose {template} for this song").as_str())
+            Some(format!("In Playback open the song, Lyrics Bus, and choose {template}. If Playback only offers \"Request Production Cues\", MultiTracks has not made cues for this song yet.").as_str())
         );
         // Cues that stop far short of the file's 13 slides: the numbers do not fit, and the advice names the same template.
         let short = vec![
@@ -1299,7 +1307,7 @@ async fn the_advice_names_the_template_that_fits_the_file() {
         let mismatch = preparer.prepare(&*host, &*api, &[song(short)], true).await;
         assert_eq!(
             mismatch[0].readiness.text(),
-            "Cues do not match the file (cues go to slide 3, file has 13 cues)"
+            "Not available: the cues do not match the file (cues go to slide 3, file has 13 cues)"
         );
         assert_eq!(
             mismatch[0].advice().as_deref(),
@@ -1692,7 +1700,7 @@ async fn a_403_from_propresenter_is_a_warning_on_the_song_and_it_is_still_follow
     assert!(!statuses[2].not_authorised);
     // Nothing else changes: the song is judged and followed as before.
     assert!(statuses[1].prepared.is_some());
-    assert_eq!(statuses[1].readiness.following(), Some("bars"));
+    assert_eq!(statuses[1].readiness.following(), Some("cues"));
 }
 
 // ---- MultiTracks authorisation: the first 403 is never a failure ---------------------------------------------------------

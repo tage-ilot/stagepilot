@@ -157,13 +157,8 @@ fn assert_same_slides(layout: &Layout, label: &str) -> Schedule {
     let f = fixture();
     let song = layout.song();
     let map = SongMap::from_song(&song).unwrap_or_else(|e| panic!("{label}: {e:?}"));
-    let schedule = build_schedule(&map, &f.sections, &f.cues, None).unwrap();
-    assert_eq!(
-        schedule.source,
-        Source::Cues,
-        "{label}: {:?}",
-        schedule.cue_problem
-    );
+    let schedule = build_schedule(&map, &f.sections, &f.cues).unwrap();
+    assert_eq!(schedule.source, Source::Cues, "{label}");
     let (flat, raw) = (layout.flat(), layout.raw());
     let want = baseline();
     assert_eq!(schedule.steps.len(), want.len(), "{label}");
@@ -405,10 +400,13 @@ fn up_to_eight_extra_slides_are_accepted_and_nine_are_refused() {
                 file_cues: 54 + count
             })
         );
-        // The song is followed by bars, and the problem says the numbers.
-        let schedule = build_schedule(&map, &f.sections, &f.cues, None).unwrap();
-        assert_eq!(schedule.source, Source::Bars);
-        assert_eq!(schedule.alignment, None);
+        assert_eq!(
+            build_schedule(&map, &f.sections, &f.cues),
+            Err(Unfollowable::Cues(CueProblem::Mismatch {
+                max_slide: 53,
+                file_cues: 54 + count,
+            }))
+        );
     }
 }
 
@@ -431,8 +429,10 @@ fn cues_that_stop_short_of_the_file_are_refused_with_and_without_extra_slides() 
                 file_cues: map.cue_total()
             }
         );
-        let schedule = build_schedule(&map, &f.sections, &two_line, None).unwrap();
-        assert_eq!(schedule.source, Source::Bars);
+        assert_eq!(
+            build_schedule(&map, &f.sections, &two_line),
+            Err(Unfollowable::Cues(problem))
+        );
     }
 }
 
@@ -543,7 +543,7 @@ fn a_song_with_one_slide_missing_at_the_end_is_an_extra_slide_at_the_end() {
             slide: 2,
         },
     ];
-    let schedule = schedule_for_song(&song, &sections, &cues, None).unwrap();
+    let schedule = schedule_for_song(&song, &sections, &cues).unwrap();
     assert_eq!(schedule.source, Source::Cues);
     assert_eq!(
         schedule

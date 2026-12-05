@@ -62,14 +62,14 @@ describe("the Auto-Presenter states", { timeout: 120000 }, () => {
 
   it("no cues, mismatch, aligned: the exact words, and the sentence that names the template", async () => {
     draw();
-    await waitFor(() => expect(chips("no-cues")).toEqual(["No cues: following by bars", "No cues: following by bars", "Following by Playback cues", "No cues: following by bars"]), WAIT);
+    await waitFor(() => expect(chips("no-cues")).toEqual(["Not available: Playback has no lyric cues for this song", "Not available: Playback has no lyric cues for this song", "Following by Playback cues", "Not available: Playback has no lyric cues for this song"]), WAIT);
     expect(within(sample("no-cues")).queryAllByTestId("follow-song-no-cues")).toHaveLength(0);
     expect(within(sample("no-cues")).getAllByTestId("follow-song-chip")).toHaveLength(4);
     const fixes = within(sample("no-cues")).getAllByTestId("follow-song-fix").map((fix) => fix.textContent);
-    expect(fixes[0]).toContain("Edit, the \u201C...\u201D on the song, MIDI OUT, Lyrics Bus, ProPresenter 1 Line Template, Update");
-    expect(fixes[1]).toContain("Lyrics Bus, ProPresenter 2 Line Template, Update");
-    expect(fixes[2]).toContain("Lyrics Bus, a ProPresenter Line Template that matches the file, Update");
-    await waitFor(() => expect(chips("mismatch")).toEqual(["Cues do not match the file (cues go to slide 30, file has 54 cues)", "Arrangement was changed in ProPresenter", "Not in the ProPresenter playlist", "Following by Playback cues"]), WAIT);
+    expect(fixes[0]).toContain("Lyrics Bus, and choose a ProPresenter 1 Line Template");
+    expect(fixes[1]).toContain("Lyrics Bus, and choose the ProPresenter 2 Line Template");
+    expect(fixes[2]).toContain("Lyrics Bus, and choose a ProPresenter Line Template that matches the file");
+    await waitFor(() => expect(chips("mismatch")).toEqual(["Not available: the cues do not match the file (cues go to slide 30, file has 54 cues)", "Arrangement was changed in ProPresenter", "Not in the ProPresenter playlist", "Following by Playback cues"]), WAIT);
     expect(within(sample("mismatch")).getByTestId("follow-song-fix")).toHaveTextContent("ProPresenter 2 Line Template");
     await waitFor(() => expect(chips("aligned")[1]).toBe("Following by Playback cues, aligned with extra slides (check the first slide of Verse 1)"), WAIT);
   });

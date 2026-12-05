@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Auto-Presenter follows only songs with usable Playback lyric cues. The card and import preview show which songs it can follow and why the others are unavailable. You can still import and run those lyrics by hand.
+
 ## [2.46.2-rc.1] - 2026-12-03
 
 Release candidate. This is the first build whose backend is the Rust server linked into the app (no bundled Python). It is published as a GitHub pre-release, is never offered to installed apps by the updater, and the stable line stays on v2.41.1.

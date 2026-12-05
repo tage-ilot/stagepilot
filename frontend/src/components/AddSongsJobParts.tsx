@@ -1,7 +1,7 @@
 import type { AddSongsController } from "../hooks/useAddSongs";
 import type { AddSongsGuess, AddSongsJob, AddSongsJobStep, AddSongsPlan, AddSongsReport } from "../propresenterLink";
 import { differenceLine, guessPhrase, NOT_AUTHORISED, resultHeading, resultWord, STATUS } from "./addSongsStatus";
-import { backupName, guessLine, guessNote, isStuck, OPEN_LIBRARY_ONCE, resultCounts, SONG_STATUS, STEP_STATE, STEP_WORDS, VIA_PHRASE } from "./addSongsWording";
+import { autoPresenterWords, backupName, guessLine, guessNote, isStuck, OPEN_LIBRARY_ONCE, resultCounts, SONG_STATUS, STEP_STATE, STEP_WORDS, VIA_PHRASE } from "./addSongsWording";
 import { SongChoice, SongSkipped } from "./SongChoice";
 import { StatusChip, StatusRow } from "./StatusChips";
 import { SectionNotice } from "./sections";
@@ -113,6 +113,7 @@ export function Result({ add, headingId }: { add: AddSongsController; headingId:
             // ProPresenter says MultiTracks has not authorised the file: a warning beside the song, never a reason it was not added.
             song.warning ? <div className="flex flex-wrap items-start gap-x-3 gap-y-1" data-testid="add-songs-warning" key="warning"><StatusChip {...NOT_AUTHORISED} title={song.warning} /><span className="min-w-0 break-words text-sm text-ink-body">{song.warning}</span></div> : null,
             song.guesses.length > 0 ? <GuessNote guesses={song.guesses} key="guesses" title={song.title} /> : null,
+            <p className="break-words text-xs text-ink-muted" data-testid="add-songs-auto-presenter" key="auto-presenter">{autoPresenterWords(song.auto_presenter)}</p>,
           ].filter(Boolean);
           return (
             <StatusRow
