@@ -15,7 +15,7 @@
 //!   (the Ending slide) comes a few seconds before the end of the clock it was made on (7 to 13 s in all three songs measured), so
 //!   the reading whose tail is the only one no longer than [`MAX_TAIL_S`] is the clock (when both are that short, the shorter one
 //!   proves nothing: a list on the original clock whose cut is shorter than the usual tail looks the same). When neither
-//!   look is clear the clock is not known and the song is followed by bars.
+//!   look is clear the clock is not known and the song is not followed.
 //!
 //! A cue that lies inside a CUT of the original recording has no place on the arranged clock. Playback anchors such a cue before
 //! the next kept start by the distance it had (when that is within [`SECTION_LEAD_MAX_S`], the first cue of a section a bar early);
@@ -224,7 +224,7 @@ pub fn repair(
     // Ending slide (3.9 to 13.4 s in the four songs measured); a tail longer than [`MAX_TAIL_S`] is not an Ending slide's. A reading
     // is taken only when it is the ONLY one with such a tail. When both are plausible (a small cut, or a list on the original clock
     // whose cut is shorter than the usual tail) the shorter tail proves nothing: following the wrong clock fires every slide after
-    // the cut late, so the song is followed by bars instead (reviewed: a cut of 8 s on the original clock came out as "as it is").
+    // the cut late, so the song is not followed instead (reviewed: a cut of 8 s on the original clock came out as "as it is").
     let tail = |readings: &[(f64, u32)]| {
         readings
             .iter()
@@ -440,7 +440,7 @@ mod tests {
     }
 
     #[test]
-    fn when_both_tails_are_plausible_the_song_is_followed_by_bars() {
+    fn when_both_tails_are_plausible_the_song_is_not_followed() {
         // A 10 s cut: as it is the last cue is 2 s before the end, mapped 12 s: both could be an Ending slide's tail, so the shorter
         // one proves nothing (an original-clock list with a cut shorter than the usual tail looks exactly like this).
         let (_, sections, original) = song();
@@ -455,7 +455,7 @@ mod tests {
     /// An original-clock list with a SMALL cut and no cue past the end. Count Off 0-5, Verse arranged 5-15
     /// (original 13-23: an 8 s cut), Chorus arranged 15-25 (original 23-33). Names say nothing. The list is on the ORIGINAL clock
     /// (the last cue is 10 s before the original end, at 23 s), so reading it as it is would fire every slide after the cut 8 s late.
-    /// Either repairing it or refusing (bars) is acceptable; following it as it is is not.
+    /// Either repairing it or refusing is acceptable; following it as it is is not.
     #[test]
     fn small_cut_on_the_original_clock_is_never_followed_as_it_is() {
         let sections = vec![

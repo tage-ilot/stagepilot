@@ -25,13 +25,14 @@ use axum::routing::{get, post};
 use axum::Router;
 use serde_json::{json, Value};
 use stagepilot_core::config::ProPresenterSettings;
-use stagepilot_playback::library::{LibraryPlan, LibraryState};
+use stagepilot_playback::library::{LibraryPlan, LibrarySong, LibraryState};
 use stagepilot_propresenter::follow::binding::BindingStore;
 use stagepilot_propresenter::follow::engine::{
     FollowHandle, FollowState, Follower, Input, PlaybackNow, SongView, Timing,
 };
 use stagepilot_propresenter::follow::prepare::{
-    template_name, Preparer, Readiness, SongInput, SongStatus,
+    template_name, AutoPresenterVerdict, FollowSummary, NotAvailableSong, Preparer, Readiness,
+    SongInput, SongStatus,
 };
 use stagepilot_propresenter::follow::{LyricCue, Section};
 use stagepilot_propresenter::link::api::{HttpApi, ProPresenterApi};
@@ -428,35 +429,26 @@ impl FollowService {
     pub fn status_json(&self, rt: &Runtime) -> Value {
         let follow = self.config(rt).settings.presenter_follow.clone();
         let status = self.handle.status();
-        let songs: Vec<Value> = if follow.enabled {
-            lock(&self.inner)
-                .snapshot
-                .songs
-                .iter()
-                .map(song_json)
-                .collect()
+        let (songs, summary) = if follow.enabled {
+            let snapshot = lock(&self.inner).snapshot.clone();
+            status_songs(snapshot.songs.iter())
         } else {
             // Off: nothing is read, so the songs are the plan's own, all saying so.
             rt.store.with_state(|state| {
-                state
+                let songs: Vec<_> = state
                     .plan
-                    .as_ref()
-                    .map(|plan| {
-                        plan.songs
-                            .iter()
-                            .map(|s| {
-                                song_json(&SongStatus {
-                                    key: s.source_song_id.clone().unwrap_or_else(|| s.id.clone()),
-                                    title: s.title.clone(),
-                                    playback_song_id: None,
-                                    readiness: Readiness::SwitchOff,
-                                    prepared: None,
-                                    not_authorised: false,
-                                })
-                            })
-                            .collect()
+                    .iter()
+                    .flat_map(|plan| &plan.songs)
+                    .map(|s| SongStatus {
+                        key: s.source_song_id.clone().unwrap_or_else(|| s.id.clone()),
+                        title: s.title.clone(),
+                        playback_song_id: None,
+                        readiness: Readiness::SwitchOff,
+                        prepared: None,
+                        not_authorised: false,
                     })
-                    .unwrap_or_default()
+                    .collect();
+                status_songs(songs.iter())
             })
         };
         json!({
@@ -470,6 +462,7 @@ impl FollowService {
             "hold_reason": status.hold_reason,
             "can_try_again": status.state == FollowState::Paused,
             "songs": songs,
+            "summary": summary,
             // The last triggers, oldest first: how late each was against its cue, how long ProPresenter took to answer and when the
             // status poll first saw the slide (milliseconds). For the rig.
             "recent_triggers": self.handle.recent_triggers(),
@@ -477,14 +470,38 @@ impl FollowService {
     }
 }
 
-fn song_json(song: &SongStatus) -> Value {
+fn status_songs<'a>(statuses: impl Iterator<Item = &'a SongStatus>) -> (Vec<Value>, FollowSummary) {
+    let mut summary = FollowSummary::default();
+    let songs = statuses
+        .map(|song| {
+            let verdict = AutoPresenterVerdict::new(&song.readiness, song.lines_per_slide());
+            let json = song_json(song, &verdict);
+            summary.total += 1;
+            if verdict.works {
+                summary.followable += 1;
+            } else {
+                summary.not_available.push(NotAvailableSong {
+                    key: song.key.clone(),
+                    title: song.title.clone(),
+                    code: verdict.code,
+                    text: verdict.text,
+                    advice: verdict.advice,
+                });
+            }
+            json
+        })
+        .collect();
+    (songs, summary)
+}
+
+fn song_json(song: &SongStatus, verdict: &AutoPresenterVerdict) -> Value {
     json!({
         "key": song.key,
         "title": song.title,
         "following": song.readiness.following(),
-        "code": song.readiness.code(),
-        "text": song.readiness.text(),
-        "advice": song.advice(),
+        "code": verdict.code,
+        "text": verdict.text,
+        "advice": verdict.advice,
         // ProPresenter answers 403 for the file: MultiTracks has not authorised it. A warning chip, never a reason not to follow.
         "not_authorised": song.not_authorised,
         // The usual lines of text per slide in the song's file, and the Playback Lyrics Bus template that fits it (1, 2 or 4).
@@ -522,42 +539,48 @@ fn song_inputs(
     library
         .songs
         .iter()
-        .map(|song| {
-            let own = song.library.as_ref();
-            SongInput {
-                key: song.key.clone(),
-                title: song.title.clone(),
-                playback_song_id: own.and_then(|l| l.setlist_song_id),
-                content_id: own.and_then(|l| l.content_id),
-                sections: own
-                    .map(|l| {
-                        l.sections
-                            .iter()
-                            .map(|s| Section {
-                                name: s.name.clone(),
-                                start: s.start,
-                                end: s.end,
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default(),
-                original: own
-                    .map(|l| l.sections.iter().map(|s| s.original).collect())
-                    .unwrap_or_default(),
-                cues: own
-                    .map(|l| {
-                        l.lyric_cues
-                            .iter()
-                            .map(|c| LyricCue {
-                                time_s: c.time_s,
-                                slide: c.slide,
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default(),
-            }
-        })
+        .map(|song| library_song_input(song.key.clone(), song.title.clone(), song.library.as_ref()))
         .collect()
+}
+
+/// Load the timing data once the Library Link has paired the song; the import preview uses the same loader.
+pub(crate) fn library_song_input(
+    key: String,
+    title: String,
+    own: Option<&LibrarySong>,
+) -> SongInput {
+    SongInput {
+        key,
+        title,
+        playback_song_id: own.and_then(|l| l.setlist_song_id),
+        content_id: own.and_then(|l| l.content_id),
+        sections: own
+            .map(|l| {
+                l.sections
+                    .iter()
+                    .map(|s| Section {
+                        name: s.name.clone(),
+                        start: s.start,
+                        end: s.end,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        original: own
+            .map(|l| l.sections.iter().map(|s| s.original).collect())
+            .unwrap_or_default(),
+        cues: own
+            .map(|l| {
+                l.lyric_cues
+                    .iter()
+                    .map(|c| LyricCue {
+                        time_s: c.time_s,
+                        slide: c.slide,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+    }
 }
 
 // ---- the routes -----------------------------------------------------------------------------------------------------------

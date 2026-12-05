@@ -42,6 +42,8 @@ pub const PLAYBACK_ARRANGEMENT: &str = "Playback";
 /// At most this many songs in one change.
 pub const MAX_SONGS: usize = 60;
 
+use crate::follow::prepare::{AutoPresenterVerdict, SongInput};
+
 /// A song from Playback's plan as far as this needs it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WantedSong {
@@ -61,6 +63,8 @@ pub struct WantedSong {
     /// The slide numbers of Playback's lyric cues for the song, in time order (empty: none known). When they fit the song file the
     /// copy's arrangement is built from them (groups in the order they are cued, repeats as cued), not from the section names.
     pub cues: Vec<u32>,
+    /// The same timed cues and sections the follower reads; none for a title-only add.
+    pub follow: Option<SongInput>,
     /// The rental ran out.
     pub rental_expired: bool,
     /// Only the title is known (the person has no Playback data for it): the song is added AS IT IS, the one entry of
@@ -298,6 +302,8 @@ pub struct SongPlan {
     pub key: Option<String>,
     /// The song's copy is already an item of the playlist: it is not added a second time.
     pub already_in_playlist: bool,
+    /// Advisory only; never changes the add action.
+    pub auto_presenter: AutoPresenterVerdict,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]

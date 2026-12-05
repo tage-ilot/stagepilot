@@ -142,9 +142,8 @@ fn the_real_song_has_70_cues_all_resolved_and_the_template_matches() {
     assert_eq!(max, 53);
     assert_eq!(max as usize, f.file_cue_total - 1);
 
-    let schedule = schedule_for_song(&song, &f.sections, &f.cues, None).expect("followable");
+    let schedule = schedule_for_song(&song, &f.sections, &f.cues).expect("followable");
     assert_eq!(schedule.source, Source::Cues);
-    assert_eq!(schedule.cue_problem, None);
     assert_eq!(schedule.steps.len(), 70);
     assert_eq!(schedule.cue_max_slide, Some(53));
     assert!(schedule.steps.iter().all(|s| s.kind == StepKind::Cue));
@@ -160,7 +159,7 @@ fn every_cue_lands_in_the_section_named_like_its_group_at_the_arrangement_positi
     let f = fixture();
     let song = fixture_song(&f);
     let map = SongMap::from_song(&song).unwrap();
-    let schedule = build_schedule(&map, &f.sections, &f.cues, None).unwrap();
+    let schedule = build_schedule(&map, &f.sections, &f.cues).unwrap();
     let flat = flat_raws(&map);
     assert_eq!(flat.len(), map.flat_total());
     for step in &schedule.steps {
@@ -202,7 +201,7 @@ fn repeated_chorus_refrain_and_bridge_sections_map_to_the_right_entries() {
     let f = fixture();
     let song = fixture_song(&f);
     let map = SongMap::from_song(&song).unwrap();
-    let schedule = build_schedule(&map, &f.sections, &f.cues, None).unwrap();
+    let schedule = build_schedule(&map, &f.sections, &f.cues).unwrap();
     let at = |time: f64| {
         *schedule
             .steps
@@ -256,9 +255,9 @@ fn cues_that_stop_at_slide_30_of_a_54_cue_file_do_not_fit() {
     // The first 40 events of the 1 Line series, which stop at slide 30: the numbers do not reach the file's 54 cues.
     let two_line: Vec<LyricCue> = f.cues.iter().copied().filter(|c| c.slide <= 30).collect();
     assert!(two_line.len() < 70 && two_line.iter().map(|c| c.slide).max() == Some(30));
-    let schedule = schedule_for_song(&song, &f.sections, &two_line, None).unwrap();
-    assert_eq!(schedule.source, Source::Bars);
-    let problem = schedule.cue_problem.clone().unwrap();
+    let Err(Unfollowable::Cues(problem)) = schedule_for_song(&song, &f.sections, &two_line) else {
+        panic!("mismatched cues must not produce a schedule");
+    };
     assert_eq!(
         problem,
         CueProblem::Mismatch {
@@ -270,12 +269,6 @@ fn cues_that_stop_at_slide_30_of_a_54_cue_file_do_not_fit() {
         problem.words(),
         "template does not match the file (cues go to slide 30, the file has 54)"
     );
-    // The fallback is still a schedule for the whole song, every step by bars.
-    assert_eq!(
-        schedule.steps.len(),
-        SongMap::from_song(&song).unwrap().flat_total()
-    );
-    assert!(schedule.steps.iter().all(|s| s.kind == StepKind::Bars));
 }
 
 // ---- the failure cases of rule 4 --------------------------------------------------------------------------------------
@@ -285,35 +278,33 @@ fn a_slide_past_the_end_of_the_file_is_a_mismatch_too() {
     let song = song(&[("A", text(2)), ("B", text(2))], &[0, 1]);
     let sections = [section("A", 0.0, 10.0), section("B", 10.0, 20.0)];
     let cues = [cue(1.0, 0), cue(4.0, 1), cue(11.0, 2), cue(15.0, 4)];
-    let got = schedule_for_song(&song, &sections, &cues, None).unwrap();
     assert_eq!(
-        got.cue_problem,
-        Some(CueProblem::Mismatch {
+        schedule_for_song(&song, &sections, &cues),
+        Err(Unfollowable::Cues(CueProblem::Mismatch {
             max_slide: 4,
             file_cues: 4
-        })
+        }))
     );
     // A template that stops short of the last slides by more than a person could have added is the same failure. (One slide
     // short is a song with an extra slide at the end: see the alignment tests.)
     let long = self::song(&[("A", text(6)), ("B", text(6))], &[0, 1]);
     let cues = [cue(1.0, 0), cue(4.0, 1), cue(11.0, 2)];
-    let got = schedule_for_song(&long, &sections, &cues, None).unwrap();
     assert_eq!(
-        got.cue_problem,
-        Some(CueProblem::Mismatch {
+        schedule_for_song(&long, &sections, &cues),
+        Err(Unfollowable::Cues(CueProblem::Mismatch {
             max_slide: 2,
             file_cues: 12
-        })
+        }))
     );
 }
 
 #[test]
-fn a_cue_in_a_gap_between_sections_is_followed_and_one_after_the_song_end_sends_the_song_to_bars() {
+fn a_cue_in_a_gap_between_sections_is_followed_and_one_after_the_song_end_is_refused() {
     let song = song(&[("A", text(2)), ("B", text(2))], &[0, 1]);
     let gap = [section("A", 0.0, 10.0), section("B", 30.0, 40.0)];
     // 15 s lies after A's end and more than 2 s before B's start. A cue names its slide: time says only when to fire it.
     let cues = [cue(1.0, 0), cue(4.0, 1), cue(15.0, 2), cue(35.0, 3)];
-    let got = schedule_for_song(&song, &gap, &cues, None).unwrap();
+    let got = schedule_for_song(&song, &gap, &cues).unwrap();
     assert_eq!(got.source, Source::Cues);
     assert_eq!(
         got.steps
@@ -325,8 +316,9 @@ fn a_cue_in_a_gap_between_sections_is_followed_and_one_after_the_song_end_sends_
     // A cue after the end of the last section.
     let sections = [section("A", 0.0, 10.0), section("B", 10.0, 20.0)];
     let cues = [cue(1.0, 0), cue(4.0, 1), cue(11.0, 2), cue(25.0, 3)];
-    let got = schedule_for_song(&song, &sections, &cues, None).unwrap();
-    let problem = got.cue_problem.unwrap();
+    let Err(Unfollowable::Cues(problem)) = schedule_for_song(&song, &sections, &cues) else {
+        panic!("a cue after the song end must not produce a schedule");
+    };
     assert_eq!(
         problem,
         CueProblem::AfterEnd {
@@ -337,30 +329,25 @@ fn a_cue_in_a_gap_between_sections_is_followed_and_one_after_the_song_end_sends_
     assert_eq!(problem.words(), "cue after the song end");
     // A cue 2 s before a section's start is that section's (cues lead the lyric).
     let cues = [cue(1.0, 0), cue(4.0, 1), cue(8.0, 2), cue(15.0, 3)];
-    let got = schedule_for_song(&song, &sections, &cues, None).unwrap();
+    let got = schedule_for_song(&song, &sections, &cues).unwrap();
     assert_eq!(got.source, Source::Cues);
     assert_eq!(got.steps[2].section_index, 1);
     assert_eq!(got.steps[2].flat_index, 2);
 }
 
 #[test]
-fn no_cues_or_too_few_fall_back_to_bars_and_say_why() {
+fn no_cues_or_too_few_are_not_followed_and_say_why() {
     let song = song(&[("A", text(2)), ("B", text(2))], &[0, 1]);
     let sections = [section("A", 0.0, 10.0), section("B", 10.0, 20.0)];
-    let none = schedule_for_song(&song, &sections, &[], None).unwrap();
-    assert_eq!(none.source, Source::Bars);
-    assert_eq!(none.cue_problem, Some(CueProblem::NoCues));
-    assert_eq!(none.cue_problem.unwrap().words(), "no cues");
-    assert_eq!(none.cue_max_slide, None);
-    let times: Vec<(f64, usize)> = none
-        .steps
-        .iter()
-        .map(|s| (s.time_s, s.flat_index))
-        .collect();
-    assert_eq!(times, vec![(0.0, 0), (5.0, 1), (10.0, 2), (15.0, 3)]);
-    let few = schedule_for_song(&song, &sections, &[cue(1.0, 0), cue(2.0, 3)], None).unwrap();
-    assert_eq!(few.cue_problem, Some(CueProblem::TooFew { cues: 2 }));
-    assert_eq!(few.source, Source::Bars);
+    assert_eq!(
+        schedule_for_song(&song, &sections, &[]),
+        Err(Unfollowable::Cues(CueProblem::NoCues))
+    );
+    assert_eq!(CueProblem::NoCues.words(), "no cues");
+    assert_eq!(
+        schedule_for_song(&song, &sections, &[cue(1.0, 0), cue(2.0, 3)]),
+        Err(Unfollowable::Cues(CueProblem::TooFew { cues: 2 }))
+    );
 }
 
 #[test]
@@ -374,16 +361,14 @@ fn cues_are_sorted_and_equal_pairs_counted_once() {
         cue(4.0, 1),
         cue(15.0, 3),
     ];
-    let got = schedule_for_song(&song, &sections, &cues, None).unwrap();
+    let got = schedule_for_song(&song, &sections, &cues).unwrap();
     assert_eq!(got.source, Source::Cues);
     let flats: Vec<usize> = got.steps.iter().map(|s| s.flat_index).collect();
     assert_eq!(flats, vec![0, 1, 2, 3]);
     let bad = [cue(f64::NAN, 0), cue(4.0, 1), cue(11.0, 2), cue(15.0, 3)];
     assert_eq!(
-        schedule_for_song(&song, &sections, &bad, None)
-            .unwrap()
-            .cue_problem,
-        Some(CueProblem::BadTime)
+        schedule_for_song(&song, &sections, &bad),
+        Err(Unfollowable::Cues(CueProblem::BadTime))
     );
 }
 
@@ -406,24 +391,16 @@ fn a_blank_background_cue_in_the_middle_still_counts_in_the_numbers() {
         cue(14.0, 1),
         cue(18.0, 2),
     ];
-    let got = build_schedule(&map, &sections, &cues, None).unwrap();
+    let got = build_schedule(&map, &sections, &cues).unwrap();
     assert_eq!(got.source, Source::Cues);
     let pairs: Vec<(usize, usize)> = got.steps.iter().map(|s| (s.raw, s.flat_index)).collect();
     assert_eq!(pairs, vec![(3, 0), (4, 1), (0, 2), (1, 3), (2, 4)]);
     // Text flags come from the file.
     assert_eq!(map.groups()[0].has_text, vec![true, false, true]);
 
-    // By bars the background slide is not a slot: A's two texts split the section in two, the background slide goes with
-    // the second text and so never shows.
-    let bars = build_schedule(&map, &sections, &[], None).unwrap();
-    let got: Vec<(f64, usize)> = bars
-        .steps
-        .iter()
-        .map(|s| (s.time_s, s.flat_index))
-        .collect();
     assert_eq!(
-        got,
-        vec![(0.0, 0), (5.0, 1), (10.0, 2), (16.0, 3), (16.0, 4)]
+        build_schedule(&map, &sections, &[]),
+        Err(Unfollowable::Cues(CueProblem::NoCues))
     );
 }
 
@@ -451,7 +428,7 @@ fn same_named_groups_are_told_apart_by_their_cues_not_their_names() {
         cue(26.0, 0),
         cue(30.0, 1),
     ];
-    let got = build_schedule(&map, &sections, &cues, None).unwrap();
+    let got = build_schedule(&map, &sections, &cues).unwrap();
     assert_eq!(got.source, Source::Cues);
     let pairs: Vec<(usize, usize, usize)> = got
         .steps
@@ -482,68 +459,6 @@ fn same_named_groups_are_told_apart_by_their_cues_not_their_names() {
     assert_eq!(map.entry_for(1, 0), Some(2));
 }
 
-// ---- bars -----------------------------------------------------------------------------------------------------------------
-
-#[test]
-fn bars_spread_text_slides_evenly_and_fire_blank_groups_at_their_start() {
-    let groups = [
-        ("", vec![None]),
-        ("Verse", text(4)),
-        ("Solo", vec![None, None]),
-        ("Last", vec![Some("x"), None]),
-    ];
-    let song = song(&groups, &[0, 1, 2, 3]);
-    let sections = [
-        section("Count Off", 0.0, 4.0),
-        section("Verse", 4.0, 20.0),
-        section("Solo", 20.0, 30.0),
-        section("Last", 30.0, 40.0),
-    ];
-    let got = schedule_for_song(&song, &sections, &[], None).unwrap();
-    let steps: Vec<(f64, usize)> = got.steps.iter().map(|s| (s.time_s, s.flat_index)).collect();
-    assert_eq!(
-        steps,
-        vec![
-            (0.0, 0),
-            (4.0, 1),
-            (8.0, 2),
-            (12.0, 3),
-            (16.0, 4),
-            (20.0, 5),
-            (20.0, 6),
-            (30.0, 7),
-            // a background slide after the last text one waits for the end of the section
-            (40.0, 8),
-        ]
-    );
-    assert!(got.steps.iter().all(|s| s.kind == StepKind::Bars));
-    assert!(got
-        .steps
-        .iter()
-        .enumerate()
-        .all(|(i, s)| s.raw == i && s.section_index <= 3));
-}
-
-#[test]
-fn bars_snap_to_bar_lines_when_the_beat_grid_is_known_and_stay_even_when_they_cannot() {
-    let song = song(&[("Verse", text(4))], &[0]);
-    let sections = [section("Verse", 0.0, 16.0)];
-    // Even slots are 0, 4, 8, 12. Bar lines every 2.6 s: 5.2 (nearest to 4), 7.8 (to 8) and 13.0 (to 12).
-    let bar_lines: Vec<f64> = (1..6).map(|i| 2.6 * f64::from(i)).collect();
-    let got = schedule_for_song(&song, &sections, &[], Some(&bar_lines)).unwrap();
-    let times: Vec<f64> = got.steps.iter().map(|s| s.time_s).collect();
-    assert_eq!(times[0], 0.0);
-    assert!(
-        (times[1] - 5.2).abs() < 1e-9
-            && (times[2] - 7.8).abs() < 1e-9
-            && (times[3] - 13.0).abs() < 1e-9
-    );
-    // One bar line only: two slots would take it, so the section keeps its even spread.
-    let got = schedule_for_song(&song, &sections, &[], Some(&[6.0])).unwrap();
-    let times: Vec<f64> = got.steps.iter().map(|s| s.time_s).collect();
-    assert_eq!(times, vec![0.0, 4.0, 8.0, 12.0]);
-}
-
 // ---- when a song cannot be followed -------------------------------------------------------------------------------------
 
 #[test]
@@ -559,7 +474,7 @@ fn a_file_that_is_not_the_playback_copy_is_not_followed() {
         }
         Song::read(&built.build()).unwrap()
     };
-    let result = |song: &Song| schedule_for_song(song, &sections, &[], None).unwrap_err();
+    let result = |song: &Song| schedule_for_song(song, &sections, &[]).unwrap_err();
     assert_eq!(
         result(&build(Some(0), "Default")),
         Unfollowable::File(MapError::NoPlaybackArrangement)
@@ -571,18 +486,21 @@ fn a_file_that_is_not_the_playback_copy_is_not_followed() {
     // The right arrangement, but not one entry per section.
     let song = build(Some(0), "Playback");
     assert_eq!(
-        schedule_for_song(&song, &sections[..1], &[], None).unwrap_err(),
+        schedule_for_song(&song, &sections[..1], &[]).unwrap_err(),
         Unfollowable::ArrangementDiffers {
             entries: 2,
             sections: 1
         }
     );
     assert_eq!(
-        schedule_for_song(&song, &[], &[], None).unwrap_err(),
+        schedule_for_song(&song, &[], &[]).unwrap_err(),
         Unfollowable::NoSections
     );
     // The name is not case-sensitive, like ProPresenter's.
-    assert!(schedule_for_song(&build(Some(0), "playback"), &sections, &[], None).is_ok());
+    assert_eq!(
+        schedule_for_song(&build(Some(0), "playback"), &sections, &[]),
+        Err(Unfollowable::Cues(CueProblem::NoCues))
+    );
 }
 
 #[test]
