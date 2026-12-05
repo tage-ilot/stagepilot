@@ -313,6 +313,23 @@ write route; a remote viewer cannot use them; ids are numbers or plain text, nev
   `playlist_failed`, `backup_failed`, `not_reachable`, `nothing_to_do`, `live_on_screen`), `message`, `version`, `backup`,
   `differences` and one result per song (with its `guesses`, also for a song that was imported first).
 
+### After the add: opening the songs
+
+After the last screen add and before checking the finished playlist, StagePilot single-clicks each song row it added through
+ProPresenter's screen. It leaves reused songs and songs added through the API alone. It doesn't double-click, press Return or Space,
+or show anything on the audience screens. The step runs only on a supported Mac, with ProPresenter in front, no dialog open, no song
+playing and all output layers off (including video input and audio). If the step can't run, the job adds a note and checks the playlist
+as usual.
+
+StagePilot checks the playlist, song name and planned item index with `GET /v1/playlist/focused`. If ProPresenter doesn't confirm the
+selection, StagePilot tries one more click, provided nothing has gone live. If it still can't confirm, the song gets a warning:
+`ProPresenter may refuse to show {title} until you click it once in the playlist, or restart ProPresenter.` The warning doesn't fail the
+song or the job. The log records the screen step, its answer and elapsed time.
+
+In a ProPresenter 19.0.1 test, several new songs answered `403` right after import. They answered `204` within a minute of a single
+playlist click; quitting and restarting ProPresenter also cleared the `403` without a click. We don't know why. A confirmed selection
+doesn't prove that ProPresenter will show the song: StagePilot never triggers a song just to check it.
+
 ### A song can never get stuck (item 12)
 
 The Playback song's **MultiTracks number decides**. The plan, the Auto-Presenter's binding, Song order and the Presenter Link all
@@ -698,7 +715,15 @@ say), in the status below.
   it), when the song's slide for that moment is shown again. A new song, or turning the switch off and on, also ends it.
 - **Failures.** A trigger that fails is tried again no sooner than a second later. The first failure and then one a minute are written to the
   log. After five failed triggers in a row following is paused ("Paused: ProPresenter did not take 5 slide changes in a row ...") until the
-  next song or the **Try again** button (`POST /api/v1/propresenter-follow/try-again`). It never retries in a tight loop.
+  next song or the **Try again** button (`POST /api/v1/propresenter-follow/try-again`). It never retries in a tight loop. When the failed
+  trigger is the song's item and every try answered `403`, the pause names the song instead: "Paused: ProPresenter would not show Oh My
+  Soul. In ProPresenter click the song once in the playlist, or restart ProPresenter, then press Try again." (status code `not_shown`).
+- **Flips are logged.** When the presentation on screen after the item trigger is not the song's (it never became the song's within the
+  wait), a `warn` line `presenter_follow_presentation_not_the_one_asked` gives the song, the uuid and name asked for, the uuid and name
+  found, the milliseconds since the trigger and every presentation seen on the way (`seen`). When the poll finds a presentation that is
+  not the one StagePilot last triggered, an `info` line `presenter_follow_presentation_changed_by_someone_else` gives both UUIDs and
+  names, the slide, and the milliseconds since StagePilot's last trigger: once per change, at most five lines in ten seconds. They
+  change nothing about what the follower does.
 - **The numbers for the rig.** Every trigger is written down (the last 20 are in the status as `recent_triggers`): how late it left
   against the moment it was due, how long ProPresenter took to answer, and how long after it the status poll first saw the slide on
   screen. Together they split the delay between a slide's cue and the slide on the output into StagePilot, the beat of Playback's cues and
@@ -790,6 +815,11 @@ Each plan song says, in the words of the screen:
 | `sections_changed` | The song's sections changed in Playback since it was added to ProPresenter |
 | `no_sections` | Playback has not given this song's sections yet |
 | `library_not_ready` | Playback's Library Link not ready |
+| `not_shown` | ProPresenter would not show Oh My Soul (it answered 403) (`advice`: In ProPresenter click the song once in the playlist, or restart ProPresenter, then press Try again.) |
+
+`not_shown` replaces the verdict above while ProPresenter answers `403` to the song's item trigger after every try (the same three tries,
+3 s apart, as ever); the song is still followed the way the verdict said, and the next song is never held back by it. It is cleared the
+next time the song's item is shown.
 
 ### The window
 

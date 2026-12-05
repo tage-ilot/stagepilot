@@ -9,7 +9,9 @@ use stagepilot_propresenter::link::companion::{
     HEADER_SIG, HEADER_TIME, OPERATIONS,
 };
 use stagepilot_propresenter::link::screen::{parse_found, parse_import_answer, Screen, NO_ACCESS};
-use stagepilot_propresenter::link::{ImportRequest, LinkError, ScreenAdd, SelectOutcome};
+use stagepilot_propresenter::link::{
+    ImportRequest, LinkError, ScreenAdd, ScreenSelect, SelectOutcome,
+};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -93,6 +95,13 @@ impl Screen for FakeScreen {
             request.after
         ));
         Ok(self.not_moved.lock().unwrap().clone())
+    }
+    async fn select_item(&self, request: &ScreenSelect) -> Result<(), LinkError> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("select_item {}|{}", request.playlist, request.item));
+        Ok(())
     }
     async fn select_library(&self, name: &str) -> SelectOutcome {
         self.calls.lock().unwrap().push(format!("select {name}"));
@@ -271,6 +280,32 @@ async fn stagepilot_drives_the_screen_through_the_companion() {
             "move Song Name|Sunday".to_string(),
         ]
     );
+}
+
+#[tokio::test]
+async fn selecting_a_playlist_row_crosses_the_wire_and_a_bad_name_never_reaches_the_screen() {
+    let rig = rig().await;
+    let screen = paired(&rig);
+    screen
+        .select_item(&ScreenSelect {
+            playlist: "Sunday".into(),
+            item: "Song Name (1)".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        rig.screen.calls(),
+        vec!["select_item Sunday|Song Name (1)".to_string()]
+    );
+    // A name with a control character is refused by the Companion before any screen job.
+    let refused = screen
+        .select_item(&ScreenSelect {
+            playlist: "Sunday".into(),
+            item: "Song\nName".into(),
+        })
+        .await;
+    assert!(refused.is_err());
+    assert_eq!(rig.screen.calls().len(), 1);
 }
 
 #[tokio::test]
@@ -467,7 +502,8 @@ async fn the_companion_refuses_every_operation_that_is_not_in_its_list() {
             "select_library",
             "search_import",
             "playlist_add",
-            "playlist_move"
+            "playlist_move",
+            "select_item"
         ]
     );
     let time = real_seconds();

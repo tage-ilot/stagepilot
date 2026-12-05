@@ -1742,3 +1742,204 @@ async fn a_song_that_stays_403_after_the_tries_does_not_stop_the_next_song() {
     advance(&mut follower, &rig.api, &all[1], &mut clock, 0.3, true, 0).await;
     assert_eq!(follower.handle().status().state, FollowState::Following);
 }
+
+// ---- BUILD-21B: a 403 that stays is named by song; every presentation flip is logged ------------------------------------------
+
+const NOT_SHOWN_ADVICE: &str =
+    "In ProPresenter click the song once in the playlist, or restart ProPresenter, then press Try again.";
+
+#[tokio::test]
+async fn a_song_that_stays_403_is_named_in_the_pause_and_the_next_song_still_follows() {
+    let rig = rig();
+    let all = songs(&rig, true).await;
+    let mut follower = Follower::new(quick_authorise());
+    let mut clock = Clock::start(0.0);
+    rig.api.forbid_triggers(u32::MAX);
+    advance(&mut follower, &rig.api, &all[0], &mut clock, 12.0, true, 0).await;
+    let status = follower.handle().status();
+    assert_eq!(status.state, FollowState::Paused, "{}", status.message);
+    assert_eq!(
+        status.message,
+        format!("Paused: ProPresenter would not show Oh My Soul. {NOT_SHOWN_ADVICE}")
+    );
+    // The song's own verdict says the same, by its key, for the songs list.
+    assert_eq!(
+        follower.handle().not_shown_songs(),
+        [("oms".to_string(), "Oh My Soul".to_string())]
+    );
+    // A failed song never stops the next one; the first one keeps saying it would not be shown.
+    rig.api.forbid_triggers(0);
+    let mut clock = Clock::start(0.0);
+    advance(&mut follower, &rig.api, &all[1], &mut clock, 0.3, true, 0).await;
+    assert_eq!(follower.handle().status().state, FollowState::Following);
+    assert_eq!(follower.handle().not_shown_songs().len(), 1);
+    // After the person's remedy and Try again, the song is shown and no longer named.
+    let mut clock = Clock::start(0.0);
+    follower.handle().try_again();
+    advance(&mut follower, &rig.api, &all[0], &mut clock, 0.5, true, 0).await;
+    assert_eq!(follower.handle().status().state, FollowState::Following);
+    assert!(follower.handle().not_shown_songs().is_empty());
+}
+
+#[tokio::test]
+async fn a_403_that_goes_away_is_no_pause_and_names_no_song() {
+    let rig = rig();
+    let all = songs(&rig, true).await;
+    let mut follower = Follower::new(quick_authorise());
+    let mut clock = Clock::start(0.0);
+    rig.api.forbid_triggers(1);
+    advance(&mut follower, &rig.api, &all[0], &mut clock, 4.0, true, 0).await;
+    let status = follower.handle().status();
+    assert_eq!(status.state, FollowState::Following, "{}", status.message);
+    assert!(
+        !status.message.contains("would not show"),
+        "{}",
+        status.message
+    );
+    assert!(follower.handle().not_shown_songs().is_empty());
+}
+
+/// What the code wrote to the backend log while `body` ran on this thread: (level, message, fields).
+type Logged = Vec<(String, String, Vec<(String, String)>)>;
+
+fn capture_log(body: impl FnOnce()) -> Logged {
+    use tracing::field::{Field, Visit};
+    struct Fields(Vec<(String, String)>);
+    impl Visit for Fields {
+        fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+            self.0
+                .push((field.name().to_string(), format!("{value:?}")));
+        }
+    }
+    struct Collect(Arc<std::sync::Mutex<Logged>>);
+    impl tracing::Subscriber for Collect {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            let mut fields = Fields(Vec::new());
+            event.record(&mut fields);
+            let message = fields
+                .0
+                .iter()
+                .find(|(n, _)| n == "message")
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default();
+            self.0.lock().unwrap().push((
+                event.metadata().level().to_string(),
+                message,
+                fields
+                    .0
+                    .into_iter()
+                    .filter(|(n, _)| n != "message")
+                    .collect(),
+            ));
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+    let lines = Arc::new(std::sync::Mutex::new(Vec::new()));
+    tracing::subscriber::with_default(Collect(lines.clone()), body);
+    let out = lines.lock().unwrap().clone();
+    out
+}
+
+fn field<'a>(line: &'a (String, String, Vec<(String, String)>), name: &str) -> &'a str {
+    line.2
+        .iter()
+        .find(|(n, _)| n == name)
+        .map(|(_, v)| v.as_str())
+        .unwrap_or_else(|| panic!("no field {name}: {line:?}"))
+}
+
+fn run_on_one_thread(future: impl std::future::Future<Output = ()>) {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(future);
+}
+
+#[test]
+fn an_item_trigger_that_ends_on_another_song_is_logged_with_both_songs_and_the_time() {
+    let lines = capture_log(|| {
+        run_on_one_thread(async {
+            let rig = rig();
+            let all = songs(&rig, true).await;
+            // Another song is on screen and ProPresenter accepts the trigger but does not switch to the song's presentation.
+            assert!(rig.api.open_presentation("Second Song"));
+            rig.api.ignore_item_triggers(true);
+            let mut follower = Follower::new(Timing {
+                settle_s: 0.2,
+                ..quick_authorise()
+            });
+            let mut clock = Clock::start(0.0);
+            advance(&mut follower, &rig.api, &all[0], &mut clock, 0.2, true, 0).await;
+        });
+    });
+    let flips: Vec<_> = lines
+        .iter()
+        .filter(|l| l.1 == "presenter_follow_presentation_not_the_one_asked")
+        .collect();
+    assert!(!flips.is_empty(), "{lines:?}");
+    let line = flips[0];
+    assert_eq!(line.0, "WARN");
+    assert_eq!(field(line, "song"), "Oh My Soul");
+    assert_eq!(field(line, "asked_name"), "Oh My Soul");
+    assert_eq!(
+        field(line, "asked_uuid"),
+        entry_uuid("Playback", "Oh My Soul.pro")
+    );
+    assert_eq!(field(line, "found_name"), "Second Song");
+    assert_eq!(
+        field(line, "found_uuid"),
+        entry_uuid("Playback", "Second Song.pro")
+    );
+    let elapsed: u64 = field(line, "elapsed_ms").parse().unwrap();
+    assert!((150..2000).contains(&elapsed), "{elapsed}");
+    assert!(field(line, "seen").contains(&entry_uuid("Playback", "Second Song.pro")));
+}
+
+#[test]
+fn a_change_of_presentation_that_stagepilot_did_not_make_is_logged_once_with_both_names_and_the_slide(
+) {
+    let lines = capture_log(|| {
+        run_on_one_thread(async {
+            let rig = rig();
+            let all = songs(&rig, true).await;
+            let mut follower = Follower::new(quick_authorise());
+            let mut clock = Clock::start(0.0);
+            advance(&mut follower, &rig.api, &all[0], &mut clock, 2.0, true, 0).await;
+            assert_eq!(follower.handle().status().state, FollowState::Following);
+            // Someone (or something) opens another song; the poll goes on for a few seconds.
+            assert!(rig.api.open_presentation("Second Song"));
+            advance(&mut follower, &rig.api, &all[0], &mut clock, 3.0, true, 0).await;
+        });
+    });
+    let flips: Vec<_> = lines
+        .iter()
+        .filter(|l| l.1 == "presenter_follow_presentation_changed_by_someone_else")
+        .collect();
+    assert_eq!(flips.len(), 1, "{lines:?}");
+    let line = flips[0];
+    assert_eq!(line.0, "INFO");
+    assert_eq!(field(line, "song"), "Oh My Soul");
+    assert_eq!(field(line, "found_name"), "Second Song");
+    assert_eq!(field(line, "last_triggered_name"), "Oh My Soul");
+    assert_eq!(
+        field(line, "found_uuid"),
+        entry_uuid("Playback", "Second Song.pro")
+    );
+    assert_eq!(
+        field(line, "last_triggered_uuid"),
+        entry_uuid("Playback", "Oh My Soul.pro")
+    );
+    assert_eq!(field(line, "slide"), "0");
+    let since: u64 = field(line, "since_our_trigger_ms").parse().unwrap();
+    assert!((1..10_000).contains(&since), "{since}");
+}

@@ -5,7 +5,7 @@
 //!   time, nonce and the body's hash. The `Host` header must name this computer's loopback address (a web page cannot reach the
 //!   Companion through a name that points at 127.0.0.1). A wrong key, an old or future time and a repeated request are answered
 //!   `401` and nothing is done.
-//! * **What it may do.** `check_access`, `screen_is_free`, `select_library`, `search_import`, `playlist_add`, `playlist_move` ([`OPERATIONS`]);
+//! * **What it may do.** `check_access`, `screen_is_free`, `select_library`, `search_import`, `playlist_add`, `playlist_move`, `select_item` ([`OPERATIONS`]);
 //!   any other path, signed or not, is refused. It never runs a script or a command it was sent: the scripts are the ones bundled
 //!   in `stagepilot-propresenter`, started by its `MacScreen`, and every value passes the checks of `validate_*` first.
 //! * **One screen job at a time**, like the Presenter Link on the ProPresenter computer.
@@ -19,13 +19,14 @@ use axum::Router;
 use serde_json::{json, Value};
 use stagepilot_core::settings::CredentialStore;
 use stagepilot_propresenter::link::companion::{
-    signature_matches, usable_nonce, validate_add, validate_import, validate_library, AccessAnswer,
-    ErrorAnswer, FreeAnswer, LibraryBody, CLOCK_WINDOW, COMPANION_API, COMPANION_NAME,
-    COMPANION_NO_ACCESS, HEADER_NONCE, HEADER_SIG, HEADER_TIME, MAX_BODY, OPERATIONS,
+    signature_matches, usable_nonce, validate_add, validate_import, validate_library,
+    validate_select, AccessAnswer, ErrorAnswer, FreeAnswer, LibraryBody, CLOCK_WINDOW,
+    COMPANION_API, COMPANION_NAME, COMPANION_NO_ACCESS, HEADER_NONCE, HEADER_SIG, HEADER_TIME,
+    MAX_BODY, OPERATIONS,
 };
 use stagepilot_propresenter::link::helper::usable_key;
 use stagepilot_propresenter::link::screen::{Screen, NO_ACCESS};
-use stagepilot_propresenter::link::{ImportRequest, LinkError, ScreenAdd};
+use stagepilot_propresenter::link::{ImportRequest, LinkError, ScreenAdd, ScreenSelect};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
@@ -308,6 +309,7 @@ fn read_job(operation: &str, bytes: &[u8]) -> Result<Job, LinkError> {
         "select_library" => validate_library(&parse::<LibraryBody>(bytes)?.name).map(Job::Select),
         "search_import" => validate_import(&parse::<ImportRequest>(bytes)?).map(Job::Import),
         "playlist_move" => validate_add(&parse::<ScreenAdd>(bytes)?).map(Job::Move),
+        "select_item" => validate_select(&parse::<ScreenSelect>(bytes)?).map(Job::SelectItem),
         _ => validate_add(&parse::<ScreenAdd>(bytes)?).map(Job::Add),
     }
 }
@@ -358,6 +360,10 @@ async fn run(companion: &Companion, operation: &str, bytes: &[u8]) -> Response {
                     }
                     Err(error) => failure(&error),
                 },
+                Job::SelectItem(request) => match screen.select_item(&request).await {
+                    Ok(()) => json_response(StatusCode::OK, &json!({ "ok": true })),
+                    Err(error) => failure(&error),
+                },
                 Job::Move(request) => match screen.playlist_move(&request).await {
                     Ok(why) => {
                         json_response(StatusCode::OK, &json!({ "ok": true, "not_moved": why }))
@@ -374,6 +380,7 @@ enum Job {
     Import(ImportRequest),
     Add(ScreenAdd),
     Move(ScreenAdd),
+    SelectItem(ScreenSelect),
 }
 
 /// Listens on `127.0.0.1`, on `preferred` when it is free and on a random port otherwise. Returns the listener and its port.
