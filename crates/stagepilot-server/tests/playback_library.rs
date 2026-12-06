@@ -3151,6 +3151,29 @@ async fn the_explicit_setlist_survives_restart_and_stays_with_its_plan() {
     );
 }
 
+#[test]
+fn failed_setlist_choice_write_does_not_replace_the_saved_choice() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent = dir.path().join("choices");
+    std::fs::create_dir(&parent).unwrap();
+    let choice_file = parent.join("playback-setlist-choice.json");
+    let library = PlaybackLibrary::new().with_choice_file(&choice_file);
+    library.choose("plan", Some(7)).unwrap();
+
+    // Make the parent a regular file so a write fails even when the tests run as root.
+    let backup = dir.path().join("backup");
+    std::fs::rename(&parent, &backup).unwrap();
+    std::fs::write(&parent, b"not a directory").unwrap();
+    assert!(library.choose("plan", Some(8)).is_err());
+    assert_eq!(library.chosen_for("plan"), Some(7));
+    assert_eq!(
+        PlaybackLibrary::new()
+            .with_choice_file(backup.join("playback-setlist-choice.json"))
+            .chosen_for("plan"),
+        Some(7)
+    );
+}
+
 #[tokio::test]
 async fn a_chosen_setlist_is_used_for_that_plan_only_and_null_goes_back_to_the_date() {
     let helper = Helper::new();
