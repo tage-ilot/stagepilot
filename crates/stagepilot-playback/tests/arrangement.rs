@@ -74,9 +74,14 @@ fn unknown_song_and_missing_plan_drive_nothing() {
 }
 
 #[test]
-fn a_plan_that_lost_a_skipped_song_is_not_trusted() {
+fn a_removed_plan_skip_does_not_block_the_remaining_songs() {
+    let plan = ["a", "b", "c", "e"];
     assert_eq!(
-        plan_index_for(55, Some(&["a", "b", "c", "e"]), &ORDER, &["d"], &[70], &[]),
+        plan_index_for(55, Some(&plan), &ORDER, &["d"], &[70], &[]),
+        Some(3)
+    );
+    assert_eq!(
+        plan_index_for(70, Some(&plan), &ORDER, &["d"], &[70], &[]),
         None
     );
 }

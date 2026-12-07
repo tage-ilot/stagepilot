@@ -272,6 +272,10 @@ impl Runtime {
             playback_library = playback_library.with_pairs_file(
                 crate::playback_pairs::default_pairs_path(settings_service.environ()),
             );
+            playback_library = playback_library.with_choice_file(
+                stagepilot_core::settings::default_settings_path(settings_service.environ())
+                    .with_file_name("playback-setlist-choice.json"),
+            );
         }
         let playback_library = Arc::new(playback_library);
         // A song with a Playback waveform is not measured for room loudness: a Lightkey recording asks the library
