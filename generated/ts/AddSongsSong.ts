@@ -5,6 +5,7 @@ import type { AddSongsFallbackKind } from "./AddSongsFallbackKind";
 import type { AddSongsGuess } from "./AddSongsGuess";
 import type { AddSongsMapping } from "./AddSongsMapping";
 import type { AddSongsOffer } from "./AddSongsOffer";
+import type { AutoPresenterVerdict } from "./AutoPresenterVerdict";
 
 export type AddSongsSong = { ref_id: string, title: string, position: number, content_id: number | null, 
 /**
@@ -59,4 +60,8 @@ guesses: Array<AddSongsGuess>, sections: number, key: string | null,
 /**
  * The song's copy is already an item of the playlist: it is not added a second time.
  */
-already_in_playlist: boolean, };
+already_in_playlist: boolean, 
+/**
+ * Advisory only; never changes the add action.
+ */
+auto_presenter: AutoPresenterVerdict, };

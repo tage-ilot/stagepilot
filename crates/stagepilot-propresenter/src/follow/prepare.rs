@@ -8,21 +8,21 @@ use super::binding::{
     LookError, PlaylistItem,
 };
 use super::{
-    build_schedule_in, Alignment, CueProblem, LyricCue, Schedule, Section, Source, Unfollowable,
-    HASH_VERSION,
+    build_schedule_in, Alignment, CueProblem, LyricCue, Schedule, Section, SongMap, Unfollowable,
+    HASH_VERSION, MIN_CUES,
 };
 use crate::link::api::{ApiError, ProPresenterApi};
 use crate::link::ProPresenterHost;
+use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::Arc;
+use ts_rs::TS;
 
 /// What the status shows for a song, in church-operator words (`SPEC.md`, "Per-song readiness").
 pub const FOLLOWING_BY_CUES: &str = "Following by Playback cues";
 /// A series whose cues per section are not the file's slides (a real 4 Line template): each section is spread over its slides.
 pub const CUES_BY_SECTION: &str = "Aligned by section (Playback has fewer slides than the file)";
-pub const FOLLOWING_BY_BARS: &str = "Following by bars (no Playback cues)";
-pub const NO_CUES_ADVICE: &str =
-    "No cues: in Playback choose a ProPresenter 1 Line Template for this song";
+pub const NO_CUES_TEXT: &str = "Not available: Playback has no lyric cues for this song";
 /// The Lyrics Bus template that fits a file whose text slides usually have `lines` lines (what the advice names).
 pub fn template_phrase(lines: Option<usize>) -> String {
     match lines {
@@ -40,6 +40,8 @@ pub fn template_name(lines: Option<usize>) -> Option<String> {
 }
 pub const ARRANGEMENT_CHANGED: &str = "Arrangement was changed in ProPresenter";
 pub const NOT_IN_PLAYLIST: &str = "Not in the ProPresenter playlist";
+/// Import preview only: the song is not in ProPresenter yet, so its copy (and so the verdict) exists only after the import.
+pub const CHECKED_AFTER_IMPORT: &str = "Checked after the import";
 pub const LINK_NOT_READY: &str = "ProPresenter Link not ready";
 pub const SWITCH_OFF: &str = "Switch is off";
 /// Two more cases the design list does not name.
@@ -90,10 +92,15 @@ pub enum Readiness {
         base: Box<Readiness>,
         notes: CueNotes,
     },
-    /// Followed by bars; `Some` is the test the cues failed (`None`: it has no cues, which is the plain case).
-    Bars(Option<CueProblem>),
+    /// No usable lyric cues. Keep the file's lines per slide even though there is no schedule.
+    CuesUnavailable {
+        problem: CueProblem,
+        lines: Option<usize>,
+    },
     NotInPlayback,
     NotInPlaylist,
+    /// Import preview only (a song that is imported first): the copy does not exist yet, so the card gives the verdict after the add.
+    CheckedAfterImport,
     ArrangementChanged,
     SectionsChanged,
     NoSections,
@@ -152,18 +159,19 @@ impl Readiness {
             ),
             Self::CuesBySection => CUES_BY_SECTION.to_string(),
             Self::CuesNoted { base, notes } => format!("{} ({})", base.text(), notes.words()),
-            Self::Bars(None | Some(CueProblem::NoCues | CueProblem::TooFew { .. })) => {
-                FOLLOWING_BY_BARS.to_string()
-            }
-            Self::Bars(Some(CueProblem::Mismatch {
-                max_slide,
-                file_cues,
-            })) => format!(
-                "Cues do not match the file (cues go to slide {max_slide}, file has {file_cues} cues)"
-            ),
-            Self::Bars(Some(other)) => format!("Following by bars (cues not used: {})", other.words()),
+            Self::CuesUnavailable { problem, .. } => match problem {
+                CueProblem::NoCues => NO_CUES_TEXT.to_string(),
+                CueProblem::TooFew { cues } => format!(
+                    "Not available: only {cues} lyric cues (at least {MIN_CUES} are needed)"
+                ),
+                CueProblem::Mismatch { max_slide, file_cues } => format!(
+                    "Not available: the cues do not match the file (cues go to slide {max_slide}, file has {file_cues} cues)"
+                ),
+                other => format!("Not available: the cues cannot be placed ({})", other.words()),
+            },
             Self::NotInPlayback => NOT_IN_PLAYBACK.to_string(),
             Self::NotInPlaylist => NOT_IN_PLAYLIST.to_string(),
+            Self::CheckedAfterImport => CHECKED_AFTER_IMPORT.to_string(),
             Self::ArrangementChanged => ARRANGEMENT_CHANGED.to_string(),
             Self::SectionsChanged => SECTIONS_CHANGED.to_string(),
             Self::NoSections => NO_SECTIONS.to_string(),
@@ -175,22 +183,25 @@ impl Readiness {
 
     /// A second line that says what to do, when there is something to do, for a file whose slides have one line of text.
     pub fn advice(&self) -> Option<String> {
-        self.advice_for(Some(1))
+        self.advice_for(match self {
+            Self::CuesUnavailable { lines, .. } => *lines,
+            _ => Some(1),
+        })
     }
 
     /// [`Self::advice`] naming the Playback template that fits a file whose text slides usually have `lines` lines.
     pub fn advice_for(&self, lines: Option<usize>) -> Option<String> {
         match self {
-            Self::Bars(None | Some(CueProblem::NoCues | CueProblem::TooFew { .. })) => {
-                Some(format!(
-                    "No cues: in Playback choose {} for this song",
+            Self::CuesUnavailable { problem, .. } => Some(match problem {
+                CueProblem::NoCues => format!(
+                    "In Playback open the song, Lyrics Bus, and choose {}. If Playback only offers \"Request Production Cues\", MultiTracks has not made cues for this song yet.",
                     template_phrase(lines)
-                ))
-            }
-            Self::Bars(Some(CueProblem::Mismatch { .. })) => Some(format!(
-                "In Playback choose {} for this song",
-                template_phrase(lines)
-            )),
+                ),
+                CueProblem::TooFew { .. } | CueProblem::Mismatch { .. } => format!(
+                    "In Playback choose {} for this song", template_phrase(lines)
+                ),
+                _ => "Open the song in Playback and check its Lyrics Bus cues".into(),
+            }),
             Self::CuesNoted { base, .. } => base.advice_for(lines),
             Self::CuesByLines { .. } | Self::CuesBySection => Some(format!(
                 "Matching the template is still best: in Playback choose {} for this song",
@@ -200,7 +211,7 @@ impl Readiness {
         }
     }
 
-    /// `cues` or `bars` when the song is followed, else `None`.
+    /// `cues` when the song is followed, else `None`.
     pub fn following(&self) -> Option<&'static str> {
         match self {
             Self::Cues
@@ -208,7 +219,6 @@ impl Readiness {
             | Self::CuesByLines { .. }
             | Self::CuesBySection
             | Self::CuesNoted { .. } => Some("cues"),
-            Self::Bars(_) => Some("bars"),
             _ => None,
         }
     }
@@ -222,11 +232,15 @@ impl Readiness {
             Self::CuesBySection => "cues_by_section",
             Self::CuesNoted { notes, .. } if notes.repaired => "cues_repaired",
             Self::CuesNoted { .. } => "cues_skipping",
-            Self::Bars(None | Some(CueProblem::NoCues | CueProblem::TooFew { .. })) => "bars",
-            Self::Bars(Some(CueProblem::Mismatch { .. })) => "cues_do_not_match",
-            Self::Bars(Some(_)) => "bars_cues_unusable",
+            Self::CuesUnavailable { problem, .. } => match problem {
+                CueProblem::NoCues => "no_cues",
+                CueProblem::TooFew { .. } => "too_few_cues",
+                CueProblem::Mismatch { .. } => "cues_do_not_match",
+                _ => "cues_unusable",
+            },
             Self::NotInPlayback => "not_in_playback",
             Self::NotInPlaylist => "not_in_playlist",
+            Self::CheckedAfterImport => "checked_after_import",
             Self::ArrangementChanged => "arrangement_changed",
             Self::SectionsChanged => "sections_changed",
             Self::NoSections => "no_sections",
@@ -235,6 +249,97 @@ impl Readiness {
             Self::SwitchOff => "switch_off",
         }
     }
+}
+
+/// The same readiness words used by the follower and the Presenter Link import.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export)]
+pub struct AutoPresenterVerdict {
+    pub works: bool,
+    pub code: String,
+    pub text: String,
+    pub advice: Option<String>,
+}
+
+impl AutoPresenterVerdict {
+    pub fn new(readiness: &Readiness, lines: Option<usize>) -> Self {
+        Self {
+            works: readiness.following().is_some(),
+            code: readiness.code().into(),
+            text: readiness.text(),
+            advice: readiness.advice_for(lines),
+        }
+    }
+}
+
+/// Status rollup in the same order as the plan, with one reason per unavailable song.
+#[derive(Debug, Default, Serialize, TS)]
+#[ts(export)]
+pub struct FollowSummary {
+    pub followable: u32,
+    pub total: u32,
+    pub not_available: Vec<NotAvailableSong>,
+}
+
+#[derive(Debug, Serialize, TS)]
+#[ts(export)]
+pub struct NotAvailableSong {
+    pub key: String,
+    pub title: String,
+    pub code: String,
+    pub text: String,
+    pub advice: Option<String>,
+}
+
+/// Judge exactly the same arrangement and cue data, whether preparing the live schedule or previewing an import.
+pub(crate) fn assess(map: &SongMap, song: &SongInput) -> (Readiness, Option<Schedule>) {
+    let schedule = match build_schedule_in(map, &song.sections, &song.original, &song.cues) {
+        Ok(schedule) => schedule,
+        Err(error) => {
+            let readiness = match error {
+                Unfollowable::NoSections => Readiness::NoSections,
+                Unfollowable::ArrangementDiffers { .. } => Readiness::SectionsChanged,
+                Unfollowable::File(_) => Readiness::ArrangementChanged,
+                Unfollowable::Cues(problem) => Readiness::CuesUnavailable {
+                    problem,
+                    lines: map.lines_per_slide(),
+                },
+            };
+            return (readiness, None);
+        }
+    };
+    let base = match &schedule.alignment {
+        None => Readiness::Cues,
+        Some(Alignment {
+            lines: Some(fit), ..
+        }) => Readiness::CuesByLines {
+            playback: fit.playback,
+            file: fit.file,
+        },
+        Some(Alignment {
+            by_section: true, ..
+        }) => Readiness::CuesBySection,
+        Some(alignment) => Readiness::CuesAligned {
+            section: song
+                .sections
+                .get(alignment.check_section)
+                .map(|section| section.name.clone())
+                .unwrap_or_default(),
+        },
+    };
+    let notes = CueNotes {
+        repaired: schedule.clock_repaired,
+        skipped: schedule.skipped_cues,
+    };
+    let readiness = if notes == CueNotes::default() {
+        base
+    } else {
+        Readiness::CuesNoted {
+            base: Box::new(base),
+            notes,
+        }
+    };
+    (readiness, Some(schedule))
 }
 
 /// Everything the follower needs for one followable song.
@@ -270,7 +375,10 @@ pub struct SongStatus {
 impl SongStatus {
     /// The usual lines of text per slide in the song's file, when the file was read.
     pub fn lines_per_slide(&self) -> Option<usize> {
-        self.prepared.as_ref().and_then(|p| p.lines_per_slide)
+        match &self.readiness {
+            Readiness::CuesUnavailable { lines, .. } => *lines,
+            _ => self.prepared.as_ref().and_then(|p| p.lines_per_slide),
+        }
     }
 
     /// Playback's lines per slide as its cues say, when they do.
@@ -432,50 +540,14 @@ impl Preparer {
             };
             let uuid = binding.presentation_uuid.clone();
             match self.judge(host, song, binding, &mut cache).await {
-                Ok(prepared) => {
+                Ok((readiness, prepared)) => {
                     let not_authorised = self.not_authorised(api, &uuid).await;
-                    let readiness = match prepared.schedule.source {
-                        Source::Cues => match &prepared.schedule.alignment {
-                            None => Readiness::Cues,
-                            Some(Alignment {
-                                lines: Some(fit), ..
-                            }) => Readiness::CuesByLines {
-                                playback: fit.playback,
-                                file: fit.file,
-                            },
-                            Some(Alignment {
-                                by_section: true, ..
-                            }) => Readiness::CuesBySection,
-                            Some(alignment) => Readiness::CuesAligned {
-                                section: prepared
-                                    .section_names
-                                    .get(alignment.check_section)
-                                    .cloned()
-                                    .unwrap_or_default(),
-                            },
-                        },
-                        Source::Bars => Readiness::Bars(prepared.schedule.cue_problem.clone()),
-                    };
-                    let readiness = {
-                        let notes = CueNotes {
-                            repaired: prepared.schedule.clock_repaired,
-                            skipped: prepared.schedule.skipped_cues,
-                        };
-                        if readiness.following() == Some("cues") && notes != CueNotes::default() {
-                            Readiness::CuesNoted {
-                                base: Box::new(readiness),
-                                notes,
-                            }
-                        } else {
-                            readiness
-                        }
-                    };
                     out.push(SongStatus {
                         key: song.key.clone(),
                         title: song.title.clone(),
                         playback_song_id: song.playback_song_id,
                         readiness,
-                        prepared: Some(Arc::new(prepared)),
+                        prepared: prepared.map(Arc::new),
                         not_authorised,
                     });
                 }
@@ -576,7 +648,7 @@ impl Preparer {
         song: &SongInput,
         binding: Binding,
         cache: &mut FileCache,
-    ) -> Result<Prepared, Readiness> {
+    ) -> Result<(Readiness, Option<Prepared>), Readiness> {
         let parsed = match cache.parsed(host, &binding.file).await {
             Ok(Some(parsed)) => parsed,
             // The copy is gone or is not a song any more.
@@ -600,22 +672,17 @@ impl Preparer {
         } else if map.arrangement_hash() != binding.arrangement_hash {
             return Err(Readiness::ArrangementChanged);
         }
-        let schedule = build_schedule_in(map, &song.sections, &song.original, &song.cues, None)
-            .map_err(|e| match e {
-                Unfollowable::NoSections => Readiness::NoSections,
-                Unfollowable::ArrangementDiffers { .. } => Readiness::SectionsChanged,
-                Unfollowable::File(_) => Readiness::ArrangementChanged,
-            })?;
-        let playback_lines = schedule.playback_lines;
-        Ok(Prepared {
+        let (readiness, schedule) = assess(map, song);
+        let prepared = schedule.map(|schedule| Prepared {
             key: song.key.clone(),
             title: song.title.clone(),
+            playback_lines: schedule.playback_lines,
             schedule,
             binding,
             section_names: song.sections.iter().map(|s| s.name.clone()).collect(),
             lines_per_slide: map.lines_per_slide(),
-            playback_lines,
-        })
+        });
+        Ok((readiness, prepared))
     }
 }
 
@@ -677,13 +744,25 @@ mod tests {
     }
 
     #[test]
-    fn a_list_whose_clock_is_unknown_says_so_and_is_followed_by_bars() {
-        let readiness = Readiness::Bars(Some(CueProblem::ClockUnknown));
-        assert_eq!(
-            readiness.text(),
-            "Following by bars (cues not used: cannot tell which clock these cues use)"
-        );
-        assert_eq!(readiness.code(), "bars_cues_unusable");
-        assert_eq!(readiness.following(), Some("bars"));
+    fn all_cue_problems_are_unavailable_with_exact_words_and_advice() {
+        let template_advice = "In Playback choose the ProPresenter 2 Line Template for this song";
+        let check_advice = "Open the song in Playback and check its Lyrics Bus cues";
+        for (problem, code, text, advice) in [
+            (CueProblem::NoCues, "no_cues", "Not available: Playback has no lyric cues for this song", "In Playback open the song, Lyrics Bus, and choose the ProPresenter 2 Line Template. If Playback only offers \"Request Production Cues\", MultiTracks has not made cues for this song yet."),
+            (CueProblem::TooFew { cues: 2 }, "too_few_cues", "Not available: only 2 lyric cues (at least 3 are needed)", template_advice),
+            (CueProblem::Mismatch { max_slide: 30, file_cues: 54 }, "cues_do_not_match", "Not available: the cues do not match the file (cues go to slide 30, file has 54 cues)", template_advice),
+            (CueProblem::BadTime, "cues_unusable", "Not available: the cues cannot be placed (a cue has no usable time)", check_advice),
+            (CueProblem::AfterEnd { time_s: 50.0, slide: 2 }, "cues_unusable", "Not available: the cues cannot be placed (cue after the song end)", check_advice),
+            (CueProblem::NoSection { time_s: 20.0, slide: 2 }, "cues_unusable", "Not available: the cues cannot be placed (a cue is in no section)", check_advice),
+            (CueProblem::ClockUnknown, "cues_unusable", "Not available: the cues cannot be placed (cannot tell which clock these cues use)", check_advice),
+        ] {
+            let readiness = Readiness::CuesUnavailable { problem, lines: Some(2) };
+            let got = AutoPresenterVerdict::new(&readiness, Some(2));
+            assert_eq!(readiness.following(), None);
+            assert!(!got.works);
+            assert_eq!(got.code, code);
+            assert_eq!(got.text, text);
+            assert_eq!(got.advice.as_deref(), Some(advice));
+        }
     }
 }

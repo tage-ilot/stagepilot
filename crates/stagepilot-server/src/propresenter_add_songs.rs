@@ -636,10 +636,11 @@ fn wanted(
     plan_name: Option<&str>,
     now: chrono::DateTime<chrono::Utc>,
 ) -> WantedSong {
+    let ref_id = song
+        .setlist_song_id
+        .map_or_else(|| format!("pos{}", song.position), |id| id.to_string());
     WantedSong {
-        ref_id: song
-            .setlist_song_id
-            .map_or_else(|| format!("pos{}", song.position), |id| id.to_string()),
+        ref_id: ref_id.clone(),
         title: song.title.clone(),
         position: song.position,
         content_id: song.content_id,
@@ -647,6 +648,11 @@ fn wanted(
         key: song.key.clone(),
         sections: song.sections.iter().map(|s| s.name.clone()).collect(),
         cues: song.lyric_cues.iter().map(|c| c.slide).collect(),
+        follow: Some(crate::propresenter_follow::library_song_input(
+            ref_id,
+            song.title.clone(),
+            Some(song),
+        )),
         rental_expired: song
             .rental_expires_utc
             .as_deref()
@@ -724,6 +730,7 @@ fn title_songs(titles: &[String]) -> Vec<WantedSong> {
             key: None,
             sections: Vec::new(),
             cues: Vec::new(),
+            follow: None,
             rental_expired: false,
             as_is: true,
             plan_name: None,

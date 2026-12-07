@@ -86,8 +86,7 @@ fn the_first_cue_a_bar_inside_the_count_off_belongs_to_the_first_verse() {
     // The first cue is slide 3 (the first slide of Verse 1) 3.14 s before Verse 1 starts, inside the Count Off (0 - 6.76 s).
     assert_eq!((cues[0].slide, cues[0].time_s), (3, 3.62));
     assert_eq!(section_at(&sections, 3.62), Ok(0));
-    let schedule = build_schedule(&map, &sections, &cues, None).unwrap();
-    assert_eq!(schedule.cue_problem, None);
+    let schedule = build_schedule(&map, &sections, &cues).unwrap();
     assert_eq!(schedule.source, Source::Cues);
     // Slides 1 and 2 (the Intro group, which the Playback arrangement does not play) are cued four times inside Verse 1: there is no
     // slide number for them, so those four are left out and counted; the other 93 are all placed.
@@ -145,7 +144,7 @@ fn the_first_cue_goes_to_the_entry_that_plays_its_slide_whatever_its_time() {
 fn the_cues_of_jesus_be_the_name_run_past_the_end_of_the_arrangement() {
     // 133 cues, the arrangement ends at 514.305 s. The first 128 end with slide 83 at 510.66 s; then the template goes back to
     // slide 68 (a repeat of the last chorus the arrangement does not have) and ends with slide 84 at 533 s: a real mismatch,
-    // not a measuring slip, so the song is followed by bars (the safe way).
+    // not a measuring slip, so the song is not followed (the safe way).
     let (_, sections, cues) = sections_and_cues(JESUS);
     let empty = SongMap::new(Vec::new(), Vec::new()).unwrap();
     assert_eq!((cues.len(), sections.len()), (133, 30));

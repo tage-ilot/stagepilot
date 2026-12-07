@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Auto-Presenter follows only songs with usable Playback lyric cues. The card and import preview show which songs it can follow and why the others are unavailable. You can still import and run those lyrics by hand.
+
 ## [2.46.2-rc.2] - 2026-12-07
 
 ### Fixed

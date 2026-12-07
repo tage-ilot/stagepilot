@@ -128,13 +128,8 @@ fn assert_follows_numbered(
     label: &str,
 ) -> Schedule {
     let map = SongMap::from_song(&layout.song()).unwrap();
-    let schedule = build_schedule(&map, sections, cues, None).unwrap();
-    assert_eq!(
-        schedule.source,
-        Source::Cues,
-        "{label}: {:?}",
-        schedule.cue_problem
-    );
+    let schedule = build_schedule(&map, sections, cues).unwrap();
+    assert_eq!(schedule.source, Source::Cues, "{label}");
     let (raw_text, flat_text) = (layout.raw(), layout.flat());
     let slides: Vec<Vec<usize>> = oracle_slides(numbered, n)
         .into_iter()
@@ -210,7 +205,7 @@ fn the_one_line_numbering_gives_exactly_the_flat_slide_numbers_it_always_did() {
     let layout = original();
     let map = SongMap::from_song(&layout.song()).unwrap();
     assert_eq!(map.lines_per_slide(), Some(1));
-    let schedule = build_schedule(&map, &f.sections, &f.cues, None).unwrap();
+    let schedule = build_schedule(&map, &f.sections, &f.cues).unwrap();
     assert_eq!(schedule.source, Source::Cues);
     assert_eq!(
         schedule.alignment, None,
@@ -521,7 +516,7 @@ fn blank_slides_inside_the_groups_have_no_lines_and_are_never_fired() {
 }
 
 #[test]
-fn a_song_whose_template_cannot_be_told_falls_back_to_bars_and_says_why() {
+fn a_song_whose_template_cannot_be_told_is_not_followed_and_says_why() {
     // 20 groups of one slide each: every template numbers them the same way, so the cues do not say which one it was, and the
     // numbers stop far short of the file.
     let slides: Vec<(String, Vec<usize>)> = (0..20).map(|g| (format!("G{g}"), vec![1])).collect();
@@ -540,14 +535,13 @@ fn a_song_whose_template_cannot_be_told_falls_back_to_bars_and_says_why() {
         .collect();
     let map = SongMap::from_song(&layout.song()).unwrap();
     assert_eq!(infer_playback_lines(&map, &sections, &cues), None);
-    let schedule = build_schedule(&map, &sections, &cues, None).unwrap();
-    assert_eq!(schedule.source, Source::Bars);
-    assert_eq!(schedule.playback_lines, None);
     assert!(matches!(
-        schedule.cue_problem,
-        Some(CueProblem::Mismatch { max_slide: 3, .. })
+        build_schedule(&map, &sections, &cues),
+        Err(Unfollowable::Cues(CueProblem::Mismatch {
+            max_slide: 3,
+            ..
+        }))
     ));
-    assert!(schedule.steps.iter().all(|s| s.kind == StepKind::Bars));
 }
 
 #[test]
@@ -577,11 +571,9 @@ fn a_group_that_fits_no_template_is_a_real_non_fit_and_stays_a_mismatch() {
     })
     .collect();
     let map = SongMap::from_song(&layout.song()).unwrap();
-    let schedule = build_schedule(&map, &sections, &cues, None).unwrap();
-    assert_eq!(schedule.source, Source::Bars);
     assert!(matches!(
-        schedule.cue_problem,
-        Some(CueProblem::Mismatch { .. })
+        build_schedule(&map, &sections, &cues),
+        Err(Unfollowable::Cues(CueProblem::Mismatch { .. }))
     ));
 }
 

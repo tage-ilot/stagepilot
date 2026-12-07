@@ -2,11 +2,15 @@
 
 use super::{
     guesses_of, AddSongs, ChosenBy, Fallback, MappingLine, Place, Plan, PlanRequest, PlaylistPlan,
-    SongAction, SongPlan, WantedSong, MAX_SONGS,
+    SongAction, SongPlan, WantedSong, MAX_SONGS, PLAYBACK_ARRANGEMENT,
 };
+use crate::follow::prepare::{assess, AutoPresenterVerdict, Readiness};
+use crate::follow::{CueProblem, SongMap};
 use crate::link::api::{ApiError, LibraryEntry, PlaylistRef};
 use crate::link::{HostInfo, IndexEntry, LibraryFile, LinkError, PLAYBACK_LIBRARY, SONGS_LIBRARY};
-use crate::pro_file::{parse_key, resolve_for, unmapped_names, How, Mapped, Song};
+use crate::pro_file::{
+    build_copy_for_cues, parse_key, resolve_for, unmapped_names, CopyRequest, How, Mapped, Song,
+};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -356,8 +360,19 @@ impl AddSongs {
     }
 
     pub(super) async fn song_of(&self, library: &str, file: &str) -> Option<Song> {
+        self.song_with_bytes(library, file)
+            .await
+            .map(|(song, _)| song)
+    }
+
+    pub(super) async fn song_with_bytes(
+        &self,
+        library: &str,
+        file: &str,
+    ) -> Option<(Song, Vec<u8>)> {
         let bytes = self.host.read_file(library, file).await.ok()?;
-        Song::read(&bytes).ok()
+        let song = Song::read(&bytes).ok()?;
+        Some((song, bytes))
     }
 
     /// The preview. Reads ProPresenter's files and API; writes nothing.
@@ -509,6 +524,7 @@ impl AddSongs {
             sections: u32::try_from(wanted.sections.len()).unwrap_or(u32::MAX),
             key: wanted.key.clone(),
             already_in_playlist: false,
+            auto_presenter: follow_before_copy(wanted),
         };
         let stuck = |mut plan: SongPlan, why: String| {
             plan.reason = Some(why);
@@ -566,6 +582,7 @@ impl AddSongs {
             if let Some(song) = self.song_of(&copy.library, &copy.file).await {
                 if song.already_plays_with(&wanted.sections, &wanted.cues, wanted.key.as_deref()) {
                     plan.action = SongAction::Reuse;
+                    plan.auto_presenter = follow_copy(wanted, &song);
                     plan.file = Some(stem(&copy.file).to_string());
                     plan.source = Some(format!("{PLAYBACK_LIBRARY} / {}", copy.file));
                     let wanted_name = format!("{} - [ {PLAYBACK_LIBRARY} ]", stem(&copy.file));
@@ -695,6 +712,7 @@ impl AddSongs {
     ) -> SongPlan {
         struct Candidate {
             entry: IndexEntry,
+            bytes: Vec<u8>,
             mapping: Vec<Mapped>,
             /// The mapping is the cue sequence's (see `pro_file::resolve_by_cues`).
             from_cues: bool,
@@ -702,11 +720,12 @@ impl AddSongs {
         }
         let mut read: Vec<Candidate> = Vec::new();
         for entry in candidates {
-            if let Some(song) = self.song_of(&entry.library, &entry.file).await {
+            if let Some((song, bytes)) = self.song_with_bytes(&entry.library, &entry.file).await {
                 let (mapping, from_cues) = resolve_for(&song, &wanted.sections, &wanted.cues);
                 let full = song.arrangements.iter().any(|a| a.name == "Full");
                 read.push(Candidate {
                     entry: entry.clone(),
+                    bytes,
                     mapping,
                     from_cues,
                     full,
@@ -816,11 +835,70 @@ impl AddSongs {
             .map(clean_name)
             .filter(|name| !name.is_empty());
         plan.action = SongAction::Copy;
+        plan.auto_presenter = preview_follow_copy(wanted, &chosen.bytes, None);
         plan.file = Some(claim_copy_name(named.as_deref().unwrap_or(base), taken));
         plan.source = Some(format!("{} / {}", chosen.entry.library, chosen.entry.file));
         plan.source_file = Some((chosen.entry.library.clone(), chosen.entry.file.clone()));
         plan
     }
+}
+
+/// When there is no file yet, don't promise that its slides match the cues. A lack of cues can already be reported.
+fn follow_before_copy(wanted: &WantedSong) -> AutoPresenterVerdict {
+    let readiness = match &wanted.follow {
+        _ if wanted.as_is || super::not_a_song(wanted.content_type_id) => Readiness::NotInPlayback,
+        None => Readiness::LibraryNotReady,
+        Some(song) if song.sections.is_empty() => Readiness::NoSections,
+        Some(song) if song.cues.is_empty() => Readiness::CuesUnavailable {
+            problem: CueProblem::NoCues,
+            lines: None,
+        },
+        Some(_) => Readiness::CheckedAfterImport,
+    };
+    AutoPresenterVerdict::new(&readiness, None)
+}
+
+pub(super) fn follow_copy(wanted: &WantedSong, copy: &Song) -> AutoPresenterVerdict {
+    let Some(input) = &wanted.follow else {
+        return follow_before_copy(wanted);
+    };
+    let Ok(map) = SongMap::from_song(copy) else {
+        return AutoPresenterVerdict::new(&Readiness::ArrangementChanged, None);
+    };
+    let (readiness, _) = assess(&map, input);
+    AutoPresenterVerdict::new(&readiness, map.lines_per_slide())
+}
+
+/// Run the real copy builder in memory: its selected arrangement (including any blank Count Off) is what the follower will see.
+/// No generated names, dates or IDs escape this check; the preview still does not write or change any song.
+pub(super) fn preview_follow_copy(
+    wanted: &WantedSong,
+    source: &[u8],
+    licence: Option<u64>,
+) -> AutoPresenterVerdict {
+    if wanted.follow.is_none() {
+        return follow_before_copy(wanted);
+    }
+    let mut id = 0u64;
+    let copy = build_copy_for_cues(
+        source,
+        &CopyRequest {
+            sections: &wanted.sections,
+            key: wanted.key.as_deref(),
+            arrangement_name: PLAYBACK_ARRANGEMENT,
+            now: 0,
+        },
+        licence,
+        &wanted.cues,
+        &mut || {
+            id += 1;
+            format!("00000000-0000-4000-8000-{id:012X}")
+        },
+    );
+    let Ok(copy) = copy.and_then(|copy| Song::read(&copy.bytes)) else {
+        return AutoPresenterVerdict::new(&Readiness::ArrangementChanged, None);
+    };
+    follow_copy(wanted, &copy)
 }
 
 /// What the preview says when the copy's arrangement comes from Playback's lyric cues.
@@ -890,6 +968,10 @@ fn plan_id(plan: &Plan, sources: &BTreeMap<String, String>) -> String {
     copy.plan_id = String::new();
     copy.propresenter = None;
     copy.preflight = None;
+    // Advice is not an add precondition. A changed follow verdict alone does not invalidate a confirmed preview.
+    for song in &mut copy.songs {
+        song.auto_presenter = AutoPresenterVerdict::new(&Readiness::SwitchOff, None);
+    }
     let bytes = serde_json::to_vec(&copy).unwrap_or_default();
     let mut digest = Sha256::new();
     digest.update(&bytes);

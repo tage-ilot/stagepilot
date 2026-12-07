@@ -161,7 +161,8 @@ impl AddSongs {
                     });
                     return plan;
                 };
-                let Some(song) = self.song_of(&entry.library, &entry.file).await else {
+                let Some((song, bytes)) = self.song_with_bytes(&entry.library, &entry.file).await
+                else {
                     plan.reason = Some(
                         "ProPresenter's file for this song could not be read, so nothing can be copied from it."
                             .into(),
@@ -193,6 +194,7 @@ impl AddSongs {
                 }
                 plan.guesses = super::guesses_of(&mapping);
                 plan.action = super::SongAction::Copy;
+                plan.auto_presenter = super::plan::preview_follow_copy(wanted, &bytes, Some(id));
                 plan.via = Some(if matches!(chosen, Fallback::Pick(_)) {
                     FallbackKind::Pick
                 } else {

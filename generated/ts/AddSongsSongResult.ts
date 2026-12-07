@@ -3,8 +3,9 @@ import type { AddSongsFallbackKind } from "./AddSongsFallbackKind";
 import type { AddSongsGuess } from "./AddSongsGuess";
 import type { AddSongsOffer } from "./AddSongsOffer";
 import type { AddSongsSongStatus } from "./AddSongsSongStatus";
+import type { AutoPresenterVerdict } from "./AutoPresenterVerdict";
 
-export type AddSongsSongResult = { ref_id: string, title: string, status: AddSongsSongStatus, 
+export type AddSongsSongResult = { auto_presenter: AutoPresenterVerdict, ref_id: string, title: string, status: AddSongsSongStatus, 
 /**
  * The Playback-library file used or made, without `.pro`.
  */

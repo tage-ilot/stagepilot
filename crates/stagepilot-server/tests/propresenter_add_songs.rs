@@ -12,8 +12,8 @@ use stagepilot_core::config::TimerOutput;
 use stagepilot_core::settings::{PersistentSettings, RuntimeSettings, SettingsService};
 use stagepilot_core::state::TimerStatus;
 use stagepilot_playback::library::{
-    LibraryPlan, LibraryPlanSong, LibrarySection, LibrarySong, LibraryState, MatchConfidence,
-    PlanMatch,
+    LibraryPlan, LibraryPlanSong, LibrarySection, LibrarySong, LibraryState, LyricCue,
+    MatchConfidence, PlanMatch,
 };
 use stagepilot_propresenter::link::add_songs::Timing;
 use stagepilot_propresenter::link::api::fake::{entry_uuid, FakeApi, Loading};
@@ -331,6 +331,138 @@ async fn a_preview_says_what_would_happen_and_changes_nothing() {
     );
     // The error shape is the existing one (`detail`), with a code beside it.
     assert!(body["detail"].as_str().unwrap().contains("playlist"));
+}
+
+#[tokio::test]
+async fn the_preview_and_result_say_if_the_copy_can_follow_without_blocking_either_song() {
+    let w = world(Loading::Immediately).await;
+    // The source file has no Playback arrangement or blank Count Off: assess the actual cue-built copy, not its source.
+    let mut alpha = lib_song(
+        11,
+        Some(1001),
+        1,
+        "Alpha",
+        &["Count Off", "Intro", "Verse 1", "Chorus"],
+    );
+    alpha.set_lyric_cues(vec![
+        LyricCue {
+            time_s: 11.0,
+            slide: 1,
+        },
+        LyricCue {
+            time_s: 21.0,
+            slide: 2,
+        },
+        LyricCue {
+            time_s: 31.0,
+            slide: 3,
+        },
+    ]);
+    let beta = lib_song(13, Some(1002), 2, "Beta", &["Chorus", "Intro"]);
+    w.rt.propresenter_add_songs
+        .set_plan_for_test(Some(lib_plan(vec![alpha, beta])));
+    let (status, preview) =
+        call(&w.app, "POST", PREVIEW, Some(ask(&w, &[11, 13], worship()))).await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(preview["to_add"], 2);
+    let songs = preview["songs"].as_array().unwrap();
+    assert_eq!(songs[0]["action"], "copy");
+    assert_eq!(
+        songs[0]["auto_presenter"],
+        json!({
+            "works": true, "code": "cues", "text": "Following by Playback cues", "advice": null
+        })
+    );
+    assert_eq!(songs[1]["action"], "copy");
+    assert_eq!(
+        songs[1]["auto_presenter"],
+        json!({
+            "works": false, "code": "no_cues", "text": "Not available: Playback has no lyric cues for this song",
+            "advice": r#"In Playback open the song, Lyrics Bus, and choose a ProPresenter 1 Line Template. If Playback only offers "Request Production Cues", MultiTracks has not made cues for this song yet."#,
+        })
+    );
+    let (status, started) = call(
+        &w.app,
+        "POST",
+        APPLY,
+        Some(json!({"plan_id": preview["plan_id"], "skip": []})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{started}");
+    let job = finished(&w.app, started["job_id"].as_str().unwrap()).await;
+    for (i, song) in songs.iter().enumerate() {
+        let added = &job["report"]["songs"][i];
+        assert_eq!(added["status"], "added", "{job}");
+        assert_eq!(added["auto_presenter"], song["auto_presenter"]);
+        assert_eq!(
+            job["songs"][i]["result"]["auto_presenter"],
+            song["auto_presenter"]
+        );
+    }
+    let mut next = w.rt.settings_service.snapshot();
+    next.propresenter.presenter_follow.enabled = true;
+    w.rt.settings_service.save(next).unwrap();
+    w.rt.propresenter_follow.spawn(Arc::downgrade(&w.rt));
+    let follow_status = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let (_, value) = call(&w.app, "GET", "/api/v1/propresenter-follow/status", None).await;
+            if value["summary"]["total"] == 2 {
+                break value;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("the follower did not read the added songs");
+    for (i, preview_song) in songs.iter().enumerate() {
+        let card = &follow_status["songs"][i];
+        let verdict = &preview_song["auto_presenter"];
+        assert_eq!(json!(card["following"] == "cues"), verdict["works"]);
+        for field in ["code", "text", "advice"] {
+            assert_eq!(card[field], verdict[field]);
+        }
+    }
+}
+
+#[tokio::test]
+async fn review_a_song_with_cues_that_is_not_in_propresenter_yet_is_not_called_unavailable() {
+    let w = world(Loading::Immediately).await;
+    // Delta (2002) has no file in ProPresenter: the plan is import_then_copy, so the copy cannot be judged before the import.
+    let mut delta = lib_song(12, Some(2002), 1, "Delta", &["Intro", "Chorus"]);
+    delta.set_lyric_cues(vec![
+        LyricCue {
+            time_s: 1.0,
+            slide: 0,
+        },
+        LyricCue {
+            time_s: 11.0,
+            slide: 1,
+        },
+        LyricCue {
+            time_s: 15.0,
+            slide: 2,
+        },
+    ]);
+    w.rt.propresenter_add_songs
+        .set_plan_for_test(Some(lib_plan(vec![delta])));
+    let (status, preview) = call(&w.app, "POST", PREVIEW, Some(ask(&w, &[12], worship()))).await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    let song = &preview["songs"][0];
+    assert_eq!(song["action"], "import_then_copy", "{preview}");
+    let verdict = &song["auto_presenter"];
+    // Playback HAS cues for this song: the preview must never claim the song is "not in the playlist" or "not available".
+    assert_ne!(verdict["code"], "not_in_playlist", "{verdict}");
+    assert_ne!(verdict["code"], "no_cues", "{verdict}");
+    assert!(
+        !verdict["text"]
+            .as_str()
+            .unwrap_or("")
+            .starts_with("Not available"),
+        "{verdict}"
+    );
+    // Its copy exists only after the import: the preview says so plainly and does not promise.
+    assert_eq!(verdict["code"], "checked_after_import", "{verdict}");
+    assert_eq!(verdict["works"], false, "{verdict}");
 }
 
 #[tokio::test]
