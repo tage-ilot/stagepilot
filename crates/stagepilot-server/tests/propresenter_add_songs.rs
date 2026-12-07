@@ -425,6 +425,47 @@ async fn the_preview_and_result_say_if_the_copy_can_follow_without_blocking_eith
 }
 
 #[tokio::test]
+async fn review_a_song_with_cues_that_is_not_in_propresenter_yet_is_not_called_unavailable() {
+    let w = world(Loading::Immediately).await;
+    // Delta (2002) has no file in ProPresenter: the plan is import_then_copy, so the copy cannot be judged before the import.
+    let mut delta = lib_song(12, Some(2002), 1, "Delta", &["Intro", "Chorus"]);
+    delta.set_lyric_cues(vec![
+        LyricCue {
+            time_s: 1.0,
+            slide: 0,
+        },
+        LyricCue {
+            time_s: 11.0,
+            slide: 1,
+        },
+        LyricCue {
+            time_s: 15.0,
+            slide: 2,
+        },
+    ]);
+    w.rt.propresenter_add_songs
+        .set_plan_for_test(Some(lib_plan(vec![delta])));
+    let (status, preview) = call(&w.app, "POST", PREVIEW, Some(ask(&w, &[12], worship()))).await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    let song = &preview["songs"][0];
+    assert_eq!(song["action"], "import_then_copy", "{preview}");
+    let verdict = &song["auto_presenter"];
+    // Playback HAS cues for this song: the preview must never claim the song is "not in the playlist" or "not available".
+    assert_ne!(verdict["code"], "not_in_playlist", "{verdict}");
+    assert_ne!(verdict["code"], "no_cues", "{verdict}");
+    assert!(
+        !verdict["text"]
+            .as_str()
+            .unwrap_or("")
+            .starts_with("Not available"),
+        "{verdict}"
+    );
+    // Its copy exists only after the import: the preview says so plainly and does not promise.
+    assert_eq!(verdict["code"], "checked_after_import", "{verdict}");
+    assert_eq!(verdict["works"], false, "{verdict}");
+}
+
+#[tokio::test]
 async fn a_song_paired_by_hand_is_found_by_playbacks_number_and_added_under_the_plan_songs_own_name(
 ) {
     let w = world(Loading::Immediately).await;

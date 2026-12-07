@@ -40,6 +40,8 @@ pub fn template_name(lines: Option<usize>) -> Option<String> {
 }
 pub const ARRANGEMENT_CHANGED: &str = "Arrangement was changed in ProPresenter";
 pub const NOT_IN_PLAYLIST: &str = "Not in the ProPresenter playlist";
+/// Import preview only: the song is not in ProPresenter yet, so its copy (and so the verdict) exists only after the import.
+pub const CHECKED_AFTER_IMPORT: &str = "Checked after the import";
 pub const LINK_NOT_READY: &str = "ProPresenter Link not ready";
 pub const SWITCH_OFF: &str = "Switch is off";
 /// Two more cases the design list does not name.
@@ -97,6 +99,8 @@ pub enum Readiness {
     },
     NotInPlayback,
     NotInPlaylist,
+    /// Import preview only (a song that is imported first): the copy does not exist yet, so the card gives the verdict after the add.
+    CheckedAfterImport,
     ArrangementChanged,
     SectionsChanged,
     NoSections,
@@ -167,6 +171,7 @@ impl Readiness {
             },
             Self::NotInPlayback => NOT_IN_PLAYBACK.to_string(),
             Self::NotInPlaylist => NOT_IN_PLAYLIST.to_string(),
+            Self::CheckedAfterImport => CHECKED_AFTER_IMPORT.to_string(),
             Self::ArrangementChanged => ARRANGEMENT_CHANGED.to_string(),
             Self::SectionsChanged => SECTIONS_CHANGED.to_string(),
             Self::NoSections => NO_SECTIONS.to_string(),
@@ -235,6 +240,7 @@ impl Readiness {
             },
             Self::NotInPlayback => "not_in_playback",
             Self::NotInPlaylist => "not_in_playlist",
+            Self::CheckedAfterImport => "checked_after_import",
             Self::ArrangementChanged => "arrangement_changed",
             Self::SectionsChanged => "sections_changed",
             Self::NoSections => "no_sections",

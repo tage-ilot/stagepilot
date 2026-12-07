@@ -786,6 +786,7 @@ Each plan song says, in the words of the screen:
 | `cues_unusable` | Not available: the cues cannot be placed (reason, e.g. cannot tell which clock these cues use) (`advice`: Open the song in Playback and check its Lyrics Bus cues) |
 | `arrangement_changed` | Arrangement was changed in ProPresenter |
 | `not_in_playlist` | Not in the ProPresenter playlist |
+| `checked_after_import` | Checked after the import (import preview only: the song is not in ProPresenter yet, so its copy and its verdict exist after the add; the preview line reads `Auto-Presenter: checked after the song is imported`) |
 | `link_not_ready` | ProPresenter Link not ready |
 | `switch_off` | Switch is off |
 | `not_in_playback` | Not in Playback's setlist |

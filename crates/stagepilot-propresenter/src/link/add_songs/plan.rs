@@ -853,7 +853,7 @@ fn follow_before_copy(wanted: &WantedSong) -> AutoPresenterVerdict {
             problem: CueProblem::NoCues,
             lines: None,
         },
-        Some(_) => Readiness::NotInPlaylist,
+        Some(_) => Readiness::CheckedAfterImport,
     };
     AutoPresenterVerdict::new(&readiness, None)
 }

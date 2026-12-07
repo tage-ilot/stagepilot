@@ -104,6 +104,7 @@ export const playlistLabel = (playlist: Pick<ProPresenterPlaylist, "name" | "fol
 /** The verdict is advisory: the add action is independent of whether Auto-Presenter can follow the copy. */
 export function autoPresenterWords(verdict: AddSongsSong["auto_presenter"]): string {
   if (verdict.works) return "Auto-Presenter: will follow this song";
+  if (verdict.code === "checked_after_import") return "Auto-Presenter: checked after the song is imported";
   const reason = verdict.text.replace(/^Not available: /, "");
   const sentence = (text: string) => /[.!?]$/.test(text) ? text : `${text}.`;
   return `Auto-Presenter: not available. ${sentence(reason)}${verdict.advice ? ` ${sentence(verdict.advice)}` : ""}`;
