@@ -8,7 +8,8 @@ songs, key, BPM, length, sections in the order they are played, beats, tempo cha
 waveform as plain numbers re-timed to the arranged song. It never sends audio, never reads the song audio
 files and never changes anything in Playback's data. The song and setlist list is only what Playback itself holds. (0.5.0: when a
 request arrives and Playback's Remote Connections is off, it presses that one switch by itself; 0.5.1: it can ask macOS for the
-permission that needs, as a real "Allow" window; see docs/api.md.)
+permission that needs, as a real "Allow" window; 0.5.2: without that permission it says needs_permission at once instead of running
+the script into its timeout; see docs/api.md.)
 
 With a key in config.json (0.3.0), every request except the bare /health must be signed with it (docs/api.md, "Key"); any network
 path then works. Without a key it behaves as 0.2.0.
@@ -46,7 +47,7 @@ import urllib.parse
 import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-__version__ = "0.5.1"
+__version__ = "0.5.2"
 
 HOME = os.path.expanduser("~")
 BUNDLE_ID = "com.multitracks.custommixplayer"
@@ -1579,13 +1580,25 @@ class RemoteSwitch:
         return subprocess.run(args, capture_output=True, text=True, timeout=timeout)
 
     # -- state
-    def _set(self, state, key=None, detail=None):
+    def _set(self, state, key=None, detail=None, note=None):
         with self.guard:
+            key = key if key is not None else state
             changed = (state, key) != (self.state, self.message_key)
-            self.state, self.message_key, self.detail = state, key if key is not None else state, detail
+            self.state, self.message_key, self.detail = state, key, detail
         if changed:
-            log.info("remote switch: %s", state if key in (None, state) else "%s (%s)" % (state, key))
+            if note:
+                log.info("remote switch: %s (%s)", state, note)
+            else:
+                log.info("remote switch: %s", state if key == state else "%s (%s)" % (state, key))
         return state
+
+    def _permission_missing(self):
+        """True only when macOS itself says this process is not trusted (None, no answer, is not a refusal). Cheap: no script, no prompt."""
+        return PERMISSION.trusted() is False
+
+    def _needs_permission(self):
+        """Not allowed: wait for the person (the button or System Settings). Not a failure, no backoff, one log line per change."""
+        return self._set("needs_permission", note="Accessibility not granted for Playback Library")
 
     def _fail(self, key, hard=False):
         now = self.clock()
@@ -1659,6 +1672,8 @@ class RemoteSwitch:
             return self._set("on")
         if listening is None:
             return None
+        if self._permission_missing():
+            return self._needs_permission()                 # no script, no failure, no backoff: the next check is this cheap one again
         if self.state == "needs_permission" and now < self.permission_wait_until and PERMISSION.trusted() is True:
             with self.guard:
                 self.permission_wait_until = 0.0    # the person has just allowed it: no need to wait out the 10 minutes
@@ -1684,6 +1699,8 @@ class RemoteSwitch:
         try:
             done = self.run_script("switch", timeout)
         except subprocess.TimeoutExpired:
+            if self._permission_missing():
+                return self._needs_permission()             # without the permission the script just waits: that is "not allowed", not "too slow"
             self._close_again()
             return self._fail("timeout")
         except OSError:
