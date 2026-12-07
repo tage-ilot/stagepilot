@@ -1345,13 +1345,20 @@ async fn an_unchanged_revision_costs_one_health_request_per_check() {
         ),
         (1, 1, 3)
     );
+    assert!(helper.hits().iter().any(|hit| hit == "/setlists"));
+    let initial_requests = helper.hits().len();
     for round in 1..=3 {
         let again = ask(&library, &settings, &titles).await;
         assert_eq!(again.state, LibraryState::Ready);
         assert!(!again.stale);
         // What the window sees is the same, and it is as new as the check.
         assert_eq!(again.songs, first.songs);
-        assert_eq!(helper.hits().len(), 5 + round, "{:?}", helper.hits());
+        assert_eq!(
+            helper.hits().len(),
+            initial_requests + round,
+            "{:?}",
+            helper.hits()
+        );
     }
     assert_eq!(
         (
@@ -3090,6 +3097,84 @@ async fn with_no_setlist_on_the_date_the_other_setlists_are_offered_by_number_na
 }
 
 #[tokio::test]
+async fn same_date_setlists_require_a_choice_instead_of_using_the_first() {
+    let helper = Helper::new();
+    helper.inner.lock().unwrap().others.push((
+        7,
+        "Another Service".into(),
+        "2026-11-22".into(),
+        vec![item(1, 1, "Song One")],
+    ));
+    let settings = settings_for(&helper.serve().await);
+    let library = PlaybackLibrary::new();
+    let sunday = plan("2026-11-22", &["Song One"]);
+    let result = library.plan(&settings, Some(&sunday), false).await;
+    assert_eq!(result.state, LibraryState::NoSetlist);
+    assert!(result.setlist.is_none() && result.songs.is_empty());
+    assert_eq!(
+        result.setlists.iter().map(|s| s.id).collect::<Vec<_>>(),
+        [Some(1), Some(7)]
+    );
+    assert!(result.message.unwrap().contains("more than one setlist"));
+}
+
+#[tokio::test]
+async fn the_explicit_setlist_survives_restart_and_stays_with_its_plan() {
+    let helper = Helper::new();
+    helper.inner.lock().unwrap().others.push((
+        7,
+        "Another Service".into(),
+        "2026-11-22".into(),
+        vec![item(1, 1, "Song One")],
+    ));
+    let settings = settings_for(&helper.serve().await);
+    let dir = tempfile::tempdir().unwrap();
+    let choice_file = dir.path().join("playback-setlist-choice.json");
+    let sunday = plan("2026-11-22", &["Song One"]);
+    PlaybackLibrary::new()
+        .with_choice_file(&choice_file)
+        .choose(&sunday.id, Some(7))
+        .unwrap();
+
+    let restarted = PlaybackLibrary::new().with_choice_file(&choice_file);
+    let result = restarted.plan(&settings, Some(&sunday), false).await;
+    assert!(result.chosen);
+    assert_eq!(result.setlist.unwrap().id, Some(7));
+    assert_eq!(restarted.chosen_for("different-plan"), None);
+
+    restarted.reset().await;
+    assert_eq!(
+        PlaybackLibrary::new()
+            .with_choice_file(&choice_file)
+            .chosen_for(&sunday.id),
+        None
+    );
+}
+
+#[test]
+fn failed_setlist_choice_write_does_not_replace_the_saved_choice() {
+    let dir = tempfile::tempdir().unwrap();
+    let parent = dir.path().join("choices");
+    std::fs::create_dir(&parent).unwrap();
+    let choice_file = parent.join("playback-setlist-choice.json");
+    let library = PlaybackLibrary::new().with_choice_file(&choice_file);
+    library.choose("plan", Some(7)).unwrap();
+
+    // Make the parent a regular file so a write fails even when the tests run as root.
+    let backup = dir.path().join("backup");
+    std::fs::rename(&parent, &backup).unwrap();
+    std::fs::write(&parent, b"not a directory").unwrap();
+    assert!(library.choose("plan", Some(8)).is_err());
+    assert_eq!(library.chosen_for("plan"), Some(7));
+    assert_eq!(
+        PlaybackLibrary::new()
+            .with_choice_file(backup.join("playback-setlist-choice.json"))
+            .chosen_for("plan"),
+        Some(7)
+    );
+}
+
+#[tokio::test]
 async fn a_chosen_setlist_is_used_for_that_plan_only_and_null_goes_back_to_the_date() {
     let helper = Helper::new();
     other_setlist(&helper);
@@ -3102,7 +3187,7 @@ async fn a_chosen_setlist_is_used_for_that_plan_only_and_null_goes_back_to_the_d
         LibraryState::NoSetlist
     );
 
-    library.choose(&sunday.id, Some(7));
+    library.choose(&sunday.id, Some(7)).unwrap();
     let chosen = library.plan(&settings, Some(&sunday), true).await;
     assert_eq!(chosen.state, LibraryState::Ready);
     assert!(chosen.chosen);
@@ -3149,7 +3234,7 @@ async fn a_chosen_setlist_is_used_for_that_plan_only_and_null_goes_back_to_the_d
     assert_eq!(library.chosen_for("plan-1"), Some(7));
     assert_eq!(library.chosen_for("plan-2"), None);
 
-    library.choose(&sunday.id, None);
+    library.choose(&sunday.id, None).unwrap();
     let back = library.plan(&settings, Some(&sunday), true).await;
     assert_eq!(back.state, LibraryState::NoSetlist);
     assert!(!back.chosen);
@@ -3163,7 +3248,7 @@ async fn a_chosen_setlist_that_playback_no_longer_has_is_forgotten() {
     let library = PlaybackLibrary::new();
     let settings = settings_for(&address);
     let sunday = plan("2026-11-29", &["Song One"]);
-    library.choose(&sunday.id, Some(99));
+    library.choose(&sunday.id, Some(99)).unwrap();
     let result = library.plan(&settings, Some(&sunday), true).await;
     assert_eq!(result.state, LibraryState::NoSetlist);
     assert!(!result.chosen);
@@ -3177,7 +3262,7 @@ async fn a_chosen_setlist_that_playback_no_longer_has_is_forgotten() {
 #[tokio::test]
 async fn a_new_address_forgets_the_choice_because_the_numbers_belong_to_the_old_helper() {
     let library = PlaybackLibrary::new();
-    library.choose("plan-1", Some(7));
+    library.choose("plan-1", Some(7)).unwrap();
     library.reset().await;
     assert_eq!(library.chosen_for("plan-1"), None);
 }
