@@ -6,6 +6,13 @@
 
 - **The Library Link says "needs your OK" instead of timing out for days.** On the tracks Mac the helper tried to switch Playback's Remote Connections on 24 times in two days and every time but one reported "took too long", because without macOS's permission the script only waits. Helper 0.5.2 checks the permission first: not allowed means "needs permission" at once, no script, no failure count, one log line. The Playback card shows `Playback Library needs your OK on the Playback computer`, the button **Ask macOS to allow it** (nothing new is asked on its own) and, while Remote Connections is off, `Playback's Remote Connections is off and StagePilot cannot switch it on until you allow it.` An older helper's "took too long" with the permission missing is shown the same way.
 
+## [2.46.2-rc.2] - 2026-12-07
+
+### Fixed
+
+- Countdown pairing no longer stops when a saved skip belongs to a song missing from the loaded service plan.
+- Library Link asks which setlist to use when more than one shares the service date, and remembers your choice for that plan across restarts.
+
 ## [2.46.2-rc.1] - 2026-12-03
 
 Release candidate. This is the first build whose backend is the Rust server linked into the app (no bundled Python). It is published as a GitHub pre-release, is never offered to installed apps by the updater, and the stable line stays on v2.41.1.
