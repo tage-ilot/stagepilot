@@ -28,7 +28,8 @@ use stagepilot_core::config::ProPresenterSettings;
 use stagepilot_playback::library::{LibraryPlan, LibrarySong, LibraryState};
 use stagepilot_propresenter::follow::binding::BindingStore;
 use stagepilot_propresenter::follow::engine::{
-    FollowHandle, FollowState, Follower, Input, PlaybackNow, SongView, Timing,
+    not_shown_words, FollowHandle, FollowState, Follower, Input, PlaybackNow, SongView, Timing,
+    NOT_SHOWN_ADVICE, NOT_SHOWN_CODE,
 };
 use stagepilot_propresenter::follow::prepare::{
     template_name, AutoPresenterVerdict, FollowSummary, NotAvailableSong, Preparer, Readiness,
@@ -429,7 +430,7 @@ impl FollowService {
     pub fn status_json(&self, rt: &Runtime) -> Value {
         let follow = self.config(rt).settings.presenter_follow.clone();
         let status = self.handle.status();
-        let (songs, summary) = if follow.enabled {
+        let (mut songs, mut summary) = if follow.enabled {
             let snapshot = lock(&self.inner).snapshot.clone();
             status_songs(snapshot.songs.iter())
         } else {
@@ -451,6 +452,13 @@ impl FollowService {
                 status_songs(songs.iter())
             })
         };
+        if follow.enabled {
+            say_which_songs_would_not_show(
+                &mut songs,
+                &mut summary,
+                &self.handle.not_shown_songs(),
+            );
+        }
         json!({
             "enabled": follow.enabled,
             "offset_ms": follow.offset_ms,
@@ -492,6 +500,32 @@ fn status_songs<'a>(statuses: impl Iterator<Item = &'a SongStatus>) -> (Vec<Valu
         })
         .collect();
     (songs, summary)
+}
+
+/// A song whose item trigger still answered 403 after every try says so in its own chip: the code `not_shown`, the words that name the
+/// song, and what to do. The song is then not one the follower can show, so the summary counts it as not available.
+fn say_which_songs_would_not_show(
+    songs: &mut [Value],
+    summary: &mut FollowSummary,
+    not_shown: &[(String, String)],
+) {
+    for (key, title) in not_shown {
+        if let Some(song) = songs.iter_mut().find(|s| s["key"].as_str() == Some(key)) {
+            if song["following"] == "cues" {
+                summary.followable = summary.followable.saturating_sub(1);
+                summary.not_available.push(NotAvailableSong {
+                    key: key.clone(),
+                    title: title.clone(),
+                    code: NOT_SHOWN_CODE.to_string(),
+                    text: not_shown_words(title),
+                    advice: Some(NOT_SHOWN_ADVICE.to_string()),
+                });
+            }
+            song["code"] = json!(NOT_SHOWN_CODE);
+            song["text"] = json!(not_shown_words(title));
+            song["advice"] = json!(NOT_SHOWN_ADVICE);
+        }
+    }
 }
 
 fn song_json(song: &SongStatus, verdict: &AutoPresenterVerdict) -> Value {
@@ -598,4 +632,53 @@ pub fn routes() -> Router<Rt> {
     Router::new()
         .route("/api/v1/propresenter-follow/status", get(status))
         .route("/api/v1/propresenter-follow/try-again", post(try_again))
+}
+
+#[cfg(test)]
+mod not_shown_tests {
+    use super::*;
+
+    #[test]
+    fn a_song_that_would_not_show_says_so_in_its_chip_and_the_others_keep_theirs() {
+        let mut songs = vec![
+            json!({"key": "a", "title": "Oh My Soul", "code": "cues", "text": "Following by cues", "advice": null, "following": "cues"}),
+            json!({"key": "b", "title": "Second Song", "code": "no_cues", "text": "Not available: Playback has no lyric cues for this song", "advice": null, "following": null}),
+        ];
+        // Merged with the no-bars change: the summary counts the song that would not show as not available (2 songs, 1 of them followable).
+        let mut summary = FollowSummary {
+            followable: 1,
+            total: 2,
+            not_available: vec![],
+        };
+        say_which_songs_would_not_show(
+            &mut songs,
+            &mut summary,
+            &[("a".into(), "Oh My Soul".into())],
+        );
+        assert_eq!((summary.followable, summary.total), (0, 2));
+        assert_eq!(summary.not_available.len(), 1);
+        assert_eq!(summary.not_available[0].code, "not_shown");
+        assert_eq!(summary.not_available[0].title, "Oh My Soul");
+        assert_eq!(songs[0]["code"], "not_shown");
+        assert_eq!(
+            songs[0]["text"],
+            "ProPresenter would not show Oh My Soul (it answered 403)"
+        );
+        assert_eq!(
+            songs[0]["advice"],
+            "In ProPresenter click the song once in the playlist, or restart ProPresenter, then press Try again."
+        );
+        // How it is followed is not changed; the other song is untouched.
+        assert_eq!(songs[0]["following"], "cues");
+        assert_eq!(songs[1]["code"], "no_cues");
+        assert_eq!(
+            songs[1]["text"],
+            "Not available: Playback has no lyric cues for this song"
+        );
+        // A key the list does not hold changes nothing.
+        let before = summary.not_available.len();
+        say_which_songs_would_not_show(&mut songs, &mut summary, &[("gone".into(), "Gone".into())]);
+        assert_eq!(songs[1]["code"], "no_cues");
+        assert_eq!(summary.not_available.len(), before);
+    }
 }
