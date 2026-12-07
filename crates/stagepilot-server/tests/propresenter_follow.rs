@@ -31,9 +31,13 @@ const TRY_AGAIN: &str = "/api/v1/propresenter-follow/try-again";
 
 /// Count Off (one blank slide), a Verse of four slides and a Chorus of three, played Verse, Chorus, Verse, Chorus.
 fn song_file() -> Vec<u8> {
-    SyntheticSong::new("Test Song")
-        .id(777)
-        .seed(7)
+    song_file_for("Test Song", 777, 7)
+}
+
+fn song_file_for(title: &str, id: u64, seed: u32) -> Vec<u8> {
+    SyntheticSong::new(title)
+        .id(id)
+        .seed(seed)
         .group_with_blanks("", &[None])
         .group("Verse", &["a", "b", "c", "d"])
         .group("Chorus", &["e", "f", "g"])
@@ -569,18 +573,18 @@ async fn loop_status(w: &World, ready: impl Fn(&Value) -> bool) -> Value {
 }
 
 #[tokio::test]
-async fn a_song_with_no_cues_is_followed_by_bars_and_the_status_gives_the_advice() {
+async fn a_song_with_no_cues_triggers_nothing_and_the_status_gives_the_advice() {
     let w = world(false).await;
     w.start();
     w.switch(true, 0).await;
-    let status = loop_status(&w, |s| s["songs"][0]["code"] == "bars").await;
+    let status = loop_status(&w, |s| s["songs"][0]["code"] == "no_cues").await;
     assert_eq!(
         status["songs"][0]["text"],
-        "Following by bars (no Playback cues)"
+        "Not available: Playback has no lyric cues for this song"
     );
     assert_eq!(
         status["songs"][0]["advice"],
-        "No cues: in Playback choose a ProPresenter 1 Line Template for this song"
+        r#"In Playback open the song, Lyrics Bus, and choose a ProPresenter 1 Line Template. If Playback only offers "Request Production Cues", MultiTracks has not made cues for this song yet."#
     );
     // The file's slides have one line of text each: the template that fits it.
     assert_eq!(status["songs"][0]["lines_per_slide"], 1);
@@ -592,11 +596,78 @@ async fn a_song_with_no_cues_is_followed_by_bars_and_the_status_gives_the_advice
         status["songs"][0]["template"],
         "ProPresenter 1 Line Template"
     );
-    // The Verse (4 s to 20 s) has four slides, one every four seconds: at 9 s the second is due (flat 2).
+    assert_eq!(status["songs"][0]["following"], Value::Null);
+    assert_eq!(status["summary"]["followable"], 0);
+    assert_eq!(status["summary"]["total"], 1);
+    let before = w.api.raw_on_screen();
+    w.api.clear_calls();
     w.play(9.0);
-    until("flat 2", || w.api.slides_triggered().last() == Some(&2)).await;
-    assert_eq!(log(&w), strings(&["item:1", "slide:2"]));
-    assert_eq!(w.api.raw_on_screen(), Some(2));
+    let playing = w.until_status("cue-less song", "not_followed").await;
+    assert_eq!(playing["message"], status["songs"][0]["text"]);
+    assert!(w.api.triggers().is_empty());
+    assert_eq!(w.api.raw_on_screen(), before, "the previous slide stays up");
+}
+
+#[tokio::test]
+async fn status_counts_three_followable_songs_and_one_unavailable_from_the_same_verdicts() {
+    let w = world(true).await;
+    let mut library = library_plan(true);
+    let mut host = FakeHost::new().with_library("Playback");
+    let mut items = Vec::new();
+    let template = library.songs.pop().unwrap();
+    for n in 1..=4 {
+        let title = format!("Song {n}");
+        let file = format!("{title}.pro");
+        let content_id = 777 + u64::from(n);
+        host = host.with_file("Playback", &file, &song_file_for(&title, content_id, n));
+        items.push(FakeApi::presentation_item(
+            &entry_uuid("Playback", &file),
+            &title,
+            "Playback",
+            0.0,
+        ));
+        let mut song = library_song(n != 4);
+        song.setlist_song_id = Some(10 + i64::from(n));
+        song.position = n;
+        song.content_id = Some(content_id);
+        song.title = title.clone();
+        library.songs.push(LibraryPlanSong {
+            key: format!("song-{n}"),
+            title,
+            plan_position: n,
+            library: Some(song),
+            ..template.clone()
+        });
+    }
+    let host = Arc::new(host);
+    w.rt.propresenter_link.set_local_host_for_test(host.clone());
+    let api = Arc::new(FakeApi::new(host, Loading::Immediately));
+    let playlist = api.add_playlist("Sunday", None, items);
+    api.focus_playlist(&playlist, 0);
+    w.rt.propresenter_add_songs.set_api_for_test(Some(api));
+    w.rt.propresenter_add_songs.set_plan_for_test(Some(library));
+    w.switch_direct(true, 0);
+    w.start();
+    let status = loop_status(&w, |s| {
+        s["songs"].as_array().is_some_and(|songs| songs.len() == 4)
+    })
+    .await;
+    let songs = status["songs"].as_array().unwrap();
+    assert_eq!(
+        songs
+            .iter()
+            .map(|s| s["code"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["cues", "cues", "cues", "no_cues"]
+    );
+    let unavailable = &songs[3];
+    assert_eq!(
+        status["summary"],
+        json!({"followable": 3, "total": 4, "not_available": [{
+            "key": unavailable["key"], "title": unavailable["title"], "code": unavailable["code"],
+            "text": unavailable["text"], "advice": unavailable["advice"],
+        }]})
+    );
 }
 
 #[tokio::test]

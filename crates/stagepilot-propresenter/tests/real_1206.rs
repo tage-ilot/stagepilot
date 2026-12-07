@@ -9,7 +9,8 @@
 
 use serde_json::Value;
 use stagepilot_propresenter::follow::{
-    build_schedule_in, FileGroup, LyricCue, Schedule, Section, SongMap, Source,
+    build_schedule_in, CueProblem, FileGroup, LyricCue, Schedule, Section, SongMap, Source,
+    Unfollowable,
 };
 use stagepilot_propresenter::pro_file::synthetic::SyntheticSong;
 use stagepilot_propresenter::pro_file::{resolve_by_cues, Song as ProSong};
@@ -113,7 +114,7 @@ fn song(structure_file: &str, json_file: &str) -> Song {
 }
 
 fn follow(song: &Song) -> Schedule {
-    build_schedule_in(&song.map, &song.sections, &song.original, &song.cues, None).unwrap()
+    build_schedule_in(&song.map, &song.sections, &song.original, &song.cues).unwrap()
 }
 
 /// The raw cue each flat slide number of the arrangement is, worked out apart from `SongMap::flat_index`.
@@ -132,7 +133,7 @@ fn raw_at_flat(map: &SongMap, flat: usize) -> usize {
 
 /// The property: every step fires the slide its cue names, and every cue not left out has a step.
 fn assert_never_a_wrong_slide(song: &Song, schedule: &Schedule) {
-    assert_eq!(schedule.source, Source::Cues, "{:?}", schedule.cue_problem);
+    assert_eq!(schedule.source, Source::Cues);
     for step in &schedule.steps {
         assert_eq!(
             raw_at_flat(&song.map, step.flat_index),
@@ -268,10 +269,12 @@ fn jesus_be_the_name_made_while_not_loaded_is_repaired_to_the_loaded_list() {
 
 #[test]
 fn the_unrepaired_list_would_have_run_past_the_end() {
-    // Without the original times the list cannot be told from a broken one: it is refused (followed by bars), as it was.
+    // Without the original times the list cannot be told from a broken one: it is refused and nothing is followed.
     let song = song("jesus-file-structure.txt", "jesus-song.json");
-    let plain = build_schedule_in(&song.map, &song.sections, &[], &song.cues, None).unwrap();
-    assert_eq!(plain.source, Source::Bars);
+    assert!(matches!(
+        build_schedule_in(&song.map, &song.sections, &[], &song.cues),
+        Err(Unfollowable::Cues(CueProblem::AfterEnd { .. }))
+    ));
 }
 
 // ---- the copy's arrangement from the cues (R4) -----------------------------------------------------------------------------

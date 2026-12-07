@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { addSong, guess, report, result } from "../test/propresenterLinkFixtures";
 import {
-  backupName, canTryAgain, CHANGE_FILE, END_OF_PLAYLIST, fileLabels, fileWords, guessAnnouncement, guessLine, guessNote, IMPORT_SONGS, IMPORTING, isStuck, mappingLines, neighbours,
+  autoPresenterWords, backupName, canTryAgain, CHANGE_FILE, END_OF_PLAYLIST, fileLabels, fileWords, guessAnnouncement, guessLine, guessNote, IMPORT_SONGS, IMPORTING, isStuck, mappingLines, neighbours,
   orderWords, ordinal, OUTCOME, playlistLabel, presenterSummary, resultCounts, selectedWords, usingPhrase, SONG_STATUS, songSentence, STEP_STATE, STEP_WORDS, stuckReason, twoHeadersLine,
 } from "./addSongsWording";
 
@@ -241,5 +241,13 @@ describe("the Presenter Link's header line", () => {
       expect(text).not.toMatch(/\.$/);
       expect(text.length).toBeLessThanOrEqual(30);
     }
+  });
+});
+
+describe("review of #453: a song that is imported first", () => {
+  it("is not called unavailable before its copy exists", () => {
+    expect(
+      autoPresenterWords({ works: false, code: "checked_after_import", text: "Checked after the import", advice: null }),
+    ).toBe("Auto-Presenter: checked after the song is imported");
   });
 });

@@ -272,6 +272,8 @@ enum Fetched {
         newest: Option<LibrarySetlist>,
         others: Vec<LibrarySetlist>,
     },
+    /// More than one setlist has the plan's date; the operator must choose.
+    AmbiguousDate(Vec<LibrarySetlist>),
     /// The helper is up and Playback's library cannot be read yet.
     Waiting,
 }
@@ -558,9 +560,9 @@ pub struct PlaybackLibrary {
     key_gate: std::sync::Mutex<()>,
     /// Seconds since the epoch, for the `X-PBL-Time` header (tests replace it).
     wall: std::sync::Mutex<WallClock>,
-    /// The setlist the operator chose for one plan (the plan's id, Playback's setlist number). In memory only: it
-    /// ends with the program, and it belongs to that plan alone (another plan, or none, ignores it).
+    /// The operator's choice belongs to one plan (another plan, or none, ignores it).
     choice: std::sync::Mutex<Option<(String, i64)>>,
+    choice_path: Option<std::path::PathBuf>,
     /// The keys last seen for Playback's setlist songs, to tell when one was changed (`playback-keys.json`).
     keys_seen: std::sync::Mutex<KeyWatchStore>,
     /// The pairs a person confirmed for songs of another name (`playback-pairs.json`).
@@ -603,6 +605,7 @@ impl PlaybackLibrary {
             key_gate: std::sync::Mutex::new(()),
             wall: std::sync::Mutex::new(Box::new(system_seconds)),
             choice: std::sync::Mutex::new(None),
+            choice_path: None,
             keys_seen: std::sync::Mutex::new(KeyWatchStore::in_memory()),
             pairs: std::sync::Mutex::new(PairStore::in_memory()),
         }
@@ -612,6 +615,21 @@ impl PlaybackLibrary {
     /// the demo hold them in memory only).
     pub fn with_pairs_file(self, path: impl Into<std::path::PathBuf>) -> Self {
         *self.pairs.lock().unwrap_or_else(|p| p.into_inner()) = PairStore::file(path);
+        self
+    }
+
+    /// Keep the explicitly chosen setlist across an application restart. No key is stored here.
+    pub fn with_choice_file(mut self, path: impl Into<std::path::PathBuf>) -> Self {
+        let path = path.into();
+        let saved = std::fs::read_to_string(&path).and_then(|text| {
+            serde_json::from_str::<Option<(String, i64)>>(&text).map_err(std::io::Error::other)
+        });
+        match saved {
+            Ok(choice) => *self.choice.get_mut().unwrap_or_else(|p| p.into_inner()) = choice,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => tracing::warn!(%error, "playback_setlist_choice_unreadable"),
+        }
+        self.choice_path = Some(path);
         self
     }
 
@@ -724,7 +742,10 @@ impl PlaybackLibrary {
     pub async fn reset(&self) {
         self.clear_held();
         *self.inner.lock().await = Inner::default();
-        *self.choice.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        if let Err(error) = self.set_choice(None, None) {
+            *self.choice.lock().unwrap_or_else(|p| p.into_inner()) = None;
+            tracing::warn!(%error, "playback_setlist_choice_not_cleared");
+        }
         // Another computer (or none) is another Playback: its song numbers mean other songs.
         self.keys_seen
             .lock()
@@ -743,10 +764,29 @@ impl PlaybackLibrary {
     }
 
     /// Chooses Playback's setlist `setlist_id` for the plan (or, with `None`, goes back to the setlist on the plan's
-    /// date). Kept in memory for this plan only; one choice at a time.
-    pub fn choose(&self, plan_id: &str, setlist_id: Option<i64>) {
-        *self.choice.lock().unwrap_or_else(|p| p.into_inner()) =
-            setlist_id.map(|setlist| (plan_id.to_string(), setlist));
+    /// date). One choice at a time, scoped to the plan and reset when the helper changes.
+    pub fn choose(&self, plan_id: &str, setlist_id: Option<i64>) -> std::io::Result<()> {
+        self.set_choice(setlist_id.map(|id| (plan_id.to_string(), id)), None)
+    }
+
+    fn set_choice(
+        &self,
+        next: Option<(String, i64)>,
+        only_if: Option<(&str, i64)>,
+    ) -> std::io::Result<()> {
+        let mut saved = self.choice.lock().unwrap_or_else(|p| p.into_inner());
+        if only_if.is_some_and(|expected| {
+            saved.as_ref().map(|(p, id)| (p.as_str(), *id)) != Some(expected)
+        }) {
+            return Ok(());
+        }
+        if *saved != next {
+            if let Some(path) = &self.choice_path {
+                crate::remote_feature::atomic_write(path, &serde_json::to_string(&next)?)?;
+            }
+            *saved = next;
+        }
+        Ok(())
     }
 
     fn now(&self) -> Instant {
@@ -1182,6 +1222,28 @@ impl PlaybackLibrary {
                             others: self.recent_setlists(base).await,
                         });
                     }
+                    let same_date: Vec<_> = self
+                        .recent_setlists(base)
+                        .await
+                        .into_iter()
+                        .filter(|setlist| {
+                            setlist.id.is_some() && setlist.date.as_deref() == Some(date)
+                        })
+                        .collect();
+                    let ids: HashSet<_> = same_date
+                        .iter()
+                        .filter_map(|setlist| setlist.id)
+                        .chain(parsed.id)
+                        .collect();
+                    if ids.len() > 1 {
+                        let mut choices = same_date;
+                        if !choices.iter().any(|setlist| setlist.id == parsed.id)
+                            && parsed.id.is_some()
+                        {
+                            choices.push(parsed.summary());
+                        }
+                        return Ok(Fetched::AmbiguousDate(choices));
+                    }
                 }
                 if let SetlistAsk::Id(id) = ask {
                     if parsed.id.is_some_and(|n| n != *id) {
@@ -1276,7 +1338,7 @@ impl PlaybackLibrary {
         }
         match fetched {
             Fetched::Waiting => true,
-            Fetched::NoSetlist { .. } => false,
+            Fetched::NoSetlist { .. } | Fetched::AmbiguousDate(_) => false,
             Fetched::Setlist(parsed, _) => {
                 let paired: HashSet<i64> = match_plan(titles, &parsed.songs)
                     .iter()
@@ -1518,8 +1580,10 @@ impl PlaybackLibrary {
             }
             Fetched::NoSetlist { newest, others } => {
                 // A chosen setlist that Playback no longer has is forgotten: the plan goes back to its date.
-                if chosen.is_some() {
-                    self.choose(&plan.id, None);
+                if let Some(id) = chosen {
+                    if let Err(error) = self.set_choice(None, Some((&plan.id, id))) {
+                        tracing::warn!(%error, "playback_setlist_choice_not_cleared");
+                    }
                 }
                 let message = match &newest {
                     Some(n) => format!(
@@ -1540,6 +1604,18 @@ impl PlaybackLibrary {
                     others,
                 )
             }
+            Fetched::AmbiguousDate(choices) => finish(
+                LibraryState::NoSetlist,
+                Some(format!(
+                    "Playback has more than one setlist for {date}. Choose the one for this plan."
+                )),
+                None,
+                None,
+                vec![],
+                vec![],
+                false,
+                choices,
+            ),
             Fetched::Waiting => finish(
                 LibraryState::Waiting,
                 Some(NOT_READY.to_string()),
@@ -2068,8 +2144,8 @@ async fn plan(State(rt): State<Rt>, Query(ask): Query<Ask>) -> Json {
 }
 
 /// `PUT /api/v1/playback-library/setlist` `{setlist_id}`: which Playback setlist the loaded plan is matched with, when
-/// none is on its date. `null` goes back to the setlist on the plan's date. It is remembered in memory for this plan
-/// only (never saved, never sent to Playback or Planning Center) and answers with the plan read again.
+/// the operator chooses one. `null` goes back to the setlist on the plan's date. The choice is saved locally for
+/// this plan only (never sent to Playback or Planning Center) and answers with the plan read again.
 async fn choose_setlist(State(rt): State<Rt>, body: Bytes) -> Json {
     let value: Option<Value> = serde_json::from_slice(&body).ok();
     let setlist_id = match value.as_ref().and_then(|v| v.get("setlist_id")) {
@@ -2089,7 +2165,13 @@ async fn choose_setlist(State(rt): State<Rt>, body: Bytes) -> Json {
     let Some(plan) = loaded.as_ref() else {
         return http_error(409, "No service plan is loaded.");
     };
-    rt.playback_library.choose(&plan.id, setlist_id);
+    if let Err(error) = rt.playback_library.choose(&plan.id, setlist_id) {
+        tracing::warn!(%error, "playback_setlist_choice_not_saved");
+        return http_error(
+            503,
+            "StagePilot could not save the Playback setlist choice.",
+        );
+    }
     let settings = effective_settings(&rt);
     let answer = rt.playback_library.plan(&settings, Some(plan), true).await;
     note_in_use(&rt, answer.state == LibraryState::Ready && answer.enabled).await;

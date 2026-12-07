@@ -583,29 +583,24 @@ To look at all of this without ProPresenter, see `docs/preview-live-link.md` ("T
 
 ## Following Playback
 
-StagePilot can show a song's lyrics in ProPresenter while Playback plays the song: when Playback reaches a verse, a chorus or a line,
-StagePilot triggers the matching slide in ProPresenter over its HTTP API. **It is off until the switch is turned on.** With the switch
-off, with no ProPresenter output or Presenter Link, with no Library Link or for a song with nothing to follow, StagePilot never
-triggers anything in ProPresenter, never reads it for this and behaves exactly as before. It never sends MIDI to ProPresenter and
-never writes anything in Playback. The feature is called the **Auto-Presenter**.
+StagePilot can show a song's lyrics in ProPresenter while Playback plays the song: at each usable Playback lyric cue it triggers the
+matching slide over ProPresenter's HTTP API. **Auto-Presenter is off until you turn it on.** It needs both the Presenter Link and
+Playback's Library Link. It never sends MIDI to ProPresenter or writes anything in Playback. **If a song cannot be followed,
+Auto-Presenter does not trigger its playlist item, show a slide or clear the screen.** The slide already on screen stays, and the
+next song with usable cues follows normally. You can still run any song by hand.
 
 ### What is followed
 
 Only a song that StagePilot put into the playlist itself (or finds there unchanged): its song file in the `Playback` library carries
-the `Playback` arrangement that Presenter Link wrote, one entry per Playback section, repeats separate, and that arrangement is the
-selected one. A song that was edited since, or whose arrangement is something else, is not followed and the screen says why.
+the selected `Playback` arrangement that Presenter Link wrote, with repeated groups in playing order. A song that was edited since,
+or whose arrangement is something else, is not followed and the screen says why.
 
 ### Where the timing comes from
 
-1. **Playback's lyric cues** (best). In Playback choose, for the song, Edit, the "..." on the song, MIDI OUT, Lyrics Bus, "ProPresenter 1 Line
-   Template" (or the 2 or 4 Line one that matches the lines per slide of the song file), then Update. Playback then holds one cue for each
-   lyric slide. A cue says the second it fires and the slide's number in the song file. Cues come a little before the lyric.
-2. **Bars** (when a song has no usable cues). The first slide of a section is shown when the section starts and the section's other text
-   slides are spread evenly over it. Blank and background-only slides are shown with the slide after them.
-
-Cues are used only when they fit the file: at least three are placed, and the slide numbers fit the file's slides (next section).
-Otherwise StagePilot says which test failed (for example "Cues do not match the file (cues go to slide 30, file has 54 cues)") and
-follows by bars.
+**Playback's lyric cues are the only timing source.** In Playback choose, for the song, Edit, the "..." on the song, MIDI OUT,
+Lyrics Bus, and the ProPresenter 1, 2 or 4 Line Template that matches the lines per slide of the song file, then Update. A cue
+says the second it fires and the slide's number in the song file. Cues come a little before the lyric. At least three must be
+placeable and the slide numbers must fit the file. When there are no usable cues, StagePilot says why and does not guess.
 
 **A cue is placed by its slide and the arrangement's order, never by its time.** Playback sends a section's first slide up to a bar early
 and MultiTracks' section map and its lyric cues are authored apart, so a section found by time is not reliable; the cue already names its
@@ -623,7 +618,7 @@ An arrangement with nothing cut has one clock. With cuts: a cue later than the a
 is mapped through the arrangement's own pieces (a cue inside a cut within 4 s of the next kept start goes that same distance before it;
 any other cue inside a cut is skipped). When no cue is past the end, the section names are compared with the slides' group names for
 both readings and, when they do not say, the tail (the last cue against the end of the song); one reading is used only when it is
-clearly better, otherwise the song is followed by bars and the status says `cannot tell which clock these cues use`. The status says what
+clearly better, otherwise the song is not followed and the status says `cannot tell which clock these cues use`. The status says what
 was done: `Following by Playback cues (the cues were made while this song was not loaded in Playback: times repaired; 1 cue of a cut
 section skipped)`.
 
@@ -644,11 +639,11 @@ shows the right lyric slide.
   <section>)`. Look at that section's first slide the first time: the section named is where a slide inside a group had to be guessed, else
   the first section that has a cue.
 - **More than 8 more slides, or numbers no way of adding slides explains** (a slide group longer than its file group, the same slide
-  in two groups) say `Cues do not match the file (cues go to slide N, file has M cues)`, name the Playback template that fits the file,
-  and the song is followed by bars. A 2 or 4 Line template against a 1 Line file is no longer one of these: see the next part.
+  in two groups) say `Not available: the cues do not match the file (cues go to slide N, file has M cues)`, name the Playback template that fits the file,
+  and the song is not followed. A 2 or 4 Line template against a 1 Line file is no longer one of these: see the next part.
 
 The usual lines of text per slide that has text (the commonest count of line breaks plus one; 1, 2 or 4 are Playback's templates) is read
-from the file. It is what the advice names: `No cues: in Playback choose the ProPresenter 2 Line Template for this song`, and the same
+from the file. It is what the advice names: `In Playback open the song, Lyrics Bus, and choose the ProPresenter 2 Line Template`, and the same
 template after a mismatch. A file whose slides have another number of lines says `a ProPresenter Line Template that matches the file`.
 
 ### Lines per slide
@@ -677,7 +672,7 @@ groups is Playback's. When no template stands out the song is treated as before 
   groups to follow each other in the file's order, no section to have more slides than the file's group, and no cue to stand for more
   than 4 file slides.
 - **Refused only when it really does not fit**: no template can be told from the cues, or a group's slides fit no template (even with
-  one slide more than its lines make). The song is then followed by bars and says `Cues do not match the file (...)`.
+  one slide more than its lines make). The song is not followed and says `Not available: the cues do not match the file (...)`.
 
 The song row shows both numbers, the file's `lines_per_slide` and Playback's `playback_lines` (null while there are no cues or they do not
 say), in the status below.
@@ -773,7 +768,8 @@ seconds while no song plays (never while one plays).
 
 ```
 {enabled, offset_ms, state, message, song: {key, title} | null, section: {index, name} | null, slide, hold_reason, can_try_again,
- songs: [{key, title, following: "cues" | "bars" | null, code, text, advice, lines_per_slide, playback_lines, template}],
+ songs: [{key, title, following: "cues" | null, code, text, advice, lines_per_slide, playback_lines, template}],
+ summary: {followable, total, not_available: [{key, title, code, text, advice}]},
  recent_triggers: [{seq, song, kind: "item" | "slide", why: "play" | "cue" | "catch_up", slide, ok, late_ms, answer_ms, seen_ms}]}
 ```
 
@@ -794,6 +790,11 @@ fits it (`ProPresenter 1 Line Template`, 2 or 4), both `null` until the file has
 `playback_lines` is the lines per slide of the template Playback used (1, 2 or 4), read from the song's cues; `null` when the song has no
 cues or they do not say.
 
+`summary` counts the same verdicts as `songs` and lists the unavailable songs in plan order with their reason and advice.
+The import preview and the finished report also show `auto_presenter: {works, code, text, advice}` per song. The preview
+checks the actual arrangement that would be copied. If ProPresenter does not have the source file yet, the preview cannot
+promise that its slides match; the report checks the copy once it exists. This advice does not block importing the lyrics.
+
 Each plan song says, in the words of the screen:
 
 | `code` | `text` |
@@ -804,11 +805,13 @@ Each plan song says, in the words of the screen:
 | `cues_by_section` | Aligned by section (Playback has fewer slides than the file) (followed by cues; `advice`: Matching the template is still best: in Playback choose a ProPresenter 1 Line Template for this song) |
 | `cues_skipping` | Following by Playback cues (4 cues of a cut section skipped) (followed by cues; also after the base words of an aligned song) |
 | `cues_repaired` | Following by Playback cues (the cues were made while this song was not loaded in Playback: times repaired; 1 cue of a cut section skipped) (followed by cues) |
-| `bars` | Following by bars (no Playback cues) (`advice`: No cues: in Playback choose a ProPresenter 1 Line Template for this song; the 2 or 4 Line Template when the file's slides have 2 or 4 lines) |
-| `cues_do_not_match` | Cues do not match the file (cues go to slide N, file has M cues) (followed by bars; `advice`: In Playback choose the ProPresenter 2 Line Template for this song) |
-| `bars_cues_unusable` | Following by bars (cues not used: a cue after the song end / cannot tell which clock these cues use / ...) |
+| `no_cues` | Not available: Playback has no lyric cues for this song (`advice`: In Playback open the song, Lyrics Bus, and choose {template}. If Playback only offers "Request Production Cues", MultiTracks has not made cues for this song yet.) |
+| `too_few_cues` | Not available: only N lyric cues (at least 3 are needed) (`advice`: In Playback choose {template} for this song) |
+| `cues_do_not_match` | Not available: the cues do not match the file (cues go to slide N, file has M cues) (`advice`: In Playback choose {template} for this song) |
+| `cues_unusable` | Not available: the cues cannot be placed (reason, e.g. cannot tell which clock these cues use) (`advice`: Open the song in Playback and check its Lyrics Bus cues) |
 | `arrangement_changed` | Arrangement was changed in ProPresenter |
 | `not_in_playlist` | Not in the ProPresenter playlist |
+| `checked_after_import` | Checked after the import (import preview only: the song is not in ProPresenter yet, so its copy and its verdict exist after the add; the preview line reads `Auto-Presenter: checked after the song is imported`) |
 | `link_not_ready` | ProPresenter Link not ready |
 | `switch_off` | Switch is off |
 | `not_in_playback` | Not in Playback's setlist |
@@ -829,7 +832,14 @@ Configuration → Presentation holds the **Auto-Presenter** as a card of its own
 - **One summary line** under the title, always a mark and words, never a colour alone: `Off`; `Following: Chorus, slide 3` (the section Playback is in, and ProPresenter's slide counted the way ProPresenter's window counts, from 1: its Count Off is slide 1); `Ready: ...` while a song is loaded and not playing; `Paused: someone changed the slide in ProPresenter` (a click in ProPresenter holds the song until the next section; there is nothing to press); `Paused: ProPresenter did not take 5 slide changes in a row` (the whole sentence, with the reason, is inside the card); `Not following: ...` with the reason when the song that plays cannot be followed; `Needs the Playback Library Link` while it is locked (below). It is the first thing a screen reader hears too.
 - **Fold.** The card opens and closes like the Presenter Link and remembers what you chose on this computer. With the switch off it starts folded. It opens by itself when it needs you (paused by failures, a song that cannot be followed, a switch that is on but locked) until you close it; a click in ProPresenter, which only holds one song, does not open it.
 - **Locked, not hidden.** The Auto-Presenter can be turned on only when **both** links work: the **Presenter Link** is ready, and Playback's **Library Link** is connected and answers with current data (not an old copy). Otherwise the switch cannot be pressed, everything inside is greyed and ONE reason says which link to set up and where: `Needs the Playback Library Link` (Configuration → Playback, Library Link setup), `Needs the Presenter Link` (Configuration → Presentation, Presenter Link setup), `Needs current data from the Playback Library Link` (the Library Link answers but has not lately), or both named in one line. A switch that was saved as on and then locked says `Waiting for the Playback Library Link` (or the Presenter Link): nothing on the card says it is following, no song row claims it, and the switch can still be turned off. It follows again by itself when the link is back.
-- **The songs.** One row for every plan song that has a Playback song behind it (matched by name or paired by hand), with its cover and title and one chip from `GET /api/v1/propresenter-follow/status` (`songs[].text`, the table above), each with a mark (`✓` followed by cues, `~` by bars, `!` something to look at, `−` nothing to follow now). While the card is locked the rows are only the cover and title, greyed, with no chip: the one reason box above them says which link is missing. A song followed by bars because Playback holds no cues has ONE chip, `~ No cues: following by bars` (the info look of the fallback chips, never red; the status's `Following by bars (no Playback cues)` is its hover text), and one sentence that names the template its song file needs: *In Playback: Edit, the "..." on the song, MIDI OUT, Lyrics Bus, ProPresenter 2 Line Template, Update.* (the 1, 2 or 4 Line Template by the lines per slide the song file has, as the status's `advice` and `template` say; a song followed by lines (Playback and the file count lines per slide differently) has the chip `! Aligned by lines (Playback 2 per slide, the file 1 per slide)` and the same sentence as the tip; a file with another number says to pick the Line Template that matches the file). A song whose cues do not fit the file says `Cues do not match the file (cues go to slide N, file has M cues)`, `Followed by bars` and the same sentence with the template that fits. A song followed by cues with extra slides in its file says `Following by Playback cues, aligned with extra slides (check the first slide of Intro)`. The song cards of the Presenter Link itself carry none of this. Plan songs with no Playback song (not in Playback's setlist, or not paired yet) get no row: one quiet sentence under the list names them (`Not followed: Oh My Soul, Give Thanks. They are not in Playback's setlist, or not paired with a Playback song yet. Pair a song by hand in the Song order section of Configuration → Playback.`).
+- **The songs.** With the switch on and both links ready, a quiet line above the rows says `Auto-Presenter will follow N of M songs.`
+  or `Auto-Presenter cannot follow any of these songs yet.` If none can be followed, the state line shows the first reason while
+  waiting for Playback; the switch still works. Each matched or hand-paired song has one chip with a mark and the verdict's words:
+  `✓` for Playback cues, `!` for a cue check or a song that cannot be followed. Advice appears below its chip, naming the Lyrics
+  Bus template when it applies. While locked, rows show only their cover and title; the card says which link is missing once.
+  An unpaired plan song is named in the quiet sentence below the list instead of getting a row. The Presenter Link's import preview
+  and finished report use a quiet line, not another chip: `Auto-Presenter: will follow this song` or `Auto-Presenter: not available.`
+  with the reason and any advice. You can still add a song without usable cues and run its lyrics by hand.
 - **Try again** appears only when following is paused by failures (`POST /api/v1/propresenter-follow/try-again`). It is the only button of the card.
 - **Timing** (folded). One small number box, **Offset (ms)**, from -2000 to 2000, saved when you leave the box or press Enter (`propresenter.presenter_follow.offset_ms`). Positive shows every slide earlier. Leave it at 0 until it has been tuned on the rig.
 
@@ -841,8 +851,7 @@ Everything above was tested against fakes (a fake ProPresenter that numbers slid
 song). Still to measure with a real ProPresenter and Playback: how far Playback's cues come before the lyric (the offset to set), the
 repaired clock of a song that was not loaded when its template was chosen, ProPresenter's own answers to `/v1/presentation/active` and `/v1/presentation/slide_index`
 while a song is shown, how long a trigger takes, that `/trigger` really follows the selected arrangement for a repeated group in a Presenter
-Link copy, and how it behaves with a real operator clicking. Bars are spread evenly: snapping them to the song's bar lines needs the beat grid,
-which the plan does not carry yet.
+Link copy, how it behaves with a real operator clicking, and that the real screen stays unchanged when a song without usable cues starts.
 
 ## VerseVision
 

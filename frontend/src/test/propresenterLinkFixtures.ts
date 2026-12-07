@@ -80,8 +80,10 @@ export const playlists = (): ProPresenterPlaylist[] => [
   { id: "PL-YOUTH", name: "Youth Night", folder: "Special services", headers: ["Games"] },
 ];
 
+export const AUTO_PRESENTER_WORKS = { works: true, code: "cues", text: "Following by Playback cues", advice: null } as const;
+
 export const addSong = (over: Partial<AddSongsSong> & Pick<AddSongsSong, "ref_id" | "title">): AddSongsSong => ({
-  position: 1, content_id: 23_126, content_type_id: 26, action: "copy", file: `${over.title} (1)`, source: `Songs / ${over.title}.pro`, import_as: null, reason: null,
+  auto_presenter: AUTO_PRESENTER_WORKS, position: 1, content_id: 23_126, content_type_id: 26, action: "copy", file: `${over.title} (1)`, source: `Songs / ${over.title}.pro`, import_as: null, reason: null,
   choices: [], offer: null, via: null, chosen_by: null, chosen_file: null, notes: [], mapping: [], guesses: [], sections: 9, key: "G", already_in_playlist: false, ...over,
 });
 
@@ -109,7 +111,7 @@ export const addPlan = (songs: AddSongsSong[], over: Partial<AddSongsPlan> = {})
 export const step = (name: AddSongsJobStep["step"], state: AddSongsJobStep["state"], text = "", notes: string[] = []): AddSongsJobStep => ({ step: name, state, text, notes });
 
 export const result = (ref_id: string, title: string, status: AddSongsSongResult["status"], text = "Added to the playlist."): AddSongsSongResult => ({
-  ref_id, title, status, file: `${title} (1)`, text, code: null, guesses: [], do_this: null, offer: null, warning: null, via: null,
+  auto_presenter: AUTO_PRESENTER_WORKS, ref_id, title, status, file: `${title} (1)`, text, code: null, guesses: [], do_this: null, offer: null, warning: null, via: null,
 });
 
 /** A guess as the backend sends it (the 3rd use of a name when the song has two groups with it). */

@@ -1,5 +1,6 @@
 // Following Playback with the song's lyrics in ProPresenter: the shapes of `GET /api/v1/propresenter-follow/status` and the words of the
 // screen. The backend (docs/propresenter.md, "Following Playback") decides everything; this file only says it in the operator's words.
+import type { FollowSummary } from "../../generated/ts/FollowSummary";
 import type { TriggerRecord } from "../../generated/ts/TriggerRecord";
 import type { StatusWords } from "./components/addSongsStatus";
 
@@ -8,19 +9,18 @@ export type FollowState = "off" | "idle" | "ready" | "following" | "held" | "pau
 
 /** The verdict code of one plan song (`songs[].code`). */
 export type FollowCode =
-  | "cues" | "cues_aligned" | "cues_by_lines" | "cues_by_section" | "cues_skipping" | "cues_repaired" | "bars" | "cues_do_not_match" | "bars_cues_unusable" | "arrangement_changed" | "not_in_playlist" | "link_not_ready" | "switch_off"
-  | "not_in_playback" | "sections_changed" | "no_sections" | "library_not_ready"
-  | "not_shown";
+  | "cues" | "cues_aligned" | "cues_by_lines" | "cues_by_section" | "cues_skipping" | "cues_repaired" | "no_cues" | "too_few_cues" | "cues_do_not_match" | "cues_unusable" | "arrangement_changed" | "not_in_playlist" | "link_not_ready" | "switch_off"
+  | "not_in_playback" | "sections_changed" | "no_sections" | "library_not_ready";
 
 export interface FollowSong {
   /** The plan song's key (the Playback library plan's key, or the Planning Center id while Playback has not given the songs). */
   key: string;
   title: string;
-  following: "cues" | "bars" | null;
+  following: "cues" | null;
   code: FollowCode;
   /** The words of the chip, as the backend says them (docs/propresenter.md lists them). */
   text: string;
-  /** A second sentence that says what to do, when there is something to do (`No cues: ...`), naming the Lyrics Bus template that fits the file. */
+  /** A second sentence that says what to do, when there is something to do naming the Lyrics Bus template that fits the file. */
   advice: string | null;
   /** The usual lines of text on a slide of the song's file (null until the file has been read, or when no slide has text). */
   lines_per_slide: number | null;
@@ -44,6 +44,7 @@ export interface FollowStatus {
   hold_reason: string | null;
   can_try_again: boolean;
   songs: FollowSong[];
+  summary: FollowSummary;
   /** The last 20 triggers, oldest first: how late each was against its cue, how long ProPresenter took to answer and when the status poll first saw the slide (all in milliseconds). For the rig; the window does not show it. */
   recent_triggers: TriggerRecord[];
 }
@@ -58,8 +59,6 @@ export const FOLLOW_OFF = "Off";
 /** Where this browser remembers whether the Auto-Presenter section is open. */
 export const AUTO_PRESENTER_OPEN_KEY = "stagepilot.presentation.auto-presenter-open";
 
-/** The ONE chip of a song followed by bars for want of cues: a notice (the info look of `Following by bars`), not an error. The backend's long words stay in its hover text. */
-export const NO_CUES_WORD = "No cues: following by bars";
 /** The mark of a line with nothing to follow now (off, ready, idle, needs a link): a hollow circle, never a lone dash that reads like a typo. */
 export const MARK_IDLE = "\u25CB";
 
@@ -102,6 +101,11 @@ export interface FollowLine { text: string; mark: string; tone: LineTone; state:
 /** The first sentence of a line, without the reason in brackets: what the folded header of the section has room for. */
 export const shortLine = (text: string): string => text.split(/ \(|\. /)[0]!.replace(/\.$/, "");
 
+/** The plan-wide verdict is already counted by the backend. No readiness calculation in the card. */
+export const followSummaryWords = (summary: FollowSummary | undefined): string | null => !summary?.total ? null : summary.followable === 0
+  ? "Auto-Presenter cannot follow any of these songs yet."
+  : `Auto-Presenter will follow ${summary.followable} of ${summary.total} songs.`;
+
 /** The one status line. A section's own name (a blank first group is Playback's Count Off); the slide counted the way ProPresenter's window counts (from 1). */
 export function followLine(status: FollowStatus | null, enabled: boolean, error: string | null): FollowLine {
   if (!enabled) return { text: FOLLOW_OFF, mark: MARK_IDLE, tone: "idle", state: "off" };
@@ -109,6 +113,10 @@ export function followLine(status: FollowStatus | null, enabled: boolean, error:
     ? { text: error, mark: "!", tone: "warning", state: "error" }
     : { text: "Checking\u2026", mark: "\u2026", tone: "idle", state: "waiting" };
   const song = status.song?.title?.trim() ?? "";
+  const firstUnavailable = status.summary?.followable === 0 && status.summary.not_available[0];
+  if ((status.state === "ready" || status.state === "idle") && firstUnavailable) {
+    return { text: firstUnavailable.text, mark: "!", tone: "warning", state: "not_followed" };
+  }
   switch (status.state) {
     case "off":
       // The switch was just turned on and the follower has not answered yet.
@@ -126,7 +134,7 @@ export function followLine(status: FollowStatus | null, enabled: boolean, error:
     case "paused":
       return { text: status.message, mark: "!", tone: "danger", state: "paused" };
     case "not_followed":
-      return { text: `Not following: ${status.message}`, mark: "!", tone: "warning", state: "not_followed" };
+      return { text: status.message.startsWith("Not available: ") ? status.message : `Not following: ${status.message}`, mark: "!", tone: "warning", state: "not_followed" };
     case "idle":
       return { text: status.message || "Nothing to follow", mark: MARK_IDLE, tone: "idle", state: "idle" };
     default:
@@ -135,6 +143,7 @@ export function followLine(status: FollowStatus | null, enabled: boolean, error:
 }
 
 /** The mark and tone of a song's chip, by what the verdict means. The words are the backend's (`text`); the mark carries the state next to them, never colour alone. */
+const not_available = { mark: "!", tone: "warning" } as const;
 const CHIP: Record<FollowCode, Omit<StatusWords, "word">> = {
   cues: { mark: "\u2713", tone: "success" },
   // Followed by cues, but the file has slides Playback does not number: the first slide is worth a look.
@@ -147,9 +156,10 @@ const CHIP: Record<FollowCode, Omit<StatusWords, "word">> = {
   cues_skipping: { mark: "!", tone: "warning" },
   // Followed by cues made while the song was not loaded in Playback: their times were mapped through the arrangement's cuts (and cues of a cut section may be skipped). A Check.
   cues_repaired: { mark: "!", tone: "warning" },
-  bars: { mark: "~", tone: "info" },
-  cues_do_not_match: { mark: "!", tone: "warning" },
-  bars_cues_unusable: { mark: "~", tone: "info" },
+  no_cues: not_available,
+  too_few_cues: not_available,
+  cues_do_not_match: not_available,
+  cues_unusable: not_available,
   arrangement_changed: { mark: "!", tone: "danger" },
   not_in_playlist: { mark: "!", tone: "warning" },
   link_not_ready: { mark: "\u2212", tone: "idle" },
@@ -158,33 +168,17 @@ const CHIP: Record<FollowCode, Omit<StatusWords, "word">> = {
   not_in_playback: { mark: "!", tone: "warning" },
   sections_changed: { mark: "!", tone: "warning" },
   no_sections: { mark: "?", tone: "idle" },
-  // ProPresenter answered 403 to the song's item trigger after every try: the chip names the song, the hover text says what to do (click it once in the playlist, or restart ProPresenter).
-  not_shown: { mark: "!", tone: "danger" },
 };
 
-export function songChipWords(song: Pick<FollowSong, "code" | "text"> & Partial<Pick<FollowSong, "advice">>): StatusWords {
-  // A song followed by bars for want of cues: ONE notice chip (the backend's `Following by bars (no Playback cues)` is its hover text).
-  if (hasNoCues(song)) return { word: NO_CUES_WORD, mark: "~", tone: "info" };
+export function songChipWords(song: Pick<FollowSong, "code" | "text">): StatusWords {
   const look = CHIP[song.code] ?? { mark: "?", tone: "idle" as const };
   return { word: song.text, ...look };
 }
 
-/** A song followed by bars because Playback has no cues for it: its ONE chip says `No cues: following by bars` and the fix is one sentence under it. */
-export const hasNoCues = (song: Pick<FollowSong, "code"> & Partial<Pick<FollowSong, "advice">>): boolean => song.code === "bars" && Boolean(song.advice);
-
-/**
- * The one sentence that says where in Playback the lyric cues are made, naming the Lyrics Bus template the song file needs (the status's
- * `template`: 1, 2 or 4 lines per slide; a file with another number says to pick the one that matches).
- */
-export function templateFix(song: Pick<FollowSong, "template">): string {
+/** Keep the existing template walkthrough for the cue alignment checks; unavailable songs use the backend's advice. */
+export function templateFix(song: Pick<FollowSong, "template" | "following" | "advice">): string {
+  if (!song.following) return song.advice ?? "";
   return `In Playback: Edit, the \u201C...\u201D on the song, MIDI OUT, Lyrics Bus, ${song.template ?? "a ProPresenter Line Template that matches the file"}, Update.`;
 }
 
-/** A song followed by bars because its cues are missing or wrong has a fix: pick the template that fits the file. */
-export const hasFix = (song: Pick<FollowSong, "code" | "advice">): boolean => (song.code === "bars" || song.code === "cues_do_not_match" || song.code === "cues_by_lines" || song.code === "cues_by_section") && Boolean(song.advice);
-
-/** `cues go to slide 30, file has 54 cues` -> the quiet phrase under the chip: how the song is followed anyway. */
-export function songPhrase(song: Pick<FollowSong, "code">): string | null {
-  if (song.code === "cues_do_not_match") return "Followed by bars";
-  return null;
-}
+export const hasFix = (song: Pick<FollowSong, "following" | "code" | "advice">): boolean => Boolean(song.advice) && (!song.following || song.code === "cues_by_lines" || song.code === "cues_by_section");

@@ -162,8 +162,8 @@ fn the_real_4_line_series_is_followed_by_section_and_shows_every_slide_once_in_o
     let layout = layout();
     let map = SongMap::from_song(&layout.song()).unwrap();
     let (sections, cues) = series(4);
-    let schedule = build_schedule(&map, &sections, &cues, None).unwrap();
-    assert_eq!(schedule.source, Source::Cues, "{:?}", schedule.cue_problem);
+    let schedule = build_schedule(&map, &sections, &cues).unwrap();
+    assert_eq!(schedule.source, Source::Cues);
     let alignment = schedule.alignment.as_ref().expect("an alignment");
     assert!(alignment.by_section, "{alignment:?}");
     assert_eq!(alignment.lines, None);
@@ -220,26 +220,18 @@ fn the_real_4_line_series_is_followed_by_section_and_shows_every_slide_once_in_o
     );
 }
 
-/// Cues that do not fit the file section by section are never followed: bars with the plain sentence, no wrong slide.
+/// Cues that do not fit the file section by section are never followed: the problem is reported instead of showing a wrong slide.
 #[test]
-fn a_4_line_series_that_does_not_fit_the_file_section_by_section_is_followed_by_bars() {
+fn a_4_line_series_that_does_not_fit_the_file_section_by_section_is_not_followed() {
     let layout = layout();
     let map = SongMap::from_song(&layout.song()).unwrap();
     let (sections, cues) = series(4);
     let refused = |cues: &[LyricCue], why: &str| {
-        let schedule = build_schedule(&map, &sections, cues, None).unwrap();
-        assert_eq!(
-            schedule.source,
-            Source::Bars,
-            "{why}: {:?}",
-            schedule.alignment
-        );
+        let result = build_schedule(&map, &sections, cues);
         assert!(
-            matches!(schedule.cue_problem, Some(CueProblem::Mismatch { .. })),
-            "{why}: {:?}",
-            schedule.cue_problem
+            matches!(result, Err(Unfollowable::Cues(CueProblem::Mismatch { .. }))),
+            "{why}: {result:?}"
         );
-        assert!(schedule.alignment.is_none(), "{why}");
     };
     // A slide number that is not the one after the last in its section.
     let mut jump = cues.clone();
@@ -287,7 +279,7 @@ fn the_first_slide_of_a_repeat_goes_to_that_repeat_not_the_one_before() {
     let layout = layout();
     let map = SongMap::from_song(&layout.song()).unwrap();
     let (sections, cues) = series(1);
-    let schedule = build_schedule(&map, &sections, &cues, None).unwrap();
+    let schedule = build_schedule(&map, &sections, &cues).unwrap();
     assert_eq!(schedule.source, Source::Cues);
     // The cues of the four Tag sections (the first slide of a repeat arrives 3.2 s before its section starts).
     let tags: Vec<(f64, usize)> = schedule

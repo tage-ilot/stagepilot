@@ -2,11 +2,22 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Auto-Presenter follows only songs with usable Playback lyric cues. The card and import preview show which songs it can follow and why the others are unavailable. You can still import and run those lyrics by hand.
+
 ### Fixed
 
 - Presenter Link selects each song added through ProPresenter's screen without putting it on the output. If it can't confirm the selection, it warns you without failing the import. Nothing is clicked while any output layer is on.
 - **A song ProPresenter will not show is named.** Auto-Presenter now says "ProPresenter would not show <song> (it answered 403)" with what to do (click the song once in the playlist, or restart ProPresenter, then press Try again), and pauses with that sentence, instead of "did not take 5 slide changes in a row (error 403)". The tries and the wait are as before, and the next song still follows.
 - **Auto-Presenter writes down every presentation flip.** When the presentation on screen after a song's trigger is not the song's, and when ProPresenter's presentation changes to another one than StagePilot's last, the backend log says which song, which presentations (names and ids), which slide and how many milliseconds after the trigger. It changes nothing about what Auto-Presenter does.
+
+## [2.46.2-rc.2] - 2026-12-07
+
+### Fixed
+
+- Countdown pairing no longer stops when a saved skip belongs to a song missing from the loaded service plan.
+- Library Link asks which setlist to use when more than one shares the service date, and remembers your choice for that plan across restarts.
 
 ## [2.46.2-rc.1] - 2026-12-03
 
