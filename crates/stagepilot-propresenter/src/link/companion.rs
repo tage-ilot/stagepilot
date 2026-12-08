@@ -18,7 +18,7 @@ use super::paths::{
     import_name, library_name, lines_per_slide, playlist_name, screen_name, song_number, song_title,
 };
 use super::screen::Screen;
-use super::{ImportRequest, LinkError, ScreenAdd, SelectOutcome};
+use super::{ImportRequest, LinkError, ScreenAdd, ScreenSelect, SelectOutcome};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -38,13 +38,14 @@ pub const MIN_COMPANION_VERSION: &str = "0.1.0";
 pub const COMPANION_INSTALL_URL: &str = "https://github.com/tage-ilot/stagepilot/releases/latest";
 
 /// The only things the Companion does. Everything else is refused, signed or not.
-pub const OPERATIONS: [&str; 6] = [
+pub const OPERATIONS: [&str; 7] = [
     "check_access",
     "screen_is_free",
     "select_library",
     "search_import",
     "playlist_add",
     "playlist_move",
+    "select_item",
 ];
 
 pub const HEADER_TIME: &str = "X-SPC-Time";
@@ -185,6 +186,13 @@ pub fn validate_add(request: &ScreenAdd) -> Result<ScreenAdd, LinkError> {
             "The playlist place is not valid.".into(),
         ));
     }
+    Ok(request.clone())
+}
+
+/// A playlist row to select, with its names checked.
+pub fn validate_select(request: &ScreenSelect) -> Result<ScreenSelect, LinkError> {
+    screen_name(&request.item)?;
+    screen_name(&request.playlist)?;
     Ok(request.clone())
 }
 
@@ -437,6 +445,12 @@ impl CompanionScreen {
             Err(_) => return Err(LinkError::NoAnswer),
         };
         let status = response.status().as_u16();
+        if status == 404 && operation == "select_item" {
+            return Err(LinkError::CannotImport(
+                "This StagePilot Companion cannot select a playlist row. Update the Companion."
+                    .into(),
+            ));
+        }
         let mut bytes = Vec::new();
         while let Ok(Some(chunk)) = response.chunk().await {
             bytes.extend_from_slice(&chunk);
@@ -568,6 +582,11 @@ impl Screen for CompanionScreen {
         // A Companion that does not know the job answers 404 and nothing happens (it never adds the song again).
         let answer = self.call("playlist_move", &body, ADD_TIME).await?;
         Ok(not_moved(&answer))
+    }
+
+    async fn select_item(&self, request: &ScreenSelect) -> Result<(), LinkError> {
+        let body = serde_json::to_value(request).map_err(|_| LinkError::Unreadable)?;
+        self.call("select_item", &body, ADD_TIME).await.map(|_| ())
     }
 
     async fn select_library(&self, name: &str) -> SelectOutcome {

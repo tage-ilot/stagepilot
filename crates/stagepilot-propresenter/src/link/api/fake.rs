@@ -17,8 +17,8 @@
 //! Everything can be made to fail on purpose (`set_down`, `fail_put`, `corrupt_reads`, `fail_triggers`, `set_delay`).
 
 use super::{
-    ActivePlaylist, ApiError, Layers, LibraryEntry, LibraryRef, PlaylistRef, ProPresenterApi,
-    SlidePosition,
+    ActivePlaylist, ApiError, FocusedItem, Layers, LibraryEntry, LibraryRef, PlaylistRef,
+    ProPresenterApi, SlidePosition,
 };
 use crate::link::fake::FakeHost;
 use crate::pro_file::Song;
@@ -828,6 +828,32 @@ impl ProPresenterApi for FakeApi {
         }))
     }
 
+    /// The row the fake host says was clicked last and took (see `FakeHost::focused_row`), found in the playlist as it is now.
+    async fn focused_item(&self) -> Result<Option<FocusedItem>, ApiError> {
+        let row = self.host.focused_row();
+        let s = self.up("focused_item".into())?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let Some(playlist) = s.playlists.iter().find(|p| p.name == row.playlist) else {
+            return Ok(None);
+        };
+        let Some((index, _)) = playlist
+            .items
+            .iter()
+            .enumerate()
+            .find(|(_, i)| i["id"]["name"].as_str() == Some(row.item.as_str()))
+        else {
+            return Ok(None);
+        };
+        Ok(Some(FocusedItem {
+            playlist_uuid: playlist.uuid.clone(),
+            playlist_name: playlist.name.clone(),
+            item_name: row.item,
+            item_index: index,
+        }))
+    }
+
     async fn trigger_playlist_item(&self, playlist_id: &str, index: usize) -> Result<(), ApiError> {
         super::plain_id(playlist_id)?;
         self.pause().await;
@@ -893,10 +919,15 @@ impl ProPresenterApi for FakeApi {
         Ok(())
     }
 
-    async fn active_presentation(&self) -> Result<Option<String>, ApiError> {
+    async fn active_presentation_identity(
+        &self,
+    ) -> Result<Option<super::ActivePresentation>, ApiError> {
         self.pause().await;
         let s = self.up("active_presentation".into())?;
-        Ok(s.active.as_ref().map(|a| a.uuid.clone()))
+        Ok(s.active.as_ref().map(|a| super::ActivePresentation {
+            uuid: a.uuid.clone(),
+            name: a.file.strip_suffix(".pro").unwrap_or(&a.file).to_string(),
+        }))
     }
 
     async fn presentation_opened(&self, uuid: &str) -> Result<bool, ApiError> {
@@ -924,6 +955,7 @@ impl ProPresenterApi for FakeApi {
         let s = self.up("slide_position".into())?;
         Ok(s.active.as_ref().map(|a| SlidePosition {
             presentation_uuid: a.uuid.clone(),
+            presentation_name: a.file.strip_suffix(".pro").unwrap_or(&a.file).to_string(),
             index: a.slide,
         }))
     }

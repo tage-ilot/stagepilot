@@ -1608,6 +1608,11 @@ impl AddSongs {
 
     /// Why the screen cannot be used now, when it cannot: locked, StagePilot not allowed to control ProPresenter, or something live.
     pub(super) async fn screen_problem(&self) -> Option<Block> {
+        self.screen_problem_with_layers(false).await
+    }
+
+    /// Selection is stricter than the existing screen add: do not click if any layer (including audio or video input) is on.
+    pub(super) async fn screen_problem_with_layers(&self, all_layers: bool) -> Option<Block> {
         if self.host.screen_locked().await == Some(true) {
             return Some(Block {
                 code: "screen_locked",
@@ -1634,7 +1639,7 @@ impl AddSongs {
                 });
             }
         }
-        match self.screen_is_free().await {
+        match self.check_screen_layers(all_layers).await {
             Ok(()) => None,
             Err(failed) => Some(Block {
                 code: "live_on_screen",
@@ -1706,9 +1711,25 @@ impl AddSongs {
     /// all off; a camera input and audio do not count). An answer that cannot be read counts as live. Asked right before every
     /// screen step: nothing is typed or clicked unless this said yes.
     pub(super) async fn screen_is_free(&self) -> Result<(), Failure> {
-        match self.api.layers().await {
+        self.check_screen_layers(false).await
+    }
+
+    /// The optional selection step requires *all* layers off, including video input and audio.
+    async fn check_screen_layers(&self, all_layers: bool) -> Result<(), Failure> {
+        let layers = if all_layers {
+            self.api.all_layers().await
+        } else {
+            self.api.layers().await
+        };
+        match layers {
             Ok(layers) => {
-                let showing = layers.on_screen();
+                let mut showing = layers.on_screen();
+                if all_layers && layers.video_input {
+                    showing.push("video input");
+                }
+                if all_layers && layers.audio {
+                    showing.push("audio");
+                }
                 if showing.is_empty() {
                     Ok(())
                 } else {

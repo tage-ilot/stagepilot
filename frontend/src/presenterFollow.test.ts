@@ -175,3 +175,10 @@ describe("followByRow", () => {
     expect(followByRow(addSongsRows(plan), []).size).toBe(0);
   });
 });
+
+describe("a song ProPresenter would not show", () => {
+  it("wears the backend's words naming the song, with a danger mark that does not rely on colour", () => {
+    const [song] = followSongs({ code: "not_shown", text: "ProPresenter would not show Oh My Soul (it answered 403)", advice: "In ProPresenter click the song once in the playlist, or restart ProPresenter, then press Try again." });
+    expect(songChipWords(song!)).toEqual({ word: "ProPresenter would not show Oh My Soul (it answered 403)", mark: "!", tone: "danger" });
+  });
+});
