@@ -8,7 +8,7 @@
 //! Nothing here could be proven without a Mac running ProPresenter: the control names are those seen on ProPresenter 19.0.1
 //! (see `docs/propresenter.md`).
 
-use super::{ImportRequest, LinkError, ScreenAdd, SelectOutcome};
+use super::{ImportRequest, LinkError, ScreenAdd, ScreenSelect, SelectOutcome};
 use async_trait::async_trait;
 use stagepilot_core::permissions;
 use std::path::{Path, PathBuf};
@@ -22,6 +22,7 @@ pub const CLICK_SWIFT: &str = include_str!("../../assets/gui/click.swift");
 pub const PLAYLIST_ADD: &str = include_str!("../../assets/gui/playlist_add.applescript");
 pub const DRAG_SWIFT: &str = include_str!("../../assets/gui/drag.swift");
 pub const RCLICK_SWIFT: &str = include_str!("../../assets/gui/rclick.swift");
+pub const SELECT_ITEM: &str = include_str!("../../assets/gui/select_item.applescript");
 
 /// Why a song cannot be imported on a computer that is not a Mac.
 pub const NOT_A_MAC: &str = "Importing a song needs a Mac; this computer is not one.";
@@ -45,6 +46,7 @@ const ACCESS_RECHECK_AFTER_NO: Duration = Duration::from_secs(2);
 /// The import types the number one digit at a time and may read the result again (up to 3 times 4 s), so it needs more than a few seconds.
 const IMPORT_TIMEOUT: Duration = Duration::from_secs(150);
 const PLAYLIST_ADD_TIMEOUT: Duration = Duration::from_secs(120);
+const SELECT_ITEM_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// What the screen can do. The product uses [`MacScreen`]; tests use a stand-in.
 #[async_trait]
@@ -79,6 +81,14 @@ pub trait Screen: Send + Sync {
     async fn playlist_move(&self, _request: &ScreenAdd) -> Result<Option<String>, LinkError> {
         Err(LinkError::CannotImport(
             "Moving a song in a playlist on screen is not possible from here.".into(),
+        ))
+    }
+    /// Selects ONE row of a playlist with one single mouse click (nothing is shown or triggered). `Ok` means the click was made, not
+    /// that ProPresenter took it: the caller reads `GET /v1/playlist/focused` for that. A screen that cannot (not a Mac, a Companion
+    /// that does not know the job) refuses with `CannotImport` and nothing was clicked.
+    async fn select_item(&self, _request: &ScreenSelect) -> Result<(), LinkError> {
+        Err(LinkError::CannotImport(
+            "Selecting a playlist row on screen is not possible from here.".into(),
         ))
     }
     /// Best effort selection of a library row.
@@ -423,6 +433,30 @@ impl Screen for MacScreen {
         self.playlist_job(request, true).await
     }
 
+    async fn select_item(&self, request: &ScreenSelect) -> Result<(), LinkError> {
+        if !cfg!(target_os = "macos") {
+            return Err(LinkError::CannotImport(NOT_A_MAC.to_string()));
+        }
+        self.step_allowed().await.map_err(LinkError::CannotImport)?;
+        // The script makes its click through click.swift, which sits beside it.
+        self.script("click.swift", CLICK_SWIFT)
+            .map_err(|_| LinkError::Io("The screen programs could not be prepared.".into()))?;
+        let folder = format!("{}/", self.dir.display());
+        let args = select_item_args(request, &folder);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        // ProPresenter must be the front app before anything is clicked.
+        self.activate_propresenter().await;
+        let line = self
+            .run(
+                "select_item.applescript",
+                SELECT_ITEM,
+                &args,
+                SELECT_ITEM_TIMEOUT,
+            )
+            .await?;
+        parse_select_answer(&line)
+    }
+
     async fn locked(&self) -> Option<bool> {
         if !cfg!(target_os = "macos") {
             return None;
@@ -600,6 +634,42 @@ pub fn playlist_add_args(request: &ScreenAdd, programs: &str, move_only: bool) -
         args.push("move".to_string());
     }
     args
+}
+
+/// The arguments of `select_item.applescript`: the playlist, the song's row and the folder of the screen programs (with a trailing
+/// slash).
+pub fn select_item_args(request: &ScreenSelect, programs: &str) -> Vec<String> {
+    vec![
+        request.playlist.clone(),
+        request.item.clone(),
+        programs.to_string(),
+    ]
+}
+
+/// `select_item.applescript`'s answer: `SELECTED|x|y` (the row was clicked once) or `ERR|<step>|<why>`. A refusal by macOS is
+/// `CannotImport` (nothing was clicked, and it will not work on a second try either); any other `ERR` is a screen error.
+pub fn parse_select_answer(line: &str) -> Result<(), LinkError> {
+    if let Some(rest) = line.strip_prefix("SELECTED|") {
+        let mut parts = rest.split('|');
+        let point = (
+            parts.next().and_then(|n| n.parse::<i64>().ok()),
+            parts.next().and_then(|n| n.parse::<i64>().ok()),
+        );
+        if parts.next().is_none()
+            && matches!(point, (Some(x), Some(y)) if (0..20_000).contains(&x) && (0..20_000).contains(&y))
+        {
+            return Ok(());
+        }
+    }
+    // A click program that macOS does not trust prints `not trusted` and exits 3: the script's error carries those words.
+    if line.starts_with("ERR|") && line.contains("not trusted") {
+        return Err(LinkError::CannotImport(NO_ACCESS.to_string()));
+    }
+    parse_import_answer(line)?;
+    Err(LinkError::Screen {
+        step: "answer".into(),
+        message: "The screen script gave an answer that was not understood.".into(),
+    })
 }
 
 /// The two points of the drag `playlist_add.applescript` asks for (`DRAG|x1|y1|x2|y2`).
@@ -854,6 +924,155 @@ mod tests {
         assert!(run
             .find("my closeEverything(procName)\n\t\treturn \"OK|")
             .is_some());
+    }
+
+    /// BUILD-21B: the select script only selects. Every error exit runs the cleanup (the one handler answers ERR after it), and nothing
+    /// in it can show or trigger a song: one real mouse click through `click.swift`, no Return, no Space, no typing, no double click.
+    #[test]
+    fn every_error_exit_of_the_select_script_runs_the_cleanup_and_it_can_only_select() {
+        let script = SELECT_ITEM;
+        let run_at = script
+            .find("on run argv")
+            .expect("the script has a run handler");
+        let run = &script[run_at..script.find("end run").expect("run ends")];
+        // The try opens before anything can fail; only variables come before it.
+        let try_at = run.find("\ttry\n").expect("run has a try");
+        let first_error = run.find("error \"").expect("run can stop with an error");
+        assert!(try_at < first_error, "an error is raised outside the try");
+        assert!(run[..try_at].lines().all(|l| l.trim().is_empty()
+            || l.trim_start().starts_with("on run")
+            || l.trim_start().starts_with("set ")));
+        // One handler, the only ERR answer, and it runs the cleanup before it answers.
+        assert_eq!(run.matches("\ton error msg").count(), 1);
+        assert_eq!(script.matches("\"ERR|").count(), 1);
+        let handler = &run[run.find("\ton error msg").unwrap()..];
+        let close_at = handler
+            .find("my cleanUp(procName")
+            .expect("the handler cleans up");
+        let answer_at = handler
+            .find("return \"ERR|")
+            .expect("the handler answers ERR");
+        assert!(close_at < answer_at);
+        assert!(!handler[..close_at].contains("return "));
+        assert!(!handler[..close_at].contains("error \""));
+        // The cleanup is the only place that presses a key, and it presses Escape only.
+        assert_eq!(script.matches("key code").count(), 1);
+        assert!(script.contains("key code 53"));
+        let code: String = script
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("--"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        for banned in [
+            "key code 36",
+            "key code 49",
+            "key code 76",
+            "keystroke",
+            "key down",
+            "AXPress",
+            "AXOpen",
+            "perform action",
+            "click at",
+            "click count",
+            "double",
+            "rclick",
+            "drag.swift",
+        ] {
+            assert!(!code.contains(banned), "{banned}");
+        }
+        // The only program it runs is the click, with the numbers it read off the screen.
+        assert_eq!(script.matches("do shell script").count(), 1);
+        assert!(script.contains("quoted form of (scriptDir & \"click.swift\")"));
+        // The row is clicked in one step of its own, after the check that ProPresenter is in front, and that is the last thing it does.
+        let click = run
+            .find("my clickAt(scriptDir, cx, cy)")
+            .expect("the row is clicked");
+        assert!(
+            run[..click].rfind("my assertMainWindow(procName)").unwrap()
+                > run
+                    .find("set stepName to \"click the song's row\"")
+                    .unwrap()
+        );
+        assert!(run[click..].contains("return \"SELECTED|\""));
+        assert!(script.contains("exists sheet 1 of w"));
+        assert!(script.contains("dialogRole is \"AXDialog\""));
+        assert_eq!(run.matches("my clickAt(scriptDir, cx, cy)").count(), 1);
+        assert!(
+            run.find("my ensureMainWindow(procName)").unwrap()
+                < run.find("my windowElements(procName)").unwrap()
+        );
+        assert!(script.contains("It touches only:"));
+    }
+
+    #[test]
+    fn the_select_script_gets_its_values_in_a_fixed_order_and_its_answers_are_read_by_their_first_word(
+    ) {
+        let ask = ScreenSelect {
+            playlist: "Sunday".into(),
+            item: "Song (1)".into(),
+        };
+        assert_eq!(
+            select_item_args(&ask, "/Users/x/propresenter-link/"),
+            ["Sunday", "Song (1)", "/Users/x/propresenter-link/"]
+        );
+        assert_eq!(parse_select_answer("SELECTED|120|340"), Ok(()));
+        for bad in [
+            "SELECTED",
+            "SELECTED|1",
+            "SELECTED|1|x",
+            "SELECTED|1|2|3",
+            "SELECTED|-1|2",
+            "SELECTED|1|99999",
+            "",
+            "ADDED",
+            "OK",
+        ] {
+            assert!(
+                matches!(parse_select_answer(bad), Err(LinkError::Screen { .. })),
+                "{bad:?}"
+            );
+        }
+        let stopped = parse_select_answer("ERR|find the song's row|The song's row \"Song (1)\" is not in the playlist panel on screen.");
+        assert_eq!(
+            stopped,
+            Err(LinkError::Screen {
+                step: "find the song's row".into(),
+                message: "The song's row \"Song (1)\" is not in the playlist panel on screen."
+                    .into(),
+            })
+        );
+        // macOS not trusting the click program is the same refusal as everywhere else.
+        for refused in [
+            "ERR|click the song's row|not trusted",
+            "ERR|accessibility|macOS refused the screen script.",
+        ] {
+            assert_eq!(
+                parse_select_answer(refused),
+                Err(LinkError::CannotImport(NO_ACCESS.to_string())),
+                "{refused}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_screen_that_is_not_a_mac_or_not_the_companion_cannot_select_a_row() {
+        let ask = ScreenSelect {
+            playlist: "Sunday".into(),
+            item: "Song (1)".into(),
+        };
+        // The App Store edition has no screen of its own: the default answers that nothing was clicked.
+        assert!(matches!(
+            CompanionScreen.select_item(&ask).await,
+            Err(LinkError::CannotImport(_))
+        ));
+        if !cfg!(target_os = "macos") {
+            let dir = tempfile::tempdir().unwrap();
+            let screen = MacScreen::new(dir.path().to_path_buf());
+            assert_eq!(
+                screen.select_item(&ask).await,
+                Err(LinkError::CannotImport(NOT_A_MAC.to_string()))
+            );
+        }
     }
 
     #[test]
@@ -1263,6 +1482,7 @@ mod tests {
             ("import_song.applescript", IMPORT_SONG),
             ("select_library.applescript", SELECT_LIBRARY),
             ("playlist_add.applescript", PLAYLIST_ADD),
+            ("select_item.applescript", SELECT_ITEM),
         ] {
             let source = dir.path().join(name);
             std::fs::write(&source, text).unwrap();

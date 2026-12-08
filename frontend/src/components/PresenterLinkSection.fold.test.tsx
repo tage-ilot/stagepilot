@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../api";
 import { JOB_POLL_MS } from "../hooks/useAddSongs";
 import { libraryController, libraryPlan, librarySong, librarySongOf } from "../test/libraryFixtures";
-import { addPlan, addSong, helperStatus, jobOf, linkController, playlists, report } from "../test/propresenterLinkFixtures";
+import { addPlan, addSong, helperStatus, jobOf, linkController, playlists, report, result } from "../test/propresenterLinkFixtures";
 import type { Song } from "../types";
 import { PresenterLinkSection } from "./PresenterLinkSection";
 import { PRESENTER_LINK_OPEN_KEY } from "./proPresenterLinkState";
@@ -228,10 +228,11 @@ describe("work in progress is never hidden", () => {
   it("a job that has just ended stays open and says how it ended; folding it is the person's own press", async () => {
     const user = userEvent.setup();
     vi.mocked(api.previewAddSongs).mockResolvedValue(clean());
-    vi.mocked(api.getAddSongsJob).mockResolvedValue(jobOf({ state: "done", report: report({ songs: TITLES.map((title, i) => ({ ref_id: REF[i]!, title, status: "added" as const, file: title, text: "Added.", code: null, guesses: [], do_this: null, offer: null, warning: null, via: null })) }) }));
+    vi.mocked(api.getAddSongsJob).mockResolvedValue(jobOf({ state: "done", report: report({ songs: TITLES.map((title, i) => ({ ...result(REF[i]!, title, "added", "Added."), file: title })) }) }));
     view();
     await start(user);
     await screen.findByTestId("add-songs-result", undefined, { timeout: JOB_POLL_MS * 5 });
+    expect(within(screen.getByTestId("add-songs-result")).getAllByTestId("add-songs-auto-presenter")[0]).toHaveTextContent("Auto-Presenter: will follow this song");
     expect(toggle()).toHaveAttribute("aria-expanded", "true");
     expect(summary()).toHaveTextContent("Done: 4 added");
     expect(window.localStorage.getItem(PRESENTER_LINK_OPEN_KEY)).toBeNull();

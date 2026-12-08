@@ -3,9 +3,8 @@
 //! Playback's Library Link gives the lyric cues of a song (`time_s` and a slide number; the slide number is the 0-based RAW
 //! cue index in the song file: the cues of every group in file order, whatever the arrangement). ProPresenter's
 //! `GET /v1/presentation/active/{n}/trigger` follows the SELECTED arrangement, so a raw index has to become the FLATTENED
-//! position `n` in the `Playback` arrangement (the copy the Presenter Link writes: one entry per Playback section, repeats
-//! separate). This module does that, checks the cues against the file, and, for a song with no usable cues, spreads the
-//! text slides over each section by bars.
+//! position `n` in the `Playback` arrangement (the copy the Presenter Link writes). This module checks and places real cues.
+//! A song without usable lyric cues has no schedule.
 //!
 //! Rules (design `SPEC.md`, "How it works" 2 to 4, replaced in part by BUILD-20):
 //! * A cue is placed by its SLIDE and the arrangement's ORDER, never by its time ([`walk`]): the entry of the last placed cue, else
@@ -18,11 +17,8 @@
 //! * Cues are used only when at least three are placed. When the highest slide number is the file's cue total minus one (nothing was
 //!   added to the file) the global raw index is used as it is. When the file has up to [`MAX_EXTRA_CUES`] more cues than Playback
 //!   numbers (background or blank slides someone added, or slides the template never cues), the numbers are aligned (see
-//!   [`walk::align`], design `SPEC.md`, "Revision 2"). Anything else is a `CueProblem`, said in plain words, and the song falls
-//!   back to bars.
-//! * Bars: the first slide of each section fires at the section start; the other text slides are spread evenly over the
-//!   section (snapped to bar lines when the caller holds the beat grid). Background-only slides are never spread over. This is the
-//!   only part that still reads the sections' times, with the status text.
+//!   [`walk::align`], design `SPEC.md`, "Revision 2"). Anything else is a `CueProblem`, said in plain words, and the song is
+//!   not followed.
 
 pub mod binding;
 pub mod by_section;
@@ -276,8 +272,6 @@ impl SongMap {
 pub enum StepKind {
     /// A Playback lyric cue.
     Cue,
-    /// Spread over the section by bars (no usable cues).
-    Bars,
 }
 
 /// One slide to fire: at `time_s` (Playback's played clock) trigger slide `flat_index` of the `Playback` arrangement.
@@ -299,10 +293,9 @@ pub struct Step {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
     Cues,
-    Bars,
 }
 
-/// Why Playback's cues are not used for a song (it falls back to bars).
+/// Why Playback's cues are not used for a song.
 #[derive(Debug, Clone, PartialEq)]
 pub enum CueProblem {
     /// The library has no lyric cues for the song.
@@ -342,11 +335,13 @@ impl CueProblem {
     }
 }
 
-/// Why a song cannot be followed at all, by cues or by bars.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Why a song cannot be followed.
+#[derive(Debug, Clone, PartialEq)]
 pub enum Unfollowable {
     /// The song file cannot be mapped (see `MapError`): not the arrangement StagePilot wrote.
     File(MapError),
+    /// Playback has no lyric cues that can be placed.
+    Cues(CueProblem),
     /// Playback has no usable section.
     NoSections,
     /// The `Playback` arrangement does not have one entry per Playback section, so it is not the copy of this arrangement.
@@ -357,8 +352,6 @@ pub enum Unfollowable {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Schedule {
     pub source: Source,
-    /// Set when `source` is `Bars`: the test the cues failed.
-    pub cue_problem: Option<CueProblem>,
     /// Ordered by `time_s`.
     pub steps: Vec<Step>,
     pub arrangement_hash: String,
@@ -524,7 +517,7 @@ pub fn cue_plan_in(
     let planned =
         planned.unwrap_or_else(|| exact_or_aligned(map, sections, &sorted, mismatch.clone()));
     // Last try: a series that is no whole number of lines per slide (a real 4 Line series) is followed section by section when
-    // every section fits; else the first refusal stands and the song is followed by bars.
+    // every section fits; else the first refusal stands and the song is not followed.
     let planned = match planned {
         Err(problem) => {
             by_section::by_sections(map, sections, &sorted, mismatch).map_err(|_| problem)
@@ -561,148 +554,46 @@ fn exact_or_aligned(
     walk::exact(map, sections, sorted, mismatch)
 }
 
-/// Even slots over one section, then snapped to bar lines when they can be (see `bars_steps`).
-fn slot_times(start: f64, end: f64, slots: usize, bars: Option<&[f64]>) -> Vec<f64> {
-    let even: Vec<f64> = (0..slots)
-        .map(|i| start + (end - start) * i as f64 / slots as f64)
-        .collect();
-    let Some(bars) = bars else {
-        return even;
-    };
-    // The first slot stays on the section start. The others move to the nearest bar line inside the section, as long as the
-    // result still has every slot later than the one before; otherwise the section keeps its even spread.
-    let mut snapped = even.clone();
-    let mut last = start;
-    for (i, time) in even.iter().enumerate().skip(1) {
-        let nearest = bars
-            .iter()
-            .copied()
-            .filter(|b| b.is_finite() && *b > start && *b < end)
-            .min_by(|a, b| (a - time).abs().total_cmp(&(b - time).abs()));
-        match nearest {
-            Some(bar) if bar > last => {
-                snapped[i] = bar;
-                last = bar;
-            }
-            _ => return even,
-        }
-    }
-    snapped
-}
-
-/// The fallback schedule (rule 2): by section, from the arrangement and the sections. `bars` are the song's bar lines on
-/// Playback's played clock, when the library holds the beat grid.
-///
-/// Per arrangement entry `p` with section `p`: the group's first slide fires at the section start (a blank first slide
-/// clears the screen); the text slides are spread evenly over the section, the first of them on the start. A slide with no
-/// text is never a slot of its own: it fires with the next text slide (which comes after it and so is the one that stays),
-/// or, with no text slide after it, at the end of the section. A group with no text at all fires all its slides at the start.
-pub fn bars_steps(map: &SongMap, sections: &[Section], bars: Option<&[f64]>) -> Vec<Step> {
-    let mut steps = Vec::new();
-    for (entry, section) in sections.iter().enumerate() {
-        let Some(group) = map.arrangement.get(entry).map(|g| &map.groups[*g]) else {
-            break;
-        };
-        let raw_start = map.group_start[map.arrangement[entry]];
-        let base = map.entry_base[entry];
-        let text: Vec<usize> = (0..group.cues).filter(|i| group.has_text[*i]).collect();
-        let slots = if text.is_empty() {
-            Vec::new()
-        } else {
-            slot_times(section.start, section.end, text.len(), bars)
-        };
-        for i in 0..group.cues {
-            let time_s = if text.is_empty() {
-                section.start
-            } else if let Some(slot) = text.iter().position(|t| *t == i) {
-                slots[slot]
-            } else if let Some(next) = text.iter().position(|t| *t > i) {
-                slots[next]
-            } else {
-                section.end
-            };
-            steps.push(Step {
-                time_s,
-                flat_index: base + i,
-                raw: raw_start + i,
-                section_index: entry,
-                playback_section: entry,
-                kind: StepKind::Bars,
-            });
-        }
-    }
-    steps.sort_by(|a, b| {
-        a.time_s
-            .total_cmp(&b.time_s)
-            .then(a.flat_index.cmp(&b.flat_index))
-    });
-    steps
-}
-
-/// The follow schedule and the readiness verdict for one song.
-///
-/// `cues` are Playback's lyric cues (empty when the library has none). With usable cues the schedule is the cues; with none,
-/// or when one of the tests of rule 4 fails, it is the bars schedule and `cue_problem` says which test failed. `Err` when
-/// even the bars cannot be built: the file is not the `Playback` copy, or it does not fit Playback's sections.
+/// The follow schedule for a song. Missing or unusable cues never produce a schedule.
 pub fn build_schedule(
     map: &SongMap,
     sections: &[Section],
     cues: &[LyricCue],
-    bars: Option<&[f64]>,
 ) -> Result<Schedule, Unfollowable> {
-    build_schedule_in(map, sections, &[], cues, bars)
+    build_schedule_in(map, sections, &[], cues)
 }
 
 /// [`build_schedule`] with the original recording's `(from, to)` seconds per section (empty when not known), so a cue list made on
-/// the original clock can be repaired ([`clock`]).
-///
-/// With cues, the sections' times are not used to place them, so the arrangement need not have one entry per Playback section (a
-/// copy built from the cues does not). The bars fallback does need that and says so when it cannot be built.
+/// the original clock can be repaired ([`clock`]). Cue-built copies need not have one entry per Playback section.
 pub fn build_schedule_in(
     map: &SongMap,
     sections: &[Section],
     original: &[Option<(f64, f64)>],
     cues: &[LyricCue],
-    bars: Option<&[f64]>,
 ) -> Result<Schedule, Unfollowable> {
     if sections.is_empty() {
         return Err(Unfollowable::NoSections);
     }
-    let cue_max_slide = cues.iter().map(|c| c.slide).max();
-    let playback_lines = infer_playback_lines_in(map, sections, original, cues);
-    let arrangement_hash = map.arrangement_hash();
-    match cue_plan_in(map, sections, original, cues) {
-        Ok(plan) => Ok(Schedule {
-            source: Source::Cues,
-            cue_problem: None,
-            steps: plan.steps,
-            arrangement_hash,
-            alignment: plan.alignment,
-            playback_lines,
-            cue_max_slide,
-            skipped_cues: plan.skipped,
-            clock_repaired: plan.repaired,
-        }),
-        Err(problem) => {
-            if map.arrangement.len() != sections.len() {
-                return Err(Unfollowable::ArrangementDiffers {
-                    entries: map.arrangement.len(),
-                    sections: sections.len(),
-                });
+    let plan = cue_plan_in(map, sections, original, cues).map_err(|problem| {
+        if map.arrangement.len() != sections.len() {
+            Unfollowable::ArrangementDiffers {
+                entries: map.arrangement.len(),
+                sections: sections.len(),
             }
-            Ok(Schedule {
-                source: Source::Bars,
-                cue_problem: Some(problem),
-                steps: bars_steps(map, sections, bars),
-                arrangement_hash,
-                alignment: None,
-                playback_lines,
-                cue_max_slide,
-                skipped_cues: 0,
-                clock_repaired: false,
-            })
+        } else {
+            Unfollowable::Cues(problem)
         }
-    }
+    })?;
+    Ok(Schedule {
+        source: Source::Cues,
+        steps: plan.steps,
+        arrangement_hash: map.arrangement_hash(),
+        alignment: plan.alignment,
+        playback_lines: infer_playback_lines_in(map, sections, original, cues),
+        cue_max_slide: cues.iter().map(|c| c.slide).max(),
+        skipped_cues: plan.skipped,
+        clock_repaired: plan.repaired,
+    })
 }
 
 /// Playback's lines per slide (1, 2 or 4), worked out from the cues as they come (see [`lines::infer`]); `None` when no template
@@ -731,10 +622,9 @@ pub fn schedule_for_song(
     song: &Song,
     sections: &[Section],
     cues: &[LyricCue],
-    bars: Option<&[f64]>,
 ) -> Result<Schedule, Unfollowable> {
     let map = SongMap::from_song(song).map_err(Unfollowable::File)?;
-    build_schedule(&map, sections, cues, bars)
+    build_schedule(&map, sections, cues)
 }
 
 #[cfg(test)]

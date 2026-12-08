@@ -6,6 +6,26 @@
 
 - **The Library Link says "needs your OK" instead of timing out for days.** On the tracks Mac the helper tried to switch Playback's Remote Connections on 24 times in two days and every time but one reported "took too long", because without macOS's permission the script only waits. Helper 0.5.2 checks the permission first: not allowed means "needs permission" at once, no script, no failure count, one log line. The Playback card shows `Playback Library needs your OK on the Playback computer`, the button **Ask macOS to allow it** (nothing new is asked on its own) and, while Remote Connections is off, `Playback's Remote Connections is off and StagePilot cannot switch it on until you allow it.` An older helper's "took too long" with the permission missing is shown the same way.
 
+## [2.46.2] - 2026-12-08
+
+StagePilot 2.46.2 makes the Auto-Presenter follow Playback by its real lyric cues only, and fixes the two problems found on the December 6 service. It is the first stable release since 2.46.1 and includes release candidates 2.46.2-rc.1 and rc.2.
+
+### Changed
+
+- **The Auto-Presenter never follows a song by bars.** A song without usable Playback lyric cues is not followed at all: nothing is shown for it. The Auto-Presenter card says "Auto-Presenter will follow N of M songs" and, for each song it cannot follow, says plainly why and what to do (for example: choose a ProPresenter Line Template for the song in Playback). The import preview says the same for each song before anything is added. A song you add that way still gets its lyrics in ProPresenter and can be run by hand.
+
+### Fixed
+
+- **Countdowns start again when a saved skip belongs to a song that is not in Sunday's plan.** Such a skip used to make every worship song fail to pair with Playback.
+- **Library Link asks which Playback setlist to use when two share the service date, and remembers your choice across restarts.** It used to take the older one.
+- **After songs are added, StagePilot selects each one in the ProPresenter playlist** (a single click that never shows it on the output) so ProPresenter loads it. If it cannot confirm the selection it warns you and still finishes the import.
+- **A song ProPresenter will not show is named.** The Auto-Presenter says "ProPresenter would not show <song> (it answered 403)" and what to do, instead of a bare error. Every unexpected presentation change after a trigger is written to the log.
+- **The Auto-Presenter places each lyric cue by its slide, in the arrangement's order, not by its time**, follows songs whose first cue comes inside the Count Off, repairs cue lists made while the song was not loaded in Playback, and builds a song's ProPresenter copy from its cues so every cue has a slide to show.
+- **A Playback item that is not a song (a soundbed, a click track) is a plain row** and is never offered as a MultiTracks song.
+- **The Search import never leaves ProPresenter's Search panel open**, and the screen add logs every step, says why it could not move a song, and tries once more.
+
+The release candidates 2.46.2-rc.1 and rc.2 below list the same work as it arrived.
+
 ## [2.46.2-rc.2] - 2026-12-07
 
 ### Fixed

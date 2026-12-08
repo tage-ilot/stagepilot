@@ -9,7 +9,7 @@ use super::paths::{
 use super::protobuf::multitracks_id;
 use super::{
     HostInfo, ImportRequest, IndexEntry, LibraryFile, LinkError, ProPresenterHost, ScreenAdd,
-    SelectOutcome, MAX_FILE_BYTES, PLAYBACK_LIBRARY, SONGS_LIBRARY,
+    ScreenSelect, SelectOutcome, MAX_FILE_BYTES, PLAYBACK_LIBRARY, SONGS_LIBRARY,
 };
 use async_trait::async_trait;
 use sha2::{Digest, Sha256};
@@ -47,6 +47,12 @@ struct State {
     #[allow(clippy::type_complexity)]
     screen_move_effect:
         Option<std::sync::Arc<dyn Fn(&ScreenAdd) -> Result<(), LinkError> + Send + Sync>>,
+    /// Every selection of a playlist row on screen as it was asked; what it answers; how many of the next clicks do not take (the row
+    /// stays unselected); and the row that is selected now.
+    item_selects: Vec<ScreenSelect>,
+    select_item_error: Option<LinkError>,
+    select_item_misses: u32,
+    focused: Option<ScreenSelect>,
     selected: Vec<String>,
     select_tries: bool,
     select_detail: Option<String>,
@@ -210,6 +216,31 @@ impl FakeHost {
         effect: impl Fn(&ScreenAdd) -> Result<(), LinkError> + Send + Sync + 'static,
     ) {
         self.lock().screen_move_effect = Some(std::sync::Arc::new(effect));
+    }
+
+    /// The playlist rows that were selected on screen, as they were asked.
+    pub fn item_selects(&self) -> Vec<ScreenSelect> {
+        self.lock().item_selects.clone()
+    }
+
+    /// Every selection of a playlist row fails with this (`None` clears it).
+    pub fn fail_item_selects(&self, error: Option<LinkError>) {
+        self.lock().select_item_error = error;
+    }
+
+    /// The next `times` clicks on a playlist row are made but do not take: the row is not selected afterwards.
+    pub fn miss_item_selects(&self, times: u32) {
+        self.lock().select_item_misses = times;
+    }
+
+    /// The playlist row that is selected on screen now (what ProPresenter's `/v1/playlist/focused` says).
+    pub fn focused_row(&self) -> Option<ScreenSelect> {
+        self.lock().focused.clone()
+    }
+
+    /// A person (or a test) selects a row by hand.
+    pub fn focus_row(&self, row: Option<ScreenSelect>) {
+        self.lock().focused = row;
     }
 
     /// The libraries `select_library` was asked for.
@@ -478,6 +509,30 @@ impl ProPresenterHost for FakeHost {
 
     async fn screen_locked(&self) -> Option<bool> {
         self.lock().locked
+    }
+
+    async fn select_item_by_screen(&self, request: &ScreenSelect) -> Result<(), LinkError> {
+        let mut s = self.begin(format!(
+            "select_item_by_screen({},{})",
+            request.playlist, request.item
+        ))?;
+        screen_name(&request.item)?;
+        screen_name(&request.playlist)?;
+        if let Some(error) = s.select_item_error.clone() {
+            return Err(error);
+        }
+        if !s.can_import {
+            return Err(LinkError::CannotImport(s.blocker.clone().unwrap_or_else(
+                || "StagePilot may not control ProPresenter on screen.".into(),
+            )));
+        }
+        s.item_selects.push(request.clone());
+        if s.select_item_misses > 0 {
+            s.select_item_misses -= 1;
+        } else {
+            s.focused = Some(request.clone());
+        }
+        Ok(())
     }
 
     async fn select_library(&self, name: &str) -> Result<SelectOutcome, LinkError> {

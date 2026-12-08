@@ -107,11 +107,29 @@ pub struct ActivePlaylist {
     pub item_index: usize,
 }
 
+/// The playlist item that is selected in ProPresenter's main window (`GET /v1/playlist/focused`). Selecting a row shows nothing on
+/// the outputs, so this is how a click on a row is confirmed without triggering anything.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FocusedItem {
+    pub playlist_uuid: String,
+    pub playlist_name: String,
+    pub item_name: String,
+    pub item_index: usize,
+}
+
+/// A presentation identity as reported by ProPresenter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActivePresentation {
+    pub uuid: String,
+    pub name: String,
+}
+
 /// Where ProPresenter's presentation layer is now (`GET /v1/presentation/slide_index`): the active presentation and the
 /// slide in it, counted in the SELECTED arrangement.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SlidePosition {
     pub presentation_uuid: String,
+    pub presentation_name: String,
     pub index: usize,
 }
 
@@ -164,6 +182,13 @@ pub fn parse_layers(value: &Value) -> Option<Layers> {
     })
 }
 
+// Selection requires every layer's state. The existing add still accepts servers that omit camera/audio.
+fn parse_all_layers(value: &Value) -> Option<Layers> {
+    value.get("video_input")?.as_bool()?;
+    value.get("audio")?.as_bool()?;
+    parse_layers(value)
+}
+
 /// An id that is safe to put in a path.
 pub fn plain_id(id: &str) -> Result<&str, ApiError> {
     if id.is_empty() || id.len() > 80 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
@@ -190,15 +215,26 @@ pub trait ProPresenterApi: Send + Sync {
     async fn library(&self, id: &str) -> Result<Vec<LibraryEntry>, ApiError>;
     /// `GET /v1/status/layers`: what is on ProPresenter's outputs right now.
     async fn layers(&self) -> Result<Layers, ApiError>;
+    /// Like `layers`, but fail closed if the response omits video input or audio.
+    async fn all_layers(&self) -> Result<Layers, ApiError> {
+        self.layers().await
+    }
     /// `GET /v1/playlist/active`: the playlist and item last triggered on the presentation layer; `None` when there is none.
     async fn active_playlist(&self) -> Result<Option<ActivePlaylist>, ApiError>;
+    /// `GET /v1/playlist/focused`: the playlist and item that are selected in ProPresenter's window; `None` when there is none.
+    /// It only reads: nothing is triggered or shown.
+    async fn focused_item(&self) -> Result<Option<FocusedItem>, ApiError>;
     /// `GET /v1/playlist/{playlist_id}/{index}/trigger`: shows the item (its first slide) in ProPresenter.
     async fn trigger_playlist_item(&self, playlist_id: &str, index: usize) -> Result<(), ApiError>;
     /// `GET /v1/presentation/active/{index}/trigger`: shows slide `index` of the active presentation, counted in its selected
     /// arrangement (ProPresenter answers 404 for a number that arrangement does not have).
     async fn trigger_slide(&self, index: usize) -> Result<(), ApiError>;
     /// `GET /v1/presentation/active`: the uuid of the active presentation; `None` when there is none.
-    async fn active_presentation(&self) -> Result<Option<String>, ApiError>;
+    async fn active_presentation(&self) -> Result<Option<String>, ApiError> {
+        Ok(self.active_presentation_identity().await?.map(|p| p.uuid))
+    }
+    /// The UUID and name from the same `GET /v1/presentation/active` response.
+    async fn active_presentation_identity(&self) -> Result<Option<ActivePresentation>, ApiError>;
     /// `GET /v1/presentation/slide_index`: the active presentation and its current slide; `None` when there is none.
     async fn slide_position(&self) -> Result<Option<SlidePosition>, ApiError>;
     /// `GET /v1/presentation/{uuid}`: whether ProPresenter has opened this presentation. A file that is listed in a library but
@@ -306,10 +342,29 @@ pub fn parse_active_playlist(value: &Value) -> Option<ActivePlaylist> {
     })
 }
 
+/// Reads `GET /v1/playlist/focused`: `{playlist: {uuid, name, index}, item: {uuid, name, index}}`; a missing or null part is `None`.
+pub fn parse_focused_item(value: &Value) -> Option<FocusedItem> {
+    let playlist = value.get("playlist")?;
+    let item = value.get("item")?;
+    Some(FocusedItem {
+        playlist_uuid: text(playlist, "uuid").filter(|u| !u.is_empty())?,
+        playlist_name: text(playlist, "name").unwrap_or_default(),
+        item_name: text(item, "name")?,
+        item_index: whole(item.get("index")?)?,
+    })
+}
+
 /// Reads `GET /v1/presentation/active`: `{presentation: {id: {uuid, name, index}, groups: [...]}}`; the uuid only.
 pub fn parse_active_presentation(value: &Value) -> Option<String> {
-    let presentation = value.get("presentation")?;
-    text(presentation.get("id")?, "uuid").filter(|u| !u.is_empty())
+    parse_active_presentation_identity(value).map(|p| p.uuid)
+}
+
+fn parse_active_presentation_identity(value: &Value) -> Option<ActivePresentation> {
+    let id = value.get("presentation")?.get("id")?;
+    Some(ActivePresentation {
+        uuid: text(id, "uuid").filter(|u| !u.is_empty())?,
+        name: text(id, "name").unwrap_or_default(),
+    })
 }
 
 /// Reads `GET /v1/presentation/slide_index`: `{presentation_index: {index, presentation_id: {uuid, name, index}} | null}`.
@@ -317,6 +372,7 @@ pub fn parse_slide_position(value: &Value) -> Option<SlidePosition> {
     let at = value.get("presentation_index")?;
     Some(SlidePosition {
         presentation_uuid: text(at.get("presentation_id")?, "uuid").filter(|u| !u.is_empty())?,
+        presentation_name: text(at.get("presentation_id")?, "name").unwrap_or_default(),
         index: whole(at.get("index")?)?,
     })
 }
@@ -460,9 +516,21 @@ impl ProPresenterApi for HttpApi {
         parse_layers(&self.get("/v1/status/layers").await?).ok_or(ApiError::Unreadable)
     }
 
+    async fn all_layers(&self) -> Result<Layers, ApiError> {
+        parse_all_layers(&self.get("/v1/status/layers").await?).ok_or(ApiError::Unreadable)
+    }
+
     async fn active_playlist(&self) -> Result<Option<ActivePlaylist>, ApiError> {
         match self.get("/v1/playlist/active").await {
             Ok(value) => Ok(parse_active_playlist(&value)),
+            Err(ApiError::NotFound) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn focused_item(&self) -> Result<Option<FocusedItem>, ApiError> {
+        match self.get("/v1/playlist/focused").await {
+            Ok(value) => Ok(parse_focused_item(&value)),
             Err(ApiError::NotFound) => Ok(None),
             Err(error) => Err(error),
         }
@@ -488,9 +556,9 @@ impl ProPresenterApi for HttpApi {
         .map(|_| ())
     }
 
-    async fn active_presentation(&self) -> Result<Option<String>, ApiError> {
+    async fn active_presentation_identity(&self) -> Result<Option<ActivePresentation>, ApiError> {
         match self.get("/v1/presentation/active").await {
-            Ok(value) => Ok(parse_active_presentation(&value)),
+            Ok(value) => Ok(parse_active_presentation_identity(&value)),
             Err(ApiError::NotFound) => Ok(None),
             Err(error) => Err(error),
         }
@@ -599,6 +667,28 @@ mod tests {
     }
 
     #[test]
+    fn the_focused_item_is_read_from_the_playlist_and_item_parts() {
+        let focused = json!({"playlist": {"uuid": "P-1", "name": "Sunday", "index": 0}, "item": {"uuid": "I-1", "name": "Amazing Grace", "index": 3}});
+        assert_eq!(
+            parse_focused_item(&focused),
+            Some(FocusedItem {
+                playlist_uuid: "P-1".into(),
+                playlist_name: "Sunday".into(),
+                item_name: "Amazing Grace".into(),
+                item_index: 3
+            })
+        );
+        for bad in [
+            json!({}),
+            json!({"playlist": null, "item": null}),
+            json!({"playlist": {"uuid": "P-1", "name": "S", "index": 0}}),
+            json!({"playlist": {"uuid": "", "name": "S", "index": 0}, "item": {"uuid": "I", "name": "A", "index": 0}}),
+        ] {
+            assert_eq!(parse_focused_item(&bad), None, "{bad}");
+        }
+    }
+
+    #[test]
     fn layers_are_read_as_on_screen_or_not() {
         let rig = json!({"video_input": true, "media": false, "slide": false, "announcements": false,
             "props": false, "messages": false, "audio": true});
@@ -679,6 +769,7 @@ mod tests {
             parse_slide_position(&slide),
             Some(SlidePosition {
                 presentation_uuid: "PU".into(),
+                presentation_name: "Song".into(),
                 index: 13
             })
         );

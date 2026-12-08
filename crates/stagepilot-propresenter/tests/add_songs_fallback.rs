@@ -43,6 +43,7 @@ fn wanted(ref_id: &str, title: &str, position: u32, id: u64, names: &[&str]) -> 
         key: Some("Eb".to_string()),
         sections: names.iter().map(|s| (*s).to_string()).collect(),
         cues: Vec::new(),
+        follow: None,
         rental_expired: false,
         as_is: false,
         plan_name: None,
@@ -1726,4 +1727,275 @@ async fn two_playlists_with_the_same_name_are_said_in_the_preview() {
         .unwrap_or_else(|| panic!("{:?}", two.warnings));
     assert!(warning.contains("has 2 playlists"), "{warning}");
     assert!(warning.contains("by its name only"), "{warning}");
+}
+
+// ---- BUILD-21B: after the screen add every added song's row is selected, once, and the click is confirmed -----------------------
+
+const ITG_TITLE: &str = "I Thank God";
+const GOG_COPY: &str = "Goodness of God (1)";
+
+fn song<'a>(
+    report: &'a ApplyReport,
+    ref_id: &str,
+) -> &'a stagepilot_propresenter::link::add_songs::SongResult {
+    report.songs.iter().find(|s| s.ref_id == ref_id).unwrap()
+}
+
+fn select_rig() -> Rig {
+    let rig = unopened_rig();
+    rig.api.set_layers(Layers::default());
+    screen_does_it(&rig);
+    rig
+}
+
+fn event_at(events: &[Event], text: &str) -> usize {
+    events
+        .iter()
+        .position(|e| e.text.contains(text))
+        .unwrap_or_else(|| panic!("no event says {text:?}: {events:#?}"))
+}
+
+#[tokio::test]
+async fn the_rows_are_selected_after_the_last_add_and_before_the_read_back_one_click_per_screen_added_song(
+) {
+    let rig = select_rig();
+    let (report, events) = apply_with_log(&rig, &request(&rig, mixed_songs())).await;
+    assert_eq!(report.outcome, ApplyOutcome::Done, "{report:#?}");
+    // One click for each of the two songs the screen added, in plan order, never for the song that went in with the API write.
+    let selects = rig.host.item_selects();
+    let rows: Vec<(&str, &str)> = selects
+        .iter()
+        .map(|s| (s.playlist.as_str(), s.item.as_str()))
+        .collect();
+    assert_eq!(rows, [("Sunday", ITG_COPY), ("Sunday", GOG_COPY)]);
+    // Order: the last add, then the selection, then the read-back.
+    let calls = rig.host.calls();
+    let last_add = calls
+        .iter()
+        .rposition(|c| c.starts_with("playlist_add_by_screen("))
+        .unwrap();
+    let first_select = calls
+        .iter()
+        .position(|c| c.starts_with("select_item_by_screen("))
+        .unwrap();
+    assert!(last_add < first_select, "{calls:?}");
+    let read_back = event_at(&events, "Reading the playlist back");
+    assert!(
+        event_at(&events, "\"Goodness of God (1)\" is in the playlist.")
+            < event_at(
+                &events,
+                "Selected \"I Thank God\" in the playlist so ProPresenter loads it."
+            )
+    );
+    assert!(
+        event_at(
+            &events,
+            "Selected \"Goodness of God\" in the playlist so ProPresenter loads it."
+        ) < read_back
+    );
+    // Said once per song, as a finished step; nothing is a warning when the click was confirmed.
+    let said: Vec<&Event> = events
+        .iter()
+        .filter(|e| e.text.starts_with("Selected \""))
+        .collect();
+    assert_eq!(said.len(), 2, "{events:#?}");
+    assert!(said.iter().all(|e| e.state == StepState::Done));
+    for id in ["1", "2", "3"] {
+        assert_eq!(song(&report, id).warning, None, "{id}");
+    }
+}
+
+#[tokio::test]
+async fn a_click_is_confirmed_by_the_focused_item_and_never_by_showing_anything() {
+    let rig = select_rig();
+    let report = apply(&rig, &request(&rig, mixed_songs())).await;
+    assert_eq!(report.outcome, ApplyOutcome::Done, "{report:#?}");
+    let api_calls = rig.api.calls();
+    // One read of /v1/playlist/focused per song, and no trigger of any kind.
+    assert_eq!(
+        api_calls
+            .iter()
+            .filter(|c| c.starts_with("focused_item"))
+            .count(),
+        2,
+        "{api_calls:?}"
+    );
+    assert!(rig.api.triggers().is_empty(), "{:?}", rig.api.triggers());
+    // Ends with the last song's row focused, the way ProPresenter says it.
+    let focused = rig.host.focused_row().unwrap();
+    assert_eq!(
+        (focused.playlist.as_str(), focused.item.as_str()),
+        ("Sunday", GOG_COPY)
+    );
+}
+
+#[tokio::test]
+async fn a_click_that_did_not_take_is_made_once_more_and_then_there_is_no_warning() {
+    let rig = select_rig();
+    rig.host.miss_item_selects(1);
+    let report = apply(&rig, &request(&rig, mixed_songs())).await;
+    assert_eq!(report.outcome, ApplyOutcome::Done, "{report:#?}");
+    // The first song needed a second click; the second song one.
+    let rows: Vec<String> = rig
+        .host
+        .item_selects()
+        .into_iter()
+        .map(|s| s.item)
+        .collect();
+    assert_eq!(rows, [ITG_COPY, ITG_COPY, GOG_COPY]);
+    for id in ["1", "2", "3"] {
+        assert_eq!(song(&report, id).warning, None, "{id}");
+    }
+}
+
+#[tokio::test]
+async fn a_click_that_never_takes_is_a_warning_on_the_song_after_two_clicks_never_a_failure() {
+    let rig = select_rig();
+    rig.host.miss_item_selects(100);
+    let (report, events) = apply_with_log(&rig, &request(&rig, mixed_songs())).await;
+    assert_eq!(report.outcome, ApplyOutcome::Done, "{report:#?}");
+    assert!(report.differences.is_empty(), "{:?}", report.differences);
+    // Two clicks for each song, no more.
+    assert_eq!(rig.host.item_selects().len(), 4);
+    for (id, title) in [("1", ITG_TITLE), ("2", "Goodness of God")] {
+        let result = song(&report, id);
+        assert_eq!(result.status, SongStatus::Added, "{id}");
+        assert_eq!(
+            result.warning.as_deref(),
+            Some(format!("ProPresenter may refuse to show {title} until you click it once in the playlist, or restart ProPresenter.").as_str())
+        );
+        assert!(
+            events.iter().any(|e| e.state == StepState::Note
+                && e.text.contains(&format!("\"{title}\""))
+                && e.text.contains("may refuse to show")),
+            "{events:#?}"
+        );
+    }
+    // The song that went in with the API write was never part of it.
+    assert_eq!(song(&report, "3").warning, None);
+}
+
+#[tokio::test]
+async fn nothing_is_clicked_when_something_goes_live_before_the_select_step() {
+    let rig = select_rig();
+    // The last add is made; then the operator puts a slide on the outputs.
+    let (api, playlist) = (rig.api.clone(), rig.playlist.clone());
+    rig.host.on_screen_add(move |ask| {
+        assert!(api.add_with_arrangement(&playlist, &ask.library, &ask.item, "Playback"));
+        if let Some(after) = &ask.after {
+            api.move_after(&playlist, &ask.item, Some(after));
+        }
+        if ask.item == GOG_COPY {
+            api.set_layers(Layers {
+                slide: true,
+                ..Layers::default()
+            });
+        }
+        Ok(())
+    });
+    let (report, events) = apply_with_log(&rig, &request(&rig, mixed_songs())).await;
+    // A note, not an error: the songs are in, the read-back says it, the rows were just not clicked.
+    assert_eq!(report.outcome, ApplyOutcome::Done, "{report:#?}");
+    assert!(
+        rig.host.item_selects().is_empty(),
+        "{:?}",
+        rig.host.item_selects()
+    );
+    let note = events
+        .iter()
+        .find(|e| e.text.starts_with("Did not complete playlist selection"))
+        .unwrap_or_else(|| panic!("{events:#?}"));
+    assert_eq!(note.state, StepState::Note);
+    assert!(
+        note.text.contains("showing something on screen"),
+        "{}",
+        note.text
+    );
+    for id in ["1", "2", "3"] {
+        assert_eq!(song(&report, id).warning, None, "{id}");
+    }
+}
+
+#[tokio::test]
+async fn a_camera_sent_live_before_selection_also_skips_the_clicks() {
+    let rig = select_rig();
+    let (api, playlist) = (rig.api.clone(), rig.playlist.clone());
+    rig.host.on_screen_add(move |ask| {
+        assert!(api.add_with_arrangement(&playlist, &ask.library, &ask.item, "Playback"));
+        if let Some(after) = &ask.after {
+            api.move_after(&playlist, &ask.item, Some(after));
+        }
+        if ask.item == GOG_COPY {
+            api.set_layers(Layers {
+                video_input: true,
+                ..Layers::default()
+            });
+        }
+        Ok(())
+    });
+    let (report, events) = apply_with_log(&rig, &request(&rig, mixed_songs())).await;
+    assert_eq!(report.outcome, ApplyOutcome::Done);
+    assert!(rig.host.item_selects().is_empty());
+    assert!(events
+        .iter()
+        .any(|e| e.state == StepState::Note && e.text.contains("video input")));
+}
+
+#[tokio::test]
+async fn a_computer_that_cannot_select_a_row_skips_the_step_with_a_note_and_no_warning() {
+    let rig = select_rig();
+    rig.host.fail_item_selects(Some(LinkError::CannotImport(
+        "Importing a song needs a Mac; this computer is not one.".into(),
+    )));
+    let (report, events) = apply_with_log(&rig, &request(&rig, mixed_songs())).await;
+    assert_eq!(report.outcome, ApplyOutcome::Done, "{report:#?}");
+    assert!(rig.host.item_selects().is_empty());
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e.text.starts_with("Did not select the new songs"))
+            .count(),
+        1,
+        "{events:#?}"
+    );
+    for id in ["1", "2", "3"] {
+        assert_eq!(song(&report, id).warning, None, "{id}");
+    }
+}
+
+#[tokio::test]
+async fn a_click_the_script_could_not_make_is_tried_once_more_and_then_a_warning() {
+    let rig = select_rig();
+    rig.host.fail_item_selects(Some(LinkError::Screen {
+        step: "find the song's row".into(),
+        message: "The song's row is not in the playlist panel on screen.".into(),
+    }));
+    let report = apply(&rig, &request(&rig, mixed_songs())).await;
+    assert_eq!(report.outcome, ApplyOutcome::Done, "{report:#?}");
+    assert!(song(&report, "1")
+        .warning
+        .as_deref()
+        .is_some_and(|w| w.contains("may refuse to show I Thank God")));
+    assert!(song(&report, "2")
+        .warning
+        .as_deref()
+        .is_some_and(|w| w.contains("may refuse to show Goodness of God")));
+}
+
+#[tokio::test]
+async fn a_song_that_went_in_with_the_api_write_or_was_already_there_is_never_selected() {
+    // Nothing unopened: the normal write works and the screen is never used, so no row is ever clicked.
+    let rig = rig_from(sunday_host());
+    let report = apply(&rig, &request(&rig, vec![sunday_songs().remove(1)])).await;
+    assert_eq!(report.outcome, ApplyOutcome::Done, "{report:#?}");
+    assert!(rig.host.screen_adds().is_empty());
+    assert!(rig.host.item_selects().is_empty());
+    // And with the screen add, only the songs it added are (see the order test): the as-is song is not among them.
+    let rig = select_rig();
+    apply(&rig, &request(&rig, mixed_songs())).await;
+    assert!(rig
+        .host
+        .item_selects()
+        .iter()
+        .all(|s| s.item != "Fathers House"));
 }

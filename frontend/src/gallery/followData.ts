@@ -15,12 +15,12 @@ const songs = (...verdicts: Verdict[]): FollowSong[] => TITLES.map((title, i) =>
 }));
 
 const CUES: Verdict = { code: "cues", text: "Following by Playback cues", following: "cues" };
-const NO_CUES: Verdict = { code: "bars", text: "Following by bars (no Playback cues)", following: "bars", advice: "No cues: in Playback choose a ProPresenter 1 Line Template for this song", lines_per_slide: 1, template: "ProPresenter 1 Line Template" };
+const NO_CUES: Verdict = { code: "no_cues", text: "Not available: Playback has no lyric cues for this song", following: null, advice: "In Playback open the song, Lyrics Bus, and choose a ProPresenter 1 Line Template. If Playback only offers \"Request Production Cues\", MultiTracks has not made cues for this song yet.", lines_per_slide: 1, template: "ProPresenter 1 Line Template" };
 /** A song file with two lines of text per slide: the recommended template is the 2 Line one. */
-const NO_CUES_TWO: Verdict = { ...NO_CUES, advice: "No cues: in Playback choose the ProPresenter 2 Line Template for this song", lines_per_slide: 2, template: "ProPresenter 2 Line Template" };
+const NO_CUES_TWO: Verdict = { ...NO_CUES, advice: "In Playback open the song, Lyrics Bus, and choose the ProPresenter 2 Line Template. If Playback only offers \"Request Production Cues\", MultiTracks has not made cues for this song yet.", lines_per_slide: 2, template: "ProPresenter 2 Line Template" };
 /** A song file with three lines per slide: Playback has no such template, so the fix says to pick the one that matches the file. */
-const NO_CUES_ODD: Verdict = { ...NO_CUES, advice: "No cues: in Playback choose a ProPresenter Line Template that matches the file for this song", lines_per_slide: 3, template: null };
-const MISMATCH: Verdict = { code: "cues_do_not_match", text: "Cues do not match the file (cues go to slide 30, file has 54 cues)", following: "bars", advice: "In Playback choose the ProPresenter 2 Line Template for this song", lines_per_slide: 2, template: "ProPresenter 2 Line Template" };
+const NO_CUES_ODD: Verdict = { ...NO_CUES, advice: "In Playback open the song, Lyrics Bus, and choose a ProPresenter Line Template that matches the file. If Playback only offers \"Request Production Cues\", MultiTracks has not made cues for this song yet.", lines_per_slide: 3, template: null };
+const MISMATCH: Verdict = { code: "cues_do_not_match", text: "Not available: the cues do not match the file (cues go to slide 30, file has 54 cues)", following: null, advice: "In Playback choose the ProPresenter 2 Line Template for this song", lines_per_slide: 2, template: "ProPresenter 2 Line Template" };
 const ALIGNED: Verdict = { code: "cues_aligned", text: "Following by Playback cues, aligned with extra slides (check the first slide of Verse 1)", following: "cues" };
 /** The cues were made while the song was not loaded in Playback (the original recording's clock): the times were repaired and the one cue of a cut section skipped. */
 const REPAIRED: Verdict = { code: "cues_repaired", text: "Following by Playback cues (the cues were made while this song was not loaded in Playback: times repaired; 1 cue of a cut section skipped)", following: "cues" };
@@ -36,9 +36,13 @@ const SWITCH_OFF: Verdict = { code: CUES_OFF, text: "Switch is off" };
 const LINK_GONE: Verdict = { code: "link_not_ready", text: "ProPresenter Link not ready" };
 const LIBRARY_GONE: Verdict = { code: "library_not_ready", text: "Playback's Library Link not ready" };
 
-const status = (over: Partial<FollowStatus>): FollowStatus => ({
-  enabled: true, offset_ms: 0, state: "idle", message: "Nothing to follow", song: null, section: null, slide: null, hold_reason: null, can_try_again: false, recent_triggers: [], songs: songs(CUES), ...over,
-});
+const status = (over: Partial<FollowStatus>): FollowStatus => {
+  const rows = over.songs ?? songs(CUES);
+  const not_available = rows.filter((song) => !song.following).map(({ key, title, code, text, advice }) => ({ key, title, code, text, advice }));
+  return {
+  enabled: true, offset_ms: 0, state: "idle", message: "Nothing to follow", song: null, section: null, slide: null, hold_reason: null, can_try_again: false, recent_triggers: [], songs: rows, summary: { total: rows.length, followable: rows.length - not_available.length, not_available }, ...over,
+  };
+};
 const playing = { song: { key: "k1", title: "Holy Forever" }, section: { index: 3, name: "Chorus" } };
 
 export const FOLLOW_STATUS = {

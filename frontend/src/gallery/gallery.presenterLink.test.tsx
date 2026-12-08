@@ -134,6 +134,9 @@ describe("the Presenter Link states", { timeout: 450000 }, () => {
     const phrases = within(sample("playback-stopped")).getAllByTestId("add-songs-phrase").map((node) => node.textContent);
     expect(phrases).toContain("Interlude (3rd use): 2nd group");
     expect(phrases).toContain("Missing: Bridge");
+    const preview = within(sample("playback-stopped")).getAllByTestId("add-songs-preview-song");
+    expect(within(preview[0]!).getByTestId("add-songs-auto-presenter")).toHaveTextContent("Auto-Presenter: will follow this song");
+    expect(within(preview[1]!).getByTestId("add-songs-auto-presenter")).toHaveTextContent("Auto-Presenter: not available. Playback has no lyric cues for this song. In Playback open the song, Lyrics Bus, and choose a ProPresenter 1 Line Template.");
   });
 
   it("Pick one: the card has the files as radio buttons under the title and nothing was imported", async () => {

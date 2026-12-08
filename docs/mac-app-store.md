@@ -156,7 +156,7 @@ its own keychain item, never in `settings.json`, and never answers, logs or diag
 (the same HMAC the Playback Library helper uses, plus a one-use nonce). A wrong signature, a time more than a minute from the
 Companion's clock, a repeated nonce, a `Host` that is not loopback and a body over 16 KB are refused with a plain answer and
 nothing is done. The only routes are `GET /health` (name, version, whether a key exists; nothing secret) and `POST /v1/` +
-`check_access`, `screen_is_free`, `select_library`, `search_import`, `playlist_add`. It never runs a script or a command it is
+`check_access`, `screen_is_free`, `select_library`, `search_import`, `playlist_add`, `playlist_move`, `select_item`. It never runs a script or a command it is
 sent: the scripts are the ones bundled in `stagepilot-propresenter` (`assets/gui`), started by the same `MacScreen` the direct
 edition uses, and every value passes the Presenter Link's own checks (`validate_*` in `link/companion.rs`) first. One screen job
 at a time.

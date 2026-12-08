@@ -19,8 +19,9 @@ use super::apply::{
 };
 use super::plan::{item_name, items_of};
 use super::{AddSongs, Plan};
-use crate::link::api::retry_while_unauthorised;
-use crate::link::{ScreenAdd, PLAYBACK_LIBRARY};
+use crate::link::api::{retry_while_unauthorised, FocusedItem};
+use crate::link::screen::log_screen_step;
+use crate::link::{LinkError, ScreenAdd, ScreenSelect, PLAYBACK_LIBRARY};
 use serde_json::Value;
 
 /// Why the screen fallback was not even started. Nothing was touched; the normal refusal stands, with the reason added.
@@ -319,6 +320,22 @@ impl AddSongs {
             }
         }
 
+        // 3b. select every song the screen added (one single click each), before the read-back says how it went
+        let to_select: Vec<SelectTarget> = kept
+            .iter()
+            .enumerate()
+            .filter(|(_, (ref_id, _, _))| screen_done.iter().any(|(r, _)| r == ref_id))
+            .map(|(n, (ref_id, item, _))| SelectTarget {
+                ref_id: ref_id.clone(),
+                name: item_name(item),
+                planned: job.at.min(job.items.len()) + n,
+            })
+            .collect();
+        if !to_select.is_empty() {
+            self.select_added(run, job, guard, &playlist_name, &to_select, results)
+                .await;
+        }
+
         // 4. read it back and say what differs
         run.say(
             None,
@@ -519,6 +536,146 @@ impl AddSongs {
                 report.differences.len()
             ));
             Ok((ApplyOutcome::DoneWithDifferences, message))
+        }
+    }
+}
+
+/// A song the screen added, whose row is to be selected: its `ref_id`, its row's name and the place the plan gave it.
+struct SelectTarget {
+    ref_id: String,
+    name: String,
+    planned: usize,
+}
+
+/// The playlist, the row's name and the index the plan wrote must all match.
+fn focus_is(focused: &FocusedItem, playlist_id: &str, target: &SelectTarget) -> bool {
+    focused.playlist_uuid.eq_ignore_ascii_case(playlist_id)
+        && focused.item_name == target.name
+        && focused.item_index == target.planned
+}
+
+/// What a person is told when the click on a song's row could not be confirmed. Facts and the two remedies that worked, no cause.
+fn unconfirmed_words(title: &str) -> String {
+    format!(
+        "ProPresenter may refuse to show {title} until you click it once in the playlist, or restart ProPresenter."
+    )
+}
+
+impl AddSongs {
+    /// Selects the row of every song the screen added, one single click each (nothing is shown or triggered), and confirms each click
+    /// with ProPresenter's focused playlist item. Never an error: a click that is not confirmed is a warning on the song, and nothing
+    /// runs while something is live, the screen is locked, a song plays, or the computer cannot do it.
+    async fn select_added(
+        &self,
+        run: &Run<'_>,
+        job: &ScreenJob<'_>,
+        guard: &dyn Guard,
+        playlist_name: &str,
+        targets: &[SelectTarget],
+        results: &mut [SongResult],
+    ) {
+        let say = |ref_id: Option<&str>, state: StepState, text: String| {
+            run.say(ref_id, Step::Playlist, state, text);
+        };
+        for (n, target) in targets.iter().enumerate() {
+            let title = results
+                .iter()
+                .find(|r| r.ref_id == target.ref_id)
+                .map_or_else(|| target.name.clone(), |r| r.title.clone());
+            let asked = ScreenSelect {
+                playlist: playlist_name.to_string(),
+                item: target.name.clone(),
+            };
+            let mut confirmed = false;
+            let mut clicked = false;
+            // One click, and one more when the first was not confirmed.
+            for attempt in 1..=2 {
+                let started = std::time::Instant::now();
+                // Reuse the existing precondition, requiring every layer off immediately before either click.
+                let skip = if let Err(why) = guard.check() {
+                    Some(why)
+                } else {
+                    self.screen_problem_with_layers(true)
+                        .await
+                        .map(|block| block.text)
+                };
+                if let Some(why) = skip {
+                    log_screen_step("select_item", &why, started.elapsed());
+                    say(
+                        None,
+                        StepState::Note,
+                        format!(
+                            "Did not complete playlist selection for {} song(s): {why}",
+                            targets.len() - n
+                        ),
+                    );
+                    return;
+                }
+                match self.host.select_item_by_screen(&asked).await {
+                    Ok(()) => clicked = true,
+                    Err(error @ (LinkError::CannotImport(_) | LinkError::Busy(_))) => {
+                        // Nothing was clicked and a second try would say the same: this computer does not do it.
+                        log_screen_step("select_item", &error.words(), started.elapsed());
+                        say(
+                            None,
+                            StepState::Note,
+                            format!(
+                                "Did not select the new songs in the playlist: {}",
+                                error.words()
+                            ),
+                        );
+                        return;
+                    }
+                    Err(error) => {
+                        log_screen_step(
+                            "select_item",
+                            &format!("attempt {attempt}: {}", error.words()),
+                            started.elapsed(),
+                        );
+                        continue;
+                    }
+                }
+                let focused = self.api.focused_item().await;
+                confirmed =
+                    matches!(&focused, Ok(Some(f)) if focus_is(f, &job.plan.playlist.id, target));
+                let seen = match &focused {
+                    Ok(Some(f)) => format!("focused \"{}\" at {}", f.item_name, f.item_index),
+                    Ok(None) => "nothing is focused".to_string(),
+                    Err(error) => error.words(),
+                };
+                log_screen_step(
+                    "select_item",
+                    &format!("attempt {attempt}: clicked; /playlist/focused says {seen}; confirmed {confirmed}"),
+                    started.elapsed(),
+                );
+                if confirmed {
+                    break;
+                }
+            }
+            if confirmed {
+                say(
+                    Some(&target.ref_id),
+                    StepState::Done,
+                    format!("Selected \"{title}\" in the playlist so ProPresenter loads it."),
+                );
+            } else {
+                let words = unconfirmed_words(&title);
+                say(
+                    Some(&target.ref_id),
+                    StepState::Note,
+                    if clicked {
+                        format!("Selected \"{title}\" in the playlist, but ProPresenter did not say it is selected. {words}")
+                    } else {
+                        format!("Could not select \"{title}\" in the playlist. {words}")
+                    },
+                );
+                if let Some(result) = results.iter_mut().find(|r| r.ref_id == target.ref_id) {
+                    result.warning = Some(match result.warning.take() {
+                        Some(earlier) => format!("{earlier} {words}"),
+                        None => words,
+                    });
+                }
+            }
         }
     }
 }

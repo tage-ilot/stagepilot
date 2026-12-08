@@ -1,11 +1,13 @@
 //! Doing it: the backup, the files, the wait for ProPresenter to load them, the one playlist write and the read-back.
 
+use super::plan::follow_copy;
 use super::plan::{insert_position, item_kind, item_name, item_uuids, items_of};
 use super::screen_add::{ScreenJob, Unavailable};
 use super::{
     guesses_of, AddSongs, FallbackKind, FallbackOffer, Plan, PlanError, PlanRequest, SongAction,
     SongGuess, SongPlan, WantedSong, PLAYBACK_ARRANGEMENT,
 };
+use crate::follow::prepare::{AutoPresenterVerdict, Readiness};
 use crate::link::api::{retry_while_unauthorised, ApiError, LibraryEntry};
 use crate::link::{ImportRequest, LinkError, SelectOutcome, PLAYBACK_LIBRARY, SONGS_LIBRARY};
 use crate::pro_file::{build_copy_for_cues, CopyRequest, KeyOutcome, ProError};
@@ -141,6 +143,7 @@ pub enum SongStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[ts(export, rename = "AddSongsSongResult")]
 pub struct SongResult {
+    pub auto_presenter: AutoPresenterVerdict,
     pub ref_id: String,
     pub title: String,
     pub status: SongStatus,
@@ -639,6 +642,7 @@ impl AddSongs {
             .songs
             .iter()
             .map(|s| SongResult {
+                auto_presenter: s.auto_presenter.clone(),
                 ref_id: s.ref_id.clone(),
                 title: s.title.clone(),
                 status: if skip.contains(&s.ref_id)
@@ -883,7 +887,7 @@ impl AddSongs {
                             "Using the copy \"{stem}\" that is already in the Playback library."
                         ),
                     );
-                    Ok((stem, Vec::new()))
+                    Ok((stem, Vec::new(), song.auto_presenter.clone()))
                 }
                 (Some(_), SongAction::AsIs) => {
                     let stem = song.file.clone().unwrap_or_default();
@@ -897,7 +901,7 @@ impl AddSongs {
                     );
                     arrangements
                         .insert(song.ref_id.clone(), self.selected_arrangement(&stem).await);
-                    Ok((stem, Vec::new()))
+                    Ok((stem, Vec::new(), song.auto_presenter.clone()))
                 }
                 (Some(wanted), SongAction::Copy | SongAction::ImportThenCopy) => {
                     self.make_song(
@@ -913,7 +917,8 @@ impl AddSongs {
                 _ => Err(failure("not_possible", "This song cannot be added.")),
             };
             match result {
-                Ok((stem, guesses)) => {
+                Ok((stem, guesses, auto_presenter)) => {
+                    results[at].auto_presenter = auto_presenter;
                     results[at].file = Some(stem.clone());
                     results[at].text = match (song.action, song.via) {
                         (SongAction::AsIs, _) => {
@@ -1436,7 +1441,7 @@ impl AddSongs {
         playlist_id: &str,
         items_before: usize,
         differences: &mut Vec<String>,
-    ) -> Result<(String, Vec<SongGuess>), Failure> {
+    ) -> Result<(String, Vec<SongGuess>, AutoPresenterVerdict), Failure> {
         let id = wanted.content_id.ok_or_else(|| {
             failure(
                 "no_id",
@@ -1570,11 +1575,16 @@ impl AddSongs {
                         StepState::Done,
                         format!("Made \"{name}\" in the Playback library.{key}{count_off}"),
                     );
-                    return Ok((name, guesses));
+                    let verdict = crate::pro_file::Song::read(&bytes)
+                        .map(|copy| follow_copy(wanted, &copy))
+                        .unwrap_or_else(|_| {
+                            AutoPresenterVerdict::new(&Readiness::ArrangementChanged, None)
+                        });
+                    return Ok((name, guesses, verdict));
                 }
                 Err(LinkError::AlreadyExists(_)) => {
                     // Taken since the preview: the same song already says the right thing (an earlier try), or the next number.
-                    if self.same_copy_exists(&name, id, wanted).await {
+                    if let Some(copy) = self.same_copy(&name, id, wanted).await {
                         run.say(
                             ref_id,
                             Step::Copy,
@@ -1583,7 +1593,7 @@ impl AddSongs {
                                 "\"{name}\" is already there and plays this arrangement; using it."
                             ),
                         );
-                        return Ok((name, guesses));
+                        return Ok((name, guesses, follow_copy(wanted, &copy)));
                     }
                     name = super::plan::copy_file_name(&base, next_number(&name) + attempt);
                 }
@@ -1598,6 +1608,11 @@ impl AddSongs {
 
     /// Why the screen cannot be used now, when it cannot: locked, StagePilot not allowed to control ProPresenter, or something live.
     pub(super) async fn screen_problem(&self) -> Option<Block> {
+        self.screen_problem_with_layers(false).await
+    }
+
+    /// Selection is stricter than the existing screen add: do not click if any layer (including audio or video input) is on.
+    pub(super) async fn screen_problem_with_layers(&self, all_layers: bool) -> Option<Block> {
         if self.host.screen_locked().await == Some(true) {
             return Some(Block {
                 code: "screen_locked",
@@ -1624,7 +1639,7 @@ impl AddSongs {
                 });
             }
         }
-        match self.screen_is_free().await {
+        match self.check_screen_layers(all_layers).await {
             Ok(()) => None,
             Err(failed) => Some(Block {
                 code: "live_on_screen",
@@ -1696,9 +1711,25 @@ impl AddSongs {
     /// all off; a camera input and audio do not count). An answer that cannot be read counts as live. Asked right before every
     /// screen step: nothing is typed or clicked unless this said yes.
     pub(super) async fn screen_is_free(&self) -> Result<(), Failure> {
-        match self.api.layers().await {
+        self.check_screen_layers(false).await
+    }
+
+    /// The optional selection step requires *all* layers off, including video input and audio.
+    async fn check_screen_layers(&self, all_layers: bool) -> Result<(), Failure> {
+        let layers = if all_layers {
+            self.api.all_layers().await
+        } else {
+            self.api.layers().await
+        };
+        match layers {
             Ok(layers) => {
-                let showing = layers.on_screen();
+                let mut showing = layers.on_screen();
+                if all_layers && layers.video_input {
+                    showing.push("video input");
+                }
+                if all_layers && layers.audio {
+                    showing.push("audio");
+                }
                 if showing.is_empty() {
                     Ok(())
                 } else {
@@ -1751,15 +1782,18 @@ impl AddSongs {
             .unwrap_or_default()
     }
 
-    async fn same_copy_exists(&self, stem: &str, id: u64, wanted: &WantedSong) -> bool {
-        let file = format!("{stem}.pro");
-        let Ok(bytes) = self.host.read_file(PLAYBACK_LIBRARY, &file).await else {
-            return false;
-        };
-        crate::pro_file::Song::read(&bytes).is_ok_and(|song| {
-            song.multitracks_id == Some(id)
-                && song.already_plays_with(&wanted.sections, &wanted.cues, wanted.key.as_deref())
-        })
+    async fn same_copy(
+        &self,
+        stem: &str,
+        id: u64,
+        wanted: &WantedSong,
+    ) -> Option<crate::pro_file::Song> {
+        let song = self
+            .song_of(PLAYBACK_LIBRARY, &format!("{stem}.pro"))
+            .await?;
+        (song.multitracks_id == Some(id)
+            && song.already_plays_with(&wanted.sections, &wanted.cues, wanted.key.as_deref()))
+        .then_some(song)
     }
 
     /// Waits until every `(ref_id, file)` has an id in ProPresenter's Playback library. Selects the library on screen once.

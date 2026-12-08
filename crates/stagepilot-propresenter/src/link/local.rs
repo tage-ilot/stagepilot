@@ -14,7 +14,8 @@ use super::protobuf::multitracks_id_of_file;
 use super::screen::{CompanionScreen, MacScreen, Screen, NOT_A_MAC};
 use super::{
     HostInfo, ImportRequest, IndexEntry, LibraryFile, LinkError, ProPresenterHost, ScreenAdd,
-    SelectOutcome, IMPORT_WAIT_SECONDS, MAX_FILE_BYTES, PLAYBACK_LIBRARY, SONGS_LIBRARY,
+    ScreenSelect, SelectOutcome, IMPORT_WAIT_SECONDS, MAX_FILE_BYTES, PLAYBACK_LIBRARY,
+    SONGS_LIBRARY,
 };
 use async_trait::async_trait;
 use sha2::{Digest, Sha256};
@@ -679,6 +680,24 @@ impl ProPresenterHost for LocalHost {
             ));
         };
         self.screen.playlist_move(request).await
+    }
+
+    async fn select_item_by_screen(&self, request: &ScreenSelect) -> Result<(), LinkError> {
+        screen_name(&request.item)?;
+        screen_name(&request.playlist)?;
+        let (can_control, blocker) = self.screen.access().await;
+        if !can_control {
+            return Err(LinkError::CannotImport(
+                blocker.unwrap_or_else(|| NOT_A_MAC.to_string()),
+            ));
+        }
+        // One screen job at a time, the same lock as an import.
+        let Ok(_one_at_a_time) = self.one_import.try_lock() else {
+            return Err(LinkError::Busy(
+                "Another job is using ProPresenter's screen right now.".into(),
+            ));
+        };
+        self.screen.select_item(request).await
     }
 
     async fn screen_locked(&self) -> Option<bool> {
