@@ -179,14 +179,38 @@ pub fn parse_playback_remote(value: &Value) -> Option<PlaybackRemote> {
         "failed" => RemoteState::Failed,
         _ => return None,
     };
+    let listening = object.get("listening").and_then(Value::as_bool);
+    let auto = object.get("auto").and_then(Value::as_bool).unwrap_or(false);
+    let permission = permission_of(object.get("permission"));
+    let mut message = text_of(&object, "message").map(|m| m.chars().take(200).collect());
+    // Helper 0.5.1 ran its script into the timeout when macOS had not allowed it and reported `failed` (the rig's 23 "took too
+    // long" in two days) while its own `permission` said `not_granted`. Whatever the helper tried, a missing permission is what the
+    // person has to act on, so the state is `needs_permission` (the helper's sentence about the attempt is dropped). A helper that
+    // is not allowed to switch by itself (`auto` false), a port that answers, a Playback that is not running and a permission that
+    // is granted or unknown keep what the helper said.
+    let state = if auto
+        && listening != Some(true)
+        && matches!(
+            permission,
+            Some(PermissionState::NotGranted | PermissionState::Asked)
+        )
+        && matches!(
+            state,
+            RemoteState::Off | RemoteState::Switching | RemoteState::UserBusy | RemoteState::Failed
+        ) {
+        message = None;
+        RemoteState::NeedsPermission
+    } else {
+        state
+    };
     Some(PlaybackRemote {
-        listening: object.get("listening").and_then(Value::as_bool),
-        auto: object.get("auto").and_then(Value::as_bool).unwrap_or(false),
+        listening,
+        auto,
         state,
-        message: text_of(&object, "message").map(|m| m.chars().take(200).collect()),
+        message,
         last_attempt_utc: text_of(&object, "last_attempt_utc")
             .map(|m| m.chars().take(40).collect()),
-        permission: permission_of(object.get("permission")),
+        permission,
     })
 }
 
@@ -2325,6 +2349,88 @@ mod tests {
                 .get("permission")
                 .is_none());
         }
+    }
+
+    #[test]
+    fn a_missing_permission_is_needs_permission_whatever_the_helper_tried() {
+        let read = |state: &str, listening: Value, auto: bool, permission: Value| {
+            parse_playback_remote(&json!({"playback_remote": {
+                "state": state, "listening": listening, "auto": auto, "permission": permission,
+                "message": "Switching Remote Connections took too long and was stopped."
+            }}))
+            .unwrap()
+        };
+        // Helper 0.5.1 on the tracks Mac: `failed` (timeout) with the permission not granted.
+        for state in [
+            "failed",
+            "off",
+            "switching",
+            "user_busy",
+            "needs_permission",
+        ] {
+            for permission in ["not_granted", "asked"] {
+                let remote = read(state, json!(false), true, json!(permission));
+                assert_eq!(
+                    remote.state,
+                    RemoteState::NeedsPermission,
+                    "{state} {permission}"
+                );
+                if state != "needs_permission" {
+                    assert_eq!(
+                        remote.message, None,
+                        "{state}: the attempt's sentence is dropped"
+                    );
+                }
+            }
+        }
+        // Not listening and not known to listen (null) both count; everything else is left as the helper said it.
+        assert_eq!(
+            read("failed", json!(null), true, json!("not_granted")).state,
+            RemoteState::NeedsPermission
+        );
+        for (state, listening, auto, permission, expect) in [
+            ("on", json!(true), true, "not_granted", RemoteState::On),
+            (
+                "failed",
+                json!(true),
+                true,
+                "not_granted",
+                RemoteState::Failed,
+            ),
+            ("failed", json!(false), true, "granted", RemoteState::Failed),
+            ("failed", json!(false), true, "unknown", RemoteState::Failed),
+            (
+                "failed",
+                json!(false),
+                false,
+                "not_granted",
+                RemoteState::Failed,
+            ),
+            ("off", json!(false), false, "not_granted", RemoteState::Off),
+            (
+                "playback_not_running",
+                json!(false),
+                true,
+                "not_granted",
+                RemoteState::PlaybackNotRunning,
+            ),
+        ] {
+            let remote = read(state, listening.clone(), auto, json!(permission));
+            assert_eq!(
+                remote.state, expect,
+                "{state} {listening} {auto} {permission}"
+            );
+            assert!(
+                remote.message.is_some(),
+                "{state}: the helper's sentence stays"
+            );
+        }
+        // A helper that does not say the permission (before 0.5.1) is not second-guessed.
+        let older = parse_playback_remote(
+            &json!({"playback_remote": {"state": "failed", "auto": true, "listening": false}}),
+        )
+        .unwrap();
+        assert_eq!(older.state, RemoteState::Failed);
     }
 
     #[test]

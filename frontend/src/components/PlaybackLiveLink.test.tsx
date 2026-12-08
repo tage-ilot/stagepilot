@@ -370,6 +370,38 @@ describe("Playback Live Link: asking macOS for the permission (helper 0.5.1)", (
     expect(line("playback-banner").textContent).not.toContain("System Settings");
   });
 
+  it("needs_permission: one warning chip with its mark and words, the Remote Connections is off sentence, and the one existing button", async () => {
+    const library = withPermission("not_granted");
+    render(<PlaybackLiveLink library={library} playback={refusedController()} />);
+    const chips = within(block()).getAllByTestId("library-link-permission-chip");
+    expect(chips).toHaveLength(1);
+    expect(chips[0]).toHaveTextContent("!Playback Library needs your OK on the Playback computer");
+    expect(chips[0]).toHaveAttribute("data-tone", "warning");
+    expect(within(block()).getByTestId("library-link-remote-off").textContent).toBe("Playback's Remote Connections is off and StagePilot cannot switch it on until you allow it.");
+    const buttons = within(block()).getAllByRole("button", { name: "Ask macOS to allow it" });
+    expect(buttons).toHaveLength(1);
+    await userEvent.click(buttons[0]!);
+    expect(library.askPermission).toHaveBeenCalledTimes(1);
+  });
+
+  it("needs_permission while the window is waiting still has the chip; the off sentence is left out when the port cannot be read", () => {
+    const { rerender } = render(<PlaybackLiveLink library={withPermission("asked")} playback={refusedController()} />);
+    expect(within(block()).getAllByTestId("library-link-permission-chip")).toHaveLength(1);
+    expect(within(block()).getByTestId("library-link-remote-off")).toBeInTheDocument();
+    rerender(<PlaybackLiveLink library={withPermission("not_granted", { listening: null })} playback={refusedController()} />);
+    expect(within(block()).getByTestId("library-link-permission-chip")).toBeInTheDocument();
+    expect(within(block()).queryByTestId("library-link-remote-off")).toBeNull();
+  });
+
+  it("no chip and no sentence once it is allowed, when Remote Connections are on, or for another state", () => {
+    const { rerender } = render(<PlaybackLiveLink library={withPermission("granted", { state: "off" })} playback={refusedController()} />);
+    for (const library of [withPermission("granted", { state: "off" }), withPermission("not_granted", { state: "failed", message: "Switching Remote Connections took too long and was stopped." }), withPermission("not_granted", { state: "on", listening: true })]) {
+      rerender(<PlaybackLiveLink library={library} playback={refusedController()} />);
+      expect(within(block()).queryByTestId("library-link-permission-chip")).toBeNull();
+      expect(within(block()).queryByTestId("library-link-remote-off")).toBeNull();
+    }
+  });
+
   it("says to look for the macOS window while it is asked, and keeps the button for asking again", () => {
     render(<PlaybackLiveLink library={withPermission("asked")} playback={refusedController()} />);
     expect(note()).toHaveTextContent("Look for the macOS window on the Playback computer and click Allow.");
