@@ -7,6 +7,9 @@
 -- At any unexpected thing it stops, presses Cancel on an Import dialog if one is open, closes the Search panel
 -- and prints ERR|<step>|<reason> (every error exit goes through the one handler at the end of `run`, which closes the panel first; when it
 -- cannot be closed the reason says so). On success it prints OK|<name>.pro once the Import dialog has gone.
+-- ProPresenter is made the front app (and waited for, up to about 3 s) before anything is clicked or typed, also when its main window
+-- already exists: its Search panel only appears while it is the active app. The Search button toggles the panel, so it is pressed once;
+-- when no panel appears, the front state and the floating windows are checked before it is pressed one more time.
 -- Nothing is typed blind: before EVERY keystroke the script checks that ProPresenter is the front app and that the
 -- field meant to receive it has the keyboard (assertFocus); after typing it reads the field back and it must hold exactly
 -- what was typed (the song number; the name), the Import dialog's other text fields must still hold what they held before
@@ -207,6 +210,10 @@ on closeEverything(procName)
 	repeat with attempt from 1 to 3
 		set fw to my findWindow(procName, "AXFloatingWindow")
 		if fw is missing value then return true
+		-- A click on the panel's buttons only lands while ProPresenter is the active app (best effort: the panel is closed when it can be).
+		try
+			my bringToFront(procName)
+		end try
 		tell application "System Events"
 			tell process procName
 				if attempt is 1 then
@@ -238,6 +245,86 @@ on closeEverything(procName)
 	end repeat
 	return (my findWindow(procName, "AXFloatingWindow") is missing value)
 end closeEverything
+
+-- ProPresenter is the front app (else the error of bringToFront, or the "not in front" one below).
+on isFrontApp(procName)
+	tell application "System Events"
+		try
+			return ((frontmost of process procName) is true)
+		end try
+	end tell
+	return false
+end isFrontApp
+
+on countWindows(procName, wantedSubrole)
+	set n to 0
+	tell application "System Events"
+		tell process procName
+			repeat with w in windows
+				try
+					if subrole of w is wantedSubrole then set n to n + 1
+				end try
+			end repeat
+		end tell
+	end tell
+	return n
+end countWindows
+
+-- ONE press of the toolbar's Search button (ProPresenter is made the front app first: the panel only appears while it is the
+-- active one). true when the button was found and pressed.
+on pressSearch(procName)
+	my bringToFront(procName)
+	tell application "System Events"
+		tell process procName
+			try
+				click button "Search" of toolbar 1 of window "ProPresenter"
+				return true
+			end try
+			try
+				set els to entire contents of window "ProPresenter"
+				repeat with idx from 1 to (count of els)
+					set e to item idx of els
+					try
+						if role of e is "AXButton" and ((title of e as text) is "Search" or (description of e as text) is "Search") then
+							click e
+							return true
+						end if
+					end try
+				end repeat
+			end try
+		end tell
+	end tell
+	return false
+end pressSearch
+
+-- The Search panel (an AXFloatingWindow), opened with the toolbar's Search button. The button TOGGLES the panel and macOS shows
+-- the panel only while ProPresenter is the active app, so a second press is never made blindly: when no panel appeared, the front
+-- state is read again and the floating windows are counted first (a panel that came late is used as it is), and only then is the
+-- button pressed once more. A panel is never left open here: the caller's handler closes it (closeEverything presses the button
+-- only when a floating window exists). The words say "ProPresenter was not in front" when that is what happened.
+on openSearchPanel(procName)
+	-- A panel that is already open is used as it is (a press would close it).
+	set alreadyOpen to (my findWindow(procName, "AXFloatingWindow") is not missing value)
+	if alreadyOpen then return my findWindow(procName, "AXFloatingWindow")
+	set wasNotFront to false
+	if not (my pressSearch(procName)) then error "The Search button was not found."
+	set fw to my waitForWindow(procName, "AXFloatingWindow", 6)
+	if fw is not missing value then return fw
+	-- Nothing appeared: front state first, then the count, then (only when there is still none) one more press.
+	if not (my isFrontApp(procName)) then set wasNotFront to true
+	my bringToFront(procName)
+	if (my countWindows(procName, "AXFloatingWindow")) is 0 then
+		if not (my pressSearch(procName)) then error "The Search button was not found."
+		set fw to my waitForWindow(procName, "AXFloatingWindow", 6)
+		if fw is not missing value then return fw
+		if not (my isFrontApp(procName)) then set wasNotFront to true
+	else
+		set fw to my findWindow(procName, "AXFloatingWindow")
+		if fw is not missing value then return fw
+	end if
+	if wasNotFront then error "The Search panel did not open because ProPresenter was not in front."
+	error "The Search panel did not open."
+end openSearchPanel
 
 -- The Import dialog's Lines Per Slide slider reads exactly `wantN` (1, 2 or 4).
 on sliderIs(sl, wantN)
@@ -278,12 +365,35 @@ on setSlider(sl, wantN)
 	error "The Lines Per Slide could not be set to " & wantN & ". Nothing was imported."
 end setSlider
 
+-- ProPresenter's floating Search panel and every click and every typed key need ProPresenter to be the ACTIVE app. Before anything is
+-- clicked or typed (also when its main window already exists): ProPresenter is made the front process and the script waits (up to
+-- about 3 s) until `frontmost` reads true; else the one error below and nothing is touched.
+on bringToFront(procName)
+	repeat with attempt from 0 to 12
+		set isFront to false
+		tell application "System Events"
+			try
+				set isFront to (frontmost of process procName)
+			end try
+		end tell
+		if isFront is true then return
+		if attempt is 12 then exit repeat
+		tell application "System Events"
+			try
+				set frontmost of process procName to true
+			end try
+		end tell
+		delay 0.25
+	end repeat
+	error "ProPresenter could not be brought to the front."
+end bringToFront
+
 -- ProPresenter's main window can be closed while the program runs (only a dialog is left): Window > ProPresenter opens it again.
 on ensureMainWindow(procName)
+	my bringToFront(procName)
 	tell application "System Events"
 		tell process procName
 			if exists window "ProPresenter" then return
-			set frontmost to true
 			try
 				click menu item "ProPresenter" of menu "Window" of menu bar 1
 			on error
@@ -293,7 +403,10 @@ on ensureMainWindow(procName)
 	end tell
 	repeat 20 times
 		tell application "System Events" to set isOpen to (exists window "ProPresenter" of process procName)
-		if isOpen then return
+		if isOpen then
+			my bringToFront(procName)
+			return
+		end if
 		delay 0.25
 	end repeat
 	error "ProPresenter's main window did not open."
@@ -332,35 +445,7 @@ on run argv
 		my ensureMainWindow(procName)
 
 		set stepName to "open the Search panel"
-		-- The Search button toggles the panel: when one is already open, it is used as it is (a click would close it).
-		set alreadyOpen to (my findWindow(procName, "AXFloatingWindow") is not missing value)
-		tell application "System Events"
-			tell process procName
-				set clicked to alreadyOpen
-				if not clicked then
-					try
-						click button "Search" of toolbar 1 of window "ProPresenter"
-						set clicked to true
-					end try
-				end if
-				if not clicked then
-					set els to entire contents of window "ProPresenter"
-					repeat with idx from 1 to (count of els)
-						set e to item idx of els
-						try
-							if role of e is "AXButton" and ((title of e as text) is "Search" or (description of e as text) is "Search") then
-								click e
-								set clicked to true
-								exit repeat
-							end if
-						end try
-					end repeat
-				end if
-				if not clicked then error "The Search button was not found."
-			end tell
-		end tell
-		set fw to my waitForWindow(procName, "AXFloatingWindow", 6)
-		if fw is missing value then error "The Search panel did not open."
+		set fw to my openSearchPanel(procName)
 
 		set stepName to "choose the MultiTracks source"
 		tell application "System Events"

@@ -14,14 +14,14 @@
 //! any more), then the unopened ones one by one through the screen, each moved after the item that comes before it in the plan.
 
 use super::apply::{
-    compare, not_opened_text, ApplyOutcome, ApplyReport, Guard, Run, SongResult, SongStatus, Step,
-    StepState,
+    compare, library_of, not_opened_text, ApplyOutcome, ApplyReport, Guard, Run, SongResult,
+    SongStatus, Step, StepState,
 };
 use super::plan::{item_name, items_of};
 use super::{AddSongs, Plan};
 use crate::link::api::{retry_while_unauthorised, FocusedItem};
 use crate::link::screen::{log_screen_step, main_window_words};
-use crate::link::{LinkError, ScreenAdd, ScreenSelect, PLAYBACK_LIBRARY};
+use crate::link::{LinkError, ScreenAdd, ScreenSelect};
 use serde_json::Value;
 
 /// Why the screen fallback was not even started. Nothing was touched; the normal refusal stands, with the reason added.
@@ -44,14 +44,17 @@ pub(super) fn menu_problem(
     playlists: &[crate::link::api::PlaylistRef],
     place: usize,
     libraries: &[crate::link::api::LibraryRef],
+    needed: &[&str],
 ) -> Option<String> {
     if playlists.iter().any(|p| p.folder.is_some()) {
         return Some(
             "ProPresenter has playlists inside folders, and StagePilot cannot tell where they are in the Add to list.".into(),
         );
     }
-    if !libraries.iter().any(|l| l.name == PLAYBACK_LIBRARY) {
-        return Some("ProPresenter does not list the Playback library.".into());
+    for library in needed {
+        if !libraries.iter().any(|l| l.name == *library) {
+            return Some(format!("ProPresenter does not list the {library} library."));
+        }
     }
     if libraries.len() > 30 || playlists.len() > 60 || place >= playlists.len() {
         return Some(
@@ -112,7 +115,15 @@ impl AddSongs {
             .libraries()
             .await
             .map_err(|e| Unavailable(Some(e.words())))?;
-        if let Some(why) = menu_problem(&playlists, place, &libraries) {
+        // The row is looked for in the library the song is in: Playback for a copy, Songs for a song that goes in as it is.
+        let mut needed: Vec<&str> = job
+            .unopened
+            .iter()
+            .map(|(ref_id, _)| library_of(job.plan, ref_id))
+            .collect();
+        needed.sort_unstable();
+        needed.dedup();
+        if let Some(why) = menu_problem(&playlists, place, &libraries, &needed) {
             return Err(Unavailable(Some(why)));
         }
         let playlist_name = job.plan.playlist.name.clone();
@@ -210,7 +221,7 @@ impl AddSongs {
             // Selecting the library makes ProPresenter list the song's row; best effort, the add checks what it finds.
             // It is best effort, but when it did not work its real reason is said once in the job (it is often the one that explains
             // why the add that follows fails).
-            match self.host.select_library(PLAYBACK_LIBRARY).await {
+            match self.host.select_library(library_of(job.plan, ref_id)).await {
                 Ok(outcome) if !outcome.tried && !said_select => {
                     said_select = true;
                     run.say(
@@ -238,7 +249,7 @@ impl AddSongs {
                 format!("Adding \"{name}\" through ProPresenter's screen."),
             );
             let asked = ScreenAdd {
-                library: PLAYBACK_LIBRARY.to_string(),
+                library: library_of(job.plan, ref_id).to_string(),
                 item: name.clone(),
                 playlist: playlist_name.clone(),
                 playlist_index: u32::try_from(place).unwrap_or(u32::MAX),
@@ -306,9 +317,16 @@ impl AddSongs {
                 result.status = SongStatus::NotLoaded;
                 result.code = Some("not_opened".into());
                 let why = stopped.clone().unwrap_or_default();
-                result.text = format!("{why} {}", not_opened_text(name, &playlist_name))
-                    .trim()
-                    .to_string();
+                result.text = format!(
+                    "{why} {}",
+                    not_opened_text(
+                        name,
+                        &playlist_name,
+                        &format!("{} library", library_of(job.plan, ref_id)),
+                    )
+                )
+                .trim()
+                .to_string();
             }
         }
         for (ref_id, _, _) in job.added {
@@ -402,7 +420,7 @@ impl AddSongs {
                 format!("\"{name}\" is not in its place after the first try: moving it once more."),
             );
             let again = ScreenAdd {
-                library: PLAYBACK_LIBRARY.to_string(),
+                library: library_of(job.plan, ref_id).to_string(),
                 item: name.clone(),
                 playlist: playlist_name.clone(),
                 playlist_index: u32::try_from(place).unwrap_or(u32::MAX),
@@ -712,15 +730,23 @@ mod tests {
     fn the_add_to_list_is_only_chosen_by_keys_when_the_counts_look_right() {
         let libs = [library("Songs"), library("Playback")];
         let plain = [playlist("A", None), playlist("B", None)];
-        assert_eq!(menu_problem(&plain, 1, &libs), None);
+        assert_eq!(menu_problem(&plain, 1, &libs, &["Playback"]), None);
         // A playlist in a folder: nothing is tried.
         let folder = [playlist("A", None), playlist("B", Some("Old"))];
-        assert!(menu_problem(&folder, 0, &libs).unwrap().contains("folders"));
+        assert!(menu_problem(&folder, 0, &libs, &["Playback"])
+            .unwrap()
+            .contains("folders"));
         // No Playback library listed, no library at all, an absurd count, a place that is not there.
-        assert!(menu_problem(&plain, 0, &[library("Songs")]).is_some());
-        assert!(menu_problem(&plain, 0, &[]).is_some());
+        assert!(menu_problem(&plain, 0, &[library("Songs")], &["Playback"]).is_some());
+        assert!(menu_problem(&plain, 0, &[], &["Playback"]).is_some());
         let many: Vec<LibraryRef> = (0..31).map(|n| library(&format!("L{n}"))).collect();
-        assert!(menu_problem(&plain, 0, &many).is_some());
-        assert!(menu_problem(&plain, 2, &libs).is_some());
+        assert!(menu_problem(&plain, 0, &many, &["Playback"]).is_some());
+        assert!(menu_problem(&plain, 2, &libs, &["Playback"]).is_some());
+        // A song that goes in as it is is looked for in Songs (BUILD-22C): that library must be listed, Playback need not be.
+        assert_eq!(
+            menu_problem(&plain, 1, &[library("Songs")], &["Songs"]),
+            None
+        );
+        assert!(menu_problem(&plain, 1, &[library("Playback")], &["Songs"]).is_some());
     }
 }

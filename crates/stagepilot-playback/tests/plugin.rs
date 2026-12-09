@@ -662,6 +662,73 @@ async fn song_started_drives_the_timer_and_stop_stops_it() {
     r.plugin.stop().await.unwrap();
 }
 
+/// BUILD-22C: the timer failed while ProPresenter was away and was left in `error`; when ProPresenter comes back and Playback is
+/// still playing, the timer is resumed at Playback's position (the plugin tells the state service where Playback's song is).
+#[tokio::test]
+async fn a_timer_left_in_error_is_resumed_from_playback_when_propresenter_comes_back() {
+    use stagepilot_core::events::{Integration, TimerPayload};
+    use stagepilot_core::state::{ConnectionStatus as Conn, TimerStatus};
+    let fake = FakePlayback::start().await;
+    songs(&fake);
+    let r = rig(&fake).await;
+    r.load_plan().await;
+    r.plugin.start().await.unwrap();
+    until("connected", || r.plugin.connection().connected).await;
+    r.plugin.discover_song_order().await.unwrap();
+    until("order valid", || !r.plugin.mapper_stale()).await;
+    fake.send_raw(r#"{"setlistSelectSong":{"setlistSongID":102}}"#);
+    until("selection observed", || {
+        r.plugin
+            .events()
+            .iter()
+            .any(|e| e.event.kind == stagepilot_playback::normalizer::EventType::SongSelected)
+    })
+    .await;
+    {
+        let mut s = fake.state.lock().unwrap();
+        s.playing = true;
+        s.position = 30.0;
+    }
+    fake.beat();
+    until("song started", || {
+        r.store.snapshot().playing_song_index == Some(1)
+    })
+    .await;
+    // ProPresenter did not answer: the timer is in error and ProPresenter is gone.
+    let connection = |status| {
+        new_event(
+            EventType::ConnectionChanged,
+            "propresenter",
+            EventPayload::Connection {
+                integration: Integration::Propresenter,
+                status,
+                detail: None,
+            },
+        )
+    };
+    r.bus
+        .publish(new_event(
+            EventType::TimerFailed,
+            "propresenter",
+            EventPayload::Timer(TimerPayload {
+                message: Some("ProPresenter did not answer.".into()),
+                ..Default::default()
+            }),
+        ))
+        .await;
+    r.bus.publish(connection(Conn::Disconnected)).await;
+    assert_eq!(r.store.snapshot().timer.status, TimerStatus::Error);
+    // Playback keeps playing; ProPresenter is back.
+    r.bus.publish(connection(Conn::Connected)).await;
+    until("timer resumed", || {
+        r.store.snapshot().timer.status == TimerStatus::Running
+    })
+    .await;
+    let position = r.store.snapshot().timer.position_seconds.unwrap();
+    assert!((30.0..60.0).contains(&position), "{position}");
+    r.plugin.stop().await.unwrap();
+}
+
 /// A scanned order (101, 102, 103) against the plan Alpha, Beta, Gamma (ids a, b, c), connected and valid.
 async fn scanned_rig(fake: &FakePlayback) -> Rig {
     songs(fake);

@@ -2,12 +2,35 @@
 -- and say where it is on screen. When ProPresenter's main window is closed it opens it with Window > ProPresenter first. Otherwise it clicks nothing itself: the program that runs it clicks that spot once with a real
 -- mouse event (click.swift), because AppleScript's own `click at` did not land on this list.
 -- Argument 1: the library's name. Prints FOUND|x|y (the middle of the row's name), or ERR|<step>|<reason>.
+-- ProPresenter's floating Search panel and every click and every typed key need ProPresenter to be the ACTIVE app. Before anything is
+-- clicked or typed (also when its main window already exists): ProPresenter is made the front process and the script waits (up to
+-- about 3 s) until `frontmost` reads true; else the one error below and nothing is touched.
+on bringToFront(procName)
+	repeat with attempt from 0 to 12
+		set isFront to false
+		tell application "System Events"
+			try
+				set isFront to (frontmost of process procName)
+			end try
+		end tell
+		if isFront is true then return
+		if attempt is 12 then exit repeat
+		tell application "System Events"
+			try
+				set frontmost of process procName to true
+			end try
+		end tell
+		delay 0.25
+	end repeat
+	error "ProPresenter could not be brought to the front."
+end bringToFront
+
 -- ProPresenter's main window can be closed while the program runs (only a dialog is left): Window > ProPresenter opens it again.
 on ensureMainWindow(procName)
+	my bringToFront(procName)
 	tell application "System Events"
 		tell process procName
 			if exists window "ProPresenter" then return
-			set frontmost to true
 			try
 				click menu item "ProPresenter" of menu "Window" of menu bar 1
 			on error
@@ -17,7 +40,10 @@ on ensureMainWindow(procName)
 	end tell
 	repeat 20 times
 		tell application "System Events" to set isOpen to (exists window "ProPresenter" of process procName)
-		if isOpen then return
+		if isOpen then
+			my bringToFront(procName)
+			return
+		end if
 		delay 0.25
 	end repeat
 	error "ProPresenter's main window did not open."

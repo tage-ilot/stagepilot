@@ -414,6 +414,10 @@ impl Screen for MacScreen {
         self.step_allowed().await.map_err(LinkError::CannotImport)?;
         let args = import_args(request);
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        // ProPresenter's Search panel only appears while ProPresenter is the active app (rig, 2026-12-08: the panel did not open with
+        // Finder in front). The add and the select steps bring it forward (BUILD-20, #449); the import did not, so it must too. The
+        // script makes it the front app itself again and says so when it cannot.
+        self.activate_propresenter().await;
         let line = self
             .run(
                 "import_song.applescript",
@@ -1484,12 +1488,165 @@ mod tests {
             );
             assert!(text.contains("my ensureMainWindow("), "{name}");
             // The call comes before the first time the script reads the window's elements.
+            let run_at = text.find("on run argv").unwrap();
             let call = text.find("my ensureMainWindow(").unwrap();
-            let first_read = text
-                .find("set els to entire contents of window")
-                .or_else(|| text.find("set els to entire contents of w\n"))
-                .unwrap();
+            assert!(call > run_at, "{name}");
+            let first_read = run_at + text[run_at..].find("entire contents of").unwrap();
             assert!(call < first_read, "{name}");
+        }
+    }
+
+    /// The text of one handler of a script, from `on <head>` to `end <name>`.
+    fn handler<'a>(text: &'a str, head: &str, name: &str) -> &'a str {
+        let start = text
+            .find(&format!("on {head}"))
+            .unwrap_or_else(|| panic!("no handler {head}"));
+        let end = text[start..]
+            .find(&format!("end {name}"))
+            .unwrap_or_else(|| panic!("handler {name} does not end"));
+        &text[start..start + end]
+    }
+
+    /// BUILD-22C (rig, 2026-12-08): ProPresenter's Search panel only appears while ProPresenter is the ACTIVE app, and the old
+    /// `ensureMainWindow` returned at once when the window existed, so a click with Finder in front "succeeded" and no panel came.
+    /// Every script that clicks or types makes ProPresenter the front process and waits for it (also when the window exists) before
+    /// its first click, keystroke or click program, and says so in one clear error when it cannot.
+    #[test]
+    fn every_screen_script_makes_propresenter_the_front_app_before_its_first_click() {
+        for (name, text) in [
+            ("import_song", IMPORT_SONG),
+            ("select_library", SELECT_LIBRARY),
+            ("playlist_add", PLAYLIST_ADD),
+            ("select_item", SELECT_ITEM),
+        ] {
+            let bring = handler(text, "bringToFront(procName)", "bringToFront");
+            assert!(
+                bring.contains("set frontmost of process procName to true"),
+                "{name}"
+            );
+            assert!(
+                bring.contains("frontmost of process procName)"),
+                "{name}: it must read the front state"
+            );
+            assert!(
+                bring.contains("delay 0.25") && bring.contains("repeat"),
+                "{name}: it must wait for it"
+            );
+            assert!(
+                bring.contains("error \"ProPresenter could not be brought to the front.\""),
+                "{name}"
+            );
+            // Also when the main window already exists: the first thing the handler does, before it looks for the window.
+            let ensure = handler(text, "ensureMainWindow(procName)", "ensureMainWindow");
+            let front = ensure
+                .find("my bringToFront(procName)")
+                .unwrap_or_else(|| panic!("{name}"));
+            assert!(front < ensure.find("exists window").unwrap(), "{name}");
+            assert!(front < ensure.find("click").unwrap(), "{name}");
+            // In `run`, nothing is clicked, typed or run before that.
+            let run = &text[text.find("on run argv").unwrap()..text.find("end run").unwrap()];
+            let mut fronted = false;
+            for line in run.lines() {
+                let line = line.trim();
+                if line.starts_with("my ensureMainWindow(") || line.starts_with("my bringToFront(")
+                {
+                    fronted = true;
+                }
+                let acts = [
+                    "click ",
+                    "keystroke",
+                    "key code",
+                    "my clickAt(",
+                    "do shell script",
+                    "my openSearchPanel(",
+                    "my closeMenus(",
+                ]
+                .iter()
+                .any(|word| line.starts_with(word));
+                assert!(
+                    !acts || fronted,
+                    "{name}: `{line}` comes before ProPresenter is made the front app"
+                );
+            }
+            assert!(fronted, "{name}");
+        }
+    }
+
+    /// BUILD-22C: the Search button TOGGLES the panel, so the step presses it once, and when no panel appeared it reads the front
+    /// state and counts the floating windows before it presses once more; a failed attempt leaves no panel open.
+    #[test]
+    fn the_search_step_does_not_press_the_toggle_blindly_and_says_when_propresenter_was_not_in_front(
+    ) {
+        let script = IMPORT_SONG;
+        let press = handler(script, "pressSearch(procName)", "pressSearch");
+        assert!(
+            press.find("my bringToFront(procName)").unwrap()
+                < press.find("click button \"Search\"").unwrap(),
+            "ProPresenter is made the front app right before the button is pressed"
+        );
+        let open = handler(script, "openSearchPanel(procName)", "openSearchPanel");
+        assert_eq!(
+            open.matches("my pressSearch(procName)").count(),
+            2,
+            "one press, and at most one more"
+        );
+        let second = open.rfind("my pressSearch(procName)").unwrap();
+        let front = open
+            .find("my isFrontApp(procName)")
+            .expect("the front state is read again");
+        let count = open
+            .find("my countWindows(procName, \"AXFloatingWindow\")")
+            .expect("the floating windows are counted");
+        assert!(
+            front < second && count < second,
+            "the second press comes after both checks"
+        );
+        assert!(
+            open.contains("is 0 then"),
+            "the second press is only made when there is no floating window"
+        );
+        assert!(open.contains(
+            "error \"The Search panel did not open because ProPresenter was not in front.\""
+        ));
+        assert!(
+            open.contains("error \"The Search panel did not open.\""),
+            "the generic words stay for the other case"
+        );
+        // `run` goes through it and never presses the Search button itself.
+        let run = &script[script.find("on run argv").unwrap()..script.find("end run").unwrap()];
+        assert!(run.contains("my openSearchPanel(procName)"));
+        assert!(!run.contains("button \"Search\""));
+        // A panel left open is closed only when one exists, with ProPresenter in front again (best effort).
+        let close = handler(script, "closeEverything(procName)", "closeEverything");
+        let exists = close
+            .find("if fw is missing value then return true")
+            .unwrap();
+        assert!(exists < close.find("click button \"Search\"").unwrap());
+        assert!(close.find("my bringToFront(procName)").unwrap() > exists);
+    }
+
+    /// BUILD-22C: the import step must bring ProPresenter forward itself, like the add (#449) and the select step do. The import was
+    /// the one job that did not, so the Search panel stayed away when another app was in front. The jobs run osascript, so this reads
+    /// the source: in each job's function the call comes before the script is run.
+    #[test]
+    fn every_screen_job_brings_propresenter_forward_before_its_script_runs() {
+        let source = include_str!("screen.rs");
+        let production = &source[..source.find("#[cfg(test)]\nmod tests").unwrap()];
+        for script in [
+            "import_song",
+            "select_item",
+            "playlist_add",
+            "select_library",
+        ] {
+            let call = format!("\"{script}.applescript\",");
+            let at = production
+                .find(&call)
+                .unwrap_or_else(|| panic!("{script} is never run"));
+            let function = production[..at].rfind("    async fn ").unwrap();
+            assert!(
+                production[function..at].contains("self.activate_propresenter().await"),
+                "{script}: ProPresenter is not brought forward before its script runs"
+            );
         }
     }
 
