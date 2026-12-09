@@ -9,7 +9,6 @@ use stagepilot_propresenter::link::add_songs::{
 use stagepilot_propresenter::link::api::fake::{FakeApi, Loading};
 use stagepilot_propresenter::link::api::{ApiError, Layers, ProPresenterApi};
 use stagepilot_propresenter::link::fake::FakeHost;
-use stagepilot_propresenter::link::screen::NO_ACCESS;
 use stagepilot_propresenter::link::{
     HostInfo, IndexEntry, LibraryFile, LinkError, ProPresenterHost, SelectOutcome,
 };
@@ -1384,10 +1383,9 @@ async fn a_file_that_loads_only_after_the_library_is_selected_is_waited_for() {
 #[tokio::test]
 async fn the_reason_the_library_could_not_be_selected_reaches_the_job() {
     for (detail, shown) in [
-        (Some(NO_ACCESS), NO_ACCESS),
         (
-            Some("The library row was not found on screen (step \"open the main window\": ProPresenter's main window did not open.)."),
-            "ProPresenter's main window did not open.",
+            Some("The library row was not found on screen (step \"find the library row\": The Playback row is not on screen.)."),
+            "The Playback row is not on screen.",
         ),
         (None, "StagePilot could not select the Playback library on screen."),
     ] {

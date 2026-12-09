@@ -430,11 +430,23 @@ impl AddSongs {
             })
             .count();
         // What a screen step needs, asked only when a song will use the screen (or would have, had the screen been usable).
+        // BUILD-22E: a copy needs the screen too (ProPresenter loads a new file when its library is selected on screen, and a copy it
+        // lists but has not opened goes into the playlist through the screen), so the person is told BEFORE pressing Add that the
+        // screen is locked, not by a job that fails. A reused copy that ProPresenter has loaded needs none.
         let preflight = if songs.iter().any(|s| {
-            matches!(
-                s.action,
-                SongAction::ImportThenCopy | SongAction::NeedsFallback
-            ) && !s.already_in_playlist
+            !s.already_in_playlist
+                && match s.action {
+                    SongAction::ImportThenCopy | SongAction::NeedsFallback | SongAction::Copy => {
+                        true
+                    }
+                    SongAction::Reuse => s.file.as_deref().is_some_and(|stem| {
+                        !matches!(
+                            super::apply::listing_of(&world.entries, PLAYBACK_LIBRARY, stem),
+                            super::apply::Listing::Id(_)
+                        )
+                    }),
+                    _ => false,
+                }
         }) {
             Some(self.preflight().await)
         } else {

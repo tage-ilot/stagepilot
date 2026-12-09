@@ -62,6 +62,8 @@ struct State {
     /// Every import fails with this (until it is cleared), the way a locked screen or a missing permission would.
     import_error: Option<LinkError>,
     locked: Option<bool>,
+    /// The screen locks (`screen_locked` answers `Some(true)`) once this many imports were made: the display sleeping in the middle of a job.
+    lock_after_imports: Option<usize>,
 }
 
 /// A ProPresenter computer in memory.
@@ -148,6 +150,11 @@ impl FakeHost {
     /// What `screen_locked` answers (`None`: the host cannot tell).
     pub fn set_locked(&self, locked: Option<bool>) {
         self.lock().locked = locked;
+    }
+
+    /// The screen locks once this many imports were made.
+    pub fn lock_after_imports(&self, imports: usize) {
+        self.lock().lock_after_imports = Some(imports);
     }
 
     /// The next call (whatever it is) fails with this error.
@@ -455,6 +462,9 @@ impl ProPresenterHost for FakeHost {
         }
         songs.insert(file.clone(), bytes);
         s.imports.push((id, name, playlist));
+        if s.lock_after_imports.is_some_and(|n| s.imports.len() >= n) {
+            s.locked = Some(true);
+        }
         Ok(file)
     }
 

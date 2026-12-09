@@ -234,7 +234,7 @@ impl AddSongs {
                 "screen_unlocked",
                 CheckState::NotReady,
                 "The screen of the ProPresenter computer is locked.",
-                Some("Unlock the ProPresenter computer's screen, then press Continue."),
+                Some("Unlock the ProPresenter computer's screen before you import."),
             ),
             Some(false) => PreflightCheck::new(
                 "screen_unlocked",

@@ -51,6 +51,8 @@ export const PLAYING_WORDS = "Song playing: wait";
 /** On a preview that no longer matches what is ticked. */
 export const STALE_WORDS = "Out of date: press Import again";
 export const LIVE_ON_SCREEN_WORDS = "Live on screen: clear it, then try again";
+/** The heading when the ProPresenter computer's screen cannot be used (locked, no open window, no permission): the notice under it says which. */
+export const SCREEN_BLOCKED_WORDS = "Screen not usable: fix it, then try again";
 export const LINK_NOT_READY_WORDS = `${PRESENTER_LINK_NAME} not ready`;
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -280,6 +282,7 @@ export const OUTCOME: Record<AddSongsOutcome, OutcomeWords> = {
   needs_choice: { heading: "Needs your choice", tone: "warning", mark: "?" },
   song_playing: { heading: PLAYING_WORDS, tone: "warning", mark: "!" },
   live_on_screen: { heading: LIVE_ON_SCREEN_WORDS, tone: "warning", mark: "!" },
+  screen_blocked: { heading: SCREEN_BLOCKED_WORDS, tone: "warning", mark: "!" },
   playlist_refused: { heading: "ProPresenter refused it", tone: "danger", mark: "\u2715" },
   playlist_failed: { heading: "Playlist not changed", tone: "danger", mark: "\u2715" },
   backup_failed: { heading: "Stopped: no backup", tone: "danger", mark: "\u2715" },
@@ -346,15 +349,15 @@ export const NOT_A_SONG_ROW = "Playback item, not a song: nothing to import";
 export const NOT_AUTHORISED_WORD = "Not authorised";
 export const NOT_AUTHORISED_WORDS = "ProPresenter says this song is not authorised by MultiTracks; it may refuse to show.";
 /** Codes of a result that come from the import on screen: their alternative is `Try the import again`. */
-export const IMPORT_CODES: ReadonlySet<string> = new Set(["no_access", "screen_locked", "live_on_screen", "not_running", "search_closed", "login_needed", "search_empty", "import_timeout", "import_failed", "wrong_song", "no_import", "unmapped"]);
+export const IMPORT_CODES: ReadonlySet<string> = new Set(["no_access", "screen_locked", "no_window", "live_on_screen", "not_running", "search_closed", "login_needed", "search_empty", "import_timeout", "import_failed", "wrong_song", "no_import", "unmapped"]);
 /** The words of the default's button hint: what Continue will do. */
 export const defaultWords = (offer: { default: "same_title" | "pick" | null; text: string }): string => (offer.default ? offer.text : offer.text || NO_DEFAULT);
 
 // ---- the checks before a screen step (the preview) ---------------------------------------------------------------------------------
 
-export const PREFLIGHT_TITLE = "Before the import uses the screen";
+export const PREFLIGHT_TITLE = "Before the screen is used";
 /** Said once under the checks when one is not ready: it never stops the import. */
-export const PREFLIGHT_GOES_ON = "Songs that need the screen go to their default; the others are added.";
+export const PREFLIGHT_GOES_ON = "Songs that need the screen go to their default or wait for you; the others are added.";
 export const PREFLIGHT_TITLES: Record<string, string> = {
   screen_unlocked: "Screen unlocked",
   may_control: "StagePilot may control ProPresenter",

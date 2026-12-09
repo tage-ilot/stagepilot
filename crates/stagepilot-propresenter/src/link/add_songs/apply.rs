@@ -3,6 +3,7 @@
 use super::plan::follow_copy;
 use super::plan::{insert_position, item_kind, item_name, item_uuids, items_of};
 use super::screen_add::{ScreenJob, Unavailable};
+use super::screen_reason::{classify_screen_words, is_screen_code, locked_block, no_access_block};
 use super::{
     guesses_of, AddSongs, FallbackKind, FallbackOffer, Plan, PlanError, PlanRequest, SongAction,
     SongGuess, SongPlan, WantedSong, PLAYBACK_ARRANGEMENT,
@@ -183,6 +184,10 @@ pub enum ApplyOutcome {
     /// ProPresenter is showing something on screen (or would not say): no screen step was run, nothing was typed or clicked.
     /// Files already made are kept; press Try again once it is clear.
     LiveOnScreen,
+    /// The screen of the ProPresenter computer cannot be used (locked, ProPresenter has no open window, or no permission): no screen
+    /// step was tried for the songs that were left, and `message` says which in the same words as the job's step and the songs'
+    /// results. Files already made are kept; press Try again once it is fixed.
+    ScreenBlocked,
     /// ProPresenter refused the new playlist: it is unchanged.
     PlaylistRefused,
     /// The playlist write failed in another way: look at the playlist (the backup is kept).
@@ -291,8 +296,9 @@ fn link_failure(step: &str, error: &LinkError) -> Failure {
 }
 
 /// A reason that holds for every step on the screen, kept to say once for the songs that still need it.
+#[derive(Debug, Clone)]
 pub(super) struct Block {
-    code: &'static str,
+    pub(super) code: &'static str,
     pub(super) text: String,
     pub(super) do_this: String,
 }
@@ -309,12 +315,30 @@ impl Block {
         }
     }
 
-    fn failure(&self) -> Failure {
+    pub(super) fn failure(&self) -> Failure {
         Failure {
             code: self.code,
             text: self.text.clone(),
-            do_this: Some(self.do_this.clone()),
+            do_this: (!self.do_this.is_empty()).then(|| self.do_this.clone()),
         }
+    }
+
+    /// The reason and what to do, in one text: what the job's step, its message and a waiting song's result say (BUILD-22E).
+    pub(super) fn words(&self) -> String {
+        format!("{} {}", self.text, self.do_this).trim().to_string()
+    }
+
+    /// Whether this is one of the reasons the screen cannot be used at all (not something live on it).
+    pub(super) fn is_screen(&self) -> bool {
+        is_screen_code(self.code)
+    }
+
+    /// Puts the reason on a song the screen could not be used for: it waits, in the same words as the job.
+    pub(super) fn wait_result(&self, result: &mut SongResult) {
+        result.status = SongStatus::NotLoaded;
+        result.code = Some(self.code.to_string());
+        result.text = self.words();
+        result.do_this = (!self.do_this.is_empty()).then(|| self.do_this.clone());
     }
 }
 
@@ -336,56 +360,20 @@ pub(super) fn select_words(outcome: &SelectOutcome) -> String {
     }
 }
 
-const PERMISSION_DO: &str = "Do that on the ProPresenter computer, then press Continue.";
-
-/// Whether `text` is one of the permission check's own sentences (they name the exact buttons to press, so they are shown whole).
-fn is_permission_words(text: &str) -> bool {
-    [
-        crate::link::screen::NO_ACCESS,
-        crate::link::screen::NO_AUTOMATION,
-        crate::link::screen::ACCESS_ASKING,
-    ]
-    .contains(&text)
-}
-
 /// The real reason an import on screen did not work, in plain words, and one line that says what to do. The screen script names
 /// the step it stopped at; the words of the step are matched, never guessed at.
-fn explain_import(error: &LinkError, id: u64) -> Failure {
+fn explain_import(error: &LinkError, id: u64, locked: Option<bool>) -> Failure {
     let make = |code: &'static str, text: String, do_this: &str| Failure {
         code,
         text,
         do_this: Some(do_this.to_string()),
     };
-    let shown = error.words();
-    let lower = shown.to_lowercase();
-    let access = lower.contains("assistive")
-        || lower.contains("not allowed")
-        || lower.contains("accessibility")
-        || lower.contains("-25211")
-        || lower.contains("-1719");
-    let locked = lower.contains("locked") || lower.contains("login window");
+    // The locked screen, a missing window and a missing permission make EVERY screen step fail: one classification, the same
+    // words as the job's step and message (BUILD-22E).
+    if let Some(block) = classify_screen_words(&error.words(), locked) {
+        return block.failure();
+    }
     match error {
-        // The words of the permission check say what to press: the row shows them as they are.
-        LinkError::CannotImport(why) if is_permission_words(why) => make(
-            "no_access",
-            why.clone(),
-            PERMISSION_DO,
-        ),
-        LinkError::CannotImport(_) if access => make(
-            "no_access",
-            "StagePilot is not allowed to control ProPresenter on screen.".into(),
-            "On the ProPresenter computer allow StagePilot in System Settings > Privacy & Security > Accessibility, then press Continue.",
-        ),
-        _ if locked => make(
-            "screen_locked",
-            "The screen of the ProPresenter computer is locked.".into(),
-            "Unlock the ProPresenter computer's screen, then press Continue.",
-        ),
-        _ if access => make(
-            "no_access",
-            "StagePilot is not allowed to control ProPresenter on screen.".into(),
-            "On the ProPresenter computer allow StagePilot in System Settings > Privacy & Security > Accessibility and Automation, then press Continue.",
-        ),
         LinkError::CannotImport(why) => make(
             "no_import",
             format!("ProPresenter's Search cannot be used from here. {why}"),
@@ -400,20 +388,30 @@ fn explain_import(error: &LinkError, id: u64) -> Failure {
             let step = step.to_lowercase();
             let said = message.to_lowercase();
             if step.contains("find propresenter") || said.contains("not running") {
-                make("not_running", "ProPresenter is not running on the ProPresenter computer.".into(), "Open ProPresenter, then try the import again.")
+                make(
+                    "not_running",
+                    "ProPresenter is not running on the ProPresenter computer.".into(),
+                    "Open ProPresenter, then try the import again.",
+                )
             } else if step.contains("choose the multitracks source") {
                 make(
                     "login_needed",
                     "ProPresenter's Search has no MultiTracks source to look in: the MultiTracks login is probably missing.".into(),
                     "In ProPresenter open Search and sign in to MultiTracks, then try the import again.",
                 )
-            } else if step.contains("read the search result") || said.contains("found no song") || said.contains("not exactly one") {
+            } else if step.contains("read the search result")
+                || said.contains("found no song")
+                || said.contains("not exactly one")
+            {
                 make(
                     "search_empty",
                     format!("ProPresenter's Search found no single song for MultiTracks number {id}."),
                     "Check the MultiTracks login in ProPresenter's Search, or press Continue to use the default.",
                 )
-            } else if step.contains("open the search panel") || said.contains("search button") || said.contains("search panel did not open") {
+            } else if step.contains("open the search panel")
+                || said.contains("search button")
+                || said.contains("search panel did not open")
+            {
                 make(
                     "search_closed",
                     "ProPresenter's Search panel did not open.".into(),
@@ -422,7 +420,10 @@ fn explain_import(error: &LinkError, id: u64) -> Failure {
             } else {
                 make(
                     "import_failed",
-                    format!("The import stopped at the step \"{step}\": {}", message.trim()),
+                    format!(
+                        "The import stopped at the step \"{step}\": {}",
+                        message.trim()
+                    ),
                     "Try the import again, or press Continue to use the default.",
                 )
             }
@@ -456,6 +457,25 @@ fn park(result: &mut SongResult, song: &SongPlan, run: &Run<'_>, failed: Failure
         other_id: None,
         file: None,
     }));
+}
+
+/// The reason the screen could not be used, when a song waits or needs a choice because of it, in the words of the job: the first
+/// such song's words, and whether a song waits (`NotLoaded`) for it. One reason holds for all of them.
+pub(super) fn screen_words_of(results: &[SongResult]) -> Option<(String, bool)> {
+    let blocked = |r: &&SongResult| r.code.as_deref().is_some_and(is_screen_code);
+    let waiting = results
+        .iter()
+        .filter(blocked)
+        .any(|r| r.status == SongStatus::NotLoaded);
+    let first = results
+        .iter()
+        .filter(blocked)
+        .find(|r| matches!(r.status, SongStatus::NotLoaded | SongStatus::NeedsChoice))?;
+    let words = match (first.status, &first.do_this) {
+        (SongStatus::NeedsChoice, Some(do_this)) => format!("{} {do_this}", first.text),
+        _ => first.text.clone(),
+    };
+    Some((words, waiting))
 }
 
 /// `2 added, 1 needs your choice`: what happened to the songs, as counts. Zero counts are left out.
@@ -736,7 +756,7 @@ impl AddSongs {
             .any(|s| s.action == SongAction::ImportThenCopy && !s.already_in_playlist)
         {
             if let Some(block) = self.screen_problem().await {
-                run.say(None, Step::Check, StepState::Failed, block.text.clone());
+                run.say(None, Step::Check, StepState::Failed, block.words());
                 screen_block = Some(block);
             }
         }
@@ -944,7 +964,11 @@ impl AddSongs {
                 Err(failed) => {
                     let shared = matches!(
                         failed.code,
-                        "live_on_screen" | "screen_locked" | "no_access" | "not_running"
+                        "live_on_screen"
+                            | "screen_locked"
+                            | "no_window"
+                            | "no_access"
+                            | "not_running"
                     );
                     if shared && song.action == SongAction::ImportThenCopy {
                         screen_block = Some(Block::of(&failed));
@@ -993,6 +1017,21 @@ impl AddSongs {
                     ApplyOutcome::LiveOnScreen,
                     format!("{text} The playlist was not changed; the copies that were made are kept and used next time."),
                 ));
+            }
+            Err(Waited::Blocked(wait)) => {
+                let BlockedWait {
+                    block,
+                    found,
+                    missing,
+                } = *wait;
+                // The screen was not touched. What ProPresenter had loaded is still written; the others wait, in the job's words.
+                for result in &mut results {
+                    if missing.contains(&result.ref_id) {
+                        block.wait_result(result);
+                    }
+                }
+                run.say(None, Step::Load, StepState::Failed, block.words());
+                (found, Vec::new())
             }
             Err(Waited::Missing {
                 found,
@@ -1221,7 +1260,27 @@ impl AddSongs {
                 .await
             {
                 Ok((outcome, message)) => return Ok(done(report, results, outcome, message)),
-                Err(Unavailable(why)) => {
+                Err(Unavailable(_, Some(block))) if block.is_screen() => {
+                    // The screen cannot be used at all: the songs ProPresenter gave no id wait, and the job says why in the same
+                    // words as every song, never "open the Playback library" (the library is fine).
+                    for (ref_id, _) in &idless {
+                        if let Some(result) = results.iter_mut().find(|r| &r.ref_id == ref_id) {
+                            block.wait_result(result);
+                        }
+                    }
+                    run.say(None, Step::Load, StepState::Failed, block.words());
+                    let keep: Vec<bool> = added_refs
+                        .iter()
+                        .map(|r| !idless.iter().any(|(i, _)| i == r))
+                        .collect();
+                    let mut flags = keep.iter();
+                    added_refs.retain(|_| *flags.next().unwrap_or(&true));
+                    let mut flags = keep.iter();
+                    added.retain(|_| *flags.next().unwrap_or(&true));
+                    let mut flags = keep.iter();
+                    expected.retain(|_| *flags.next().unwrap_or(&true));
+                }
+                Err(Unavailable(why, _)) => {
                     // Nothing was touched: the songs ProPresenter gave no id wait (as before), the others are written below.
                     let text = match why {
                         Some(why) => format!(
@@ -1313,7 +1372,7 @@ impl AddSongs {
                     .await
                 {
                     Ok((outcome, message)) => return Ok(done(report, results, outcome, message)),
-                    Err(Unavailable(why)) => screen_note = why,
+                    Err(Unavailable(why, _)) => screen_note = why,
                 }
             }
             for result in &mut results {
@@ -1408,6 +1467,18 @@ impl AddSongs {
                 format!("{}Added {new_count} song(s) to the playlist \"{}\", but ProPresenter shows {} difference(s) from the plan.", counts_prefix(&results), plan.playlist.name, differences.len()),
             )
         };
+        // Songs the screen could not be used for (locked, no open window, no permission) wait: the job says it in their words.
+        let (outcome, message) = match screen_words_of(&results) {
+            Some((words, waiting)) => (
+                if waiting {
+                    ApplyOutcome::ScreenBlocked
+                } else {
+                    outcome
+                },
+                format!("{message} {words}"),
+            ),
+            None => (outcome, message),
+        };
         Ok(done(report, results, outcome, message))
     }
 
@@ -1467,7 +1538,8 @@ impl AddSongs {
                 let name = song.import_as.clone().unwrap_or_default();
                 run.say(ref_id, Step::Import, StepState::Running, format!("Importing the song through ProPresenter's Search as \"{name}\". This takes a few seconds."));
                 // Right before the screen is touched, ask again: something may have gone live since the check at the start.
-                self.screen_is_free().await?;
+                // The lock is asked again here too: the screen can lock between two songs of a long job (the display sleeps).
+                self.screen_gate().await.map_err(|block| block.failure())?;
                 // The title lets the screen script check that the one result row IS this song (ProPresenter can show the answer for
                 // the number typed one digit earlier); the lines per slide are Playback's, so the file's slides match its cues.
                 let imported = self
@@ -1485,7 +1557,13 @@ impl AddSongs {
                     run.say(ref_id, Step::Import, StepState::Note, difference.clone());
                     differences.push(difference);
                 }
-                let made = imported.map_err(|e| explain_import(&e, id))?;
+                let made = match imported {
+                    Ok(made) => made,
+                    Err(error) => {
+                        let locked = self.host.screen_locked().await;
+                        return Err(explain_import(&error, id, locked));
+                    }
+                };
                 let index = self
                     .host
                     .song_index()
@@ -1614,6 +1692,30 @@ impl AddSongs {
         ))
     }
 
+    /// Asked right before a screen step, again for every song: the screen must not be locked (a locked Mac has no window to click, and
+    /// a script run then only fails with a reason that points at ProPresenter) and nothing may be live on the outputs. Nothing is
+    /// typed or clicked. A lock that cannot be told (`None`) never blocks.
+    pub(super) async fn screen_gate(&self) -> Result<(), Block> {
+        if self.host.screen_locked().await == Some(true) {
+            return Err(locked_block());
+        }
+        self.screen_is_free().await.map_err(|failed| Block {
+            code: "live_on_screen",
+            text: failed.text,
+            do_this: "Clear what ProPresenter shows, or wait until the song has ended, then press Continue.".into(),
+        })
+    }
+
+    /// What a failed screen step said, as the reason shared by every screen step (locked, no open window, no permission), or `None`
+    /// when it is a reason of that step only. A missing window asks the lock again: the script cannot tell the two apart.
+    pub(super) async fn screen_reason_of(&self, said: &str) -> Option<Block> {
+        let first = classify_screen_words(said, None)?;
+        if first.code == super::screen_reason::NO_WINDOW {
+            return classify_screen_words(said, self.host.screen_locked().await);
+        }
+        Some(first)
+    }
+
     /// Why the screen cannot be used now, when it cannot: locked, StagePilot not allowed to control ProPresenter, or something live.
     pub(super) async fn screen_problem(&self) -> Option<Block> {
         self.screen_problem_with_layers(false).await
@@ -1622,29 +1724,16 @@ impl AddSongs {
     /// Selection is stricter than the existing screen add: do not click if any layer (including audio or video input) is on.
     pub(super) async fn screen_problem_with_layers(&self, all_layers: bool) -> Option<Block> {
         if self.host.screen_locked().await == Some(true) {
-            return Some(Block {
-                code: "screen_locked",
-                text: "The screen of the ProPresenter computer is locked.".into(),
-                do_this: "Unlock the ProPresenter computer's screen, then press Continue.".into(),
-            });
+            return Some(locked_block());
         }
         if let Ok(info) = self.host.info().await {
             if !info.can_import {
-                let blocker_is_ours = info
-                    .import_blocker
-                    .as_deref()
-                    .is_some_and(is_permission_words);
-                return Some(Block {
-                    code: "no_access",
-                    text: info.import_blocker.unwrap_or_else(|| {
-                        "StagePilot is not allowed to control ProPresenter on screen.".into()
-                    }),
-                    do_this: if blocker_is_ours {
-                        PERMISSION_DO.into()
-                    } else {
-                        "On the ProPresenter computer allow StagePilot in System Settings > Privacy & Security > Accessibility, then press Continue.".into()
-                    },
-                });
+                let mut block = no_access_block(info.import_blocker.as_deref().unwrap_or_default());
+                // The host's own sentence is the reason when it has one.
+                if let Some(blocker) = info.import_blocker {
+                    block.text = blocker;
+                }
+                return Some(block);
             }
         }
         match self.check_screen_layers(all_layers).await {
@@ -1679,7 +1768,11 @@ impl AddSongs {
                 .iter()
                 .filter(|r| r.status == SongStatus::NeedsChoice)
                 .all(|r| r.code.as_deref() == Some("live_on_screen"));
-        let (outcome, message) = if waiting > 0 {
+        let screen = screen_words_of(&results);
+        let (outcome, message) = if let Some((words, true)) = &screen {
+            // The screen cannot be used (BUILD-22E): the library is fine, so it is never "open the Playback library".
+            (ApplyOutcome::ScreenBlocked, format!("{words} {unchanged}"))
+        } else if waiting > 0 {
             (
                 ApplyOutcome::NeedsLibraryOpen,
                 format!("{OPEN_LIBRARY_ONCE} {unchanged}"),
@@ -1692,9 +1785,12 @@ impl AddSongs {
                 .unwrap_or_default();
             (ApplyOutcome::LiveOnScreen, format!("{text} {unchanged}"))
         } else if choose > 0 {
+            let why = screen
+                .map(|(words, _)| format!(" {words}"))
+                .unwrap_or_default();
             (
                 ApplyOutcome::NeedsChoice,
-                format!("{}. {unchanged}", counts_words(&results)),
+                format!("{}.{why} {unchanged}", counts_words(&results)),
             )
         } else if failed > 0 {
             let why = results
@@ -1892,15 +1988,37 @@ impl AddSongs {
             }
             if selected_at.is_none() && waited >= self.timing.select_after {
                 selected_at = Some(tokio::time::Instant::now());
-                if let Err(Failure { text, .. }) = self.screen_is_free().await {
-                    return Err(Waited::Live(text));
+                // The first screen step of the job: the lock is asked BEFORE it, so a locked screen is named as such and nothing is tried.
+                if let Err(block) = self.screen_gate().await {
+                    return Err(if block.is_screen() {
+                        blocked(block, found, wanted)
+                    } else {
+                        Waited::Live(block.text)
+                    });
                 }
                 let said = match self.host.select_library(PLAYBACK_LIBRARY).await {
-                    Ok(outcome) => select_words(&outcome),
-                    Err(e) => format!(
-                        "Selecting the Playback library on screen failed: {}",
-                        e.words()
-                    ),
+                    Ok(outcome) => {
+                        if !outcome.tried {
+                            // The reason the click could not be made may be one that holds for every screen step: say THAT, not
+                            // "open the Playback library" (the library was fine).
+                            if let Some(block) = self
+                                .screen_reason_of(outcome.detail.as_deref().unwrap_or_default())
+                                .await
+                            {
+                                return Err(blocked(block, found, wanted));
+                            }
+                        }
+                        select_words(&outcome)
+                    }
+                    Err(e) => {
+                        if let Some(block) = self.screen_reason_of(&e.words()).await {
+                            return Err(blocked(block, found, wanted));
+                        }
+                        format!(
+                            "Selecting the Playback library on screen failed: {}",
+                            e.words()
+                        )
+                    }
                 };
                 run.say(None, Step::Load, StepState::Note, said);
             }
@@ -2004,17 +2122,41 @@ enum Waited {
     Api(ApiError),
     /// ProPresenter is showing something (or would not say): the screen was not touched. The words for the person.
     Live(String),
+    /// The screen cannot be used at all (locked, no open window, no permission): said once, in the same words everywhere. The copies
+    /// ProPresenter had loaded before (`found`) are still written; the others (`missing`) wait.
+    Blocked(Box<BlockedWait>),
+}
+
+/// What the wait had when the screen could not be used: the reason, the copies ProPresenter had loaded, the ones that wait.
+struct BlockedWait {
+    block: Block,
+    found: HashMap<String, String>,
+    missing: Vec<String>,
+}
+
+/// The wait ended because the screen cannot be used: what was loaded stays, the rest of `wanted` waits.
+fn blocked(block: Block, found: HashMap<String, String>, wanted: &[(String, String)]) -> Waited {
+    let missing = wanted
+        .iter()
+        .filter(|(r, _)| !found.contains_key(r))
+        .map(|(r, _)| r.clone())
+        .collect();
+    Waited::Blocked(Box::new(BlockedWait {
+        block,
+        found,
+        missing,
+    }))
 }
 
 /// How ProPresenter lists a file of a library.
-enum Listing {
+pub(super) enum Listing {
     Id(String),
     /// Listed by its plain file name with an empty id: ProPresenter has not opened it.
     NoId,
     Absent,
 }
 
-fn listing_of(entries: &[LibraryEntry], library: &str, stem: &str) -> Listing {
+pub(super) fn listing_of(entries: &[LibraryEntry], library: &str, stem: &str) -> Listing {
     let mut seen = false;
     for entry in entries.iter().filter(|e| e.display_name(library) == stem) {
         match entry.uuid.as_deref().filter(|u| !u.is_empty()) {

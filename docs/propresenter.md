@@ -194,6 +194,16 @@ section does not warn about it. Planning Center names go in **as they are** in P
    Pick one.*), and the person **picks the file on the card** (below). A picked file is used when it is one of the song's files; if
    it cannot make the arrangement (a section has no group of that name) the song is `blocked` for THAT file in the usual words and
    no other file is used instead, so the person sees why and picks the other.
+4b. **Screen steps never run while the screen is locked, and a screen reason is said once.** Before the first screen step of a job
+   (the import, selecting the Playback library, adding a copy on screen) and again before every song, StagePilot asks the
+   ProPresenter computer whether its screen is locked (`CGSSessionScreenIsLocked`; a host that cannot tell never blocks). Locked:
+   nothing is tried on screen and the step, the job message, each waiting song (`code screen_locked`) and its `do_this` all say
+   *The screen of the ProPresenter computer is locked. Unlock it, then press Try again.* The outcome is `screen_blocked` (not
+   `needs_library_open`); copies already made are kept and songs done before the lock stay in the playlist. The same one
+   classification names *ProPresenter has no open window; open ProPresenter's main window (Window > ProPresenter) and press Try
+   again.* (`no_window`: the script's "main window did not open" while the screen is NOT locked) and a missing Accessibility
+   permission (`no_access`, the permission check's own words). `preview` carries a `screen_unlocked` check in `preflight` for every
+   song that needs a screen step (an import, a copy, a reused copy ProPresenter has not opened).
 5. **Screen steps never run while ProPresenter is showing something.** Before any step that types or clicks in ProPresenter (the
    import through Search, selecting the Playback library) and again right before each one, StagePilot asks ProPresenter's
    `GET /v1/status/layers`. If `slide`, `media`, `announcements`, `props` or `messages` is on, nothing is typed or clicked: the
@@ -331,7 +341,7 @@ write route; a remote viewer cannot use them; ids are numbers or plain text, nev
   `404 unknown_plan`, `409 plan_changed | songs_blocked | song_playing | busy | nothing_to_add | link_not_ready | place_blocked`.
 - `GET add-songs/jobs/<id>` → `{state: running | done | failed, steps, songs [{ref_id, title, steps, result}], events, report}`; the
   report has `outcome` (`done`, `done_with_differences`, `needs_library_open`, `stopped`, `song_playing`, `playlist_refused`,
-  `playlist_failed`, `backup_failed`, `not_reachable`, `nothing_to_do`, `live_on_screen`), `message`, `version`, `backup`,
+  `playlist_failed`, `backup_failed`, `not_reachable`, `nothing_to_do`, `live_on_screen`, `screen_blocked`), `message`, `version`, `backup`,
   `differences` and one result per song (with its `guesses`, also for a song that was imported first).
 
 ### After the add: opening the songs
