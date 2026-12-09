@@ -71,11 +71,14 @@ on assertNoDialog(procName)
 	end tell
 end assertNoDialog
 
+-- The main window is found by what it is (the standard window named "ProPresenter"), never by being the `front window`: ProPresenter
+-- can keep a stray invisible window (no name, no content, subrole AXUnknown) that System Events then reports as the front window.
+-- ProPresenter itself must still be the front app (assertFront), and no window may be a dialog or sheet (assertNoDialog).
 on assertMainWindow(procName)
 	my assertFront(procName)
 	my assertNoDialog(procName)
 	tell application "System Events"
-		if name of front window of process procName is not "ProPresenter" then error "ProPresenter's main window is not in front."
+		if not (exists (first window of process procName whose name is "ProPresenter" and subrole is "AXStandardWindow")) then error "ProPresenter's main window was not found, so nothing was clicked."
 	end tell
 end assertMainWindow
 

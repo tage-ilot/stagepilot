@@ -1848,6 +1848,39 @@ async fn a_click_that_did_not_take_is_made_once_more_and_then_there_is_no_warnin
     }
 }
 
+/// BUILD-22A: when the script cannot find ProPresenter's main window, the note says so in one plain line; the existing words stay and
+/// the song's warning is unchanged.
+#[tokio::test]
+async fn a_missing_main_window_adds_one_plain_line_to_the_note_and_changes_nothing_else() {
+    let rig = select_rig();
+    rig.host.fail_item_selects(Some(LinkError::Screen {
+        step: "open the main window".into(),
+        message: "ProPresenter's main window was not found, so nothing was clicked.".into(),
+    }));
+    let (report, events) = apply_with_log(&rig, &request(&rig, mixed_songs())).await;
+    assert_eq!(report.outcome, ApplyOutcome::Done, "{report:#?}");
+    let words = "ProPresenter may refuse to show Goodness of God until you click it once in the playlist, or restart ProPresenter.";
+    assert_eq!(song(&report, "2").warning.as_deref(), Some(words));
+    assert!(
+        events.iter().any(|e| e.state == StepState::Note
+            && e.text
+                .starts_with("Could not select \"Goodness of God\" in the playlist. ")
+            && e.text.contains("could not find ProPresenter's main window")
+            && e.text.ends_with(words)),
+        "{events:#?}"
+    );
+    // Another reason leaves the note as it was.
+    let rig = select_rig();
+    rig.host.fail_item_selects(Some(LinkError::Screen {
+        step: "find the playlist".into(),
+        message: "The playlist is not exactly once on screen.".into(),
+    }));
+    let (_report, events) = apply_with_log(&rig, &request(&rig, mixed_songs())).await;
+    assert!(events.iter().any(
+        |e| e.text == format!("Could not select \"Goodness of God\" in the playlist. {words}")
+    ));
+}
+
 #[tokio::test]
 async fn a_click_that_never_takes_is_a_warning_on_the_song_after_two_clicks_never_a_failure() {
     let rig = select_rig();
