@@ -239,6 +239,8 @@ While Playback loads a setlist it keeps sending valid heartbeats (position, tran
 | First heartbeat after a reconnect, playing, same conditions | `resume_timer_at(position)` (alignment); ignored when Playback is not playing |
 | `song.resumed`/`seek`/reconnect, stale order or a different song (not just selected) | Monitor only |
 | Position safety net: a playing heartbeat more than 3 s from the running timer's position, twice in a row, same conditions | `seek_timer(heartbeat position)` (a `seek` event with reason `resync`) and a `playback_position_resync` log line with `app_position` and `playback_position` |
+| Not-playing safety net: the heartbeats say Playback is not playing for 10 s while the timer runs and was started before Playback went quiet (a song that ended on its own and moved to a song that does not play sends only `song.ended` and `song.changed`) | `stop_timer` (a `song.stopped` event with reason `not-playing`) and a `playback_not_playing_stop` log line. Unlike the position net it does not wait for the queue to be empty |
+| Consumer limits: each queued item gets 25 s, the dispatch lock 10 s and the connection publish 5 s; items waiting more than 30 s with none finishing make the watchdog drop the step and restart the consumer | one WARN line (`playback_consumer_step_timeout`, `playback_dispatch_lock_stuck` or `playback_consumer_stalled`) with the song id, the step and the queue; an item slower than 2 s is one INFO line `playback_consumer_item_slow` |
 | selected/changed/ended, section, jump, fade, pad and unknown | Monitor only |
 
 How a song is recognised. A play inside a song counts as `song.started` only below 2 s (the

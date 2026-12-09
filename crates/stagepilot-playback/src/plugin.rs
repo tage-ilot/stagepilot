@@ -39,7 +39,9 @@ use stagepilot_core::config::{
 use stagepilot_core::events::{new_event, EventPayload, EventType, Integration};
 use stagepilot_core::plugin::Plugin;
 use stagepilot_core::settings::{PersistentSettings, SettingsService};
-use stagepilot_core::state::{ConnectionStatus, PluginHealth, PluginStatus, ServicePlan};
+use stagepilot_core::state::{
+    ConnectionStatus, PluginHealth, PluginStatus, ServicePlan, TimerStatus,
+};
 use stagepilot_core::state_service::{SongClock, StateService};
 use stagepilot_core::store::StateStore;
 use std::collections::{BTreeMap, VecDeque};
@@ -63,6 +65,8 @@ const QUEUE_CAPACITY: usize = 64;
 const HISTORY_CAPACITY: usize = 100;
 const LOG_CAPACITY: usize = 200;
 const TICK: Duration = Duration::from_millis(50);
+/// The `reason` of the stop StagePilot derives from heartbeats that say Playback is not playing.
+pub const NOT_PLAYING_REASON: &str = "not-playing";
 
 /// Plain-language message and ONE concrete next step per scan failure class.
 pub fn scan_message(error_class: &str) -> String {
@@ -325,12 +329,55 @@ impl Scanner for SystemScanner {
     }
 }
 
+/// A test seam: called with each observation just before its plan runs; a returned future is
+/// awaited first (a test makes it never finish to stand in for a hung downstream step).
+#[doc(hidden)]
+pub type DispatchHook =
+    Arc<dyn Fn(&Observation) -> Option<Pin<Box<dyn Future<Output = ()> + Send>>> + Send + Sync>;
+
+/// How long the consumer of Playback events may spend on each thing it awaits, and when the
+/// watchdog steps in. The defaults are the operator-facing values; tests shorten them.
+#[derive(Debug, Clone, Copy)]
+pub struct ConsumerLimits {
+    /// Waiting for the dispatch lock (held by a reconfigure or stop in progress).
+    pub lock_wait: Duration,
+    /// Publishing the Playback connection before an item runs.
+    pub connection_step: Duration,
+    /// One queued item from start to finish (the mapper's action and everything it awaits).
+    pub item_timeout: Duration,
+    /// The watchdog's period.
+    pub watchdog_interval: Duration,
+    /// No item finished for this long while items wait: the watchdog recovers the consumer.
+    pub stall_after: Duration,
+    /// Playback reports "not playing" this long while the timer runs: stop the timer.
+    pub not_playing_stop_after: Duration,
+    /// Items slower than this are logged at INFO.
+    pub slow_item: Duration,
+}
+
+impl Default for ConsumerLimits {
+    fn default() -> Self {
+        Self {
+            lock_wait: Duration::from_secs(10),
+            connection_step: Duration::from_secs(5),
+            item_timeout: Duration::from_secs(25),
+            watchdog_interval: Duration::from_secs(1),
+            stall_after: Duration::from_secs(30),
+            not_playing_stop_after: Duration::from_secs(10),
+            slow_item: Duration::from_secs(2),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct PluginOptions {
     pub client_factory: ClientFactory,
     pub scanner: Arc<dyn Scanner>,
     pub step_timeout: Duration,
     pub max_steps: usize,
+    pub consumer: ConsumerLimits,
+    #[doc(hidden)]
+    pub dispatch_hook: Option<DispatchHook>,
 }
 
 impl Default for PluginOptions {
@@ -340,6 +387,8 @@ impl Default for PluginOptions {
             scanner: Arc::new(SystemScanner),
             step_timeout: Duration::from_secs(5),
             max_steps: 200,
+            consumer: ConsumerLimits::default(),
+            dispatch_hook: None,
         }
     }
 }
@@ -403,12 +452,58 @@ enum Item {
     Observation(Observation, DateTime<Utc>),
 }
 
+impl Item {
+    fn song_id(&self) -> Option<i64> {
+        match self {
+            Item::Connection => None,
+            Item::Observation(o, _) => o.event.song_id,
+        }
+    }
+
+    fn kind(&self) -> &'static str {
+        match self {
+            Item::Connection => "connection",
+            Item::Observation(..) => "observation",
+        }
+    }
+}
+
+/// What the consumer is doing, for the watchdog and the logs.
+struct Progress {
+    step: &'static str,
+    song_id: Option<i64>,
+    /// When the consumer last finished (or gave up on) an item.
+    last_done: Instant,
+    /// The task running the current item, so the watchdog can drop a stuck step.
+    item_task: Option<tokio::task::AbortHandle>,
+}
+
+/// Counters for the consumer's own recoveries (tests and diagnostics).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ConsumerStats {
+    pub step_timeouts: u64,
+    pub watchdog_recoveries: u64,
+    pub slow_items: u64,
+    pub not_playing_stops: u64,
+}
+
+fn plan_step(plan: &Plan) -> &'static str {
+    match plan {
+        Plan::Stop => "stop_timer",
+        Plan::StopAt(_) => "stop_timer_at",
+        Plan::Restart => "restart_current",
+        Plan::Position(_) => "start_song_position",
+        Plan::ResumeAt(_) => "resume_timer_at",
+        Plan::SeekTo(_) => "seek_timer",
+    }
+}
+
 struct Shared {
     midi_source: MidiSource,
     config: PlaybackApiSettings,
     mapper: Mapper,
     client: Option<Arc<PlaybackClient>>,
-    queue: VecDeque<(u64, Item)>,
+    queue: VecDeque<(u64, Item, Instant)>,
     history: VecDeque<MonitorEntry>,
     generation: u64,
     running: bool,
@@ -422,6 +517,11 @@ struct Shared {
     ownership_revision: u64,
     consumer: Option<JoinHandle<()>>,
     ticker: Option<JoinHandle<()>>,
+    watchdog: Option<JoinHandle<()>>,
+    progress: Progress,
+    stats: ConsumerStats,
+    /// Since when the heartbeats say Playback is not playing (None while it plays).
+    not_playing_since: Option<Instant>,
     // scan
     scan: ScanSnapshot,
     scan_started_at: Option<Instant>,
@@ -555,6 +655,15 @@ impl PlaybackPlugin {
             ownership_revision: 0,
             consumer: None,
             ticker: None,
+            watchdog: None,
+            progress: Progress {
+                step: "idle",
+                song_id: None,
+                last_done: Instant::now(),
+                item_task: None,
+            },
+            stats: ConsumerStats::default(),
+            not_playing_since: None,
             scan: fresh_scan(),
             scan_started_at: None,
             scan_cancel: CancelToken::new(),
@@ -634,6 +743,12 @@ impl PlaybackPlugin {
     /// The one plain sentence the frontend shows (never composed client-side).
     pub fn connection_reason(&self) -> String {
         self.inner.connection().1
+    }
+
+    /// How often the consumer had to drop a stuck step, be recovered by the watchdog, or ran
+    /// slow (information for diagnostics and tests).
+    pub fn consumer_stats(&self) -> ConsumerStats {
+        lock(&self.inner.shared).stats
     }
 
     pub fn events(&self) -> Vec<MonitorEntry> {
@@ -1139,7 +1254,7 @@ impl PlaybackPlugin {
                 );
             }
             inner.check_discovery()?;
-            let _dispatch = inner.dispatch_lock.lock().await;
+            let _dispatch = inner.lock_dispatch().await;
             let cancel = CancelToken::new();
             let client = {
                 let mut s = lock(&inner.shared);
@@ -1355,8 +1470,10 @@ impl Inner {
                 return Ok(());
             }
             s.running = true;
+            s.progress.last_done = Instant::now();
             s.consumer = Some(tokio::spawn(self.clone().consume()));
             s.ticker = Some(tokio::spawn(self.clone().tick()));
+            s.watchdog = Some(tokio::spawn(self.clone().watchdog()));
         }
         self.publish_connection().await;
         self.start_selected().await
@@ -1377,6 +1494,7 @@ impl Inner {
                 let mut s = lock(&self.shared);
                 s.active = true;
                 s.seen_serial = 0;
+                s.not_playing_since = None;
                 s.tracker.clear();
                 s.generation
             };
@@ -1422,18 +1540,22 @@ impl Inner {
         lock(&self.shared).discovery_cancel.cancel();
         let _run = self.discovery_run.lock().await;
         let _life = self.lifecycle.lock().await;
-        let ticker = {
+        let (ticker, watchdog) = {
             let mut s = lock(&self.shared);
             s.running = false;
-            s.ticker.take()
+            (s.ticker.take(), s.watchdog.take())
         };
+        if let Some(w) = watchdog {
+            w.abort();
+            let _ = w.await;
+        }
         if let Some(t) = ticker {
             t.abort();
             let _ = t.await;
         }
         {
             // Finish any action already in flight before releasing input resources.
-            let _dispatch = self.dispatch_lock.lock().await;
+            let _dispatch = self.lock_dispatch().await;
             self.stop_selected().await;
         }
         let consumer = lock(&self.shared).consumer.take();
@@ -1454,7 +1576,7 @@ impl Inner {
         if same {
             return Ok(());
         }
-        let _dispatch = self.dispatch_lock.lock().await;
+        let _dispatch = self.lock_dispatch().await;
         self.stop_selected().await;
         let running = {
             let mut s = lock(&self.shared);
@@ -1524,6 +1646,9 @@ impl Inner {
             let mut observations = s.mapper.observe(hb, events, setlist);
             if let Some(resync) = self.position_resync(&mut s, hb, !events.is_empty(), &snapshot) {
                 observations.push(resync);
+            }
+            if let Some(stop) = self.not_playing_stop(&mut s, hb, !events.is_empty(), &snapshot) {
+                observations.push(stop);
             }
             if s.mapper.stale
                 && s.discovery != DiscoveryState::Running
@@ -1612,16 +1737,79 @@ impl Inner {
         Some(s.mapper.resync_observation(event))
     }
 
+    /// The safety net for a song that ended on its own: Playback says it is not playing (the
+    /// heartbeats, so it does not depend on any event having been handled) for
+    /// `not_playing_stop_after` while the timer still runs, so the timer is stopped. Playback
+    /// moving to the next song and stopping there sends `song.ended` and `song.changed` only,
+    /// which start and stop nothing, and nothing else would stop the countdown. Unlike
+    /// [`position_resync`](Self::position_resync) it does not wait for the queue to be empty. A
+    /// countdown started by hand after Playback went quiet is not stopped.
+    fn not_playing_stop(
+        &self,
+        s: &mut Shared,
+        heartbeat: Option<Heartbeat>,
+        has_events: bool,
+        state: &stagepilot_core::state::ApplicationState,
+    ) -> Option<Observation> {
+        let h = heartbeat?;
+        let now = Instant::now();
+        if h.playing {
+            s.not_playing_since = None;
+            return None;
+        }
+        let since = *s.not_playing_since.get_or_insert(now);
+        let quiet = now.duration_since(since);
+        if has_events
+            || quiet < self.options.consumer.not_playing_stop_after
+            || s.mapper.discovery
+            || state.timer.status != TimerStatus::Running
+        {
+            return None;
+        }
+        let quiet_since = chrono::Duration::from_std(quiet)
+            .ok()
+            .map(|d| Utc::now() - d);
+        if let (Some(started), Some(quiet_since)) = (state.timer.started_at, quiet_since) {
+            if started > quiet_since {
+                return None;
+            }
+        }
+        // Another full interval before trying again, in case this stop does not take.
+        s.not_playing_since = Some(now);
+        s.stats.not_playing_stops += 1;
+        playback_log(
+            "playback_not_playing_stop",
+            json!({
+                "song_id": h.song_id,
+                "playback_position": h.position,
+                "not_playing_seconds": (quiet.as_secs_f64() * 10.0).round() / 10.0,
+            }),
+        );
+        let event = PlaybackEvent::not_playing(
+            Utc::now().timestamp_millis() as f64 / 1000.0,
+            h.song_id,
+            h.position,
+        );
+        Some(s.mapper.resync_observation(event))
+    }
+
     fn put(&self, s: &mut Shared, generation: u64, item: Item) {
         if s.queue.len() >= QUEUE_CAPACITY {
             // Never replay overflow later. Monitor remains independently bounded.
             s.discovery_error = Some("Playback event queue full; an event was dropped.".into());
             return;
         }
-        s.queue.push_back((generation, item));
+        s.queue.push_back((generation, item, Instant::now()));
     }
 
-    async fn next_item(&self) -> (u64, Item) {
+    fn set_step(&self, step: &'static str, song_id: Option<i64>) {
+        let mut s = lock(&self.shared);
+        s.progress.step = step;
+        s.progress.song_id = song_id;
+    }
+
+    async fn next_item(&self) -> (u64, Item, Instant) {
+        self.set_step("idle", None);
         loop {
             if let Some(item) = lock(&self.shared).queue.pop_front() {
                 return item;
@@ -1630,26 +1818,196 @@ impl Inner {
         }
     }
 
+    /// The consumer: one queued item at a time, every wait bounded. A step that hangs or
+    /// panics is dropped with one log line and the next item is taken, so one bad step can
+    /// never leave every later Playback event unhandled.
     async fn consume(self: Arc<Self>) {
         loop {
-            let (generation, item) = self.next_item().await;
-            let _dispatch = self.dispatch_lock.lock().await;
-            {
-                let s = lock(&self.shared);
-                if !s.active || generation != s.generation {
-                    continue;
+            let (generation, item, queued_at) = self.next_item().await;
+            self.run_item(generation, item, queued_at).await;
+        }
+    }
+
+    async fn run_item(self: &Arc<Self>, generation: u64, item: Item, queued_at: Instant) {
+        let limits = self.options.consumer;
+        let (kind, song_id) = (item.kind(), item.song_id());
+        let started = Instant::now();
+        self.set_step("dispatch_lock", song_id);
+        let Ok(guard) = tokio::time::timeout(limits.lock_wait, self.dispatch_lock.lock()).await
+        else {
+            // A reconfigure or stop holds the lock; what was queued belongs to the old setup.
+            self.note_timeout("dispatch_lock", song_id, started);
+            return self.finish_item(kind, song_id, queued_at, started);
+        };
+        let live = {
+            let s = lock(&self.shared);
+            s.active && generation == s.generation
+        };
+        if live {
+            let me = self.clone();
+            let mut task = tokio::spawn(async move { me.process(item).await });
+            lock(&self.shared).progress.item_task = Some(task.abort_handle());
+            match tokio::time::timeout(limits.item_timeout, &mut task).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) if error.is_panic() => {
+                    let step = lock(&self.shared).progress.step;
+                    tracing::error!(target: "playback", song_id, step, "playback_consumer_item_panicked");
                 }
-            }
-            match item {
-                Item::Connection => self.publish_connection().await,
-                Item::Observation(observation, received_at) => {
-                    if self.with_arbiter(|a| a.allows(Source::PlaybackApi)) {
-                        self.publish_connection().await;
-                        self.dispatch(&observation, received_at).await;
-                    }
+                // Dropped by the watchdog.
+                Ok(Err(_)) => {}
+                Err(_) => {
+                    task.abort();
+                    let step = lock(&self.shared).progress.step;
+                    self.note_timeout(step, song_id, started);
                 }
             }
         }
+        drop(guard);
+        self.finish_item(kind, song_id, queued_at, started);
+    }
+
+    fn note_timeout(&self, step: &'static str, song_id: Option<i64>, started: Instant) {
+        lock(&self.shared).stats.step_timeouts += 1;
+        tracing::warn!(
+            target: "playback",
+            song_id,
+            step,
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "playback_consumer_step_timeout: dropped the step and carried on with the next item"
+        );
+    }
+
+    fn finish_item(
+        &self,
+        kind: &'static str,
+        song_id: Option<i64>,
+        queued_at: Instant,
+        started: Instant,
+    ) {
+        let elapsed = started.elapsed();
+        let slow = elapsed > self.options.consumer.slow_item;
+        let step = {
+            let mut s = lock(&self.shared);
+            s.progress.last_done = Instant::now();
+            s.progress.item_task = None;
+            if slow {
+                s.stats.slow_items += 1;
+            }
+            s.progress.step
+        };
+        if slow {
+            playback_log(
+                "playback_consumer_item_slow",
+                json!({
+                    "kind": kind,
+                    "song_id": song_id,
+                    "last_step": step,
+                    "waited_ms": started.duration_since(queued_at).as_millis() as u64,
+                    "elapsed_ms": elapsed.as_millis() as u64,
+                }),
+            );
+        }
+    }
+
+    async fn process(self: Arc<Self>, item: Item) {
+        match item {
+            Item::Connection => {
+                self.set_step("publish_connection", None);
+                self.publish_connection().await;
+            }
+            Item::Observation(observation, received_at) => {
+                if self.with_arbiter(|a| a.allows(Source::PlaybackApi)) {
+                    let song_id = observation.event.song_id;
+                    self.set_step("publish_connection", song_id);
+                    let limit = self.options.consumer.connection_step;
+                    let step_started = Instant::now();
+                    if tokio::time::timeout(limit, self.publish_connection())
+                        .await
+                        .is_err()
+                    {
+                        self.note_timeout("publish_connection", song_id, step_started);
+                    }
+                    self.dispatch(&observation, received_at).await;
+                }
+            }
+        }
+    }
+
+    /// Looks every `watchdog_interval`. Items are waiting, none has finished for `stall_after`:
+    /// drop the stuck step, release the dispatch lock and start a fresh consumer. Items of an
+    /// older generation are dropped first (the existing generation rule).
+    async fn watchdog(self: Arc<Self>) {
+        loop {
+            tokio::time::sleep(self.options.consumer.watchdog_interval).await;
+            self.watchdog_check();
+        }
+    }
+
+    fn watchdog_check(self: &Arc<Self>) {
+        let stall = self.options.consumer.stall_after;
+        let now = Instant::now();
+        let mut s = lock(&self.shared);
+        if !s.running || !s.active {
+            return;
+        }
+        let generation = s.generation;
+        s.queue.retain(|(g, _, _)| *g == generation);
+        let dead = s.consumer.as_ref().is_none_or(|c| c.is_finished());
+        let waiting = s.queue.front().map(|(_, _, at)| now.duration_since(*at));
+        let stalled =
+            waiting.is_some_and(|w| w > stall && now.duration_since(s.progress.last_done) > stall);
+        if !dead && !stalled {
+            return;
+        }
+        s.stats.watchdog_recoveries += 1;
+        tracing::warn!(
+            target: "playback",
+            queue_len = s.queue.len(),
+            oldest_item_ms = waiting.map(|w| w.as_millis() as u64),
+            step = s.progress.step,
+            song_id = s.progress.song_id,
+            consumer_dead = dead,
+            "playback_consumer_stalled: dropping the stuck step and restarting the consumer"
+        );
+        self.restart_consumer(&mut s);
+    }
+
+    /// Drop the step in flight (which releases the dispatch lock it holds) and start a fresh
+    /// consumer on what is still queued.
+    fn restart_consumer(self: &Arc<Self>, s: &mut Shared) {
+        if let Some(task) = s.progress.item_task.take() {
+            task.abort();
+        }
+        if let Some(consumer) = s.consumer.take() {
+            consumer.abort();
+        }
+        s.progress.last_done = Instant::now();
+        if s.running {
+            s.consumer = Some(tokio::spawn(self.clone().consume()));
+        }
+    }
+
+    /// The dispatch lock for a reconfigure, a stop or a discovery. The consumer holds it while
+    /// an item runs; if that item is stuck, waiting here for good would hang the settings save
+    /// or the shutdown too. After `lock_wait` the stuck step is dropped and the lock is taken.
+    async fn lock_dispatch(self: &Arc<Self>) -> tokio::sync::MutexGuard<'_, ()> {
+        let limit = self.options.consumer.lock_wait;
+        if let Ok(guard) = tokio::time::timeout(limit, self.dispatch_lock.lock()).await {
+            return guard;
+        }
+        {
+            let mut s = lock(&self.shared);
+            s.stats.step_timeouts += 1;
+            tracing::warn!(
+                target: "playback",
+                step = s.progress.step,
+                song_id = s.progress.song_id,
+                waited_ms = limit.as_millis() as u64,
+                "playback_dispatch_lock_stuck: dropping the step in flight"
+            );
+            self.restart_consumer(&mut s);
+        }
+        self.dispatch_lock.lock().await
     }
 
     /// Execute what the mapper decides (Python `PlaybackMapper.dispatch`).
@@ -1661,6 +2019,20 @@ impl Inner {
             let _ = self.state_service.restore_up_next(index);
         }
         let Some(plan) = decision.plan else { return };
+        if observation.event.reason.as_deref() == Some(NOT_PLAYING_REASON) {
+            // Decided from a heartbeat some moments ago: still only if Playback is still not
+            // playing and the timer still runs.
+            let playing = lock(&self.shared).heartbeat.is_some_and(|h| h.playing);
+            if playing || state.timer.status != TimerStatus::Running {
+                return;
+            }
+        }
+        self.set_step(plan_step(&plan), observation.event.song_id);
+        if let Some(hook) = &self.options.dispatch_hook {
+            if let Some(wait) = hook(observation) {
+                wait.await;
+            }
+        }
         let source = "playback_api";
         let d = &self.dispatcher;
         // Playback reported this position when the heartbeat arrived; tell the countdown so it
