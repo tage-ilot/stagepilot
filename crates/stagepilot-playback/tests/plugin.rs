@@ -130,6 +130,17 @@ async fn rig_learning(
     scanner: Option<Arc<dyn Scanner>>,
     learn_order: bool,
 ) -> Rig {
+    rig_built(midi_source, host, port, scanner, learn_order, |_| {}).await
+}
+
+async fn rig_built(
+    midi_source: MidiSource,
+    host: Option<&str>,
+    port: u16,
+    scanner: Option<Arc<dyn Scanner>>,
+    learn_order: bool,
+    tweak: impl FnOnce(&mut PluginOptions),
+) -> Rig {
     let (settings, runtime) = settings_for(midi_source, host, port, learn_order);
     let bus = EventBus::new();
     let store = StateStore::default();
@@ -150,6 +161,7 @@ async fn rig_learning(
     if let Some(scanner) = scanner {
         options.scanner = scanner;
     }
+    tweak(&mut options);
     let plugin = PlaybackPlugin::new(
         bus.clone(),
         store.clone(),
@@ -1293,5 +1305,273 @@ async fn timer_matches_the_heartbeat_on_play_resume_and_seek() {
         eprintln!("seek: timer minus heartbeat position {error:+.3} s at +{after} s");
         assert!(error.abs() < TOLERANCE_S, "seek error {error} at +{after}");
     }
+    r.plugin.stop().await.unwrap();
+}
+
+// ---- the consumer never stays stuck ---------------------------------------------------------
+
+use stagepilot_core::state::TimerStatus;
+use stagepilot_playback::normalizer::EventType as PbEvent;
+use stagepilot_playback::plugin::{ConsumerLimits, DispatchHook};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// A scanned rig with `tweak` applied to the plugin options.
+async fn tuned_rig(fake: &FakePlayback, tweak: impl FnOnce(&mut PluginOptions)) -> Rig {
+    songs(fake);
+    let r = rig_built(
+        MidiSource::PlaybackApi,
+        Some("127.0.0.1"),
+        fake.port,
+        None,
+        true,
+        tweak,
+    )
+    .await;
+    r.load_plan().await;
+    r.plugin.start().await.unwrap();
+    until("connected", || r.plugin.connection().connected).await;
+    r.plugin.discover_song_order().await.unwrap();
+    until("order valid", || !r.plugin.mapper_stale()).await;
+    r
+}
+
+/// Make the countdown run the way the ProPresenter plugin does after a song start.
+async fn run_timer(r: &Rig) {
+    r.bus
+        .publish(new_event(
+            EventType::TimerStarted,
+            "test",
+            EventPayload::Timer(stagepilot_core::events::TimerPayload {
+                duration_seconds: 200,
+                song: r.store.snapshot().current_song.clone(),
+                started_at: Some(chrono::Utc::now()),
+                ..Default::default()
+            }),
+        ))
+        .await;
+    until("timer running", || {
+        r.store.snapshot().timer.status == TimerStatus::Running
+    })
+    .await;
+}
+
+fn timer_status(r: &Rig) -> TimerStatus {
+    r.store.snapshot().timer.status
+}
+
+/// A dispatcher step that never returns, for the first pause only (a hung downstream handler).
+fn hang_on_first_pause() -> DispatchHook {
+    let done = Arc::new(AtomicBool::new(false));
+    Arc::new(move |o| {
+        if o.event.kind == PbEvent::SongPaused && !done.swap(true, Ordering::SeqCst) {
+            Some(Box::pin(std::future::pending::<()>()))
+        } else {
+            None
+        }
+    })
+}
+
+/// Play song 102, run the countdown, pause (the hung step), resume, pause again: the last
+/// pause must still stop the timer.
+async fn hang_then_later_events(fake: &FakePlayback, r: &Rig) {
+    play_song(fake, r, 102).await.expect("song started");
+    run_timer(r).await;
+    fake.state.lock().unwrap().playing = false;
+    fake.beat();
+    until("first pause reached the hung step", || {
+        r.plugin
+            .events()
+            .iter()
+            .any(|e| e.event.kind == PbEvent::SongPaused)
+    })
+    .await;
+    // The hung item is still not finished when the next events arrive behind it.
+    fake.state.lock().unwrap().playing = true;
+    fake.beat();
+    until("resume seen", || {
+        r.plugin
+            .events()
+            .iter()
+            .any(|e| e.event.kind == PbEvent::SongResumed)
+    })
+    .await;
+    fake.state.lock().unwrap().playing = false;
+    fake.beat();
+    until("the later pause stopped the timer", || {
+        timer_status(r) == TimerStatus::Stopped
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_dispatch_step_that_never_returns_is_dropped_and_later_events_are_handled() {
+    let fake = FakePlayback::start().await;
+    let r = tuned_rig(&fake, |o| {
+        o.dispatch_hook = Some(hang_on_first_pause());
+        o.consumer = ConsumerLimits {
+            item_timeout: Duration::from_millis(400),
+            // The watchdog is out of the picture here: the bounded step does the work.
+            stall_after: Duration::from_secs(3600),
+            ..ConsumerLimits::default()
+        };
+    })
+    .await;
+    hang_then_later_events(&fake, &r).await;
+    let stats = r.plugin.consumer_stats();
+    assert_eq!(stats.step_timeouts, 1, "{stats:?}");
+    assert_eq!(stats.watchdog_recoveries, 0, "{stats:?}");
+    r.plugin.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_watchdog_recovers_a_consumer_stuck_behind_a_hung_step() {
+    let fake = FakePlayback::start().await;
+    let r = tuned_rig(&fake, |o| {
+        o.dispatch_hook = Some(hang_on_first_pause());
+        o.consumer = ConsumerLimits {
+            // No bound on the step itself: only the watchdog can get out.
+            item_timeout: Duration::from_secs(3600),
+            lock_wait: Duration::from_secs(3600),
+            watchdog_interval: Duration::from_millis(50),
+            stall_after: Duration::from_millis(500),
+            ..ConsumerLimits::default()
+        };
+    })
+    .await;
+    hang_then_later_events(&fake, &r).await;
+    let stats = r.plugin.consumer_stats();
+    assert!(stats.watchdog_recoveries >= 1, "{stats:?}");
+    assert_eq!(stats.step_timeouts, 0, "{stats:?}");
+    r.plugin.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn closing_and_settings_changes_are_not_held_up_by_a_hung_step() {
+    // The consumer holds the dispatch lock while a step runs; a close that waited for it for
+    // good would hang the app's shutdown and every settings save.
+    let fake = FakePlayback::start().await;
+    let r = tuned_rig(&fake, |o| {
+        o.dispatch_hook = Some(hang_on_first_pause());
+        o.consumer = ConsumerLimits {
+            item_timeout: Duration::from_secs(3600),
+            stall_after: Duration::from_secs(3600),
+            lock_wait: Duration::from_millis(500),
+            ..ConsumerLimits::default()
+        };
+    })
+    .await;
+    play_song(&fake, &r, 102).await.expect("song started");
+    run_timer(&r).await;
+    fake.state.lock().unwrap().playing = false;
+    fake.beat();
+    until("hung on the pause", || {
+        r.plugin
+            .events()
+            .iter()
+            .any(|e| e.event.kind == PbEvent::SongPaused)
+    })
+    .await;
+    tokio::time::timeout(Duration::from_secs(10), r.plugin.stop())
+        .await
+        .expect("the plugin closed although a step was stuck")
+        .unwrap();
+    assert!(r.plugin.consumer_stats().step_timeouts >= 1);
+}
+
+#[tokio::test]
+async fn not_playing_while_the_timer_runs_stops_the_timer() {
+    // The rig stall: the song ends, Playback moves to the next song and stops there. It sends
+    // song.ended and song.changed only, which start and stop nothing, so the timer ran on.
+    let fake = FakePlayback::start().await;
+    let r = tuned_rig(&fake, |o| {
+        o.consumer = ConsumerLimits {
+            not_playing_stop_after: Duration::from_millis(1500),
+            ..ConsumerLimits::default()
+        };
+    })
+    .await;
+    play_song(&fake, &r, 102).await.expect("song started");
+    run_timer(&r).await;
+    {
+        let mut s = fake.state.lock().unwrap();
+        s.song = 103;
+        s.position = 0.0;
+        s.playing = false;
+    }
+    fake.beat();
+    until("song.ended and the auto-advance seen", || {
+        let kinds: Vec<_> = r.plugin.events().iter().map(|e| e.event.kind).collect();
+        kinds.contains(&PbEvent::SongEnded) && kinds.contains(&PbEvent::SongChanged)
+    })
+    .await;
+    assert_eq!(
+        timer_status(&r),
+        TimerStatus::Running,
+        "the events alone change nothing"
+    );
+    // The ProPresenter plugin turns the stop request into `timer.stopped`; here the request
+    // itself is what shows the timer was told to stop.
+    until("the timer was told to stop on its own", || {
+        r.store.snapshot().last_action.as_deref() == Some("stop_timer")
+    })
+    .await;
+    assert!(r
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|e| e.event_type == EventType::TimerStopRequested && e.source == "state_service"));
+    assert_eq!(r.plugin.consumer_stats().not_playing_stops, 1);
+    r.plugin.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_countdown_started_by_hand_while_playback_is_idle_is_left_alone() {
+    let fake = FakePlayback::start().await;
+    let r = tuned_rig(&fake, |o| {
+        o.consumer = ConsumerLimits {
+            not_playing_stop_after: Duration::from_millis(500),
+            ..ConsumerLimits::default()
+        };
+    })
+    .await;
+    // Playback has been idle for longer than the limit; then the operator starts the timer.
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    play_song(&fake, &r, 102).await.expect("song started");
+    {
+        fake.state.lock().unwrap().playing = false;
+    }
+    fake.beat();
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    run_timer(&r).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(timer_status(&r), TimerStatus::Running);
+    assert_eq!(r.plugin.consumer_stats().not_playing_stops, 0);
+    r.plugin.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_slow_item_is_counted_and_logged_once_it_finishes() {
+    let fake = FakePlayback::start().await;
+    let slow: DispatchHook = Arc::new(|o| {
+        (o.event.kind == PbEvent::SongStarted).then(|| {
+            Box::pin(tokio::time::sleep(Duration::from_millis(400)))
+                as Pin<Box<dyn Future<Output = ()> + Send>>
+        })
+    });
+    let r = tuned_rig(&fake, |o| {
+        o.dispatch_hook = Some(slow);
+        o.consumer = ConsumerLimits {
+            slow_item: Duration::from_millis(200),
+            ..ConsumerLimits::default()
+        };
+    })
+    .await;
+    play_song(&fake, &r, 102).await.expect("song started");
+    until("the slow item was counted", || {
+        r.plugin.consumer_stats().slow_items >= 1
+    })
+    .await;
+    assert_eq!(r.plugin.consumer_stats().step_timeouts, 0);
     r.plugin.stop().await.unwrap();
 }
