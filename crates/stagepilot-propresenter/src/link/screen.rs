@@ -1631,7 +1631,7 @@ mod tests {
     #[test]
     fn every_screen_job_brings_propresenter_forward_before_its_script_runs() {
         let source = include_str!("screen.rs");
-        let production = &source[..source.find("#[cfg(test)]\nmod tests").unwrap()];
+        let production = &source[..source.find("\nmod tests {").unwrap()];
         for script in [
             "import_song",
             "select_item",
