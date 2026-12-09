@@ -22,6 +22,7 @@ pub const CLICK_SWIFT: &str = include_str!("../../assets/gui/click.swift");
 pub const PLAYLIST_ADD: &str = include_str!("../../assets/gui/playlist_add.applescript");
 pub const DRAG_SWIFT: &str = include_str!("../../assets/gui/drag.swift");
 pub const RCLICK_SWIFT: &str = include_str!("../../assets/gui/rclick.swift");
+pub const SCROLL_SWIFT: &str = include_str!("../../assets/gui/scroll.swift");
 pub const SELECT_ITEM: &str = include_str!("../../assets/gui/select_item.applescript");
 
 /// Why a song cannot be imported on a computer that is not a Mac.
@@ -45,8 +46,10 @@ const ACCESS_RECHECK: Duration = Duration::from_secs(30);
 const ACCESS_RECHECK_AFTER_NO: Duration = Duration::from_secs(2);
 /// The import types the number one digit at a time and may read the result again (up to 3 times 4 s), so it needs more than a few seconds.
 const IMPORT_TIMEOUT: Duration = Duration::from_secs(150);
-const PLAYLIST_ADD_TIMEOUT: Duration = Duration::from_secs(120);
-const SELECT_ITEM_TIMEOUT: Duration = Duration::from_secs(60);
+/// The add checks for an open menu before EVERY key it sends and scrolls lists with the wheel (BUILD-22D); each check reads the whole
+/// window's screen tree, so it needs more time than the unchecked version did.
+const PLAYLIST_ADD_TIMEOUT: Duration = Duration::from_secs(300);
+const SELECT_ITEM_TIMEOUT: Duration = Duration::from_secs(150);
 
 /// What the screen can do. The product uses [`MacScreen`]; tests use a stand-in.
 #[async_trait]
@@ -229,9 +232,10 @@ impl MacScreen {
             return Err(LinkError::CannotImport(NOT_A_MAC.to_string()));
         }
         self.step_allowed().await.map_err(LinkError::CannotImport)?;
-        // The script right-clicks and clicks through these two small programs, which sit beside it; it gets their folder.
+        // The script right-clicks, clicks and scrolls through these small programs, which sit beside it; it gets their folder.
         self.script("rclick.swift", RCLICK_SWIFT)
             .and_then(|_| self.script("click.swift", CLICK_SWIFT))
+            .and_then(|_| self.script("scroll.swift", SCROLL_SWIFT))
             .map_err(|_| LinkError::Io("The screen programs could not be prepared.".into()))?;
         let folder = format!("{}/", self.dir.display());
         let args = playlist_add_args(request, &folder, move_only);
@@ -442,8 +446,9 @@ impl Screen for MacScreen {
             return Err(LinkError::CannotImport(NOT_A_MAC.to_string()));
         }
         self.step_allowed().await.map_err(LinkError::CannotImport)?;
-        // The script makes its click through click.swift, which sits beside it.
+        // The script makes its click through click.swift and scrolls lists through scroll.swift, which sit beside it.
         self.script("click.swift", CLICK_SWIFT)
+            .and_then(|_| self.script("scroll.swift", SCROLL_SWIFT))
             .map_err(|_| LinkError::Io("The screen programs could not be prepared.".into()))?;
         let folder = format!("{}/", self.dir.display());
         let args = select_item_args(request, &folder);
@@ -741,6 +746,10 @@ pub fn parse_playlist_add_answer(line: &str) -> Result<AddAnswer, LinkError> {
             }
         }
     }
+    // The scroll program that sits beside the script prints `not trusted` and exits 3 when macOS does not trust the app: nothing was done.
+    if line.starts_with("ERR|") && line.contains("not trusted") {
+        return Err(LinkError::CannotImport(NO_ACCESS.to_string()));
+    }
     parse_import_answer(line)?;
     Err(LinkError::Screen {
         step: "answer".into(),
@@ -945,10 +954,11 @@ mod tests {
             .is_some());
     }
 
-    /// BUILD-21B: the select script only selects. Every error exit runs the cleanup (the one handler answers ERR after it), and nothing
-    /// in it can show or trigger a song: one real mouse click through `click.swift`, no Return, no Space, no typing, no double click.
+    /// BUILD-21B / BUILD-22D: the select script only selects. Every error exit goes through the one handler that answers ERR (it presses
+    /// nothing), and nothing in it can show or trigger a song: one real mouse click through `click.swift` (after the row was scrolled
+    /// into its list with `scroll.swift`), no key at all, no typing, no double click.
     #[test]
-    fn every_error_exit_of_the_select_script_runs_the_cleanup_and_it_can_only_select() {
+    fn the_select_script_has_one_error_exit_presses_no_key_and_can_only_select() {
         let script = SELECT_ITEM;
         let run_at = script
             .find("on run argv")
@@ -961,22 +971,15 @@ mod tests {
         assert!(run[..try_at].lines().all(|l| l.trim().is_empty()
             || l.trim_start().starts_with("on run")
             || l.trim_start().starts_with("set ")));
-        // One handler, the only ERR answer, and it runs the cleanup before it answers.
+        // One handler, the only ERR answer. It presses nothing: the Window menu is never closed by a key (BUILD-22D: no key without a
+        // verified open menu, and the Window menu cannot be verified), so a failed step only says what stopped.
         assert_eq!(run.matches("\ton error msg").count(), 1);
         assert_eq!(script.matches("\"ERR|").count(), 1);
         let handler = &run[run.find("\ton error msg").unwrap()..];
-        let close_at = handler
-            .find("my cleanUp(procName")
-            .expect("the handler cleans up");
-        let answer_at = handler
-            .find("return \"ERR|")
-            .expect("the handler answers ERR");
-        assert!(close_at < answer_at);
-        assert!(!handler[..close_at].contains("return "));
-        assert!(!handler[..close_at].contains("error \""));
-        // The cleanup is the only place that presses a key, and it presses Escape only.
-        assert_eq!(script.matches("key code").count(), 1);
-        assert!(script.contains("key code 53"));
+        assert!(handler.contains("return \"ERR|\""));
+        assert!(!handler.contains("key code"));
+        // The script presses NO key at all: not Return, not Space, not even Escape.
+        assert_eq!(script.matches("key code").count(), 0);
         let code: String = script
             .lines()
             .filter(|l| !l.trim_start().starts_with("--"))
@@ -999,9 +1002,10 @@ mod tests {
         ] {
             assert!(!code.contains(banned), "{banned}");
         }
-        // The only program it runs is the click, with the numbers it read off the screen.
-        assert_eq!(script.matches("do shell script").count(), 1);
+        // The only programs it runs are the click and the mouse wheel, with the numbers it read off the screen.
+        assert_eq!(script.matches("do shell script").count(), 2);
         assert!(script.contains("quoted form of (scriptDir & \"click.swift\")"));
+        assert!(script.contains("quoted form of (scriptDir & \"scroll.swift\")"));
         // The row is clicked in one step of its own, after the check that ProPresenter is in front, and that is the last thing it does.
         let click = run
             .find("my clickAt(scriptDir, cx, cy)")
@@ -1021,6 +1025,26 @@ mod tests {
                 < run.find("my windowElements(procName)").unwrap()
         );
         assert!(script.contains("It touches only:"));
+        // BUILD-22D: each of the two rows is scrolled fully into its own list and read again BEFORE it is clicked, and the click point
+        // is checked to lie inside that list.
+        let playlist_scroll = run
+            .find("my bringIntoView(els, plIdx, plIdx, plf, scriptDir, procName)")
+            .expect("the playlist's row is scrolled into view");
+        let playlist_click = run
+            .find("my clickAt(scriptDir, (item 1 of plPoint), (item 2 of plPoint))")
+            .expect("the playlist's row is clicked");
+        assert!(playlist_scroll < playlist_click);
+        assert!(run[playlist_scroll..playlist_click]
+            .contains("my nameMatches(my textOf(item plIdx of els), playlistName)"));
+        assert!(run[playlist_scroll..playlist_click].contains("my pointInside("));
+        let song_scroll = run
+            .find("my bringIntoView(els, songIdx, songIdx, slf, scriptDir, procName)")
+            .expect("the song's row is scrolled into view");
+        assert!(playlist_click < song_scroll && song_scroll < click);
+        assert!(run[song_scroll..click]
+            .contains("my nameMatches(my textOf(item songIdx of els), itemName)"));
+        assert!(run[song_scroll..click].contains("my pointInside("));
+        assert!(run[song_scroll..click].contains("is not on screen"));
     }
 
     /// BUILD-22A (rig, ProPresenter 19.1): ProPresenter can keep a stray invisible window (no name, subrole AXUnknown) that System
@@ -1264,9 +1288,11 @@ mod tests {
         for text in [IMPORT_SONG, SELECT_LIBRARY, CHECK_ACCESS] {
             assert!(!text.contains("do shell script"));
         }
-        assert_eq!(PLAYLIST_ADD.matches("do shell script").count(), 2);
+        assert_eq!(PLAYLIST_ADD.matches("do shell script").count(), 3);
         assert!(PLAYLIST_ADD.contains("quoted form of (scriptDir & \"rclick.swift\")"));
         assert!(PLAYLIST_ADD.contains("quoted form of (scriptDir & \"click.swift\")"));
+        assert!(PLAYLIST_ADD.contains("quoted form of (scriptDir & \"scroll.swift\")"));
+        assert_eq!(SELECT_ITEM.matches("do shell script").count(), 2);
     }
 
     /// The iMac run (macOS 15.7.9, ProPresenter 19.0.1, 2026-11-29): each thing that stopped the Search import there stays fixed.
@@ -1314,10 +1340,16 @@ mod tests {
         }
         assert!(!PLAYLIST_ADD.contains("keystroke"));
         // The iMac run: no AXShowMenu (it opens nothing), no `menu 1`; a real right click, then Down, Right, Down x N, Return, and
-        // Escape (to close a menu after an error). Every key is sent only while ProPresenter is the front app.
+        // Escape (to close a menu after an error). Every key is sent by `pressMenuKey` (BUILD-22D), only while ProPresenter is the front
+        // app and a context menu is verified open.
         assert!(!PLAYLIST_ADD.contains("perform action") && !PLAYLIST_ADD.contains("menu 1 of"));
-        assert_eq!(PLAYLIST_ADD.matches("key code").count(), 5);
-        for key in ["key code 53", "key code 125", "key code 124", "key code 36"] {
+        assert_eq!(code_of(PLAYLIST_ADD).matches("key code").count(), 1);
+        for key in [
+            "my pressMenuKey(procName, 53)",
+            "my pressMenuKey(procName, 125)",
+            "my pressMenuKey(procName, 124)",
+            "my pressMenuKey(procName, 36)",
+        ] {
             assert!(PLAYLIST_ADD.contains(key), "{key}");
         }
         assert!(PLAYLIST_ADD.contains("repeat ((libraryCount - 1) + playlistIndex) times"));
@@ -1332,6 +1364,192 @@ mod tests {
         assert!(PLAYLIST_ADD.contains("set els to entire contents of"));
         // The drag is the swift program's, from two numbers.
         assert!(DRAG_SWIFT.contains("leftMouseDragged") && DRAG_SWIFT.contains("let steps = 25"));
+    }
+
+    /// The script's code lines: no comment lines and no trailing `--` comments.
+    fn code_of(text: &str) -> String {
+        text.lines()
+            .map(|l| l.split("--").next().unwrap_or(""))
+            .filter(|l| !l.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// BUILD-22D (rig, 2026-12-09): the right click landed below the library list (a list shows 15 of 24 rows), no menu opened, and the
+    /// keys that followed started a slide and a video on the live outputs. The ONLY place that sends a key is `pressMenuKey`, which
+    /// checks that a context menu is open (an AXMenu in the window) right before the key; there is no other `key code` in the script.
+    #[test]
+    fn the_playlist_script_sends_no_key_unless_a_context_menu_is_verified_open_right_before_it() {
+        let code = code_of(PLAYLIST_ADD);
+        let lines: Vec<&str> = code.lines().collect();
+        let keys: Vec<usize> = lines
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.contains("key code"))
+            .map(|(n, _)| n)
+            .collect();
+        assert_eq!(keys.len(), 1, "{keys:?}");
+        let key = keys[0];
+        assert!(
+            lines[key - 1].contains("if (my openMenuCount(procName)) < 1 then error"),
+            "the line before the key: {}",
+            lines[key - 1]
+        );
+        assert!(lines[key - 2].contains("my assertFront(procName)"));
+        // The check is a count of AXMenu elements in the main window, and any trouble reading counts as no menu.
+        let count = &PLAYLIST_ADD[PLAYLIST_ADD.find("on openMenuCount").unwrap()
+            ..PLAYLIST_ADD.find("end openMenuCount").unwrap()];
+        assert!(count.contains("entire contents of window \"ProPresenter\""));
+        assert!(count.contains("(role of e) is \"AXMenu\""));
+        assert!(count.contains("set n to 0") && count.contains("return n"));
+        assert!(count.contains("try") && count.contains("on openMenuCount(procName)"));
+        // Every use of the key handler is in `run` after the check that the right click opened a menu, or in the Escape cleanup (which
+        // counts the menus again before every Escape).
+        let run_at = code.find("on run argv").unwrap();
+        let run = &code[run_at..];
+        let menu_check = run
+            .find("if (my openMenuCount(procName)) < 1 then error \"The row's right-click menu did not open, so no key was pressed")
+            .expect("run checks that the menu opened");
+        let first_key = run.find("my pressMenuKey(").expect("run sends keys");
+        assert!(menu_check < first_key);
+        assert!(
+            run[..menu_check].contains("do shell script")
+                && run[..menu_check].contains("rclick.swift")
+        );
+        assert_eq!(run.matches("my pressMenuKey(").count(), 4);
+        assert!(run.find("my pressMenuKey(procName, 36)").unwrap() > first_key);
+        let close =
+            &code[code.find("on closeMenus").unwrap()..code.find("end closeMenus").unwrap()];
+        assert!(
+            close
+                .find("if (my openMenuCount(procName)) < 1 then return")
+                .unwrap()
+                < close.find("my pressMenuKey(procName, 53)").unwrap()
+        );
+        // The error handler closes a menu only when one may be open, and never blind.
+        let handler = &run[run.rfind("\ton error msg").unwrap()..];
+        assert!(handler.contains("if menuMayBeOpen then my closeMenus(procName)"));
+        assert!(!handler.contains("key code") && !handler.contains("pressMenuKey"));
+        // No menu: the answer says what happened and that nothing was pressed or triggered.
+        assert!(PLAYLIST_ADD.contains(
+            "right-click menu did not open, so no key was pressed and nothing was triggered"
+        ));
+        assert!(PLAYLIST_ADD
+            .contains("ProPresenter's right-click menu is not open, so no key was pressed."));
+    }
+
+    /// BUILD-22D: the row is scrolled fully into its list with the mouse wheel (bounded), read again, and the click point checked to be
+    /// inside the list BEFORE the right click; a list that cannot show it stops the script with nothing pressed.
+    #[test]
+    fn the_playlist_script_scrolls_the_row_into_its_list_before_it_right_clicks_it() {
+        let code = code_of(PLAYLIST_ADD);
+        let run = &code[code.find("on run argv").unwrap()..];
+        let list = run.find("my listFrameOf(els, rowIdx)").unwrap();
+        let scroll = run
+            .find("my bringIntoView(els, rowIdx, rowIdx, lf, scriptDir, procName)")
+            .unwrap();
+        let same_row = run
+            .find("my nameMatches(my textOf(item rowIdx of els), itemName)")
+            .unwrap();
+        let read_again = run.find("my frameOf(item rowIdx of els)").unwrap();
+        let inside = run.find("my pointInside(rx, ry, lf)").unwrap();
+        let right_click = run.find("rclick.swift").unwrap();
+        assert!(list < scroll && scroll < same_row && same_row < read_again);
+        assert!(read_again < inside && inside < right_click);
+        assert!(run[scroll..right_click].contains("was not on screen"));
+        assert!(run[inside..right_click].contains("so it was not clicked and nothing was pressed"));
+        // The scroll is the wheel (a real event), bounded, and re-reads the row's place after every turn.
+        let body =
+            &code[code.find("on bringIntoView").unwrap()..code.find("end bringIntoView").unwrap()];
+        assert!(body.contains("repeat with attempt from 0 to 10"));
+        assert!(body.contains("scroll.swift"));
+        assert!(body.contains("my frameOf(item idxTop of els)"));
+        assert!(body.contains("if attempt is 10 then return false"));
+        assert!(body.trim_end().ends_with("return false"));
+        // The list is the scroll area that holds the row (found by walking up from it), never guessed from a position.
+        let list_of =
+            &code[code.find("on listFrameOf").unwrap()..code.find("end listFrameOf").unwrap()];
+        assert!(list_of.contains("value of attribute \"AXParent\""));
+        assert!(list_of.contains("\"AXScrollArea\""));
+        // The playlist's row in the sidebar and the new row in a long playlist are scrolled in the same way, and the move says why not.
+        assert!(run.contains("my bringIntoView(els, plIdx, plIdx, plf, scriptDir, procName)"));
+        assert!(run.contains("my bringIntoView(els, songIdx, songIdx, slf, scriptDir, procName)"));
+        assert!(run.contains("my bringIntoView(els, afterIdx, songIdx, slf, scriptDir, procName)"));
+        let sidebar_scroll = run.find("my bringIntoView(els, plIdx, plIdx").unwrap();
+        let sidebar_click = run
+            .find("quoted form of (scriptDir & \"click.swift\")")
+            .unwrap();
+        assert!(sidebar_scroll < sidebar_click);
+        // The scroll program only scrolls: a real wheel event, 1 to 30 lines, no click and no key.
+        assert!(SCROLL_SWIFT.contains("scrollWheelEvent2Source"));
+        assert!(SCROLL_SWIFT.contains("lines >= -30, lines <= 30"));
+        let swift = code_of_swift(SCROLL_SWIFT);
+        for banned in [
+            "leftMouseDown",
+            "rightMouseDown",
+            "keyboardEventSource",
+            "keyDown",
+        ] {
+            assert!(!swift.contains(banned), "{banned}");
+        }
+    }
+
+    fn code_of_swift(text: &str) -> String {
+        text.lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// BUILD-22D: `ADDED` means the song's row was found in the playlist panel. When it was not, or the playlist could not be looked at,
+    /// the answer is an ERR that says the song was not added and nothing was triggered, never an `ADDED|...` that is not true.
+    #[test]
+    fn the_playlist_script_answers_added_only_when_the_songs_row_is_in_the_playlist_panel() {
+        let code = code_of(PLAYLIST_ADD);
+        let run = &code[code.find("on run argv").unwrap()..];
+        let verified = run
+            .find("set verified to true")
+            .expect("the check is there");
+        let not_found = run
+            .find("The song's row is not in the playlist on screen, so the song was not added; nothing was triggered.")
+            .expect("the not-added answer");
+        assert!(not_found < verified);
+        // Every ADDED answer comes after the row was seen in the playlist panel, except the one of a move-only run (the song is already
+        // in the playlist then and the answer says nothing was moved).
+        for (at, _) in run.match_indices("return \"ADDED") {
+            let line_start = run[..at].rfind('\n').map_or(0, |n| n + 1);
+            assert!(
+                at > verified || run[line_start..at].contains("if moveOnly then"),
+                "an ADDED answer before the row was found: {}",
+                &run[line_start..at + 60]
+            );
+        }
+        // A failed step before that is an error (the handler re-raises unless the song was verified or only a move was asked).
+        assert!(run.contains("if moveOnly or verified then return \"ADDED|"));
+        assert!(run.contains("error msg\n\t\tend try"));
+    }
+
+    /// BUILD-22D: "Holy Forever" is a prefix of "Holy Forever (1)". A row counts only when its text is the name itself or the name followed
+    /// by ProPresenter's ` - [ library ]` suffix; never when the name merely starts or contains it. More than one such row is refused.
+    #[test]
+    fn a_song_name_that_is_the_start_of_another_is_never_taken_for_it() {
+        for (name, text) in [("playlist_add", PLAYLIST_ADD), ("select_item", SELECT_ITEM)] {
+            let code = code_of(text);
+            let body =
+                &code[code.find("on nameMatches").unwrap()..code.find("end nameMatches").unwrap()];
+            assert!(body.contains("my sameText(shown, wanted)"), "{name}");
+            assert!(
+                body.contains("shown starts with (wanted & \" - [ \")"),
+                "{name}"
+            );
+            assert!(!body.contains("contains"), "{name}");
+            assert!(!body.contains("shown starts with wanted"), "{name}");
+            assert!(!body.contains("ignoring case"), "{name}");
+            let same = &code[code.find("on sameText").unwrap()..code.find("end sameText").unwrap()];
+            assert!(same.contains("considering case"), "{name}");
+        }
+        assert!(PLAYLIST_ADD.contains("is not exactly once in the sidebar"));
+        assert!(PLAYLIST_ADD.contains("(count of libraryRows) is not 1"));
     }
 
     #[test]
@@ -1437,7 +1655,7 @@ mod tests {
         );
         assert!(CHECK_ACCESS.contains("-25211") && CHECK_ACCESS.contains("-1743"));
         // The click and the drag programs refuse to run when macOS does not trust the app, and say so with their own exit code.
-        for program in [CLICK_SWIFT, DRAG_SWIFT] {
+        for program in [CLICK_SWIFT, DRAG_SWIFT, SCROLL_SWIFT] {
             assert!(program.contains("AXIsProcessTrusted()"));
             assert!(program.contains(&format!("exit({NOT_TRUSTED_EXIT})")));
         }
@@ -1731,6 +1949,7 @@ mod tests {
             ("click.swift", CLICK_SWIFT),
             ("drag.swift", DRAG_SWIFT),
             ("rclick.swift", RCLICK_SWIFT),
+            ("scroll.swift", SCROLL_SWIFT),
         ] {
             let source = dir.path().join(name);
             std::fs::write(&source, text).unwrap();

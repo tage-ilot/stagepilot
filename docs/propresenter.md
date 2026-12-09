@@ -244,8 +244,9 @@ to a playlist, triggering it and restarting ProPresenter register nothing; four 
 screen StagePilot may use (unlocked, Accessibility allowed, nothing live, no song playing, one screen job at a time) the run does
 this instead of stopping: (1) the songs ProPresenter HAS opened are written with one `PUT` (a playlist that holds an unopened copy
 can not be written any more, so this comes first); (2) each unopened copy is added through the screen (`playlist_add.applescript`:
-a REAL right click on the song's row in the library list (`rclick.swift`; AppleScript's `AXShowMenu` opens nothing on 19.0.1), then
-the keyboard: Down (Add to), Right (its list), Down x ((libraries - 1) + the playlist's place), Return; ProPresenter puts the song at
+the song's row is first scrolled fully into its list with a real mouse wheel (`scroll.swift`; a list shows only part of its rows, and a click
+below its edge lands on another panel), then a REAL right click on it (`rclick.swift`; AppleScript's `AXShowMenu` opens nothing on 19.0.1), then
+the keyboard, **but only while a context menu is verified open** (BUILD-22D, below): Down (Add to), Right (its list), Down x ((libraries - 1) + the playlist's place), Return; ProPresenter puts the song at
 the END of the playlist; the library is selected again before EVERY song, and afterwards the script clicks the playlist's own sidebar
 row, because the lower sidebar list shows one thing at a time) and its row
 is dragged right after the item that comes before it in the plan (`drag.swift`: mouse down, 25 small steps over about 0.8 s, mouse
@@ -257,7 +258,27 @@ number of libraries (`GET /v1/libraries`) and the folder of the screen programs;
 odd counts stop with nothing added (a wrong count would choose a library). The playlist is always read back and a song is reported
 as added only when it is in the planned place. Measured on the iMac: about 25 s per song. A copy that could not be added
 keeps the `not_opened` status and its hand-written sentence, after the reason. Windows keeps the old message and no screen step is
-tried. The helper has the same steps as `POST /playlist-add` (helper 0.1.5, which also takes `libraries` and answers `not_moved` with the reason a song was not moved).
+tried. The helper has the same steps as `POST /playlist-add` (helper 0.1.6, which also takes `libraries` and answers `not_moved` with the reason a song was not moved).
+
+**No key without a menu (BUILD-22D).** On the rig (2026-12-09, a library of 24 rows of which the list showed 15) the right click landed below
+the list, no menu opened, and the Down/Right/Return keys that followed went to ProPresenter's main window and started a slide and a
+video on the live outputs. Now: (1) `playlist_add.applescript` sends a key ONLY through one handler (`pressMenuKey`) that first checks
+that ProPresenter is the front app and that its window holds an open context menu (`AXMenu` elements in its screen tree; 0 without a
+menu, 7 right after a right click on a visible row); Escape is sent the same way and only while a menu is open. With no menu the
+script presses nothing and answers `ERR|open the row's menu|The row's right-click menu did not open, so no key was pressed and nothing
+was triggered.` (2) Before every click, the row is scrolled fully into the list that holds it (the scroll area above it in the screen
+tree) with the mouse wheel, at most 10 turns, its place is read again and the click point must lie inside the list; else an error and
+nothing pressed. The same is done for the playlist's row in the sidebar and for the new row in a long playlist (the move says why it
+did not happen when the row and the item it follows do not fit on the screen together). `select_item.applescript` scrolls its two rows the
+same way and presses no key at all (its Escape is gone); `import_song.applescript` keeps its rule that every keystroke is preceded
+by a check that the field meant to get it has the keyboard. (3) `ADDED` means the song's row was found in the playlist panel; the
+playlist is still read back through the API after every add. (4) A song the screen could not add (the script's refusal, or a
+playlist that did not change) is reported for that song with "The song was not added; nothing was triggered." and the job goes on with
+the next song; a playlist that changed in another way, a timeout or a refusal by macOS ends the job because ProPresenter's state is
+not known. (5) After every screen step StagePilot reads `GET /v1/status/layers`: when a layer that shows something to the room
+(`slide`, `media`, `announcements`, `props`, `messages`) is live, the job stops, clears nothing (someone may be live) and says
+"ProPresenter put something on the output while StagePilot was adding songs" with the song's name. Because the menu is checked before
+every key and the check reads the whole window's screen tree, an add takes longer than the 25 s measured before (the timeouts are 300 s).
 
 **What the log says (BUILD-20).** Every screen step is written to the backend log at info level, so a run that left a song in the wrong
 place can be read afterwards (the 12/2 run left no line): `presenter_link_screen_step` with `step` (the script or program:

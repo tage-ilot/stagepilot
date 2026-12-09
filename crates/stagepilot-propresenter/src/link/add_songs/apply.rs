@@ -522,6 +522,14 @@ pub(super) struct Run<'a> {
     started: std::time::Instant,
 }
 
+/// What is said when ProPresenter's outputs went live while StagePilot was adding songs (BUILD-22D). The song is named; nothing was cleared.
+pub(super) fn hazard_words(song: &str, showing: &[&str]) -> String {
+    format!(
+        "ProPresenter put something on the output while StagePilot was adding songs ({}), at \"{song}\". StagePilot stopped and cleared nothing, because someone may be live. Look at ProPresenter's outputs, then press Try again.",
+        showing.join(", ")
+    )
+}
+
 impl Run<'_> {
     pub(super) fn say(
         &self,
@@ -1828,6 +1836,17 @@ impl AddSongs {
     /// screen step: nothing is typed or clicked unless this said yes.
     pub(super) async fn screen_is_free(&self) -> Result<(), Failure> {
         self.check_screen_layers(false).await
+    }
+
+    /// BUILD-22D: asked right after every screen step of an add. `Some(words)` when something is live on ProPresenter's outputs now
+    /// (`slide`, `media`, `announcements`, `props`, `messages`): the add only runs while `screen_is_free` said nothing was, so anything
+    /// live now was put there while StagePilot was pressing things (a key that reached the wrong place starts a slide or a video).
+    /// Nothing is cleared: the operator may be live. A layers answer that cannot be read says nothing here; the next step asks again
+    /// and does not go on without an answer.
+    pub(super) async fn output_hazard(&self, song: &str) -> Option<String> {
+        let layers = self.api.layers().await.ok()?;
+        let showing = layers.on_screen();
+        (!showing.is_empty()).then(|| hazard_words(song, &showing))
     }
 
     /// The optional selection step requires *all* layers off, including video input and audio.

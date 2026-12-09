@@ -1268,18 +1268,45 @@ async fn a_screen_add_that_fails_stops_with_a_plain_sentence_and_the_songs_befor
 }
 
 #[tokio::test]
-async fn an_add_that_does_not_make_exactly_one_new_item_stops_the_job_and_nothing_more_is_added() {
-    // ProPresenter's Add to went to another playlist (nothing new here): the next song is not tried.
+async fn an_add_that_changes_nothing_says_the_song_was_not_added_and_the_next_song_is_still_tried()
+{
+    // ProPresenter's Add to went to another playlist (nothing new here): BUILD-22D, the playlist is unchanged, so ProPresenter's state is
+    // known and the next song is tried with the same safe steps; each song keeps its own result.
     let rig = unopened_rig();
     let report = apply(&rig, &request(&rig, mixed_songs())).await;
-    assert_eq!(rig.host.screen_adds().len(), 1, "stopped after the first");
-    let song = report.songs.iter().find(|s| s.ref_id == "1").unwrap();
-    assert_eq!(song.status, SongStatus::NotLoaded);
-    assert!(song.text.contains("did not get"), "{}", song.text);
+    assert_eq!(rig.host.screen_adds().len(), 2, "both songs were tried");
+    for id in ["1", "2"] {
+        let song = report.songs.iter().find(|s| s.ref_id == id).unwrap();
+        assert_eq!(song.status, SongStatus::NotLoaded, "{id}");
+        assert!(song.text.contains("did not get"), "{}", song.text);
+        assert!(
+            song.text
+                .contains("The song was not added; nothing was triggered."),
+            "{}",
+            song.text
+        );
+    }
     assert_eq!(
         playlist_names(&rig),
         ["Worship", "Fathers House", "Message"]
     );
+}
+
+#[tokio::test]
+async fn an_add_that_changes_the_playlist_in_another_way_stops_the_job_because_nothing_is_known() {
+    // The playlist got a different song: ProPresenter's state is not known, so the next song is not tried.
+    let rig = unopened_rig();
+    let (api, playlist) = (rig.api.clone(), rig.playlist.clone());
+    rig.host.on_screen_add(move |_| {
+        api.add_with_arrangement(&playlist, "Playback", "Goodness of God (1)", "Playback");
+        Ok(())
+    });
+    let report = apply(&rig, &request(&rig, mixed_songs()[..2].to_vec())).await;
+    assert_eq!(rig.host.screen_adds().len(), 1, "stopped after the first");
+    let song = report.songs.iter().find(|s| s.ref_id == "1").unwrap();
+    assert_eq!(song.status, SongStatus::NotLoaded);
+    assert!(song.text.contains("did not get"), "{}", song.text);
+    assert!(song.text.contains("nothing more was done"), "{}", song.text);
 }
 
 #[tokio::test]
@@ -1924,9 +1951,10 @@ async fn a_click_that_never_takes_is_a_warning_on_the_song_after_two_clicks_neve
 }
 
 #[tokio::test]
-async fn nothing_is_clicked_when_something_goes_live_before_the_select_step() {
+async fn a_slide_that_goes_live_during_the_last_add_stops_the_job_and_nothing_is_clicked_or_cleared(
+) {
     let rig = select_rig();
-    // The last add is made; then the operator puts a slide on the outputs.
+    // The last add is made; then something reaches the outputs (BUILD-22D: the guard asks right after the screen step).
     let (api, playlist) = (rig.api.clone(), rig.playlist.clone());
     rig.host.on_screen_add(move |ask| {
         assert!(api.add_with_arrangement(&playlist, &ask.library, &ask.item, "Playback"));
@@ -1942,25 +1970,28 @@ async fn nothing_is_clicked_when_something_goes_live_before_the_select_step() {
         Ok(())
     });
     let (report, events) = apply_with_log(&rig, &request(&rig, mixed_songs())).await;
-    // A note, not an error: the songs are in, the read-back says it, the rows were just not clicked.
-    assert_eq!(report.outcome, ApplyOutcome::Done, "{report:#?}");
+    assert_eq!(
+        report.outcome,
+        ApplyOutcome::DoneWithDifferences,
+        "{report:#?}"
+    );
     assert!(
         rig.host.item_selects().is_empty(),
         "{:?}",
         rig.host.item_selects()
     );
-    let note = events
+    assert!(report.message.contains(HAZARD), "{}", report.message);
+    assert!(report.message.contains(GOG_COPY), "{}", report.message);
+    assert!(report.differences.iter().any(|d| d.contains(HAZARD)));
+    let failed = events
         .iter()
-        .find(|e| e.text.starts_with("Did not complete playlist selection"))
+        .find(|e| e.state == StepState::Failed && e.text.contains(HAZARD))
         .unwrap_or_else(|| panic!("{events:#?}"));
-    assert_eq!(note.state, StepState::Note);
-    assert!(
-        note.text.contains("showing something on screen"),
-        "{}",
-        note.text
-    );
+    assert!(failed.text.contains("slides") && failed.text.contains(GOG_COPY));
+    assert!(!rig.api.calls().iter().any(|c| c.contains("clear")));
+    // The songs that went in stay in.
     for id in ["1", "2", "3"] {
-        assert_eq!(song(&report, id).warning, None, "{id}");
+        assert_eq!(song(&report, id).status, SongStatus::Added, "{id}");
     }
 }
 
@@ -2147,4 +2178,206 @@ async fn an_as_is_song_that_is_only_not_authorised_leaves_the_others_added_and_s
         playlist_names(&rig),
         ["Worship", "Goodness of God (1)", "Fathers House", "Message"]
     );
+}
+
+// ---- BUILD-22D: no key without a menu, the next song still tried, and the outputs watched ----------------------------------------
+
+const HAZARD: &str = "ProPresenter put something on the output while StagePilot was adding songs";
+const NO_MENU: &str =
+    "The row's right-click menu did not open, so no key was pressed and nothing was triggered.";
+
+/// A screen that answers "no menu" for the songs in `refuse` and does everything right for the others.
+fn screen_refuses(rig: &Rig, refuse: &'static [&'static str]) {
+    let (api, playlist) = (rig.api.clone(), rig.playlist.clone());
+    rig.host.on_screen_add(move |ask| {
+        if refuse.contains(&ask.item.as_str()) {
+            return Err(LinkError::Screen {
+                step: "open the row's menu".into(),
+                message: NO_MENU.into(),
+            });
+        }
+        assert!(api.add_with_arrangement(&playlist, &ask.library, &ask.item, "Playback"));
+        if let Some(after) = &ask.after {
+            api.move_after(&playlist, &ask.item, Some(after));
+        }
+        Ok(())
+    });
+}
+
+#[tokio::test]
+async fn a_no_menu_answer_is_told_for_that_song_and_the_job_carries_on_with_the_next_one() {
+    let rig = unopened_rig();
+    rig.api.set_layers(Layers::default());
+    screen_refuses(&rig, &[ITG_COPY]);
+    let (report, events) = apply_with_log(&rig, &request(&rig, mixed_songs())).await;
+    // Both songs were asked; nothing more was done for the first (no move, no selection).
+    let asked = rig.host.screen_adds();
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert_eq!(asked[0].item, ITG_COPY);
+    assert_eq!(asked[1].item, "Goodness of God (1)");
+    // The second song goes after the item before the first one: the failed song was never placed.
+    assert_eq!(asked[1].after.as_deref(), Some("Worship"));
+    assert!(rig.host.screen_moves().is_empty());
+    let first = song(&report, "1");
+    assert_eq!(first.status, SongStatus::NotLoaded);
+    assert_eq!(first.code.as_deref(), Some("not_opened"));
+    assert!(first.text.contains(NO_MENU), "{}", first.text);
+    assert!(
+        first
+            .text
+            .contains("The song was not added; nothing was triggered."),
+        "{}",
+        first.text
+    );
+    assert_eq!(song(&report, "2").status, SongStatus::Added);
+    assert_eq!(song(&report, "3").status, SongStatus::Added);
+    assert_eq!(
+        playlist_names(&rig),
+        ["Worship", "Goodness of God (1)", "Fathers House", "Message"]
+    );
+    // Only the song that was added is selected; the one that was not is never clicked.
+    let selected = rig.host.item_selects();
+    assert_eq!(selected.len(), 1, "{selected:?}");
+    assert_eq!(selected[0].item, "Goodness of God (1)");
+    assert!(report.message.contains(ITG_COPY) && report.message.contains(NO_MENU));
+    assert!(events
+        .iter()
+        .any(|e| e.song.as_deref() == Some("1") && e.state == StepState::Failed));
+    assert!(!events.iter().any(|e| e.text.contains(HAZARD)));
+}
+
+#[tokio::test]
+async fn a_no_menu_answer_for_every_song_is_told_for_each_and_no_song_is_reported_added() {
+    let rig = unopened_rig();
+    screen_refuses(&rig, &[ITG_COPY, "Goodness of God (1)"]);
+    let report = apply(&rig, &request(&rig, mixed_songs()[..2].to_vec())).await;
+    assert_eq!(rig.host.screen_adds().len(), 2);
+    for id in ["1", "2"] {
+        let one = song(&report, id);
+        assert_eq!(one.status, SongStatus::NotLoaded, "{id}");
+        assert!(one.text.contains(NO_MENU), "{}", one.text);
+    }
+    assert!(!report.playlist_changed);
+    assert_eq!(playlist_names(&rig), ["Worship", "Message"]);
+}
+
+#[tokio::test]
+async fn a_script_error_after_which_the_song_is_in_the_playlist_still_counts_the_song_and_says_so()
+{
+    // The script says an error at its last step, but the playlist read back has the song exactly once: it is added.
+    let rig = unopened_rig();
+    rig.api.set_layers(Layers::default());
+    let (api, playlist) = (rig.api.clone(), rig.playlist.clone());
+    rig.host.on_screen_add(move |ask| {
+        api.add_with_arrangement(&playlist, &ask.library, &ask.item, "Playback");
+        if let Some(after) = &ask.after {
+            api.move_after(&playlist, &ask.item, Some(after));
+        }
+        Err(LinkError::Screen {
+            step: "find the song in the playlist".into(),
+            message: "The playlist's row is not on screen.".into(),
+        })
+    });
+    let (report, events) = apply_with_log(&rig, &request(&rig, mixed_songs()[..1].to_vec())).await;
+    assert_eq!(song(&report, "1").status, SongStatus::Added, "{report:#?}");
+    assert!(events
+        .iter()
+        .any(|e| e.state == StepState::Note && e.text.contains("but the playlist has the song")));
+}
+
+#[tokio::test]
+async fn a_slide_that_goes_live_while_nothing_was_added_stops_the_job_names_the_song_and_clears_nothing(
+) {
+    let rig = unopened_rig();
+    rig.api.set_layers(Layers::default());
+    let api = rig.api.clone();
+    rig.host.on_screen_add(move |_| {
+        // What the rig showed: the keys went to ProPresenter's main window and started a video; the playlist got nothing.
+        api.set_layers(Layers {
+            media: true,
+            slide: true,
+            ..Layers::default()
+        });
+        Ok(())
+    });
+    let (report, events) = apply_with_log(&rig, &request(&rig, mixed_songs()[..2].to_vec())).await;
+    // The second song is never tried: something is live.
+    assert_eq!(rig.host.screen_adds().len(), 1);
+    let first = song(&report, "1");
+    assert_eq!(first.status, SongStatus::NotLoaded);
+    assert!(first.text.contains(HAZARD), "{}", first.text);
+    assert!(first.text.contains(ITG_COPY), "{}", first.text);
+    assert!(
+        first.text.contains("The song was not added."),
+        "{}",
+        first.text
+    );
+    assert!(song(&report, "2").text.contains(HAZARD));
+    assert_eq!(report.outcome, ApplyOutcome::Stopped, "{report:#?}");
+    assert!(report.message.contains(HAZARD), "{}", report.message);
+    assert!(
+        report.message.contains("cleared nothing"),
+        "{}",
+        report.message
+    );
+    assert!(events
+        .iter()
+        .any(|e| e.state == StepState::Failed && e.text.contains("(slides, media)")));
+    // Nothing was cleared, nothing was selected or moved.
+    assert!(!rig.api.calls().iter().any(|c| c.contains("clear")));
+    assert!(rig.host.item_selects().is_empty() && rig.host.screen_moves().is_empty());
+    assert_eq!(playlist_names(&rig), ["Worship", "Message"]);
+}
+
+#[tokio::test]
+async fn something_that_goes_live_during_a_selection_click_ends_the_selecting_and_is_said() {
+    let rig = select_rig();
+    let api = rig.api.clone();
+    rig.host.on_item_select(move |_| {
+        api.set_layers(Layers {
+            media: true,
+            ..Layers::default()
+        });
+    });
+    let (report, events) = apply_with_log(&rig, &request(&rig, mixed_songs())).await;
+    // The first click was made; the second was never made.
+    assert_eq!(
+        rig.host.item_selects().len(),
+        1,
+        "{:?}",
+        rig.host.item_selects()
+    );
+    assert!(events
+        .iter()
+        .any(|e| e.state == StepState::Failed && e.text.contains(HAZARD)));
+    assert!(song(&report, "1")
+        .warning
+        .as_deref()
+        .is_some_and(|w| w.contains(HAZARD)));
+    assert_eq!(
+        report.outcome,
+        ApplyOutcome::DoneWithDifferences,
+        "{report:#?}"
+    );
+    assert!(report.message.contains(HAZARD));
+    assert!(!rig.api.calls().iter().any(|c| c.contains("clear")));
+    // The songs that went in stay in.
+    assert_eq!(song(&report, "1").status, SongStatus::Added);
+    assert_eq!(song(&report, "2").status, SongStatus::Added);
+}
+
+#[tokio::test]
+async fn a_camera_input_or_audio_that_was_on_before_is_not_something_put_on_the_output() {
+    // Only the layers that show something to the room count for the guard; the select step's stricter rule is unchanged.
+    let rig = unopened_rig();
+    screen_does_it(&rig);
+    rig.api.set_layers(Layers {
+        video_input: true,
+        audio: true,
+        ..Layers::default()
+    });
+    let (report, events) = apply_with_log(&rig, &request(&rig, mixed_songs())).await;
+    assert_eq!(report.outcome, ApplyOutcome::Done, "{report:#?}");
+    assert!(!events.iter().any(|e| e.text.contains(HAZARD)));
+    assert_eq!(rig.host.screen_adds().len(), 2);
 }

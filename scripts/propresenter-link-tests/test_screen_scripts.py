@@ -143,6 +143,50 @@ class ImportScript(unittest.TestCase):
         self.assertLess(self.text.index('"0123456789" does not contain'), self.text.index('set stepName to "find ProPresenter"'))
 
 
+class PlaylistAddScript(unittest.TestCase):
+    """BUILD-22D: with a long Playback library the right click landed below the list, no menu opened and the keys that followed started a
+    slide and a video on the live outputs. No key may be sent unless a context menu is verified open right before it."""
+
+    def setUp(self):
+        self.text = read("playlist_add.applescript")
+        self.code = code_lines(self.text)
+
+    def test_the_only_key_is_sent_by_a_handler_that_checks_for_an_open_menu_first(self):
+        anywhere = re.compile(r"\bkey code\b")
+        keys = [(n, line) for n, line in self.code if anywhere.search(line)]
+        self.assertEqual(len(keys), 1, [k[1].strip() for k in keys])
+        index = [i for i, (_, line) in enumerate(self.code) if anywhere.search(line)][0]
+        self.assertRegex(self.code[index - 1][1].strip(), r"^if \(my openMenuCount\(procName\)\) < 1 then error ")
+        self.assertEqual(self.code[index - 2][1].strip(), "my assertFront(procName)")
+        count = handler(self.text, "openMenuCount")
+        self.assertIn('entire contents of window "ProPresenter"', count)
+        self.assertIn('(role of e) is "AXMenu"', count)
+
+    def test_the_row_is_scrolled_into_its_list_and_the_menu_is_verified_before_any_key(self):
+        run = self.text[self.text.index("on run argv"):]
+        scroll = run.index("my bringIntoView(els, rowIdx, rowIdx, lf, scriptDir, procName)")
+        inside = run.index("my pointInside(rx, ry, lf)")
+        click = run.index("rclick.swift")
+        opened = run.index("if (my openMenuCount(procName)) < 1 then error \"The row's right-click menu did not open")
+        first_key = run.index("my pressMenuKey(")
+        self.assertLess(scroll, inside)
+        self.assertLess(inside, click)
+        self.assertLess(click, opened)
+        self.assertLess(opened, first_key)
+        # Escape is sent the same way and only while a menu is open.
+        close = handler(self.text, "closeMenus")
+        self.assertLess(close.index("if (my openMenuCount(procName)) < 1 then return"), close.index("my pressMenuKey(procName, 53)"))
+
+    def test_select_item_and_the_library_scripts_press_no_key_at_all(self):
+        for name in ("select_item.applescript", "select_library.applescript", "check_access.applescript"):
+            for number, line in self.code_of(name):
+                self.assertIsNone(re.search(r"\bkey code\b|\bkeystroke\b", line), "%s line %d: %s" % (name, number, line.strip()))
+
+    @staticmethod
+    def code_of(name):
+        return code_lines(read(name))
+
+
 class OtherScripts(unittest.TestCase):
     def test_only_the_import_script_types_and_the_others_press_no_keys(self):
         for name in sorted(os.listdir(GUI)):
@@ -150,9 +194,12 @@ class OtherScripts(unittest.TestCase):
                 continue
             for number, line in code_lines(read(name)):
                 if name == "playlist_add.applescript":
-                    # The Add to list has no names: Down, Right, Down x N, Return (and Escape to close a menu after an error).
+                    # The Add to list has no names: Down, Right, Down x N, Return (and Escape to close a menu after an error). Since
+                    # BUILD-22D every one of them goes through `pressMenuKey` (see PlaylistAddScript), so no line names a key by number.
                     keys = re.findall(r"key code (\d+)", line)
-                    self.assertTrue(all(k in ("125", "124", "36", "53") for k in keys), "%s line %d: %s" % (name, number, line.strip()))
+                    self.assertEqual(keys, [], "%s line %d: %s" % (name, number, line.strip()))
+                    if not KEYS.match(line):
+                        self.assertNotIn("click at", line)
                     continue
                 self.assertIsNone(KEYS.match(line), "%s line %d sends keys: %s" % (name, number, line.strip()))
                 self.assertNotIn("click at", line, "%s line %d clicks a position" % (name, number))
@@ -161,7 +208,8 @@ class OtherScripts(unittest.TestCase):
         with open(HELPER, encoding="utf-8", newline="") as handle:
             helper = handle.read()
         for variable, name in (("CHECK_ACCESS_APPLESCRIPT", "check_access.applescript"), ("IMPORT_SONG_APPLESCRIPT", "import_song.applescript"),
-                               ("SELECT_LIBRARY_APPLESCRIPT", "select_library.applescript")):
+                               ("SELECT_LIBRARY_APPLESCRIPT", "select_library.applescript"),
+                               ("PLAYLIST_ADD_APPLESCRIPT", "playlist_add.applescript")):
             self.assertIn("%s = r'''%s'''\n" % (variable, read(name)), helper, "%s differs from %s" % (variable, name))
 
 

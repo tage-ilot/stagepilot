@@ -64,6 +64,31 @@ pub(super) fn menu_problem(
     None
 }
 
+/// What the playlist says after one add through the screen (BUILD-22D).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AddCheck {
+    /// Exactly one new item with exactly the song's name: it is in.
+    AsWanted,
+    /// Not one item changed: the song was not added (and so nothing the keys could have done reached the playlist).
+    Unchanged,
+    /// Something else changed. ProPresenter's state is not known: nothing more is done.
+    Other,
+}
+
+/// Compares the playlist before and after one add. Names are compared whole: "Holy Forever" is not "Holy Forever (1)".
+pub(super) fn classify_add(before: &[Value], now: &[Value], name: &str) -> AddCheck {
+    let count = |items: &[Value]| items.iter().filter(|i| item_name(i) == name).count();
+    if now.len() == before.len() + 1 && count(now) == count(before) + 1 {
+        AddCheck::AsWanted
+    } else if now.len() == before.len()
+        && now.iter().map(item_name).eq(before.iter().map(item_name))
+    {
+        AddCheck::Unchanged
+    } else {
+        AddCheck::Other
+    }
+}
+
 impl AddSongs {
     /// Does the fallback. `Err` means it was not started (see [`Unavailable`]). `Ok` is the outcome and the message of the whole job;
     /// the songs' results and the report's differences are filled in.
@@ -194,9 +219,15 @@ impl AddSongs {
             .collect();
 
         // 2. the others, one by one
+        // A song the screen could not add does not end the job when ProPresenter's state is known (the playlist read back is
+        // unchanged and nothing went live): the next song is tried with the same safe steps. It ends it when the state is not known.
         let mut stopped: Option<String> = None;
+        // What was put on the output while a screen step ran (BUILD-22D): ends every screen step after it, and clears nothing.
+        let mut hazard: Option<String> = None;
         let mut said_select = false;
         let mut screen_done: Vec<(String, String)> = Vec::new();
+        // Why one song could not be added while the job went on: (`ref_id`, the words).
+        let mut failed: Vec<(String, String)> = Vec::new();
         // Why the screen could not move a song it added: (`ref_id`, the script's words).
         let mut not_moved: Vec<(String, String)> = Vec::new();
         let mut kept: Vec<(String, Value, String)> = Vec::new();
@@ -214,8 +245,8 @@ impl AddSongs {
                 stopped = Some(why);
                 continue;
             }
-            if let Err(failed) = self.screen_is_free().await {
-                stopped = Some(failed.text);
+            if let Err(failure) = self.screen_is_free().await {
+                stopped = Some(failure.text);
                 continue;
             }
             // Selecting the library makes ProPresenter list the song's row; best effort, the add checks what it finds.
@@ -232,6 +263,18 @@ impl AddSongs {
                     );
                 }
                 _ => {}
+            }
+            if let Some(words) = self.output_hazard(&name).await {
+                run.say(
+                    Some(ref_id),
+                    Step::Playlist,
+                    StepState::Failed,
+                    words.clone(),
+                );
+                failed.push((ref_id.clone(), words.clone()));
+                hazard = Some(words.clone());
+                stopped = Some(words);
+                continue;
             }
             tokio::time::sleep(self.timing.read_back).await;
             let before = match self.api.playlist(&job.plan.playlist.id).await {
@@ -257,7 +300,13 @@ impl AddSongs {
                 libraries: u32::try_from(libraries.len()).unwrap_or(u32::MAX),
                 after,
             };
-            match self.host.playlist_add_by_screen(&asked).await {
+            let added = self.host.playlist_add_by_screen(&asked).await;
+            // Right after the step, before anything is read or decided: did something reach the outputs?
+            let live = self.output_hazard(&name).await;
+            // The script's own refusal (no menu, the row not on screen, ...): it pressed nothing, and the playlist says whether the
+            // song is in anyway.
+            let mut script_said: Option<LinkError> = None;
+            match added {
                 Ok(Some(why)) => {
                     // The song is in the playlist; the script says why it could not move it. Said in the job row, never dropped.
                     run.say(
@@ -269,8 +318,21 @@ impl AddSongs {
                     not_moved.push((ref_id.clone(), why));
                 }
                 Ok(None) => {}
+                Err(error @ LinkError::Screen { .. }) => script_said = Some(error),
                 Err(error) => {
-                    stopped = Some(error.words());
+                    // macOS refused, no answer in time, another job has the screen: ProPresenter's state is not known.
+                    let words = live.clone().unwrap_or_else(|| error.words());
+                    if live.is_some() {
+                        run.say(
+                            Some(ref_id),
+                            Step::Playlist,
+                            StepState::Failed,
+                            words.clone(),
+                        );
+                        hazard = Some(words.clone());
+                    }
+                    failed.push((ref_id.clone(), words.clone()));
+                    stopped = Some(words);
                     continue;
                 }
             }
@@ -278,18 +340,65 @@ impl AddSongs {
             let now = match self.api.playlist(&job.plan.playlist.id).await {
                 Ok(value) => items_of(&value),
                 Err(error) => {
-                    stopped = Some(error.words());
+                    stopped = Some(live.clone().unwrap_or_else(|| error.words()));
+                    if live.is_some() {
+                        hazard = live.clone();
+                    }
                     continue;
                 }
             };
-            let count = |items: &[Value]| items.iter().filter(|i| item_name(i) == name).count();
-            if now.len() != before.len() + 1 || count(&now) != count(&before) + 1 {
-                stopped = Some(format!(
-                    "ProPresenter's playlist \"{playlist_name}\" did not get \"{name}\" as one new item (it has {} item(s), it had {}). Look at ProPresenter's playlists; nothing more was done.",
-                    now.len(),
-                    before.len()
-                ));
-                continue;
+            match classify_add(&before, &now, &name) {
+                AddCheck::AsWanted => {}
+                AddCheck::Unchanged => {
+                    // Not added, and nothing in the playlist changed. With nothing live either, the next song is tried.
+                    let words = match (&live, &script_said) {
+                        (Some(live), _) => format!("{live} The song was not added."),
+                        (None, Some(error)) => {
+                            format!("{} The song was not added; nothing was triggered.", error.words())
+                        }
+                        (None, None) => format!(
+                            "ProPresenter's playlist \"{playlist_name}\" did not get \"{name}\" as one new item (it has {} item(s), it had {}). The song was not added; nothing was triggered.",
+                            now.len(),
+                            before.len()
+                        ),
+                    };
+                    run.say(
+                        Some(ref_id),
+                        Step::Playlist,
+                        StepState::Failed,
+                        words.clone(),
+                    );
+                    failed.push((ref_id.clone(), words));
+                    if let Some(live) = live {
+                        hazard = Some(live.clone());
+                        stopped = Some(live);
+                    }
+                    continue;
+                }
+                AddCheck::Other => {
+                    let words = format!(
+                        "ProPresenter's playlist \"{playlist_name}\" did not get \"{name}\" as one new item (it has {} item(s), it had {}). Look at ProPresenter's playlists; nothing more was done.",
+                        now.len(),
+                        before.len()
+                    );
+                    failed.push((ref_id.clone(), words.clone()));
+                    if let Some(live) = live {
+                        hazard = Some(live);
+                    }
+                    stopped = Some(words);
+                    continue;
+                }
+            }
+            if let Some(error) = &script_said {
+                run.say(
+                    Some(ref_id),
+                    Step::Playlist,
+                    StepState::Note,
+                    format!(
+                        "\"{name}\": the screen script said \"{}\", but the playlist has the song.",
+                        error.words()
+                    ),
+                );
             }
             run.say(
                 Some(ref_id),
@@ -297,10 +406,21 @@ impl AddSongs {
                 StepState::Done,
                 format!("\"{name}\" is in the playlist."),
             );
-            placed.push(name);
+            placed.push(name.clone());
             screen_done.push((ref_id.clone(), arrangement.clone()));
             kept.push((ref_id.clone(), item.clone(), arrangement.clone()));
             report.playlist_changed = true;
+            if let Some(words) = live {
+                // The song is in, but something is live: no further step is made.
+                run.say(
+                    Some(ref_id),
+                    Step::Playlist,
+                    StepState::Failed,
+                    words.clone(),
+                );
+                hazard = Some(words.clone());
+                stopped = Some(words);
+            }
         }
 
         // 3. the songs' results
@@ -316,7 +436,13 @@ impl AddSongs {
             } else {
                 result.status = SongStatus::NotLoaded;
                 result.code = Some("not_opened".into());
-                let why = stopped.clone().unwrap_or_default();
+                // Its own reason when the screen tried it; else the one that ended the job before its turn.
+                let why = failed
+                    .iter()
+                    .find(|(r, _)| r == ref_id)
+                    .map(|(_, words)| words.clone())
+                    .or_else(|| stopped.clone())
+                    .unwrap_or_default();
                 result.text = format!(
                     "{why} {}",
                     not_opened_text(
@@ -349,8 +475,10 @@ impl AddSongs {
                 planned: job.at.min(job.items.len()) + n,
             })
             .collect();
-        if !to_select.is_empty() {
-            self.select_added(run, job, guard, &playlist_name, &to_select, results)
+        // Not when something went live: no further screen step is made then.
+        if !to_select.is_empty() && hazard.is_none() {
+            hazard = self
+                .select_added(run, job, guard, &playlist_name, &to_select, results)
                 .await;
         }
 
@@ -410,7 +538,7 @@ impl AddSongs {
             else {
                 continue;
             };
-            if guard.check().is_err() || self.screen_is_free().await.is_err() {
+            if hazard.is_some() || guard.check().is_err() || self.screen_is_free().await.is_err() {
                 continue;
             }
             run.say(
@@ -428,7 +556,17 @@ impl AddSongs {
                 libraries: u32::try_from(libraries.len()).unwrap_or(u32::MAX),
                 after: Some(above),
             };
-            match self.host.playlist_move_by_screen(&again).await {
+            let moved = self.host.playlist_move_by_screen(&again).await;
+            if let Some(words) = self.output_hazard(&name).await {
+                run.say(
+                    Some(ref_id),
+                    Step::Playlist,
+                    StepState::Failed,
+                    words.clone(),
+                );
+                hazard = Some(words);
+            }
+            match moved {
                 Ok(Some(why)) => {
                     run.say(
                         Some(ref_id),
@@ -475,6 +613,10 @@ impl AddSongs {
             )],
         };
         report.differences.extend(differences);
+        if let Some(words) = &hazard {
+            // Said once in the differences too, so the outcome is never a plain "Done".
+            report.differences.push(words.clone());
+        }
         let left = job.unopened.len() - screen_done.len();
         // A song counts as added only when the read-back shows it in the place the plan gave it, with its arrangement.
         for (n, (ref_id, item, arrangement)) in kept.iter().enumerate() {
@@ -511,11 +653,29 @@ impl AddSongs {
         let mut message = format!(
             "Added {total} song(s) to the playlist \"{playlist_name}\" ({by_screen} of them through ProPresenter's own screen)"
         );
+        // Every reason, each with its song, then the one that ended the job when it is none of them.
+        let mut reasons: Vec<String> = Vec::new();
+        for (ref_id, name) in job.unopened {
+            if screen_done.iter().any(|(r, _)| r == ref_id) {
+                continue;
+            }
+            if let Some((_, words)) = failed.iter().find(|(r, _)| r == ref_id) {
+                reasons.push(format!("\"{name}\": {words}"));
+            }
+        }
+        if let Some(words) = &stopped {
+            if !failed.iter().any(|(_, w)| w.contains(words.as_str())) {
+                reasons.push(words.clone());
+            }
+        }
+        let why_all = reasons.join(" ");
         if left > 0 {
-            message.push_str(&format!(
-                "; {left} could not be added: {}",
-                stopped.clone().unwrap_or_default()
-            ));
+            message.push_str(&format!("; {left} could not be added: {why_all}"));
+        }
+        if let Some(words) = &hazard {
+            if !message.contains(words.as_str()) {
+                message = format!("{words} {message}");
+            }
         }
         if total == 0 && left > 0 {
             // Not one song went in: this is not a finished job.
@@ -525,9 +685,14 @@ impl AddSongs {
                 StepState::Failed,
                 "No song could be added to the playlist.",
             );
-            let why = stopped.clone().unwrap_or_default();
+            let why = why_all.clone();
             return Ok((
-                ApplyOutcome::NeedsLibraryOpen,
+                // Something live on the outputs is not a "press Try again" case: it stops and is looked at.
+                if hazard.is_some() {
+                    ApplyOutcome::Stopped
+                } else {
+                    ApplyOutcome::NeedsLibraryOpen
+                },
                 format!("No song was added to the playlist \"{playlist_name}\". {why}")
                     .trim()
                     .to_string(),
@@ -591,7 +756,7 @@ impl AddSongs {
         playlist_name: &str,
         targets: &[SelectTarget],
         results: &mut [SongResult],
-    ) {
+    ) -> Option<String> {
         let say = |ref_id: Option<&str>, state: StepState, text: String| {
             run.say(ref_id, Step::Playlist, state, text);
         };
@@ -628,9 +793,22 @@ impl AddSongs {
                             targets.len() - n
                         ),
                     );
-                    return;
+                    return None;
                 }
-                match self.host.select_item_by_screen(&asked).await {
+                let selected = self.host.select_item_by_screen(&asked).await;
+                // BUILD-22D: right after the click, before anything is asked of ProPresenter: did something reach the outputs?
+                if let Some(words) = self.output_hazard(&target.name).await {
+                    log_screen_step("select_item", &words, started.elapsed());
+                    say(Some(&target.ref_id), StepState::Failed, words.clone());
+                    if let Some(result) = results.iter_mut().find(|r| r.ref_id == target.ref_id) {
+                        result.warning = Some(match result.warning.take() {
+                            Some(earlier) => format!("{earlier} {words}"),
+                            None => words.clone(),
+                        });
+                    }
+                    return Some(words);
+                }
+                match selected {
                     Ok(()) => clicked = true,
                     Err(error @ (LinkError::CannotImport(_) | LinkError::Busy(_))) => {
                         // Nothing was clicked and a second try would say the same: this computer does not do it.
@@ -643,7 +821,7 @@ impl AddSongs {
                                 error.words()
                             ),
                         );
-                        return;
+                        return None;
                     }
                     Err(error) => {
                         log_screen_step(
@@ -704,13 +882,79 @@ impl AddSongs {
                 }
             }
         }
+        None
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::menu_problem;
+    use super::{classify_add, menu_problem, AddCheck};
     use crate::link::api::{LibraryRef, PlaylistRef};
+    use serde_json::{json, Value};
+
+    fn items(names: &[&str]) -> Vec<Value> {
+        names.iter().map(|n| json!({"id": {"name": n}})).collect()
+    }
+
+    /// BUILD-22D: "Holy Forever" is the start of "Holy Forever (1)". Names are compared whole, so a copy is told from its original.
+    #[test]
+    fn a_song_name_that_starts_another_is_never_mistaken_for_it_when_the_playlist_is_read_back() {
+        let before = items(&["Worship", "Holy Forever"]);
+        // The copy came in: exactly one new item with its own name.
+        let with_copy = items(&["Worship", "Holy Forever", "Holy Forever (1)"]);
+        assert_eq!(
+            classify_add(&before, &with_copy, "Holy Forever (1)"),
+            AddCheck::AsWanted
+        );
+        // The original again is NOT the copy: one more item, but not the one asked for.
+        let with_original = items(&["Worship", "Holy Forever", "Holy Forever"]);
+        assert_eq!(
+            classify_add(&before, &with_original, "Holy Forever (1)"),
+            AddCheck::Other
+        );
+        // And the other way round.
+        let before = items(&["Worship", "Holy Forever (1)"]);
+        let with_original = items(&["Worship", "Holy Forever (1)", "Holy Forever"]);
+        assert_eq!(
+            classify_add(&before, &with_original, "Holy Forever"),
+            AddCheck::AsWanted
+        );
+        assert_eq!(
+            classify_add(
+                &before,
+                &items(&["Worship", "Holy Forever (1)", "Holy Forever (1)"]),
+                "Holy Forever"
+            ),
+            AddCheck::Other
+        );
+    }
+
+    #[test]
+    fn an_unchanged_playlist_is_told_from_one_that_changed_in_another_way() {
+        let before = items(&["Worship", "Message"]);
+        assert_eq!(
+            classify_add(&before, &before, "Song (1)"),
+            AddCheck::Unchanged
+        );
+        // The same number of items in another order or with another name: not known, so not "unchanged".
+        assert_eq!(
+            classify_add(&before, &items(&["Message", "Worship"]), "Song (1)"),
+            AddCheck::Other
+        );
+        // One item fewer.
+        assert_eq!(
+            classify_add(&before, &items(&["Worship"]), "Song (1)"),
+            AddCheck::Other
+        );
+        assert_eq!(
+            classify_add(
+                &before,
+                &items(&["Worship", "Message", "Other"]),
+                "Song (1)"
+            ),
+            AddCheck::Other
+        );
+    }
 
     fn playlist(name: &str, folder: Option<&str>) -> PlaylistRef {
         PlaylistRef {
