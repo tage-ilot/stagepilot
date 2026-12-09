@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- **Adding songs to a playlist can select each new song even when ProPresenter keeps a stray invisible window.** The "select the added song" step looked at ProPresenter's front window and gave up when that was a nameless hidden window, so every song got `Could not select ... in the playlist`. It now finds ProPresenter's main window by its name and kind, still clicks once, and still stops if ProPresenter is not in front or a dialog is open. If it cannot find the main window at all, the note says so in one extra line; what you do is unchanged (click the song once in the playlist).
 - **The Library Link says "needs your OK" instead of timing out for days.** On the tracks Mac the helper tried to switch Playback's Remote Connections on 24 times in two days and every time but one reported "took too long", because without macOS's permission the script only waits. Helper 0.5.2 checks the permission first: not allowed means "needs permission" at once, no script, no failure count, one log line. The Playback card shows `Playback Library needs your OK on the Playback computer`, the button **Ask macOS to allow it** (nothing new is asked on its own) and, while Remote Connections is off, `Playback's Remote Connections is off and StagePilot cannot switch it on until you allow it.` An older helper's "took too long" with the permission missing is shown the same way.
 
 ## [2.46.2] - 2026-12-08

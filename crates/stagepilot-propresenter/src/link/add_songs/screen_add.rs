@@ -20,7 +20,7 @@ use super::apply::{
 use super::plan::{item_name, items_of};
 use super::{AddSongs, Plan};
 use crate::link::api::{retry_while_unauthorised, FocusedItem};
-use crate::link::screen::log_screen_step;
+use crate::link::screen::{log_screen_step, main_window_words};
 use crate::link::{LinkError, ScreenAdd, ScreenSelect, PLAYBACK_LIBRARY};
 use serde_json::Value;
 
@@ -588,6 +588,7 @@ impl AddSongs {
             };
             let mut confirmed = false;
             let mut clicked = false;
+            let mut window_words: Option<&'static str> = None;
             // One click, and one more when the first was not confirmed.
             for attempt in 1..=2 {
                 let started = std::time::Instant::now();
@@ -632,6 +633,7 @@ impl AddSongs {
                             &format!("attempt {attempt}: {}", error.words()),
                             started.elapsed(),
                         );
+                        window_words = main_window_words(&error);
                         continue;
                     }
                 }
@@ -666,7 +668,14 @@ impl AddSongs {
                     if clicked {
                         format!("Selected \"{title}\" in the playlist, but ProPresenter did not say it is selected. {words}")
                     } else {
-                        format!("Could not select \"{title}\" in the playlist. {words}")
+                        match window_words {
+                            Some(extra) => format!(
+                                "Could not select \"{title}\" in the playlist. {extra} {words}"
+                            ),
+                            None => {
+                                format!("Could not select \"{title}\" in the playlist. {words}")
+                            }
+                        }
                     },
                 );
                 if let Some(result) = results.iter_mut().find(|r| r.ref_id == target.ref_id) {

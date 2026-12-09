@@ -672,6 +672,21 @@ pub fn parse_select_answer(line: &str) -> Result<(), LinkError> {
     })
 }
 
+/// What `select_item.applescript` says when it finds no standard window named "ProPresenter" (BUILD-22A). The same words are the
+/// script's own, so a change in one must show in the other (a test reads both).
+pub const NO_MAIN_WINDOW: &str = "ProPresenter's main window was not found";
+
+/// An extra, plain line for the note when the select step failed because the main window could not be found. It asks for nothing
+/// the note does not already ask for.
+pub fn main_window_words(error: &LinkError) -> Option<&'static str> {
+    match error {
+        LinkError::Screen { message, .. } if message.contains(NO_MAIN_WINDOW) => Some(
+            "StagePilot could not find ProPresenter's main window among its windows, so it clicked nothing.",
+        ),
+        _ => None,
+    }
+}
+
 /// The two points of the drag `playlist_add.applescript` asks for (`DRAG|x1|y1|x2|y2`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Drag {
@@ -1002,6 +1017,63 @@ mod tests {
                 < run.find("my windowElements(procName)").unwrap()
         );
         assert!(script.contains("It touches only:"));
+    }
+
+    /// BUILD-22A (rig, ProPresenter 19.1): ProPresenter can keep a stray invisible window (no name, subrole AXUnknown) that System
+    /// Events reports as the `front window`, so a check on the front window's name failed although the real main window was fine.
+    /// No script may choose a window by being in front; the select script finds the standard window named "ProPresenter".
+    #[test]
+    fn no_screen_script_picks_the_main_window_by_being_the_front_window() {
+        for (name, text) in [
+            ("check_access", CHECK_ACCESS),
+            ("import_song", IMPORT_SONG),
+            ("select_library", SELECT_LIBRARY),
+            ("playlist_add", PLAYLIST_ADD),
+            ("select_item", SELECT_ITEM),
+        ] {
+            let code: String = text
+                .lines()
+                .map(|l| l.split("--").next().unwrap_or(""))
+                .collect::<Vec<_>>()
+                .join("\n");
+            for banned in ["front window", "window 1 of", "window 1\n", "window 1)"] {
+                assert!(!code.contains(banned), "{name}: {banned}");
+            }
+        }
+        let assert_main = SELECT_ITEM
+            .find("on assertMainWindow")
+            .expect("the main window check");
+        let check = &SELECT_ITEM[assert_main..SELECT_ITEM.find("end assertMainWindow").unwrap()];
+        assert!(check.contains(
+            "exists (first window of process procName whose name is \"ProPresenter\" and subrole is \"AXStandardWindow\")"
+        ));
+        // The other guards stay: ProPresenter is the front app, and no window of it is a dialog or sheet.
+        assert!(check.contains("my assertFront(procName)"));
+        assert!(check.contains("my assertNoDialog(procName)"));
+        // The words the Rust side recognises are the script's own.
+        assert!(SELECT_ITEM.contains(NO_MAIN_WINDOW));
+    }
+
+    #[test]
+    fn the_missing_main_window_gets_its_own_plain_line_and_nothing_else_does() {
+        let answer = parse_select_answer(
+            "ERR|open the main window|ProPresenter's main window was not found, so nothing was clicked.",
+        )
+        .unwrap_err();
+        let words = main_window_words(&answer).expect("a line for the missing window");
+        assert!(!words.contains('|') && words.len() < 120);
+        for other in [
+            "ERR|find the playlist|The playlist \"A\" is not exactly once on screen.",
+            "ERR|select the playlist|Close the open dialog in ProPresenter before selecting a song.",
+            "ERR|find ProPresenter|ProPresenter is not the front app, so nothing was clicked.",
+        ] {
+            assert_eq!(
+                main_window_words(&parse_select_answer(other).unwrap_err()),
+                None,
+                "{other}"
+            );
+        }
+        assert_eq!(main_window_words(&LinkError::NoAnswer), None);
     }
 
     #[test]
