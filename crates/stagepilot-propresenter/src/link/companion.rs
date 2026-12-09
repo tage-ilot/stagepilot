@@ -354,9 +354,9 @@ fn system_seconds() -> u64 {
 }
 
 const SMALL: Duration = Duration::from_secs(12);
-const SELECT_TIME: Duration = Duration::from_secs(40);
+const SELECT_TIME: Duration = Duration::from_secs(170);
 const IMPORT_TIME: Duration = Duration::from_secs(165);
-const ADD_TIME: Duration = Duration::from_secs(110);
+const ADD_TIME: Duration = Duration::from_secs(330);
 const ANSWER_CAP: usize = 64 * 1024;
 const ACCESS_RECHECK: Duration = Duration::from_secs(30);
 

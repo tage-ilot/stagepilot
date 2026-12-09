@@ -406,16 +406,16 @@ class ScreenTests(Base):
         return type("Done", (), {"stdout": out + "\n", "stderr": "", "returncode": 0})()
 
     def test_the_scripts_inside_the_helper_are_the_bundled_files_byte_for_byte(self):
-        for name in ("check_access.applescript", "import_song.applescript", "select_library.applescript", "click.swift"):
+        for name in ("check_access.applescript", "import_song.applescript", "select_library.applescript", "playlist_add.applescript", "click.swift", "scroll.swift"):
             with open(os.path.join(GUI, name), encoding="utf-8") as f:
                 self.assertEqual(ppl.SCRIPTS[name], f.read(), name)
 
     def test_nothing_is_built_into_a_script_or_a_shell_line(self):
         for name, text in ppl.SCRIPTS.items():
             if name == "playlist_add.applescript":
-                # Only the two bundled click programs, from the folder it is given, with two numbers read off the screen.
+                # Only the three bundled programs (right click, click, mouse wheel), from the folder it is given, with numbers read off the screen.
                 shells = [line.strip() for line in text.splitlines() if line.strip().startswith("do shell script")]
-                self.assertEqual(len(shells), 2, shells)
+                self.assertEqual(len(shells), 3, shells)
                 for line in shells:
                     self.assertIn('quoted form of (scriptDir & "', line)
                 continue

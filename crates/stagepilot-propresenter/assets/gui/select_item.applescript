@@ -1,11 +1,14 @@
 -- ProPresenter Link: select ONE song's row in a playlist with ONE single left click.
--- It only selects: it never double-clicks, never presses Return or Space and never types, so nothing is shown on the outputs and
--- nothing is triggered. The caller checks that the click took (GET /v1/playlist/focused) and only runs this while nothing is live.
+-- It only selects: it never double-clicks, never presses Return or Space, never presses any key and never types, so nothing is shown
+-- on the outputs and nothing is triggered. The caller checks that the click took (GET /v1/playlist/focused) and only runs this while
+-- nothing is live.
 -- Arguments: 1 the playlist's name, 2 the song's row in that playlist (the file's name without .pro), 3 the folder of the screen
--- programs (click.swift sits there). Values are only ever compared with what is on screen, never typed.
--- It touches only: the menu entry Window > ProPresenter (only when ProPresenter's main window is closed), the playlist's row in the
--- sidebar (ONE click to establish the right list) and the one row named like the song (ONE click).
--- It presses Escape once, and only to close the Window menu if that menu was left open by a step that failed.
+-- programs (click.swift and scroll.swift sit there). Values are only ever compared with what is on screen, never typed.
+-- It touches only: the menu entry Window > ProPresenter (only when ProPresenter's main window is closed), the mouse wheel over the list
+-- that holds a row it needs, the playlist's row in the sidebar (ONE click to establish the right list) and the one row named like the
+-- song (ONE click).
+-- BUILD-22D: a list shows only part of its rows; the others are still in the screen tree, below the list's edge, where a click lands on
+-- another panel. Each row is scrolled fully into its list (scroll.swift, a real mouse wheel) and read again BEFORE it is clicked.
 -- The click itself is made by click.swift (a real mouse event; AppleScript's own `click at` did not land on ProPresenter's lists).
 -- Prints SELECTED|x|y (the one row was clicked once, at that point) or ERR|<step>|<reason> (nothing was selected).
 
@@ -127,15 +130,85 @@ on clickAt(scriptDir, x, y)
 	do shell script "/usr/bin/xcrun swift " & quoted form of (scriptDir & "click.swift") & " " & x & " " & y
 end clickAt
 
--- The cleanup every error exit runs: the Window menu is closed when a failed step left it open. Nothing else was opened.
-on cleanUp(procName, menuTouched)
-	if menuTouched is not true then return
-	try
+-- {x, y, width, height} of an element, read now.
+on frameOf(e)
+	tell application "System Events"
+		set p to position of e
+		set s to size of e
+	end tell
+	return {(item 1 of p), (item 2 of p), (item 1 of s), (item 2 of s)}
+end frameOf
+
+-- The visible frame {x, y, width, height} of the scrolling list that holds the element at `idx` of `els`: the first AXScrollArea above it.
+on listFrameOf(els, idx)
+	tell application "System Events"
+		set cur to item idx of els
+		repeat 12 times
+			set cur to value of attribute "AXParent" of cur
+			if (role of cur) is "AXScrollArea" then
+				set p to position of cur
+				set s to size of cur
+				return {(item 1 of p), (item 2 of p), (item 1 of s), (item 2 of s)}
+			end if
+		end repeat
+	end tell
+	error "The list that holds the row could not be found on screen."
+end listFrameOf
+
+-- Whether the point lies inside the frame.
+on pointInside(x, y, f)
+	if x < (item 1 of f) or x > ((item 1 of f) + (item 3 of f)) then return false
+	if y < (item 2 of f) or y > ((item 2 of f) + (item 4 of f)) then return false
+	return true
+end pointInside
+
+-- Mouse wheel clicks (about 22 points each; a negative number moves the rows up) that bring a point `delta` below the list's middle to it.
+on wheelClicks(delta)
+	set n to (delta / 22) as integer
+	if n > 12 then set n to 12
+	if n < -12 then set n to -12
+	if n is 0 then
+		if delta >= 0 then
+			set n to 1
+		else
+			set n to -1
+		end if
+	end if
+	return 0 - n
+end wheelClicks
+
+-- Scrolls the list `lf` with the mouse wheel (scroll.swift) until the rows at `idxTop` and `idxBottom` of `els` (the same row for one
+-- row) lie fully inside it, reading their places again after every turn. At most 10 turns. true when they are inside, else false.
+on bringIntoView(els, idxTop, idxBottom, lf, scriptDir, procName)
+	set margin to 3
+	set listTop to item 2 of lf
+	set listHeight to item 4 of lf
+	if listHeight < 60 then return false
+	repeat with attempt from 0 to 10
+		set tf to my frameOf(item idxTop of els)
+		set bf to my frameOf(item idxBottom of els)
+		set spanTop to item 2 of tf
+		set spanBottom to (item 2 of bf) + (item 4 of bf)
+		if (spanBottom - spanTop) > (listHeight - 2 * margin) then return false
+		if spanTop >= (listTop + margin) and spanBottom <= (listTop + listHeight - margin) then return true
+		if attempt is 10 then return false
+		set delta to ((spanTop + spanBottom) div 2) - (listTop + (listHeight div 2))
+		set wheelBy to my wheelClicks(delta)
+		set wx to (item 1 of lf) + ((item 3 of lf) div 2)
+		set wy to listTop + (listHeight div 2)
 		my assertFront(procName)
-		tell application "System Events" to key code 53
-		delay 0.3
-	end try
-end cleanUp
+		do shell script "/usr/bin/xcrun swift " & quoted form of (scriptDir & "scroll.swift") & " " & wx & " " & wy & " " & wheelBy
+		delay 0.6
+	end repeat
+	return false
+end bringIntoView
+
+-- The point to click on a row that is inside its list: the left part of the row's text (never past the list's edge), in the middle of its height.
+on clickPoint(rf)
+	set halfW to (item 3 of rf) div 2
+	if halfW > 60 then set halfW to 60
+	return {((item 1 of rf) + halfW), ((item 2 of rf) + ((item 4 of rf) div 2))}
+end clickPoint
 
 -- ProPresenter's main window can be closed while the program runs (only a dialog is left): Window > ProPresenter opens it again.
 on ensureMainWindow(procName)
@@ -161,7 +234,6 @@ end ensureMainWindow
 on run argv
 	set procName to "ProPresenter"
 	set stepName to "start"
-	set menuTouched to false
 	try
 		if (count of argv) is not 3 then error "The script needs the playlist, the song's row and the folder of the screen programs."
 		set playlistName to item 1 of argv
@@ -176,9 +248,7 @@ on run argv
 		my assertFront(procName)
 		my assertNoDialog(procName)
 		set stepName to "open the main window"
-		set menuTouched to true
 		my ensureMainWindow(procName)
-		set menuTouched to false
 		my assertMainWindow(procName)
 
 		-- Establish the playlist first: the same name could still be in the library or a different playlist.
@@ -186,10 +256,17 @@ on run argv
 		set els to my windowElements(procName)
 		set plRows to my rowsNamed(els, playlistName)
 		if (count of plRows) is not 1 then error "The playlist \"" & my shortText(playlistName) & "\" is not exactly once on screen."
-		set pr to item 1 of plRows
+		set plIdx to item 1 of (item 1 of plRows)
+		-- The playlists' list shows only part of its rows: scroll the playlist's row fully into it and read its place again.
+		set stepName to "scroll the playlist's row into view"
+		set plf to my listFrameOf(els, plIdx)
+		if not (my bringIntoView(els, plIdx, plIdx, plf, scriptDir, procName)) then error "The playlist \"" & my shortText(playlistName) & "\" is not on screen (its list shows only part of the playlists and the row could not be scrolled into view), so nothing was clicked."
+		if not (my nameMatches(my textOf(item plIdx of els), playlistName)) then error "The playlist's row changed while the list was scrolled, so nothing was clicked."
+		set plPoint to my clickPoint(my frameOf(item plIdx of els))
+		if not (my pointInside((item 1 of plPoint), (item 2 of plPoint), plf)) then error "The playlist's row is not inside the visible list, so nothing was clicked."
 		set stepName to "select the playlist"
 		my assertMainWindow(procName)
-		my clickAt(scriptDir, (item 2 of pr) + ((item 4 of pr) div 2), (item 3 of pr) + ((item 5 of pr) div 2))
+		my clickAt(scriptDir, (item 1 of plPoint), (item 2 of plPoint))
 		delay 1.5
 		my assertMainWindow(procName)
 		set stepName to "find the song's row"
@@ -205,18 +282,23 @@ on run argv
 				set theRow to contents of r
 			end if
 		end repeat
+		-- A long playlist: the song's row may be below the list's edge. Scroll it fully in and read its place again.
+		set stepName to "scroll the song's row into view"
+		set songIdx to item 1 of theRow
+		set slf to my listFrameOf(els, songIdx)
+		if not (my bringIntoView(els, songIdx, songIdx, slf, scriptDir, procName)) then error "The song's row \"" & my shortText(itemName) & "\" is not on screen (the playlist panel shows only part of the playlist and the row could not be scrolled into view), so it was not clicked."
+		if not (my nameMatches(my textOf(item songIdx of els), itemName)) then error "The song's row changed while the list was scrolled, so it was not clicked."
+		set songPoint to my clickPoint(my frameOf(item songIdx of els))
+		if not (my pointInside((item 1 of songPoint), (item 2 of songPoint), slf)) then error "The song's row is not inside the visible list, so it was not clicked."
 
 		set stepName to "click the song's row"
 		my assertMainWindow(procName)
-		set cx to (item 2 of theRow) + ((item 4 of theRow) div 2)
-		set cy to (item 3 of theRow) + ((item 5 of theRow) div 2)
+		set cx to item 1 of songPoint
+		set cy to item 2 of songPoint
 		my clickAt(scriptDir, cx, cy)
 		delay 0.4
 		return "SELECTED|" & cx & "|" & cy
 	on error msg
-		try
-			my cleanUp(procName, menuTouched)
-		end try
 		return "ERR|" & stepName & "|" & msg
 	end try
 end run
