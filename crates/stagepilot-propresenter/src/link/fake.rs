@@ -52,6 +52,9 @@ struct State {
     item_selects: Vec<ScreenSelect>,
     select_item_error: Option<LinkError>,
     select_item_misses: u32,
+    /// What a selection does in the world of the test (BUILD-22D: e.g. something goes live), when a test says.
+    #[allow(clippy::type_complexity)]
+    select_item_effect: Option<std::sync::Arc<dyn Fn(&ScreenSelect) + Send + Sync>>,
     focused: Option<ScreenSelect>,
     selected: Vec<String>,
     select_tries: bool,
@@ -231,6 +234,11 @@ impl FakeHost {
     /// The next `times` clicks on a playlist row are made but do not take: the row is not selected afterwards.
     pub fn miss_item_selects(&self, times: u32) {
         self.lock().select_item_misses = times;
+    }
+
+    /// What every selection of a playlist row does in the world of the test, after it was made.
+    pub fn on_item_select(&self, effect: impl Fn(&ScreenSelect) + Send + Sync + 'static) {
+        self.lock().select_item_effect = Some(std::sync::Arc::new(effect));
     }
 
     /// The playlist row that is selected on screen now (what ProPresenter's `/v1/playlist/focused` says).
@@ -531,6 +539,11 @@ impl ProPresenterHost for FakeHost {
             s.select_item_misses -= 1;
         } else {
             s.focused = Some(request.clone());
+        }
+        let effect = s.select_item_effect.clone();
+        drop(s);
+        if let Some(effect) = effect {
+            effect(request);
         }
         Ok(())
     }
