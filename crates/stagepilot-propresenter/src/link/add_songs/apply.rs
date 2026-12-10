@@ -387,7 +387,17 @@ fn explain_import(error: &LinkError, id: u64, locked: Option<bool>) -> Failure {
         LinkError::Screen { step, message } => {
             let step = step.to_lowercase();
             let said = message.to_lowercase();
-            if step.contains("find propresenter") || said.contains("not running") {
+            if not_in_front(&step, &said) {
+                make(
+                    "not_in_front",
+                    if step.contains("open the search panel") {
+                        "ProPresenter was not in front, so its Search panel did not open.".into()
+                    } else {
+                        "ProPresenter was not in front, so StagePilot did not touch it.".into()
+                    },
+                    "Leave ProPresenter in front on its computer (screen unlocked, nothing else on top of it), then try the import again.",
+                )
+            } else if step.contains("find propresenter") || said.contains("not running") {
                 make(
                     "not_running",
                     "ProPresenter is not running on the ProPresenter computer.".into(),
@@ -434,6 +444,15 @@ fn explain_import(error: &LinkError, id: u64, locked: Option<bool>) -> Failure {
             "Try the import again, or press Continue to use the default.",
         ),
     }
+}
+
+/// Whether the screen script stopped because ProPresenter was not the front app (it says so in its own words: BUILD-22C). Both texts
+/// are lower case.
+fn not_in_front(step: &str, said: &str) -> bool {
+    step.contains("bring propresenter")
+        || said.contains("not in front")
+        || said.contains("brought to the front")
+        || said.contains("not the front app")
 }
 
 /// The song is not added by this change: its status says it needs a choice, with the real reason, what to do and the offered
@@ -1317,7 +1336,7 @@ impl AddSongs {
             return Ok(self.conclude(report, results, true));
         }
         let mut list: Vec<Value> = items[..at.min(items.len())].to_vec();
-        let new_from = list.len();
+        let mut new_from = list.len();
         list.extend(added.iter().cloned());
         list.extend(items[at.min(items.len())..].iter().cloned());
         for (index, item) in list.iter_mut().enumerate() {
@@ -1325,8 +1344,8 @@ impl AddSongs {
                 item["id"]["index"] = json!(index);
             }
         }
-        let new_count = added.len();
-        let put = retry_while_unauthorised(
+        let mut new_count = added.len();
+        let mut put = retry_while_unauthorised(
             self.timing.authorise_tries,
             self.timing.authorise_wait,
             |_| {
@@ -1340,16 +1359,75 @@ impl AddSongs {
             || self.api.put_playlist(&plan.playlist.id, &list),
         )
         .await;
+        // The write was refused as a whole (404): which songs does ProPresenter list but has not opened?
+        let mut not_opened: Vec<(String, String)> = Vec::new();
+        // BUILD-22C: and when none is unopened, which ones does it still answer 403 for (MultiTracks has not authorised them)? One
+        // such song must not keep the others out: it is left out, the rest is written again, and it says what to do.
+        let mut held_back: Vec<(String, String)> = Vec::new();
+        if matches!(put, Err(ApiError::NotFound)) {
+            not_opened = self
+                .unopened_copies(&active, &stems, &uuids, &results)
+                .await;
+            if not_opened.is_empty() {
+                held_back = self
+                    .unauthorised_songs(&active, &stems, &uuids, &results)
+                    .await;
+            }
+        }
+        if !held_back.is_empty() {
+            for (ref_id, name) in &held_back {
+                run.say(
+                    Some(ref_id),
+                    Step::Playlist,
+                    StepState::Note,
+                    format!("ProPresenter refuses a playlist that holds \"{name}\" because MultiTracks has not authorised it yet: it is left out of this write."),
+                );
+                if let Some(result) = results.iter_mut().find(|r| &r.ref_id == ref_id) {
+                    result.status = SongStatus::NotLoaded;
+                    result.code = Some("not_authorised".into());
+                    result.text = not_authorised_text(name);
+                }
+            }
+            let keep: Vec<bool> = added_refs
+                .iter()
+                .map(|r| !held_back.iter().any(|(h, _)| h == r))
+                .collect();
+            let mut flags = keep.iter();
+            added_refs.retain(|_| *flags.next().unwrap_or(&true));
+            let mut flags = keep.iter();
+            added.retain(|_| *flags.next().unwrap_or(&true));
+            let mut flags = keep.iter();
+            expected.retain(|_| *flags.next().unwrap_or(&true));
+            if added.is_empty() {
+                run.say(
+                    None,
+                    Step::Playlist,
+                    StepState::Done,
+                    "Nothing is left to write to the playlist.",
+                );
+                return Ok(self.conclude(report, results, true));
+            }
+            list = items[..at.min(items.len())].to_vec();
+            new_from = list.len();
+            list.extend(added.iter().cloned());
+            list.extend(items[at.min(items.len())..].iter().cloned());
+            for (index, item) in list.iter_mut().enumerate() {
+                if item.is_object() {
+                    item["id"]["index"] = json!(index);
+                }
+            }
+            new_count = added.len();
+            put = retry_while_unauthorised(
+                self.timing.authorise_tries,
+                self.timing.authorise_wait,
+                |_| {},
+                || self.api.put_playlist(&plan.playlist.id, &list),
+            )
+            .await;
+        }
         if let Err(error) = put {
             let backup = report.backup.clone().unwrap_or_default();
             run.say(None, Step::Playlist, StepState::Failed, error.words());
-            // The write was refused as a whole: which copies does ProPresenter list but has not opened?
-            let not_opened = if matches!(error, ApiError::NotFound) {
-                self.unopened_copies(&active, &stems, &uuids, &results)
-                    .await
-            } else {
-                Vec::new()
-            };
             // The API refuses the copies it has not opened, but ProPresenter's own screen takes them (macOS only, safety rules as for
             // the import): the opened songs are written, the others added on screen, the playlist read back.
             let mut screen_note: Option<String> = None;
@@ -1390,19 +1468,30 @@ impl AddSongs {
                         format!("Not added: ProPresenter refused the whole new playlist because of {names}.")
                     };
                 }
-                if let Some((_, name)) = not_opened
+                if let Some((found, name)) = not_opened
                     .iter()
                     .find(|(ref_id, _)| *ref_id == result.ref_id)
                 {
                     result.status = SongStatus::NotLoaded;
                     result.code = Some("not_opened".into());
-                    result.text = not_opened_text(name, &plan.playlist.name);
+                    result.text = not_opened_text(
+                        name,
+                        &plan.playlist.name,
+                        &libraries_words(
+                            plan,
+                            std::slice::from_ref(&(found.clone(), name.clone())),
+                        ),
+                    );
                 }
             }
             let (outcome, message) = match error {
                 ApiError::NotFound if !not_opened.is_empty() => {
                     let names: Vec<String> = not_opened.iter().map(|(_, n)| n.clone()).collect();
-                    let mut sentence = not_opened_sentence(&names, &plan.playlist.name);
+                    let mut sentence = not_opened_sentence(
+                        &names,
+                        &plan.playlist.name,
+                        &libraries_words(plan, &not_opened),
+                    );
                     if let Some(note) = &screen_note {
                         sentence.push_str(&format!(" StagePilot could not add {} on ProPresenter's screen: {note}", if names.len() == 1 { "it" } else { "them" }));
                     }
@@ -1482,8 +1571,8 @@ impl AddSongs {
         Ok(done(report, results, outcome, message))
     }
 
-    /// The copies this write holds (made or reused, not songs that go in as they are) that ProPresenter lists but answers 404
-    /// for on `GET /v1/presentation/{uuid}`: (ref id, copy name). A question that gets no clear answer names nothing.
+    /// The songs this write holds (copies made or reused, and songs that go in as they are: BUILD-22C) that ProPresenter lists but
+    /// answers 404 for on `GET /v1/presentation/{uuid}`: (ref id, name). A question that gets no clear answer names nothing.
     async fn unopened_copies(
         &self,
         active: &[&SongPlan],
@@ -1493,9 +1582,6 @@ impl AddSongs {
     ) -> Vec<(String, String)> {
         let mut out = Vec::new();
         for song in active {
-            if song.action == SongAction::AsIs {
-                continue;
-            }
             let in_this_write = results
                 .iter()
                 .any(|r| r.ref_id == song.ref_id && r.status == SongStatus::Added);
@@ -1504,6 +1590,36 @@ impl AddSongs {
                 continue;
             };
             if in_this_write && matches!(self.api.presentation_opened(uuid).await, Ok(false)) {
+                out.push((song.ref_id.clone(), stem.clone()));
+            }
+        }
+        out
+    }
+
+    /// The songs of this write that ProPresenter answers 403 for on `GET /v1/presentation/{uuid}` (MultiTracks has not authorised
+    /// them): (ref id, name). Asked once each, after the first write was refused, so a 403 that is still there is the one that stays.
+    async fn unauthorised_songs(
+        &self,
+        active: &[&SongPlan],
+        stems: &HashMap<String, String>,
+        uuids: &HashMap<String, String>,
+        results: &[SongResult],
+    ) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for song in active {
+            let in_this_write = results
+                .iter()
+                .any(|r| r.ref_id == song.ref_id && r.status == SongStatus::Added);
+            let (Some(stem), Some(uuid)) = (stems.get(&song.ref_id), uuids.get(&song.ref_id))
+            else {
+                continue;
+            };
+            if in_this_write
+                && matches!(
+                    self.api.presentation_opened(uuid).await,
+                    Err(ApiError::Status(403))
+                )
+            {
                 out.push((song.ref_id.clone(), stem.clone()));
             }
         }
@@ -2271,14 +2387,42 @@ fn quoted_names(names: &[String]) -> String {
 }
 
 /// What a copy says that ProPresenter lists but has not opened and that could not be added any other way.
-pub(super) fn not_opened_text(name: &str, playlist: &str) -> String {
+pub(super) fn not_opened_text(name: &str, playlist: &str, library: &str) -> String {
     format!(
-        "ProPresenter has \"{name}\" in its Playback library but has not opened it yet. In ProPresenter click the Playback library, right-click it and choose Add to > \"{playlist}\", then press Try again."
+        "ProPresenter has \"{name}\" in its {library} but has not opened it yet. In ProPresenter click the {library}, right-click it and choose Add to > \"{playlist}\", then press Try again."
     )
 }
 
-/// The one sentence for copies ProPresenter lists in the Playback library but has not opened.
-fn not_opened_sentence(names: &[String], playlist: &str) -> String {
+/// What a song says that ProPresenter refuses to hold in a playlist because MultiTracks has not authorised it yet (BUILD-22C).
+/// StagePilot cannot change that: it is the person opening the song once in ProPresenter that makes it ask MultiTracks again.
+pub(super) fn not_authorised_text(name: &str) -> String {
+    format!(
+        "Not added: ProPresenter says \"{name}\" is not authorised by MultiTracks yet and refuses a playlist that holds it. In ProPresenter open the song once, then press Try again; the other songs were added."
+    )
+}
+
+/// The library a song of the plan is in, for ProPresenter's screen: a song that goes in as it is is in the Songs library, a copy
+/// is in the Playback library.
+pub(super) fn library_of(plan: &Plan, ref_id: &str) -> &'static str {
+    match plan.songs.iter().find(|s| s.ref_id == ref_id) {
+        Some(song) if song.action == SongAction::AsIs => SONGS_LIBRARY,
+        _ => PLAYBACK_LIBRARY,
+    }
+}
+
+/// `Playback library` / `Songs library` / `Playback and Songs libraries` for the sentence that names the songs and where to find them.
+fn libraries_words(plan: &Plan, names: &[(String, String)]) -> String {
+    let mut libraries: Vec<&str> = names.iter().map(|(r, _)| library_of(plan, r)).collect();
+    libraries.sort_unstable();
+    libraries.dedup();
+    match libraries.as_slice() {
+        [one] => format!("{one} library"),
+        _ => format!("{PLAYBACK_LIBRARY} and {SONGS_LIBRARY} libraries"),
+    }
+}
+
+/// The one sentence for songs ProPresenter lists in a library but has not opened.
+fn not_opened_sentence(names: &[String], playlist: &str, library: &str) -> String {
     let (it, they, right_click) = if names.len() == 1 {
         ("it", "it", format!("right-click {}", quoted_names(names)))
     } else {
@@ -2289,7 +2433,7 @@ fn not_opened_sentence(names: &[String], playlist: &str) -> String {
         )
     };
     format!(
-        "ProPresenter has {} in its Playback library but has not opened {it} yet, so {they} cannot go in the playlist from here. In ProPresenter click the Playback library, {right_click}, choose Add to > \"{playlist}\", then press Try again.",
+        "ProPresenter has {} in its {library} but has not opened {it} yet, so {they} cannot go in the playlist from here. In ProPresenter click the {library}, {right_click}, choose Add to > \"{playlist}\", then press Try again.",
         quoted_names(names)
     )
 }

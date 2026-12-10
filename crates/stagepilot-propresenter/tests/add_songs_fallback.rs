@@ -622,6 +622,21 @@ async fn the_reason_the_import_failed_reaches_the_row_with_one_line_to_do() {
             "Search panel did not open",
         ),
         (
+            LinkError::Screen { step: "open the Search panel".into(), message: "The Search panel did not open because ProPresenter was not in front.".into() },
+            "not_in_front",
+            "ProPresenter was not in front, so its Search panel did not open",
+        ),
+        (
+            LinkError::Screen { step: "open the main window".into(), message: "ProPresenter could not be brought to the front.".into() },
+            "not_in_front",
+            "ProPresenter was not in front",
+        ),
+        (
+            LinkError::Screen { step: "type the song number".into(), message: "ProPresenter is not the front app, so nothing was typed.".into() },
+            "not_in_front",
+            "ProPresenter was not in front",
+        ),
+        (
             LinkError::Screen { step: "find ProPresenter".into(), message: "ProPresenter is not running.".into() },
             "not_running",
             "not running",
@@ -2076,6 +2091,107 @@ async fn a_song_that_went_in_with_the_api_write_or_was_already_there_is_never_se
         .item_selects()
         .iter()
         .all(|s| s.item != "Fathers House"));
+}
+
+// ---- BUILD-22C: songs that go in as they are, with a title only ------------------------------------------------------------------
+
+fn goodness_and_fathers_house_as_is() -> Vec<WantedSong> {
+    let mut as_is = wanted("3", "Fathers House", 3, 4_004, &[]);
+    as_is.as_is = true;
+    as_is.content_id = None;
+    as_is.key = None;
+    vec![wanted("2", "Goodness of God", 2, 11_699, &SECTIONS), as_is]
+}
+
+#[tokio::test]
+async fn a_song_that_goes_in_as_it_is_and_that_propresenter_has_not_opened_is_added_on_screen_from_the_songs_library(
+) {
+    // The rig: an as-is song (a Songs file ProPresenter lists with an id) that ProPresenter answers 404 for refuses the whole
+    // playlist, like a copy it has not opened. It needs the same screen add, from the library it is in: Songs.
+    let rig = rig_from(sunday_host());
+    rig.api.unopen("Songs", "Fathers House");
+    screen_does_it(&rig);
+    let report = apply(&rig, &request(&rig, goodness_and_fathers_house_as_is())).await;
+    assert_eq!(report.outcome, ApplyOutcome::Done, "{report:#?}");
+    assert_eq!(status_of(&report, "2"), SongStatus::Added);
+    assert_eq!(status_of(&report, "3"), SongStatus::Added);
+    assert_eq!(
+        playlist_names(&rig),
+        ["Worship", "Goodness of God (1)", "Fathers House", "Message"]
+    );
+    let asked = rig.host.screen_adds();
+    assert_eq!(
+        asked.len(),
+        1,
+        "only the unopened song goes through the screen"
+    );
+    assert_eq!(
+        (asked[0].library.as_str(), asked[0].item.as_str()),
+        ("Songs", "Fathers House")
+    );
+    assert!(
+        rig.host
+            .calls()
+            .iter()
+            .any(|c| c == "select_library(Songs)"),
+        "the Songs library is selected on screen, not Playback: {:?}",
+        rig.host.calls()
+    );
+    assert!(!rig
+        .host
+        .calls()
+        .iter()
+        .any(|c| c == "select_library(Playback)"));
+}
+
+#[tokio::test]
+async fn an_as_is_song_that_is_only_not_authorised_leaves_the_others_added_and_says_what_to_do() {
+    // The rig: ProPresenter answers 403 for the song (MultiTracks has not authorised it) and refuses a playlist that holds it.
+    // That is not something the screen can fix: the song waits, the other songs of the job are added, the words say what to do.
+    let rig = rig_from(sunday_host());
+    rig.api.forbid_presentation("Songs", "Fathers House");
+    rig.api.set_refuse_unauthorised(true);
+    let req = request(&rig, goodness_and_fathers_house_as_is());
+    let report = apply(&rig, &req).await;
+    assert_eq!(status_of(&report, "2"), SongStatus::Added, "{report:#?}");
+    let held = report.songs.iter().find(|s| s.ref_id == "3").unwrap();
+    assert_eq!(held.status, SongStatus::NotLoaded);
+    assert_eq!(held.code.as_deref(), Some("not_authorised"));
+    assert!(
+        held.text.contains("not authorised by MultiTracks"),
+        "{}",
+        held.text
+    );
+    assert!(
+        held.text.contains("open the song once") && held.text.contains("Try again"),
+        "{}",
+        held.text
+    );
+    assert_eq!(
+        playlist_names(&rig),
+        ["Worship", "Goodness of God (1)", "Message"]
+    );
+    assert!(report.playlist_changed);
+    assert_ne!(report.outcome, ApplyOutcome::PlaylistRefused, "{report:#?}");
+    assert!(
+        report.message.contains("1 added, 1 not loaded"),
+        "{}",
+        report.message
+    );
+    assert!(
+        rig.host.screen_adds().is_empty(),
+        "nothing is tried on screen for it"
+    );
+
+    // MultiTracks authorises it a moment later: Try again adds it, the first song is not added twice.
+    rig.api
+        .forbid_presentation_times("Songs", "Fathers House", 0);
+    let again = apply(&rig, &req).await;
+    assert_eq!(status_of(&again, "3"), SongStatus::Added, "{again:#?}");
+    assert_eq!(
+        playlist_names(&rig),
+        ["Worship", "Goodness of God (1)", "Fathers House", "Message"]
+    );
 }
 
 // ---- BUILD-22D: no key without a menu, the next song still tried, and the outputs watched ----------------------------------------

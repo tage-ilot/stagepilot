@@ -167,6 +167,7 @@ export const NEEDS_CHOICE_WORD = "Needs your choice";
 /** The word of a song's result chip. A failure says what kind when the engine said (`unmapped`), else `Can't import`. */
 export function resultWord(song: Pick<AddSongsSongResult, "status" | "code">): string {
   if (song.status === "not_loaded" && song.code === "not_opened") return NOT_OPENED_WORD;
+  if (song.status === "not_loaded" && song.code === "not_authorised") return NOT_AUTHORISED_WORD;
   if (song.status === "needs_choice") return NEEDS_CHOICE_WORD;
   if (song.status !== "failed") return "";
   return song.code === "unmapped" ? STATUS.cant_map.word : song.code === "wrong_song" ? "Wrong song" : song.code === "live_on_screen" ? "Live on screen" : STATUS.cant_import.word;

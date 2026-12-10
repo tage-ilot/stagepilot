@@ -40,6 +40,10 @@ pub fn template_name(lines: Option<usize>) -> Option<String> {
 }
 pub const ARRANGEMENT_CHANGED: &str = "Arrangement was changed in ProPresenter";
 pub const NOT_IN_PLAYLIST: &str = "Not in the ProPresenter playlist";
+/// ProPresenter has no active playlist (`GET /v1/playlist/active` says `playlist: null`: at startup and after "clear layers"), so a
+/// song with no remembered binding cannot be looked for. That is not a miss: one click on an item of the service playlist fixes it.
+pub const NO_ACTIVE_PLAYLIST: &str =
+    "ProPresenter has not shown anything from a playlist yet; click any item of the service playlist once";
 /// Import preview only: the song is not in ProPresenter yet, so its copy (and so the verdict) exists only after the import.
 pub const CHECKED_AFTER_IMPORT: &str = "Checked after the import";
 pub const LINK_NOT_READY: &str = "ProPresenter Link not ready";
@@ -99,6 +103,8 @@ pub enum Readiness {
     },
     NotInPlayback,
     NotInPlaylist,
+    /// ProPresenter has no active playlist, so the song could not be looked for (see [`NO_ACTIVE_PLAYLIST`]).
+    NoActivePlaylist,
     /// Import preview only (a song that is imported first): the copy does not exist yet, so the card gives the verdict after the add.
     CheckedAfterImport,
     ArrangementChanged,
@@ -171,6 +177,7 @@ impl Readiness {
             },
             Self::NotInPlayback => NOT_IN_PLAYBACK.to_string(),
             Self::NotInPlaylist => NOT_IN_PLAYLIST.to_string(),
+            Self::NoActivePlaylist => NO_ACTIVE_PLAYLIST.to_string(),
             Self::CheckedAfterImport => CHECKED_AFTER_IMPORT.to_string(),
             Self::ArrangementChanged => ARRANGEMENT_CHANGED.to_string(),
             Self::SectionsChanged => SECTIONS_CHANGED.to_string(),
@@ -240,6 +247,7 @@ impl Readiness {
             },
             Self::NotInPlayback => "not_in_playback",
             Self::NotInPlaylist => "not_in_playlist",
+            Self::NoActivePlaylist => "no_active_playlist",
             Self::CheckedAfterImport => "checked_after_import",
             Self::ArrangementChanged => "arrangement_changed",
             Self::SectionsChanged => "sections_changed",
@@ -410,11 +418,15 @@ struct Looked {
     playlists: HashMap<String, Option<Vec<PlaylistItem>>>,
     /// The followable songs of the active playlist (`Err`: it could not be read).
     active: Option<Result<Vec<Binding>, ()>>,
+    /// ProPresenter said it has no active playlist.
+    no_active_playlist: bool,
 }
 
 enum Lookup {
     Found(Binding),
     Missing,
+    /// ProPresenter has no active playlist: the song could not be looked for.
+    NoActivePlaylist,
     Down,
 }
 
@@ -533,6 +545,10 @@ impl Preparer {
                     out.push(verdict(song, Readiness::NotInPlaylist));
                     continue;
                 }
+                Lookup::NoActivePlaylist => {
+                    out.push(verdict(song, Readiness::NoActivePlaylist));
+                    continue;
+                }
                 Lookup::Down => {
                     out.push(verdict(song, Readiness::LinkNotReady));
                     continue;
@@ -618,7 +634,10 @@ impl Preparer {
         }
         if looked.active.is_none() {
             looked.active = Some(match api.active_playlist().await {
-                Ok(None) => Ok(Vec::new()),
+                Ok(None) => {
+                    looked.no_active_playlist = true;
+                    Ok(Vec::new())
+                }
                 Ok(Some(found)) => {
                     match find_all_in(host, api, cache, &found.playlist_uuid).await {
                         Ok(list) => Ok(list),
@@ -634,6 +653,7 @@ impl Preparer {
                     let _ = self.store.remember(found.clone());
                     Lookup::Found(found.clone())
                 }
+                None if looked.no_active_playlist => Lookup::NoActivePlaylist,
                 None => Lookup::Missing,
             },
             Some(Err(())) => Lookup::Down,

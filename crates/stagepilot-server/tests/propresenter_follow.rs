@@ -767,11 +767,12 @@ async fn a_slow_propresenter_delays_neither_the_status_nor_anything_else() {
 
 #[tokio::test]
 async fn songs_the_presenter_link_just_added_are_remembered_and_the_binding_is_used() {
-    // Nothing is active in ProPresenter now, so only a remembered binding can find the song.
+    // Nothing is active in ProPresenter now, so only a remembered binding can find the song; the words say that ProPresenter has
+    // no active playlist (BUILD-22C), not that the song is missing.
     let w = world_with(true, false).await;
     w.start();
     w.switch(true, 0).await;
-    let status = loop_status(&w, |s| s["songs"][0]["code"] == "not_in_playlist").await;
+    let status = loop_status(&w, |s| s["songs"][0]["code"] == "no_active_playlist").await;
     assert_eq!(status["songs"][0]["following"], Value::Null);
     let files: std::collections::BTreeSet<String> =
         ["Test Song.pro".to_string()].into_iter().collect();
