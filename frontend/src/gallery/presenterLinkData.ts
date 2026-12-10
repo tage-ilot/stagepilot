@@ -158,7 +158,7 @@ export const JOB_RUNNING = job({
     { ref_id: REF(2), title: "Gratitude", steps: [], result: null },
     { ref_id: REF(3), title: "Firm Foundation", steps: [], result: null },
   ],
-  events: [{ song: REF(1), step: "copy", state: "running", text: "Making the copy from \"Songs / Battle Belongs.pro\"." }],
+  events: [{ song: REF(1), step: "copy", state: "running", text: "Making the copy from \"Songs / Battle Belongs.pro\".", elapsed_ms: 0, took_ms: null }],
 });
 // ---- item 12: a song that cannot be done never stops the others ----------------------------------------------------------------
 const SUNDAY = ["I Thank God", "Goodness of God", "Fathers House"];

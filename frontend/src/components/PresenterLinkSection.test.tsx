@@ -944,7 +944,7 @@ describe("progress, the result and Try again, in the section", () => {
         { ref_id: REF[0]!, title: "Holy Forever", steps: [step("copy", "done", "Made \"Holy Forever (1)\".")], result: null },
         { ref_id: REF[2]!, title: "Gratitude", steps: [], result: null },
       ],
-      events: [{ song: null, step: "backup", state: "running", text: "Saving the playlist." }],
+      events: [{ song: null, step: "backup", state: "running", text: "Saving the playlist.", elapsed_ms: 0, took_ms: null }],
     }));
     await press(user);
     await tick(5);
@@ -975,7 +975,7 @@ describe("progress, the result and Try again, in the section", () => {
   it("announces a changed event on the next look, and finishes with a result that is announced and takes the focus", async () => {
     const user = await start();
     vi.mocked(api.getAddSongsJob)
-      .mockResolvedValueOnce(jobOf({ events: [{ song: REF[0]!, step: "copy", state: "running", text: "Making the copy." }], songs: [{ ref_id: REF[0]!, title: "Holy Forever", steps: [], result: null }] }))
+      .mockResolvedValueOnce(jobOf({ events: [{ song: REF[0]!, step: "copy", state: "running", text: "Making the copy.", elapsed_ms: 0, took_ms: null }], songs: [{ ref_id: REF[0]!, title: "Holy Forever", steps: [], result: null }] }))
       .mockResolvedValueOnce(jobOf({
         state: "done",
         songs: [{ ref_id: REF[0]!, title: "Holy Forever", steps: [], result: result(REF[0]!, "Holy Forever", "added") }],

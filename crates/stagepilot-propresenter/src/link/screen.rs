@@ -1400,7 +1400,9 @@ mod tests {
         let count = &PLAYLIST_ADD[PLAYLIST_ADD.find("on openMenuCount").unwrap()
             ..PLAYLIST_ADD.find("end openMenuCount").unwrap()];
         assert!(count.contains("entire contents of window \"ProPresenter\""));
-        assert!(count.contains("(role of e) is \"AXMenu\""));
+        assert!(count.contains("(item idx of rs) is \"AXMenu\""));
+        // BUILD-23A: the roles come from `rolesOf` (one question for the whole list, else one per element), never from a slow loop here.
+        assert!(count.contains("my rolesOf(menuEls)"));
         assert!(count.contains("set n to 0") && count.contains("return n"));
         assert!(count.contains("try") && count.contains("on openMenuCount(procName)"));
         // Every use of the key handler is in `run` after the check that the right click opened a menu, or in the Escape cleanup (which
@@ -1987,8 +1989,46 @@ mod tests {
                 "{name}: loops over references"
             );
             assert!(text.contains("set els to entire contents of"), "{name}");
-            assert!(text.contains("set e to item idx of els"), "{name}");
+            assert!(text.contains("item idx of els"), "{name}");
         }
+    }
+
+    /// BUILD-23A: every System Events question costs about 35 ms, and the add asked one per element of the window for every key and
+    /// every row search (minutes for one song). The roles are read for the whole list at once, one question per element only when
+    /// that does not answer a list of the same length, and only text rows are asked for their text and place. The checks stay.
+    #[test]
+    fn the_scripts_ask_for_the_roles_of_a_list_at_once_and_keep_every_check() {
+        for (name, text) in [("playlist_add", PLAYLIST_ADD), ("select_item", SELECT_ITEM)] {
+            let roles =
+                &text[text.find("on rolesOf(els)").unwrap()..text.find("end rolesOf").unwrap()];
+            assert!(roles.contains("set bulk to role of els"), "{name}");
+            assert!(
+                roles.contains("((class of bulk) is list) and ((count of bulk) is n)"),
+                "{name}: the answer is used only when it is a list of the same length"
+            );
+            assert!(
+                roles.contains("role of (item idx of els)"),
+                "{name}: the slow way stays as the fallback"
+            );
+            let rows = &text[text.find("on rowsNamed(els, wanted)").unwrap()
+                ..text.find("end rowsNamed").unwrap()];
+            assert!(
+                rows.contains("my rolesOf(els)") && rows.contains("my textsOf(cands)"),
+                "{name}"
+            );
+            assert!(
+                !rows.contains("role of e"),
+                "{name}: no question per element in the row search"
+            );
+        }
+        // The #460 checks are all still there.
+        assert!(PLAYLIST_ADD.contains("on pressMenuKey"));
+        assert!(PLAYLIST_ADD.contains(
+            "my assertFront(procName)\n\tif (my openMenuCount(procName)) < 1 then error"
+        ));
+        assert!(
+            PLAYLIST_ADD.contains("bringIntoView(els, rowIdx, rowIdx, lf, scriptDir, procName)")
+        );
     }
 
     #[tokio::test]

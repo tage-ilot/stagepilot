@@ -83,7 +83,7 @@ describe("the playlist side", () => {
 describe("the job and its result", () => {
   it("has words for every step, step state, song status and outcome", () => {
     for (const step of ["check", "backup", "library", "import", "copy", "load", "playlist", "read_back"] as const) expect(STEP_WORDS[step]).toBeTruthy();
-    for (const state of ["running", "done", "failed", "note"] as const) expect(STEP_STATE[state].word && STEP_STATE[state].mark).toBeTruthy();
+    for (const state of ["running", "done", "failed", "skipped", "note"] as const) expect(STEP_STATE[state].word && STEP_STATE[state].mark).toBeTruthy();
     for (const status of ["added", "already_there", "skipped", "failed", "not_tried", "not_loaded"] as const) expect(SONG_STATUS[status].word && SONG_STATUS[status].mark).toBeTruthy();
     for (const outcome of ["done", "done_with_differences", "needs_library_open", "stopped", "song_playing", "live_on_screen", "playlist_refused", "playlist_failed", "backup_failed", "not_reachable", "nothing_to_do"] as const) {
       expect(OUTCOME[outcome].heading).toBeTruthy();

@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **A finished add job no longer lists steps as still running.** After a one-song add through ProPresenter's own screen the job said "done, all as planned" but its **Load** and **Playlist** steps were still shown as working. Every step that started now ends as done, failed or skipped before the job reports its end, whatever the outcome (done, screen blocked, a song that needs your choice).
+- **Adding a song on ProPresenter's screen is much faster, and the job says what each step took.** One song took 2.5 to 5 minutes. The time went into StagePilot asking ProPresenter's window about its elements one by one (about 35 milliseconds each, and it asked for every element on every key press and every row search). It now asks for all the elements at once, falls back to the old one-by-one way when macOS does not answer that way, and keeps every check (the front app, the open menu before each key, the row scrolled fully into view). The fixed 10-second waits before reading the playlist back are now the longest wait, not the usual one. Each step of the job now shows when it began and how long it took (`started_ms`, `took_ms`), and the log line of every step has the time too. The ProPresenter Link helper is 0.1.8 for the same fix.
+
 ## [2.46.3-rc.1] - 2026-12-09
 
 ### Fixed

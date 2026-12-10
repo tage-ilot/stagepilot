@@ -162,6 +162,54 @@ fn search_found_nothing() -> LinkError {
     }
 }
 
+/// Applies and returns what the job said step by step (BUILD-23A).
+async fn apply_logged(rig: &Rig, req: &PlanRequest) -> (ApplyReport, Vec<Event>) {
+    let plan = rig.engine.preview(req).await.unwrap();
+    let log = Log::default();
+    let report = rig
+        .engine
+        .apply(req, &plan.plan_id, &[], &Quiet, &log)
+        .await
+        .unwrap();
+    let events = log.0.lock().unwrap().clone();
+    (report, events)
+}
+
+/// The steps the job reports as it ends: the latest word of each (song, step) that is not a side note. None may be `Running`,
+/// and a step that took time must have said `Running` first.
+fn assert_no_step_left_running(events: &[Event]) {
+    let mut latest: Vec<(Option<String>, Step, StepState)> = Vec::new();
+    for e in events.iter().filter(|e| e.state != StepState::Note) {
+        match latest
+            .iter_mut()
+            .find(|(song, step, _)| *song == e.song && *step == e.step)
+        {
+            Some(entry) => entry.2 = e.state,
+            None => latest.push((e.song.clone(), e.step, e.state)),
+        }
+    }
+    assert!(!latest.is_empty());
+    let running: Vec<_> = latest
+        .iter()
+        .filter(|(_, _, state)| *state == StepState::Running)
+        .collect();
+    assert!(running.is_empty(), "steps left running: {running:?}");
+    for e in events.iter().filter(|e| {
+        matches!(
+            e.state,
+            StepState::Done | StepState::Failed | StepState::Skipped
+        )
+    }) {
+        let began = events
+            .iter()
+            .any(|r| r.state == StepState::Running && r.song == e.song && r.step == e.step);
+        assert!(e.took_ms.is_none() || began, "{e:?}");
+    }
+    assert!(events
+        .windows(2)
+        .all(|w| w[0].elapsed_ms <= w[1].elapsed_ms));
+}
+
 async fn apply(rig: &Rig, req: &PlanRequest) -> ApplyReport {
     let plan = rig.engine.preview(req).await.unwrap();
     rig.engine
@@ -2671,4 +2719,47 @@ async fn a_locked_screen_before_an_import_is_said_in_the_job_step_too() {
         LOCKED_WORDS
     );
     assert!(report.message.contains(LOCKED_WORDS), "{}", report.message);
+}
+
+// ---- BUILD-23A: a finished job never lists a step it started as running -----------------------------------------------------
+
+#[tokio::test]
+async fn a_job_that_is_done_leaves_no_step_running_after_the_screen_add() {
+    // The 12/9 run: the copies are listed with no id, the screen adds them, the report says done, and `load` and `playlist`
+    // used to stay `running`.
+    let rig = no_id_rig();
+    screen_does_it(&rig);
+    let (report, events) = apply_logged(&rig, &request(&rig, mixed_songs())).await;
+    assert_eq!(report.outcome, ApplyOutcome::Done, "{report:#?}");
+    assert_no_step_left_running(&events);
+    let overall = |step: Step| {
+        events
+            .iter()
+            .rev()
+            .find(|e| e.song.is_none() && e.step == step && e.state != StepState::Note)
+            .map(|e| e.state)
+    };
+    assert_eq!(overall(Step::Load), Some(StepState::Done));
+    assert_eq!(overall(Step::Playlist), Some(StepState::Done));
+    assert_eq!(overall(Step::ReadBack), Some(StepState::Done));
+}
+
+#[tokio::test]
+async fn a_job_whose_screen_is_blocked_leaves_no_step_running() {
+    let rig = no_id_rig();
+    screen_does_it(&rig);
+    rig.host.set_locked(Some(true));
+    let (report, events) = apply_logged(&rig, &request(&rig, mixed_songs()[1..].to_vec())).await;
+    assert_eq!(report.outcome, ApplyOutcome::ScreenBlocked, "{report:#?}");
+    assert_no_step_left_running(&events);
+}
+
+#[tokio::test]
+async fn a_job_with_one_song_that_needs_a_choice_leaves_no_step_running() {
+    let rig = rig_from(sunday_host());
+    rig.host.fail_imports(Some(search_found_nothing()));
+    let (report, events) = apply_logged(&rig, &request(&rig, sunday_songs())).await;
+    assert_eq!(report.outcome, ApplyOutcome::Done, "{report:#?}");
+    assert_eq!(status_of(&report, "1"), SongStatus::NeedsChoice);
+    assert_no_step_left_running(&events);
 }

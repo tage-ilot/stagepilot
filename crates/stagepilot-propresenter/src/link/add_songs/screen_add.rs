@@ -317,7 +317,8 @@ impl AddSongs {
                 stopped = Some(words);
                 continue;
             }
-            tokio::time::sleep(self.timing.read_back).await;
+            // A short settle after the library was selected; the list before the add is only read, so it needs no long wait (BUILD-23A).
+            tokio::time::sleep(self.timing.read_back / 10).await;
             let before = match self.api.playlist(&job.plan.playlist.id).await {
                 Ok(value) => items_of(&value),
                 Err(error) => {
@@ -383,9 +384,14 @@ impl AddSongs {
                     continue;
                 }
             }
-            tokio::time::sleep(self.timing.read_back).await;
-            let now = match self.api.playlist(&job.plan.playlist.id).await {
-                Ok(value) => items_of(&value),
+            // The playlist is read until it shows the one new song, for at most `read_back` (BUILD-23A: it used to wait the whole time).
+            let now = match self
+                .read_playlist_until(&job.plan.playlist.id, |now| {
+                    classify_add(&before, now, &name) == AddCheck::AsWanted
+                })
+                .await
+            {
+                Ok(items) => items,
                 Err(error) => {
                     stopped = Some(live.clone().unwrap_or_else(|| error.words()));
                     if live.is_some() {
@@ -554,7 +560,6 @@ impl AddSongs {
             StepState::Running,
             "Reading the playlist back from ProPresenter.",
         );
-        tokio::time::sleep(self.timing.read_back).await;
         let at = job.at.min(job.items.len());
         let mut expected_list: Vec<Value> = job.items[..at].to_vec();
         let mut expected: Vec<String> = Vec::new();
@@ -568,12 +573,6 @@ impl AddSongs {
                 item["id"]["index"] = serde_json::json!(index);
             }
         }
-        let read_back = || async {
-            self.api
-                .playlist(&job.plan.playlist.id)
-                .await
-                .map(|value| items_of(&value))
-        };
         let in_place = |back: &[Value], n: usize, name: &str, arrangement: &str| {
             back.get(at + n).is_some_and(|got| {
                 item_name(got) == name
@@ -583,7 +582,12 @@ impl AddSongs {
                         == arrangement
             })
         };
-        let mut back = read_back().await;
+        // Read until the playlist is as planned, for at most `read_back` (BUILD-23A: it used to wait the whole time first).
+        let mut back = self
+            .read_playlist_until(&job.plan.playlist.id, |b| {
+                compare(&expected_list, at, &expected, b).is_empty()
+            })
+            .await;
         // A song the screen added that the read-back shows in the wrong place is moved ONCE more before it is reported: it is
         // already in the playlist, so only the drag is tried (the script selects the playlist again first). The item above it in
         // the plan is what it must follow.
@@ -655,8 +659,11 @@ impl AddSongs {
                     );
                 }
             }
-            tokio::time::sleep(self.timing.read_back).await;
-            back = read_back().await;
+            back = self
+                .read_playlist_until(&job.plan.playlist.id, |b| {
+                    in_place(b, n, &name, arrangement)
+                })
+                .await;
             if back
                 .as_ref()
                 .is_ok_and(|b| in_place(b, n, &name, arrangement))

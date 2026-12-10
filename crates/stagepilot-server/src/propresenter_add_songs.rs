@@ -262,6 +262,7 @@ fn state_name(state: StepState) -> &'static str {
         StepState::Running => "running",
         StepState::Done => "done",
         StepState::Failed => "failed",
+        StepState::Skipped => "skipped",
         StepState::Note => "note",
     }
 }
@@ -284,14 +285,24 @@ fn steps_of(events: &[&Event]) -> Vec<Value> {
                 .rev()
                 .find(|e| e.state != StepState::Note)
                 .or(mine.last())
-                .map(|e| (e.state, e.text.clone()))
-                .unwrap_or((StepState::Running, String::new()));
+                .map(|e| (e.state, e.text.clone(), e.took_ms))
+                .unwrap_or((StepState::Running, String::new(), None));
             let notes: Vec<&str> = mine
                 .iter()
                 .filter(|e| e.state == StepState::Note)
                 .map(|e| e.text.as_str())
                 .collect();
-            json!({"step": step_name(step), "state": state_name(main.0), "text": main.1, "notes": notes})
+            // BUILD-23A: how long the step took (from its first word to its last), so a slow step can be read from the job.
+            let first = mine.first().map_or(0, |e| e.elapsed_ms);
+            let last = mine.last().map_or(0, |e| e.elapsed_ms);
+            json!({
+                "step": step_name(step),
+                "state": state_name(main.0),
+                "text": main.1,
+                "notes": notes,
+                "started_ms": first,
+                "took_ms": main.2.unwrap_or_else(|| last.saturating_sub(first)),
+            })
         })
         .collect()
 }
@@ -1136,6 +1147,49 @@ mod tests {
 
     fn body(value: Value) -> Bytes {
         Bytes::from(value.to_string())
+    }
+
+    fn said(
+        song: Option<&str>,
+        step: Step,
+        state: StepState,
+        elapsed_ms: u64,
+        took_ms: Option<u64>,
+    ) -> Event {
+        Event {
+            song: song.map(str::to_string),
+            step,
+            state,
+            text: String::new(),
+            elapsed_ms,
+            took_ms,
+        }
+    }
+
+    /// BUILD-23A: a step lists how long it took and when it began, and `skipped` is a word of its own.
+    #[test]
+    fn a_step_lists_its_times_and_a_skipped_step_says_skipped() {
+        let events = [
+            said(None, Step::Load, StepState::Running, 100, None),
+            said(None, Step::Load, StepState::Done, 1_350, Some(1_250)),
+            said(None, Step::Playlist, StepState::Running, 1_400, None),
+            said(None, Step::Playlist, StepState::Skipped, 1_410, Some(10)),
+            said(None, Step::ReadBack, StepState::Running, 1_500, None),
+        ];
+        let refs: Vec<&Event> = events.iter().collect();
+        let steps = steps_of(&refs);
+        assert_eq!(steps[0]["step"], "load");
+        assert_eq!(
+            (steps[0]["state"].as_str(), steps[0]["took_ms"].as_u64()),
+            (Some("done"), Some(1_250))
+        );
+        assert_eq!(steps[0]["started_ms"], 100);
+        assert_eq!(steps[1]["state"], "skipped");
+        // A step still running has no end yet: the time between its first and last word.
+        assert_eq!(
+            (steps[2]["state"].as_str(), steps[2]["took_ms"].as_u64()),
+            (Some("running"), Some(0))
+        );
     }
 
     #[test]
