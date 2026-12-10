@@ -7,6 +7,23 @@
 - **A finished add job no longer lists steps as still running.** After a one-song add through ProPresenter's own screen the job said "done, all as planned" but its **Load** and **Playlist** steps were still shown as working. Every step that started now ends as done, failed or skipped before the job reports its end, whatever the outcome (done, screen blocked, a song that needs your choice).
 - **Adding a song on ProPresenter's screen is much faster, and the job says what each step took.** One song took 2.5 to 5 minutes. The time went into StagePilot asking ProPresenter's window about its elements one by one (about 35 milliseconds each, and it asked for every element on every key press and every row search). It now asks for all the elements at once, falls back to the old one-by-one way when macOS does not answer that way, and keeps every check (the front app, the open menu before each key, the row scrolled fully into view). The fixed 10-second waits before reading the playlist back are now the longest wait, not the usual one. Each step of the job now shows when it began and how long it took (`started_ms`, `took_ms`), and the log line of every step has the time too. The ProPresenter Link helper is 0.1.8 for the same fix.
 
+## [2.46.3] - 2026-12-09
+
+StagePilot 2.46.3 fixes the problems found when the new Presenter Link and Library Link were tested on the real Playback and ProPresenter computers. It includes release candidate 2.46.3-rc.1.
+
+### Fixed
+
+- **The Library Link switches Playback's Remote Connections back on in seconds.** With the permission granted it used to give up after 35 seconds ("took too long") and never switched it on. It now takes about 4 seconds, leaves Playback's menu closed, and starts correctly from whichever menu screen was left open. It also notices at once when you allow "Playback Library" in System Settings > Privacy & Security > Accessibility, so you no longer have to restart the helper. The card says "needs your OK" (not "timed out") while the permission is missing.
+- **Adding songs to a ProPresenter playlist never presses keys into ProPresenter unless the right-click menu is really open.** On a long Playback library the song's row was below the visible list, and the keys started slides on the live outputs instead. It now scrolls the row into view first, checks the menu, and says plainly when it could not add a song.
+- **Selecting an added song works even when ProPresenter keeps an invisible extra window**, and ProPresenter is brought to the front before every on-screen step (the Search panel only opens while it is in front).
+- **A locked ProPresenter computer is named up front, in the same words everywhere.** The preview, the job step, the message and each song say "The screen of the ProPresenter computer is locked. Unlock it, then press Try again.", and nothing is attempted until it is unlocked. It no longer tells you to open the Playback library.
+- **The countdown stops when a song ends and Playback goes quiet.** A song that ended on its own, with Playback moving to the next song without playing it, used to leave the countdown running.
+- **One stuck step can no longer hold up later Playback events.** Every step now has a 25-second limit.
+- **A timer left in "error" while ProPresenter was away comes back by itself.** When ProPresenter returns, the timer resumes at Playback's position if a song is playing, and otherwise becomes stopped.
+- **A song added "as it is" no longer keeps the whole playlist out.** The Auto-Presenter now says the true thing when ProPresenter has no active playlist.
+
+The release candidate 2.46.3-rc.1 below lists the same work as it arrived.
+
 ## [2.46.3-rc.1] - 2026-12-09
 
 ### Fixed

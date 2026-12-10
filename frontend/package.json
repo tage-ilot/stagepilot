@@ -1,6 +1,6 @@
 {
   "name": "@stagepilot/frontend",
-  "version": "2.46.3-rc.1",
+  "version": "2.46.3",
   "private": true,
   "type": "module",
   "scripts": {
