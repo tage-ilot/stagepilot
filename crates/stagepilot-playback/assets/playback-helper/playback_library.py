@@ -9,7 +9,8 @@ waveform as plain numbers re-timed to the arranged song. It never sends audio, n
 files and never changes anything in Playback's data. The song and setlist list is only what Playback itself holds. (0.5.0: when a
 request arrives and Playback's Remote Connections is off, it presses that one switch by itself; 0.5.1: it can ask macOS for the
 permission that needs, as a real "Allow" window; 0.5.2: without that permission it says needs_permission at once instead of running
-the script into its timeout; see docs/api.md.)
+the script into its timeout; 0.5.3: it walks Playback's window through the accessibility API itself (seconds, not minutes) and reads
+the permission afresh every time, so a grant shows without restarting it; see docs/api.md.)
 
 With a key in config.json (0.3.0), every request except the bare /health must be signed with it (docs/api.md, "Key"); any network
 path then works. Without a key it behaves as 0.2.0.
@@ -47,7 +48,7 @@ import urllib.parse
 import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-__version__ = "0.5.2"
+__version__ = "0.5.3"
 
 HOME = os.path.expanduser("~")
 BUNDLE_ID = "com.multitracks.custommixplayer"
@@ -80,7 +81,8 @@ DEFAULTS = {
     "remote_backoff_s": 1800.0,      # ... and the helper stops trying for this long
     "remote_permission_wait_s": 600.0,   # after macOS said no, look again at most this often
     "remote_script_timeout_s": 25.0,     # hard limit for one run of the switching script
-    "remote_hamburger_names": ["Menu", "Main Menu", "Hamburger", "Open Menu"],   # names of the top-right menu button; tried in order
+    "remote_native": True,           # walk Playback's window through the accessibility API (false: always the System Events script)
+    "remote_hamburger_names": ["Settings", "Menu", "Main Menu", "Hamburger", "Open Menu"],   # names of the top-right menu button; tried in order
     "remote_close_names": ["Close", "Close Menu", "Dismiss"],                     # names of the control that closes the menu
     "remote_point_recipe": {"screen": [1512, 982], "hamburger": [1463, 96], "close": [1248, 83]},   # fallback clicks; null = never click a point
     "osascript": "/usr/bin/osascript",
@@ -1513,7 +1515,7 @@ REMOTE_MESSAGES = {
     "no_remote_row": "The Library Link opened Playback's menu but did not find Playback Remote in it.",
     "no_checkbox": "The Library Link did not find the Allow Remote Connections switch in Playback.",
     "not_listening": "Allow Remote Connections is switched on in Playback but its port is not answering yet.",
-    "timeout": "Switching Remote Connections took too long and was stopped.",
+    "timeout": "Playback's window answered too slowly (step: %s).",
     "menu_open": "The Library Link could not close Playback's menu again.",
     "error": "The Library Link could not switch Remote Connections on in Playback.",
 }
@@ -1521,6 +1523,523 @@ REMOTE_MESSAGES = {
 
 def remote_opt(name):
     return CFG.get(name, DEFAULTS[name])
+
+
+# ---------------------------------------------------------------- remote_switch (0.5.3): the walk through Playback's window, natively
+# 0.5.0-0.5.2 drove Playback through System Events (AppleScript). On Playback 8.5.4 its window has ~320 accessibility elements and every
+# System Events query costs ~35 ms, so one search took ~20 s and the switch needed 60 s or more: it could never finish inside the
+# 35 s hard stop. 0.5.3 walks the same elements through the accessibility API itself (ctypes, a few tenths of a millisecond per
+# call), one tree walk per step, and reads names only for the elements of the wanted role. It runs in a short-lived child process
+# (`python3 playback_library.py ax-switch MODE BUDGET`) started like osascript was, so macOS attributes it to the same app, the
+# hard stop can kill it, a hung Playback cannot block the agent, and it sees the permission as it is NOW (a long-running process can
+# keep an old answer). The AppleScript above stays as the fallback only when the native path cannot load (not a Mac, a framework
+# that will not open).
+AX_STEPS = ("find_menu", "open_row", "press_box", "port", "close")
+AX_ROLE_BUTTON, AX_ROLE_TEXT, AX_ROLE_BOX, AX_ROLE_SHEET = "AXButton", "AXStaticText", "AXCheckBox", "AXSheet"
+AX_NEVER_PRESS = ("sync", "network", "log out", "logout", "sign out")     # the top-right guess never presses these
+AX_API_DISABLED = -25211                                                              # kAXErrorAPIDisabled: no permission (now)
+AX_MAX_NODES = 4000
+
+
+class AXError(Exception):
+    def __init__(self, number, message=""):
+        Exception.__init__(self, message or "accessibility error %s" % number)
+        self.number = number
+
+
+class AXOutOfTime(Exception):
+    def __init__(self, step):
+        Exception.__init__(self, step)
+        self.step = step
+
+
+class AXNative:
+    """The accessibility calls the walk needs, through ctypes. Raises OSError when they cannot be had (not a Mac, a framework that
+    will not load): the caller then falls back to the AppleScript. Every element handed out stays retained until `close()`."""
+
+    UTF8 = 0x08000100
+    CG_POINT, CG_SIZE = 1, 2
+
+    def __init__(self, pid, loader=None, messaging_timeout=2.0):
+        if loader is None and sys.platform != "darwin":
+            raise OSError("not macOS")
+        try:
+            load = loader or ctypes.CDLL
+            self.ax, self.cf = load(AX_FRAMEWORK), load(CF_FRAMEWORK)
+            self.cg = self.ax                                   # CoreGraphics' event calls are re-exported by ApplicationServices
+            self._declare()
+        except Exception as e:
+            raise OSError("the accessibility calls cannot be loaded: %s" % e)
+        self.held, self.names = [], {}
+        self.app = self.ax.AXUIElementCreateApplication(int(pid))
+        if not self.app:
+            raise OSError("no accessibility element for process %s" % pid)
+        self.held.append(self.app)
+        self.ax.AXUIElementSetMessagingTimeout(self.app, messaging_timeout)
+
+    class _Point(ctypes.Structure):
+        _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
+
+    class _Size(ctypes.Structure):
+        _fields_ = [("w", ctypes.c_double), ("h", ctypes.c_double)]
+
+    def _declare(self):
+        v, i32, c = ctypes.c_void_p, ctypes.c_int32, ctypes
+        ax, cf, cg = self.ax, self.cf, self.cg
+        ax.AXUIElementCreateApplication.restype, ax.AXUIElementCreateApplication.argtypes = v, [c.c_int32]
+        ax.AXUIElementCopyAttributeValue.restype, ax.AXUIElementCopyAttributeValue.argtypes = i32, [v, v, c.POINTER(v)]
+        ax.AXUIElementPerformAction.restype, ax.AXUIElementPerformAction.argtypes = i32, [v, v]
+        ax.AXUIElementSetMessagingTimeout.restype, ax.AXUIElementSetMessagingTimeout.argtypes = i32, [v, c.c_float]
+        ax.AXValueGetValue.restype, ax.AXValueGetValue.argtypes = c.c_bool, [v, c.c_int, v]
+        cf.CFStringCreateWithCString.restype, cf.CFStringCreateWithCString.argtypes = v, [v, c.c_char_p, c.c_uint32]
+        cf.CFRelease.restype, cf.CFRelease.argtypes = None, [v]
+        cf.CFRetain.restype, cf.CFRetain.argtypes = v, [v]
+        cf.CFGetTypeID.restype, cf.CFGetTypeID.argtypes = c.c_ulong, [v]
+        for name in ("CFStringGetTypeID", "CFArrayGetTypeID", "CFNumberGetTypeID", "CFBooleanGetTypeID"):
+            getattr(cf, name).restype, getattr(cf, name).argtypes = c.c_ulong, []
+        cf.CFStringGetLength.restype, cf.CFStringGetLength.argtypes = c.c_long, [v]
+        cf.CFStringGetMaximumSizeForEncoding.restype, cf.CFStringGetMaximumSizeForEncoding.argtypes = c.c_long, [c.c_long, c.c_uint32]
+        cf.CFStringGetCString.restype, cf.CFStringGetCString.argtypes = c.c_bool, [v, c.c_char_p, c.c_long, c.c_uint32]
+        cf.CFArrayGetCount.restype, cf.CFArrayGetCount.argtypes = c.c_long, [v]
+        cf.CFArrayGetValueAtIndex.restype, cf.CFArrayGetValueAtIndex.argtypes = v, [v, c.c_long]
+        cf.CFNumberGetValue.restype, cf.CFNumberGetValue.argtypes = c.c_bool, [v, c.c_int, v]
+        cf.CFBooleanGetValue.restype, cf.CFBooleanGetValue.argtypes = c.c_bool, [v]
+        cg.CGEventCreateMouseEvent.restype, cg.CGEventCreateMouseEvent.argtypes = v, [v, c.c_uint32, AXNative._Point, c.c_uint32]
+        cg.CGEventPost.restype, cg.CGEventPost.argtypes = None, [c.c_uint32, v]
+
+    # -- CoreFoundation helpers
+    def _key(self, name):
+        key = self.names.get(name)
+        if key is None:
+            key = self.cf.CFStringCreateWithCString(None, name.encode(), self.UTF8)
+            self.names[name] = key
+        return key
+
+    def _copy(self, element, attribute):
+        out = ctypes.c_void_p()
+        err = self.ax.AXUIElementCopyAttributeValue(element, self._key(attribute), ctypes.byref(out))
+        if err != 0 or not out.value:
+            if err == AX_API_DISABLED:
+                raise AXError(err, "accessibility is not allowed for this process")
+            return None
+        return out.value
+
+    def _text(self, ref):
+        cf = self.cf
+        kind = cf.CFGetTypeID(ref)
+        if kind == cf.CFStringGetTypeID():
+            size = cf.CFStringGetMaximumSizeForEncoding(cf.CFStringGetLength(ref), self.UTF8) + 1
+            buffer = ctypes.create_string_buffer(size)
+            return buffer.value.decode("utf-8", "replace") if cf.CFStringGetCString(ref, buffer, size, self.UTF8) else None
+        if kind == cf.CFNumberGetTypeID():
+            number = ctypes.c_int64()
+            return str(number.value) if cf.CFNumberGetValue(ref, 4, ctypes.byref(number)) else None      # kCFNumberSInt64Type
+        if kind == cf.CFBooleanGetTypeID():
+            return "1" if cf.CFBooleanGetValue(ref) else "0"
+        return None
+
+    def text(self, element, attribute):
+        ref = self._copy(element, attribute)
+        if ref is None:
+            return None
+        try:
+            return self._text(ref)
+        finally:
+            self.cf.CFRelease(ref)
+
+    def _elements(self, element, attribute):
+        ref = self._copy(element, attribute)
+        if ref is None:
+            return []
+        try:
+            if self.cf.CFGetTypeID(ref) != self.cf.CFArrayGetTypeID():
+                return []
+            out = []
+            for index in range(self.cf.CFArrayGetCount(ref)):
+                item = self.cf.CFArrayGetValueAtIndex(ref, index)
+                if item:
+                    self.held.append(self.cf.CFRetain(item))
+                    out.append(item)
+            return out
+        finally:
+            self.cf.CFRelease(ref)
+
+    # -- what the walk uses
+    def windows(self):
+        return self._elements(self.app, "AXWindows")
+
+    def children(self, element):
+        return self._elements(element, "AXChildren")
+
+    def role(self, element):
+        return self.text(element, "AXRole") or ""
+
+    def subrole(self, element):
+        return self.text(element, "AXSubrole") or ""
+
+    def labels(self, element):
+        return [t for t in (self.text(element, a) for a in ("AXTitle", "AXDescription", "AXValue")) if t]
+
+    def value(self, element):
+        return self.text(element, "AXValue")
+
+    def _struct(self, element, attribute, kind, shape):
+        ref = self._copy(element, attribute)
+        if ref is None:
+            return None
+        try:
+            box = shape()
+            return box if self.ax.AXValueGetValue(ref, kind, ctypes.byref(box)) else None
+        finally:
+            self.cf.CFRelease(ref)
+
+    def frame(self, element):
+        """(x, y, width, height) in screen points, or None."""
+        position = self._struct(element, "AXPosition", self.CG_POINT, self._Point)
+        size = self._struct(element, "AXSize", self.CG_SIZE, self._Size)
+        return (position.x, position.y, size.w, size.h) if position and size else None
+
+    def press(self, element):
+        return self.ax.AXUIElementPerformAction(element, self._key("AXPress")) == 0
+
+    def click(self, element):
+        """A left click on the middle of the element (what the AppleScript did when AXPress was refused)."""
+        box = self.frame(element)
+        if not box:
+            return False
+        return self.click_point(box[0] + box[2] / 2.0, box[1] + box[3] / 2.0)
+    def click_point(self, x, y):
+        """A left click at a screen point (the close control of Playback's menu is a bare overlay the accessibility tree does not name)."""
+        point = self._Point(x, y)
+        for kind in (1, 2):                                                    # left mouse down, left mouse up
+            event = self.cg.CGEventCreateMouseEvent(None, kind, point, 0)
+            if not event:
+                return False
+            self.cg.CGEventPost(0, event)                                      # kCGHIDEventTap
+            self.cf.CFRelease(event)
+        return True
+
+    def close(self):
+        for ref in self.held:
+            try:
+                self.cf.CFRelease(ref)
+            except Exception:
+                pass
+        self.held = []
+
+
+class AXWalk:
+    """One tree walk: every element of every window with its role, nothing else read. Names are read later, only for the
+    candidates of the wanted role."""
+
+    def __init__(self, windows, elements, dialog):
+        self.windows, self.elements, self.dialog = windows, elements, dialog
+        self.names = {}                      # element -> its labels, read at most once per walk
+
+
+class AXSwitcher:
+    """Switches Playback's Allow Remote Connections on through an accessibility API (`api`: AXNative, or a fake in the tests).
+    The same guards and the same replies as the AppleScript: `switched`, `already_on`, `ui_on`, `edit_mode`, `dialog_open`,
+    `no_window`, `no_hamburger`, `no_remote_row`, `no_checkbox`, `not_listening`; a run that ran out of its budget says
+    `timeout|<step>`. Always ends by closing the menu. One tree walk per step; the list is reused until something was pressed.
+    Writes `running <step>` when a step starts and `step <name> <seconds>` when it ends through `emit`, so a killed run still
+    says where it was."""
+
+    def __init__(self, api, port_open, clock=None, sleep=None, emit=None, hamburger_names=(), close_names=(), row="Playback Remote",
+                 box="Allow Remote Connections", budget=21.0, port_wait=5.0, recipe=None):
+        self.api, self.port_open = api, port_open
+        self.clock, self.sleep = clock or time.monotonic, sleep or time.sleep
+        self.emit = emit or (lambda line: None)
+        self.hamburger_names, self.close_names = list(hamburger_names), list(close_names)
+        self.row, self.box, self.port_wait = row, box, port_wait
+        self.recipe = recipe                       # {"screen": [w, h], "close": [x, y]} on a screen that size: where the close control is
+        self.started = self.clock()
+        self.deadline = self.started + budget
+        self.limit = self.deadline
+        self.steps, self.step, self.step_started = [], None, None
+        self.walks, self.cached = 0, None
+
+    # -- steps and time
+    def begin(self, name):
+        self.end()
+        self.step, self.step_started = name, self.clock()
+        self.emit("running %s" % name)
+
+    def end(self):
+        if self.step is not None:
+            seconds = max(0.0, self.clock() - self.step_started)
+            self.steps.append((self.step, seconds))
+            self.emit("step %s %.2f" % (self.step, seconds))
+        self.step = None
+
+    def tick(self):
+        if self.clock() > self.limit:
+            raise AXOutOfTime(self.step or "start")
+
+    def pause(self, seconds):
+        self.tick()
+        self.sleep(seconds)
+
+    # -- the tree
+    def walk(self):
+        """One pass over every window, role only. The result is kept until something is pressed."""
+        if self.cached is not None:
+            return self.cached
+        self.walks += 1
+        windows = self.api.windows()
+        elements, dialog, queue = [], False, [(w, 0) for w in windows]
+        for w in windows:
+            if self.api.subrole(w) in ("AXDialog", "AXSystemDialog"):
+                dialog = True
+        while queue:
+            element, depth = queue.pop(0)
+            self.tick()
+            for child in self.api.children(element):
+                self.tick()
+                role = self.api.role(child)
+                if role == AX_ROLE_SHEET:
+                    dialog = True
+                elements.append((child, role))
+                if len(elements) >= AX_MAX_NODES:
+                    queue = []
+                    break
+                queue.append((child, depth + 1))
+        self.cached = AXWalk(windows, elements, dialog)
+        return self.cached
+
+    def changed(self):
+        self.cached = None
+
+    def find(self, walk, role, names):
+        """The first element of `role` that carries one of `names` as its title, description or value. Names are read only for
+        the elements of that role, once each; the names are tried in the given order."""
+        labelled = [(e, self.labels_of(walk, e)) for e, r in walk.elements if r == role]
+        for wanted in names:
+            if not wanted:
+                continue
+            for element, labels in labelled:
+                if wanted in labels:
+                    return element
+        return None
+
+    def labels_of(self, walk, element):
+        if element not in walk.names:
+            walk.names[element] = self.api.labels(element)
+        return walk.names[element]
+
+    def find_menu_button(self, walk):
+        """The menu button: a button named like the configured names, else the one in the top-right corner of the window."""
+        button = self.find(walk, AX_ROLE_BUTTON, self.hamburger_names)
+        if button is not None or not walk.windows:
+            return button
+        window = self.api.frame(walk.windows[0])
+        if not window:
+            return None
+        best = None
+        for element, role in walk.elements:
+            if role != AX_ROLE_BUTTON:
+                continue
+            box = self.api.frame(element)
+            if not box or box[1] > window[1] + 160 or box[0] + box[2] < window[0] + window[2] * 0.85:
+                continue
+            if any(bad in " ".join(self.labels_of(walk, element)).lower() for bad in AX_NEVER_PRESS):
+                continue
+            if best is None or (box[0] + box[2], -box[1]) > (best[0], -best[1]):
+                best = (box[0] + box[2], box[1], element)
+        return best[2] if best else None
+
+    def find_row(self, walk):
+        """The "Playback Remote" row of Playback's settings list: a button on Playback 8.5.4, static text on older builds."""
+        return self.find(walk, AX_ROLE_TEXT, [self.row]) or self.find(walk, AX_ROLE_BUTTON, [self.row])
+    def wait_for(self, role, names, seconds):
+        until = self.clock() + seconds
+        while True:
+            found = self.find_row(self.walk()) if role == "row" else self.find(self.walk(), role, names)
+            if found is not None:
+                return found
+            if self.clock() > until:
+                return None
+            self.changed()
+            self.pause(0.25)
+
+    def press(self, element):
+        self.changed()
+        if self.api.press(element):
+            return True
+        return bool(self.api.click(element))
+
+    # -- the switch
+    def switch(self):
+        self.begin("find_menu")
+        walk = self.walk()
+        if not walk.windows:
+            return "no_window"
+        if walk.dialog:
+            return "dialog_open"
+        if self.find(walk, AX_ROLE_BUTTON, ["DONE"]) is not None:
+            return "edit_mode"
+        if self.port_open():
+            return "already_on"
+        row = self.find_row(walk)
+        if row is None and self.find(walk, AX_ROLE_BOX, [self.box]) is None:
+            walk = self.leave_sub_screen(walk)                   # a person left another screen of the menu open: Back to the list
+            row = self.find_row(walk)
+        hamburger = None
+        if row is None and self.find(walk, AX_ROLE_BOX, [self.box]) is None:
+            hamburger = self.find_menu_button(walk)
+            if hamburger is None:
+                return "no_hamburger"
+        self.begin("open_row")
+        if row is None and hamburger is not None:
+            self.press(hamburger)
+            row = self.wait_for("row", [self.row], 2.5)
+            if row is None:
+                return "no_remote_row"
+        if self.walk().dialog:
+            return "dialog_open"
+        if row is not None:
+            self.press(row)
+        box = self.wait_for(AX_ROLE_BOX, [self.box], 3.0)
+        if box is None:
+            return "no_checkbox"
+        self.begin("press_box")
+        was_on = (self.api.value(box) or "") == "1"
+        if not was_on:
+            self.press(box)
+            self.pause(0.3)
+        self.begin("port")
+        until = min(self.clock() + self.port_wait, self.deadline)
+        while True:
+            if self.port_open():
+                return "ui_on" if was_on else "switched"
+            if self.clock() >= until:
+                return "not_listening"
+            self.pause(0.3)
+
+    def leave_sub_screen(self, walk):
+        """Press Back while the menu shows a sub screen (up to three times); the list with its row, or a closed menu, is what is left."""
+        for _ in range(3):
+            back = self.find(walk, AX_ROLE_BUTTON, ["Back"])
+            if back is None:
+                break
+            self.press(back)
+            self.pause(0.5)
+            walk = self.walk()
+            if self.find_row(walk) is not None:
+                break
+        return walk
+    def click_close(self, walk):
+        """The settings list has no named close control: click the X where it sits in the window (the recipe is for a window of `screen` size)."""
+        recipe = self.recipe or {}
+        if not walk.windows or not recipe.get("close") or not recipe.get("screen"):
+            return False
+        window = self.api.frame(walk.windows[0])
+        if not window or not recipe["screen"][0] or not recipe["screen"][1]:
+            return False
+        x = window[0] + recipe["close"][0] * window[2] / float(recipe["screen"][0])
+        y = window[1] + recipe["close"][1] * window[3] / float(recipe["screen"][1])
+        return bool(self.api.click_point(x, y))
+    def menu_is_open(self, walk):
+        """Playback's side panel is open when its Back button shows (a sub screen) or the settings list with its "Playback Remote" row does."""
+        return self.find(walk, AX_ROLE_BUTTON, ["Back"]) is not None or self.find_row(walk) is not None
+    def close_menu(self):
+        """Leave Playback's menu closed: Back out of a sub screen, then press the settings button again (it toggles the list), up to six tries.
+        Returns closed | open | dialog_open."""
+        self.begin("close")
+        self.limit = self.deadline + 3.0          # a run that ran out of time still gets these seconds to close the menu
+        for _ in range(6):
+            walk = self.walk()
+            if walk.dialog:
+                return "dialog_open"
+            if not self.menu_is_open(walk):
+                return "closed"
+            target = self.find(walk, AX_ROLE_BUTTON, ["Back"]) or self.find(walk, AX_ROLE_BUTTON, self.close_names)
+            if target is not None:
+                self.press(target)
+            else:
+                self.click_close(walk)
+            self.pause(0.5)
+            self.changed()
+        return "closed" if not self.menu_is_open(self.walk()) else "open"
+    def run(self, mode):
+        """The reply the parent reads: `code|closed`, `timeout|<step>|closed`, `error|<number>|<text>|closed`, `close|closed`."""
+        outcome = "close"
+        try:
+            if mode != "close":
+                outcome = self.switch()
+        except AXOutOfTime as e:
+            outcome = "timeout|%s" % e.step
+        except AXError as e:
+            outcome = "error|%s|%s" % (e.number, e)
+        except Exception as e:
+            outcome = "error|0|%s" % (str(e).replace("|", "/").replace("\n", " ") or e.__class__.__name__)
+        closed = "unknown"
+        try:
+            closed = self.close_menu()
+        except Exception:
+            pass
+        self.end()
+        return "%s|%s" % (outcome, closed)
+
+
+def progress_steps(output):
+    """Reads the `running`/`step` lines of a native run (the whole output, or what a killed run wrote): ([(name, seconds)], the step
+    that was running when it stopped, or None)."""
+    if isinstance(output, bytes):
+        output = output.decode("utf-8", "replace")
+    steps, running = [], None
+    for line in (output or "").splitlines():
+        words = line.split()
+        if len(words) == 2 and words[0] == "running":
+            running = words[1]
+        elif len(words) == 3 and words[0] == "step":
+            try:
+                steps.append((words[1], float(words[2])))
+            except ValueError:
+                continue
+            if running == words[1]:
+                running = None
+    return steps, running
+
+
+def format_steps(steps):
+    return ", ".join("%s %.1f s" % (name, seconds) for name, seconds in steps)
+
+
+def playback_pid():
+    out = subprocess.run(["/usr/bin/pgrep", "-x", str(remote_opt("process_name"))], capture_output=True, text=True, timeout=3).stdout.split()
+    return int(out[0]) if out and out[0].isdigit() else None
+
+
+def ax_switch(mode, budget):
+    """`playback_library.py ax-switch MODE BUDGET`: one native run, replies on stdout (the last line is the reply)."""
+    def say(line):
+        print(line, flush=True)
+    pid = playback_pid()
+    if pid is None:
+        say("playback_not_running|closed")
+        return 0
+    try:
+        api = AXNative(pid)
+    except OSError as e:
+        say("ax_unavailable|%s" % e)
+        return 0
+    port = int(remote_opt("remote_port"))
+
+    def port_open():
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=1.0):
+                return True
+        except OSError:
+            return False
+    try:
+        run = AXSwitcher(api, port_open, emit=say, hamburger_names=remote_opt("remote_hamburger_names"),
+                         close_names=remote_opt("remote_close_names"), budget=budget,
+                         recipe=remote_opt("remote_point_recipe"))
+        say(run.run(mode))
+    finally:
+        api.close()
+    return 0
 
 
 class RemoteSwitch:
@@ -1537,6 +2056,9 @@ class RemoteSwitch:
         self.blocked_until = 0.0
         self.permission_wait_until = 0.0
         self.last_kick = float("-inf")
+        self.step_name = None                   # the step a timed-out run was in
+        self.last_seconds = None                # how long the last attempt took
+        self.native_missing = False             # the native calls could not load: System Events from now on
 
     # -- what the Mac says
     def listening(self):
@@ -1565,6 +2087,23 @@ class RemoteSwitch:
         return min(values) / 1e9 if values else None
 
     def run_script(self, mode, timeout):
+        """One run of the switch (or of the menu-closing step). The native walk first; the System Events script only where the
+        native calls cannot load."""
+        if remote_opt("remote_native") and not self.native_missing:
+            done = self.run_native(mode, timeout)
+            lines = (done.stdout or "").strip().splitlines()
+            if not (lines and lines[-1].startswith("ax_unavailable")):
+                return done
+            self.native_missing = True
+            log.warning("remote switch: the accessibility calls cannot be used here (%s); using System Events", lines[-1].partition("|")[2])
+        return self.run_applescript(mode, timeout)
+
+    def run_native(self, mode, timeout):
+        """The walk in a short-lived child process, started like osascript is (so macOS attributes it the same way)."""
+        args = [sys.executable or "/usr/bin/python3", "-u", os.path.abspath(__file__), "ax-switch", mode, str(max(5, timeout - 4))]
+        return subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+
+    def run_applescript(self, mode, timeout):
         """One run of the bundled script. Everything variable travels as an argument, never inside the script text."""
         recipe = remote_opt("remote_point_recipe")
         recipe_text = ""
@@ -1600,9 +2139,10 @@ class RemoteSwitch:
         """Not allowed: wait for the person (the button or System Settings). Not a failure, no backoff, one log line per change."""
         return self._set("needs_permission", note="Accessibility not granted for Playback Library")
 
-    def _fail(self, key, hard=False):
+    def _fail(self, key, hard=False, step=None):
         now = self.clock()
         with self.guard:
+            self.step_name = step
             self.failures += 1
             blocked = hard or self.failures >= int(remote_opt("remote_max_failures"))
             if blocked:
@@ -1610,12 +2150,12 @@ class RemoteSwitch:
         return self._set("failed", key, "blocked" if blocked else None)
 
     def status(self, running=None):
-        """What /health says: {"listening", "auto", "state", "message", "last_attempt_utc"}."""
+        """What /health says: {"listening", "auto", "state", "message", "last_attempt_utc", "permission", "last_attempt_seconds"}."""
         listening = self.listening()
         auto = bool(remote_opt("auto_remote"))
         with self.guard:
             state, key, detail, last = self.state, self.message_key, self.detail, self.last_attempt
-            blocked_until = self.blocked_until
+            blocked_until, step, seconds = self.blocked_until, self.step_name, self.last_seconds
         minutes = int(round(float(remote_opt("remote_backoff_s")) / 60))
         if listening is True:
             state, key = "on", "on"
@@ -1629,10 +2169,13 @@ class RemoteSwitch:
         if state == "needs_permission" and permission == "granted":
             state, key = "off", "off"                   # the person said yes: the next request switches it on
         message = REMOTE_MESSAGES.get(key) if state != "on" else None
+        if message and key == "timeout":
+            message = message % (step or "unknown")
         if state == "failed" and message and detail == "blocked":
             message += " It stops trying for %d minutes." % minutes
         return {"listening": listening, "auto": auto, "state": state, "message": message,
-                "last_attempt_utc": iso_utc(last) if last is not None else None, "permission": permission}
+                "last_attempt_utc": iso_utc(last) if last is not None else None, "permission": permission,
+                "last_attempt_seconds": round(seconds, 1) if seconds is not None else None}
 
     # -- the work
     def kick(self):
@@ -1695,16 +2238,37 @@ class RemoteSwitch:
         return self._attempt(now)
 
     def _attempt(self, now):
+        began = self.clock()
+        try:
+            return self._attempt_run(now)
+        finally:
+            with self.guard:
+                self.last_seconds = max(0.0, self.clock() - began)
+
+    def _timed_out(self, step, limit):
+        log.warning("remote switch: ran out of time in step %s (limit %d s)", step or "unknown", int(limit))
+        if self._permission_missing():
+            return self._needs_permission()                 # without the permission the script just waits: that is "not allowed", not "too slow"
+        return None
+
+    def _attempt_run(self, now):
         timeout = float(remote_opt("remote_script_timeout_s"))
         try:
             done = self.run_script("switch", timeout)
-        except subprocess.TimeoutExpired:
-            if self._permission_missing():
-                return self._needs_permission()             # without the permission the script just waits: that is "not allowed", not "too slow"
+        except subprocess.TimeoutExpired as stopped:
+            steps, running = progress_steps(stopped.stdout if stopped.stdout is not None else stopped.output)
+            if steps:
+                log.info("remote switch steps: %s", format_steps(steps))
+            refused = self._timed_out(running, timeout)
+            if refused:
+                return refused
             self._close_again()
-            return self._fail("timeout")
+            return self._fail("timeout", step=running)
         except OSError:
             return self._fail("no_osascript", hard=True)
+        steps, _ = progress_steps(done.stdout)
+        if steps:
+            log.info("remote switch steps: %s", format_steps(steps))
         lines = (done.stdout or "").strip().splitlines()
         reply = lines[-1].strip() if lines else ""
         parts = reply.split("|")
@@ -1717,6 +2281,10 @@ class RemoteSwitch:
             return self._set("needs_permission")
         if closed == "open" and not self._close_again():
             return self._fail("menu_open")
+        if code == "timeout":                               # the native run stopped itself at its own budget, with the menu closed
+            step = parts[1] if len(parts) > 2 else None
+            refused = self._timed_out(step, timeout)
+            return refused or self._fail("timeout", step=step)
         if code in ("switched", "already_on", "ui_on"):
             if self.listening() is True:
                 with self.guard:
@@ -1759,6 +2327,10 @@ SYSTEM_EVENTS_PROBE = 'tell application "System Events" to count processes'     
 PERMISSION_MIN_INTERVAL_S = 60.0         # one ask in this time
 PERMISSION_ASKED_S = 600.0               # /health says "asked" for this long after an ask
 PERMISSION_EVENT_WAIT_S = 120.0          # how long the Apple event may wait for the person's answer
+TRUST_TTL_S = 5.0                        # a reading of the permission is reused this long (every /health asks)
+TRUST_CHILD_TIMEOUT_S = 5.0
+TRUST_CHILD = ("import ctypes, sys\nf = ctypes.CDLL(%r).AXIsProcessTrusted\nf.restype, f.argtypes = ctypes.c_bool, []\n"
+               "sys.stdout.write('1' if f() else '0')\n" % AX_FRAMEWORK)       # AXIsProcessTrusted only: it never shows a window
 PERMISSION_STATES = ("granted", "not_granted", "asked", "unknown")
 PERMISSION_MESSAGES = {
     "granted": "Playback Library is allowed to control this Mac.",
@@ -1772,18 +2344,52 @@ class AccessibilityAPI:
     """The two macOS calls, through ctypes (no dependency). `trusted()` is True/False, or None when this is not a Mac or the call
     cannot be made. `ask()` makes macOS show its window (it returns at once; the window stays until the person answers)."""
 
-    def __init__(self, loader=None):
+    def __init__(self, loader=None, runner=None, clock=None):
         self.load = loader or ctypes.CDLL
+        self.runner = runner or self._run               # runner(args, timeout) -> CompletedProcess; a fake in the tests
+        self.clock = clock or time.time
+        self.lock = threading.Lock()
+        self.cached = None                              # (when, answer)
 
-    def trusted(self):
+    @staticmethod
+    def _run(args, timeout):
+        return subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+
+    def forget(self):
+        with self.lock:
+            self.cached = None
+
+    def _in_process(self):
+        """This process's own reading. macOS keeps the answer it gave a long-running process (the helper kept saying \"not granted\" for
+        days after the person had allowed it), so this is only what is used when no child could answer."""
         try:
-            if sys.platform != "darwin":
-                return None
             fn = self.load(AX_FRAMEWORK).AXIsProcessTrusted
             fn.restype, fn.argtypes = ctypes.c_bool, []
             return bool(fn())
         except Exception:
             return None
+
+    def _child(self):
+        """The reading of a short-lived child process started like osascript is: always current, asks nothing (no prompt)."""
+        try:
+            done = self.runner([sys.executable or "/usr/bin/python3", "-c", TRUST_CHILD], TRUST_CHILD_TIMEOUT_S)
+        except Exception:
+            return None
+        answer = (done.stdout or "").strip()
+        return True if answer == "1" else False if answer == "0" else None
+
+    def trusted(self):
+        if self.load is ctypes.CDLL and sys.platform != "darwin":
+            return None
+        with self.lock:                                 # one reading at a time; the others use its answer
+            now = self.clock()
+            if self.cached is not None and 0 <= now - self.cached[0] < TRUST_TTL_S:
+                return self.cached[1]
+            answer = self._child()
+            if answer is None:
+                answer = self._in_process()
+            self.cached = (now, answer)
+            return answer
 
     def ask(self):
         """AXIsProcessTrustedWithOptions({kAXTrustedCheckOptionPrompt: True}). Returns the trust it reports; raises when the call cannot be made."""
@@ -1861,6 +2467,7 @@ class Permission:
         ask inside 60 seconds is refused (429). The macOS window comes from this process, so it names the app that runs the agent
         (Playback Library); when that cannot be the case (not started through the launcher app, the call failed) or the person already
         saw the window in the last 10 minutes and it did not help, the Accessibility pane of System Settings is opened instead."""
+        getattr(self.api, "forget", lambda: None)()      # the person is asking now: read the permission afresh
         if self.api.trusted() is True:
             return self._answer("granted", False, False, PERMISSION_MESSAGES["granted"])
         now = self.clock()
@@ -2368,6 +2975,8 @@ def main(argv):
         return check()
     elif cmd == "dump":
         return dump(argv[2:])
+    elif cmd == "ax-switch" and len(argv) > 3:                 # started by the agent itself: one native run of the Remote Connections switch
+        return ax_switch(argv[2], float(argv[3]))
     elif cmd in ("-V", "--version", "version"):
         print(__version__)
     else:

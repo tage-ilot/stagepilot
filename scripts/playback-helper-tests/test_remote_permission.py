@@ -151,7 +151,7 @@ class AllowedTests(Base):
         self.assertEqual(self.sw.ensure_remote_on(), "failed")
         self.assertEqual(self.runs, ["switch", "close"])
         self.assertEqual((self.sw.state, self.sw.message_key, self.sw.failures), ("failed", "timeout", 1))
-        self.assertIn("too long", self.sw.status()["message"])
+        self.assertIn("answered too slowly", self.sw.status()["message"])
 
     def test_three_timeouts_in_a_row_still_back_off(self):
         self.timeout()
