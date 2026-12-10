@@ -452,6 +452,9 @@ enum Item {
     Observation(Observation, DateTime<Utc>),
 }
 
+/// How old Playback's last word on the song may be to be believed when the timer is brought back in line (seconds).
+const PLAYBACK_VIEW_MAX_AGE_S: f64 = 10.0;
+
 impl Item {
     fn song_id(&self) -> Option<i64> {
         match self {
@@ -681,6 +684,21 @@ impl PlaybackPlugin {
             CoreDispatcher::new(state_service.clone()),
             CoreState::new(store.clone()),
         );
+        // Where Playback's song stands, for the timer after ProPresenter comes back (BUILD-22C): only a recent view counts.
+        let s = shared.clone();
+        state_service.set_playback_probe(Some(Arc::new(move || {
+            let s = lock(&s);
+            if !s.active {
+                return None;
+            }
+            s.tracker
+                .moment(Instant::now())
+                .filter(|m| m.age_s <= PLAYBACK_VIEW_MAX_AGE_S)
+                .map(|m| stagepilot_core::state_service::PlaybackNow {
+                    playing: m.playing,
+                    position_seconds: m.position,
+                })
+        })));
         let s = shared.clone();
         dispatcher.suppressed = Box::new(move || lock(&s).mapper.discovery);
         let s = shared.clone();

@@ -10,7 +10,7 @@ use stagepilot_propresenter::follow::engine::{
 };
 use stagepilot_propresenter::follow::prepare::{
     Preparer, Readiness, SongInput, SongStatus, ARRANGEMENT_CHANGED, FOLLOWING_BY_CUES,
-    LINK_NOT_READY, NOT_IN_PLAYLIST, NO_CUES_TEXT,
+    LINK_NOT_READY, NOT_IN_PLAYLIST, NO_ACTIVE_PLAYLIST, NO_CUES_TEXT,
 };
 use stagepilot_propresenter::follow::{LyricCue, Section, HASH_VERSION};
 use stagepilot_propresenter::link::api::fake::{entry_uuid, FakeApi, Loading, Trigger};
@@ -743,7 +743,7 @@ async fn a_song_that_cannot_be_followed_and_no_song_at_all_send_nothing() {
     let statuses = rig
         .preparer
         .prepare(&*rig.host, &*rig.api, &inputs(true), true)
-        .await; // no active playlist: not found
+        .await; // no active playlist: nothing could be looked at (BUILD-22C: not a miss)
     rig.api.clear_calls();
     let not_there = view(&statuses[0]);
     assert_eq!(not_there.prepared, None);
@@ -762,7 +762,7 @@ async fn a_song_that_cannot_be_followed_and_no_song_at_all_send_nothing() {
     assert!(rig.api.calls().is_empty());
     let status = follower.handle().status();
     assert_eq!(status.state, FollowState::NotFollowed);
-    assert_eq!(status.message, NOT_IN_PLAYLIST);
+    assert_eq!(status.message, NO_ACTIVE_PLAYLIST);
     assert_eq!(status.song_title.as_deref(), Some("Oh My Soul"));
     // Playback with no song, and a song that is not in the plan.
     for (playback, song) in [
@@ -827,6 +827,41 @@ async fn songs_are_found_in_the_active_playlist_and_the_binding_is_remembered() 
     assert_eq!(remembered[&1001].group_cues.iter().sum::<usize>(), 54);
 }
 
+/// BUILD-22C (rig 2026-12-09): a song with no remembered binding said "Not in the ProPresenter playlist" when ProPresenter simply had
+/// no active playlist (`GET /v1/playlist/active` -> `playlist: null`: at startup, after "clear layers"). The words say what is true;
+/// a song that really is not in the active playlist keeps the old words.
+#[tokio::test]
+async fn no_active_playlist_is_not_said_to_be_a_missing_song() {
+    let rig = rig();
+    let statuses = rig
+        .preparer
+        .prepare(&*rig.host, &*rig.api, &inputs(true), true)
+        .await;
+    for status in &statuses[..2] {
+        assert_eq!(status.readiness.code(), "no_active_playlist");
+        assert_eq!(status.readiness.text(), NO_ACTIVE_PLAYLIST);
+    }
+    assert!(NO_ACTIVE_PLAYLIST.contains("click any item of the service playlist once"));
+    // Once an item of the playlist was triggered, the same songs are found.
+    rig.api.focus_playlist(&rig.playlist, 0);
+    let found = rig
+        .preparer
+        .prepare(&*rig.host, &*rig.api, &inputs(true), true)
+        .await;
+    assert!(found[..2].iter().all(|s| s.prepared.is_some()));
+    // A real miss: the playlist is active, and the song (another number) is not in it.
+    let mut other = inputs(true);
+    other[0].content_id = Some(999_999);
+    let rig = self::rig();
+    rig.api.focus_playlist(&rig.playlist, 0);
+    let miss = rig
+        .preparer
+        .prepare(&*rig.host, &*rig.api, &other, true)
+        .await;
+    assert_eq!(miss[0].readiness.code(), "not_in_playlist");
+    assert_eq!(miss[0].readiness.text(), NOT_IN_PLAYLIST);
+}
+
 #[tokio::test]
 async fn a_remembered_binding_needs_no_active_playlist_and_follows_the_item_when_it_moves() {
     let rig = rig();
@@ -879,14 +914,14 @@ async fn a_remembered_binding_needs_no_active_playlist_and_follows_the_item_when
 #[tokio::test]
 async fn a_song_that_is_not_in_the_playlist_or_the_link_is_not_ready_is_not_followed() {
     let rig = rig();
-    // Not in the active playlist and nothing remembered.
+    // No active playlist and nothing remembered (the real miss is `no_active_playlist_is_not_said_to_be_a_missing_song`).
     let statuses = rig
         .preparer
         .prepare(&*rig.host, &*rig.api, &inputs(true), true)
         .await;
     assert!(statuses
         .iter()
-        .all(|s| s.readiness == Readiness::NotInPlaylist));
+        .all(|s| s.readiness == Readiness::NoActivePlaylist));
     // The link is not ready: nothing is read from ProPresenter at all.
     rig.api.clear_calls();
     let statuses = rig

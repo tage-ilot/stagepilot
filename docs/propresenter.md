@@ -227,8 +227,11 @@ preview says so.
 ProPresenter's import) and **one** named playlist. It does not delete playlists (ProPresenter has no such call). When the
 playlist write is refused (a `404` makes ProPresenter drop the whole write), nothing in the playlist changed and the answer
 says so and names the backup.
-When that `404` happens StagePilot asks `GET /v1/presentation/<uuid>` for each copy of the run that was in the write (made or
-reused, not a song that goes in as it is). ProPresenter lists a fresh Playback file before it has opened it and answers `404` for
+When that `404` happens StagePilot asks `GET /v1/presentation/<uuid>` for each song of the run that was in the write (a copy made
+or reused, or a song that goes in as it is: its row is then looked for in the Songs library, not Playback). If none answers `404`
+but one answers `403` (MultiTracks has not authorised it yet), that song is left out, the others are written again, and its row says
+`not_authorised`: *open the song once in ProPresenter, then press Try again; the other songs were added.* StagePilot cannot make
+MultiTracks authorise a song. ProPresenter lists a fresh Playback file before it has opened it and answers `404` for
 it; such a copy is named in the answer as `not_opened` (its row shows `! Not opened`, the same warning look as `! Not loaded`) and
 the message becomes one sentence: *ProPresenter has "Alpha (1)" in its Playback library but has not opened it yet, so it cannot go
 in the playlist from here. In ProPresenter click the Playback library, right-click "Alpha (1)", choose Add to > "Sunday", then

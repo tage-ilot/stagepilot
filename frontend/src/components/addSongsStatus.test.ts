@@ -144,6 +144,7 @@ describe("the result in a few words", () => {
     expect(resultWord({ status: "failed", code: "wrong_song" })).toBe("Wrong song");
     expect(resultWord({ status: "added", code: null })).toBe("");
     expect(resultWord({ status: "not_loaded", code: "not_opened" })).toBe("Not opened");
+    expect(resultWord({ status: "not_loaded", code: "not_authorised" })).toBe("Not authorised");
     expect(resultWord({ status: "not_loaded", code: null })).toBe("");
     expect(stoppedAt(report({ songs: [result("1", "A", "added")] }))).toBeNull();
   });

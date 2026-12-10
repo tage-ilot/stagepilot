@@ -102,6 +102,11 @@ struct State {
     /// Every file made after the API started is LISTED with an empty id and its plain file name (until it is opened).
     no_id_copies: bool,
     opened: BTreeSet<(String, String)>,
+    /// Files that were there from the start that ProPresenter has not opened either (404 for them, a playlist holding one is
+    /// refused), as (library, file), until a person adds one by hand or on screen.
+    unopened_files: BTreeSet<(String, String)>,
+    /// A playlist that holds a file ProPresenter answers 403 for is refused as a whole (404), as the rig showed (BUILD-22C).
+    refuse_unauthorised: bool,
     /// Files ProPresenter answers 403 for (MultiTracks has not authorised them), as (library, file).
     forbidden: BTreeMap<(String, String), u32>,
     /// The next triggers that answer 403 (MultiTracks has not authorised the song yet).
@@ -167,6 +172,8 @@ impl FakeApi {
                 forbidden: BTreeMap::new(),
                 forbid_triggers: 0,
                 opened: BTreeSet::new(),
+                unopened_files: BTreeSet::new(),
+                refuse_unauthorised: false,
             }),
         }
     }
@@ -409,6 +416,19 @@ impl FakeApi {
         self.lock().no_id_copies = on;
     }
 
+    /// A file that was there from the start is listed with its id but ProPresenter has not opened it: `GET /v1/presentation/{uuid}`
+    /// answers 404 and a playlist that holds it is refused, until a person (or the screen) adds it to a playlist.
+    pub fn unopen(&self, library: &str, stem: &str) {
+        self.lock()
+            .unopened_files
+            .insert((library.to_string(), format!("{stem}.pro")));
+    }
+
+    /// A playlist that holds a file this API answers 403 for is refused as a whole (404).
+    pub fn set_refuse_unauthorised(&self, on: bool) {
+        self.lock().refuse_unauthorised = on;
+    }
+
     /// `GET /v1/presentation/{uuid}` answers 403 for this file (`Alpha`, without `.pro`): MultiTracks has not authorised it.
     pub fn forbid_presentation(&self, library: &str, stem: &str) {
         self.forbid_presentation_times(library, stem, u32::MAX);
@@ -511,7 +531,8 @@ impl FakeApi {
 
     fn is_unopened(&self, s: &State, library: &str, file: &str) -> bool {
         let key = (library.to_string(), file.to_string());
-        s.unopened_copies && !s.known.contains(&key) && !s.opened.contains(&key)
+        (s.unopened_copies && !s.known.contains(&key) && !s.opened.contains(&key))
+            || (s.unopened_files.contains(&key) && !s.opened.contains(&key))
     }
 
     /// A person clicked slide `n` of the active presentation in ProPresenter. Nothing is logged as a trigger.
@@ -719,6 +740,13 @@ impl ProPresenterApi for FakeApi {
                 return Err(ApiError::NotFound);
             };
             if self.is_unopened(&s, &library, &file) {
+                return Err(ApiError::NotFound);
+            }
+            if s.refuse_unauthorised
+                && s.forbidden
+                    .get(&(library.clone(), file.clone()))
+                    .is_some_and(|left| *left > 0)
+            {
                 return Err(ApiError::NotFound);
             }
             let shown = file.strip_suffix(".pro").unwrap_or(&file);

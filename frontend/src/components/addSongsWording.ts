@@ -346,7 +346,7 @@ export const NOT_A_SONG_ROW = "Playback item, not a song: nothing to import";
 export const NOT_AUTHORISED_WORD = "Not authorised";
 export const NOT_AUTHORISED_WORDS = "ProPresenter says this song is not authorised by MultiTracks; it may refuse to show.";
 /** Codes of a result that come from the import on screen: their alternative is `Try the import again`. */
-export const IMPORT_CODES: ReadonlySet<string> = new Set(["no_access", "screen_locked", "live_on_screen", "not_running", "search_closed", "login_needed", "search_empty", "import_timeout", "import_failed", "wrong_song", "no_import", "unmapped"]);
+export const IMPORT_CODES: ReadonlySet<string> = new Set(["no_access", "screen_locked", "live_on_screen", "not_running", "search_closed", "not_in_front", "login_needed", "search_empty", "import_timeout", "import_failed", "wrong_song", "no_import", "unmapped"]);
 /** The words of the default's button hint: what Continue will do. */
 export const defaultWords = (offer: { default: "same_title" | "pick" | null; text: string }): string => (offer.default ? offer.text : offer.text || NO_DEFAULT);
 

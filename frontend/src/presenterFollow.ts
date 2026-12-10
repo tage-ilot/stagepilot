@@ -9,7 +9,7 @@ export type FollowState = "off" | "idle" | "ready" | "following" | "held" | "pau
 
 /** The verdict code of one plan song (`songs[].code`). */
 export type FollowCode =
-  | "cues" | "cues_aligned" | "cues_by_lines" | "cues_by_section" | "cues_skipping" | "cues_repaired" | "no_cues" | "too_few_cues" | "cues_do_not_match" | "cues_unusable" | "arrangement_changed" | "not_in_playlist" | "link_not_ready" | "switch_off"
+  | "cues" | "cues_aligned" | "cues_by_lines" | "cues_by_section" | "cues_skipping" | "cues_repaired" | "no_cues" | "too_few_cues" | "cues_do_not_match" | "cues_unusable" | "arrangement_changed" | "not_in_playlist" | "no_active_playlist" | "link_not_ready" | "switch_off"
   | "not_in_playback" | "sections_changed" | "no_sections" | "library_not_ready"
   | "not_shown";
 
@@ -163,6 +163,7 @@ const CHIP: Record<FollowCode, Omit<StatusWords, "word">> = {
   cues_unusable: not_available,
   arrangement_changed: { mark: "!", tone: "danger" },
   not_in_playlist: { mark: "!", tone: "warning" },
+  no_active_playlist: { mark: "!", tone: "warning" },
   link_not_ready: { mark: "\u2212", tone: "idle" },
   library_not_ready: { mark: "\u2212", tone: "idle" },
   switch_off: { mark: "\u2212", tone: "idle" },
