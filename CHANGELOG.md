@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [2.46.3-rc.1] - 2026-12-09
+
 ### Fixed
 
 - **A locked ProPresenter computer is named up front, and the job no longer says "Open the Playback library once" for it.** When the iMac's screen had locked, an add job failed at the library step with "Open the Playback library in ProPresenter once, then press Try again" while only the song's own line said the screen was locked, so a person went to ProPresenter and found nothing wrong. StagePilot now asks whether the screen is locked before the first step that needs the screen (and again before every song, because a display can sleep in the middle of a long job) and says one sentence everywhere (the job step, the job message, each song and its "Do this"): "The screen of the ProPresenter computer is locked. Unlock it, then press Try again." Nothing is tried on screen, copies already made are kept, and songs done before a lock stay in the playlist. The same goes for "ProPresenter has no open window; open ProPresenter's main window (Window > ProPresenter) and press Try again" and for missing Accessibility permission. The preview now shows the screen checks for a plain copy too, so the dashboard can say the screen is locked before you press Import.
