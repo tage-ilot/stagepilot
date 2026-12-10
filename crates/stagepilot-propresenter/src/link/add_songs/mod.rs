@@ -19,6 +19,7 @@ mod as_is;
 mod fallback;
 mod plan;
 mod screen_add;
+mod screen_reason;
 
 pub use apply::{
     ApplyOutcome, ApplyRefusal, ApplyReport, Event, Guard, Prepared, Progress, SongResult,
@@ -27,6 +28,7 @@ pub use apply::{
 pub use as_is::{TitleFound, TitleMatch};
 pub use fallback::{CheckState, Preflight, PreflightCheck};
 pub use plan::{clean_name, copy_file_name, PlanError};
+pub use screen_reason::{LOCKED_WORDS, NO_WINDOW_WORDS};
 
 use super::api::ProPresenterApi;
 use super::ProPresenterHost;

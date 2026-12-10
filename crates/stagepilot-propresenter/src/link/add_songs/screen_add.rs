@@ -14,7 +14,7 @@
 //! any more), then the unopened ones one by one through the screen, each moved after the item that comes before it in the plan.
 
 use super::apply::{
-    compare, library_of, not_opened_text, ApplyOutcome, ApplyReport, Guard, Run, SongResult,
+    compare, library_of, not_opened_text, ApplyOutcome, ApplyReport, Block, Guard, Run, SongResult,
     SongStatus, Step, StepState,
 };
 use super::plan::{item_name, items_of};
@@ -25,7 +25,10 @@ use crate::link::{LinkError, ScreenAdd, ScreenSelect};
 use serde_json::Value;
 
 /// Why the screen fallback was not even started. Nothing was touched; the normal refusal stands, with the reason added.
-pub(super) struct Unavailable(pub(super) Option<String>);
+///
+/// The second part names the reason when it holds for every screen step (locked, no open window, no permission): the job says that
+/// one in the same words as every song (BUILD-22E) and never "open the Playback library once".
+pub(super) struct Unavailable(pub(super) Option<String>, pub(super) Option<Block>);
 
 /// What the fallback is given: the playlist as it was read just before the write and the new items in song order.
 pub(super) struct ScreenJob<'a> {
@@ -105,33 +108,36 @@ impl AddSongs {
             .host
             .info()
             .await
-            .map_err(|e| Unavailable(Some(e.words())))?;
+            .map_err(|e| Unavailable(Some(e.words()), None))?;
         if !info.os.eq_ignore_ascii_case("macOS") {
-            return Err(Unavailable(None));
+            return Err(Unavailable(None, None));
+        }
+        // The lock is asked first: a locked screen is the reason whatever else is also not so.
+        if let Some(block) = self.screen_problem().await {
+            return Err(Unavailable(Some(block.words()), Some(block)));
         }
         if !info.can_import {
-            return Err(Unavailable(Some(info.import_blocker.unwrap_or_else(
-                || "StagePilot is not allowed to control ProPresenter on screen.".into(),
-            ))));
-        }
-        if let Some(block) = self.screen_problem().await {
-            return Err(Unavailable(Some(format!(
-                "{} {}",
-                block.text, block.do_this
-            ))));
+            let block = super::screen_reason::no_access_block(
+                info.import_blocker.as_deref().unwrap_or_default(),
+            );
+            return Err(Unavailable(
+                Some(info.import_blocker.unwrap_or_else(|| block.text.clone())),
+                Some(block),
+            ));
         }
         let playlists = self
             .api
             .playlists()
             .await
-            .map_err(|e| Unavailable(Some(e.words())))?;
+            .map_err(|e| Unavailable(Some(e.words()), None))?;
         let Some(place) = playlists
             .iter()
             .position(|p| p.uuid.eq_ignore_ascii_case(&job.plan.playlist.id))
         else {
-            return Err(Unavailable(Some(
-                "ProPresenter does not list the playlist any more.".into(),
-            )));
+            return Err(Unavailable(
+                Some("ProPresenter does not list the playlist any more.".into()),
+                None,
+            ));
         };
         // The Add to list is chosen by the arrow keys: the libraries come first, then the playlists in ProPresenter's order. A
         // folder of playlists or counts that do not look right would send the choice somewhere else (a library!), so nothing is tried.
@@ -139,7 +145,7 @@ impl AddSongs {
             .api
             .libraries()
             .await
-            .map_err(|e| Unavailable(Some(e.words())))?;
+            .map_err(|e| Unavailable(Some(e.words()), None))?;
         // The row is looked for in the library the song is in: Playback for a copy, Songs for a song that goes in as it is.
         let mut needed: Vec<&str> = job
             .unopened
@@ -149,7 +155,7 @@ impl AddSongs {
         needed.sort_unstable();
         needed.dedup();
         if let Some(why) = menu_problem(&playlists, place, &libraries, &needed) {
-            return Err(Unavailable(Some(why)));
+            return Err(Unavailable(Some(why), None));
         }
         let playlist_name = job.plan.playlist.name.clone();
         let is_unopened = |ref_id: &str| job.unopened.iter().any(|(r, _)| r == ref_id);
@@ -225,6 +231,9 @@ impl AddSongs {
         // What was put on the output while a screen step ran (BUILD-22D): ends every screen step after it, and clears nothing.
         let mut hazard: Option<String> = None;
         let mut said_select = false;
+        // The reason that holds for every screen step (locked, no open window, no permission), once it was met: the songs that are left
+        // wait with its words, the job says it once.
+        let mut blocked: Option<Block> = None;
         let mut screen_done: Vec<(String, String)> = Vec::new();
         // Why one song could not be added while the job went on: (`ref_id`, the words).
         let mut failed: Vec<(String, String)> = Vec::new();
@@ -245,14 +254,46 @@ impl AddSongs {
                 stopped = Some(why);
                 continue;
             }
-            if let Err(failure) = self.screen_is_free().await {
-                stopped = Some(failure.text);
+            // Asked again before every song: the screen can lock in the middle of a long job (the display sleeps).
+            if let Err(block) = self.screen_gate().await {
+                if block.is_screen() {
+                    run.say(
+                        Some(ref_id),
+                        Step::Playlist,
+                        StepState::Failed,
+                        block.words(),
+                    );
+                    stopped = Some(block.words());
+                    blocked = Some(block);
+                } else {
+                    stopped = Some(block.text);
+                }
                 continue;
             }
             // Selecting the library makes ProPresenter list the song's row; best effort, the add checks what it finds.
             // It is best effort, but when it did not work its real reason is said once in the job (it is often the one that explains
             // why the add that follows fails).
-            match self.host.select_library(library_of(job.plan, ref_id)).await {
+            let selected = self.host.select_library(library_of(job.plan, ref_id)).await;
+            let said = match &selected {
+                Ok(outcome) if !outcome.tried => outcome.detail.clone(),
+                Ok(_) => None,
+                Err(error) => Some(error.words()),
+            };
+            if let Some(block) = match said {
+                Some(said) => self.screen_reason_of(&said).await,
+                None => None,
+            } {
+                run.say(
+                    Some(ref_id),
+                    Step::Playlist,
+                    StepState::Failed,
+                    block.words(),
+                );
+                stopped = Some(block.words());
+                blocked = Some(block);
+                continue;
+            }
+            match selected {
                 Ok(outcome) if !outcome.tried && !said_select => {
                     said_select = true;
                     run.say(
@@ -321,7 +362,13 @@ impl AddSongs {
                 Err(error @ LinkError::Screen { .. }) => script_said = Some(error),
                 Err(error) => {
                     // macOS refused, no answer in time, another job has the screen: ProPresenter's state is not known.
-                    let words = live.clone().unwrap_or_else(|| error.words());
+                    let reason = self.screen_reason_of(&error.words()).await;
+                    let words = live.clone().unwrap_or_else(|| {
+                        reason.as_ref().map_or_else(|| error.words(), Block::words)
+                    });
+                    if live.is_none() {
+                        blocked = reason.or(blocked);
+                    }
                     if live.is_some() {
                         run.say(
                             Some(ref_id),
@@ -353,9 +400,19 @@ impl AddSongs {
                     // Not added, and nothing in the playlist changed. With nothing live either, the next song is tried.
                     let words = match (&live, &script_said) {
                         (Some(live), _) => format!("{live} The song was not added."),
-                        (None, Some(error)) => {
-                            format!("{} The song was not added; nothing was triggered.", error.words())
-                        }
+                        (None, Some(error)) => match self.screen_reason_of(&error.words()).await {
+                            // The screen cannot be used at all: said in the words of the job, and the songs left wait.
+                            Some(block) => {
+                                let words = block.words();
+                                stopped = Some(words.clone());
+                                blocked = Some(block);
+                                words
+                            }
+                            None => format!(
+                                "{} The song was not added; nothing was triggered.",
+                                error.words()
+                            ),
+                        },
                         (None, None) => format!(
                             "ProPresenter's playlist \"{playlist_name}\" did not get \"{name}\" as one new item (it has {} item(s), it had {}). The song was not added; nothing was triggered.",
                             now.len(),
@@ -433,6 +490,14 @@ impl AddSongs {
                 result.code = None;
                 result.text =
                     "Added to the playlist through ProPresenter's own screen (its API does not take a copy it has not opened).".into();
+            } else if let Some(block) = blocked.as_ref().filter(|block| {
+                failed
+                    .iter()
+                    .find(|(r, _)| r == ref_id)
+                    .is_none_or(|(_, words)| *words == block.words())
+            }) {
+                // The screen cannot be used: the song waits, in the words of the job.
+                block.wait_result(result);
             } else {
                 result.status = SongStatus::NotLoaded;
                 result.code = Some("not_opened".into());
@@ -670,7 +735,13 @@ impl AddSongs {
         }
         let why_all = reasons.join(" ");
         if left > 0 {
-            message.push_str(&format!("; {left} could not be added: {why_all}"));
+            match &blocked {
+                // The screen cannot be used: the songs done are reported, the ones left wait, and the reason is said once.
+                Some(block) => {
+                    message.push_str(&format!("; {left} left for the screen. {}", block.words()))
+                }
+                None => message.push_str(&format!("; {left} could not be added: {why_all}")),
+            }
         }
         if let Some(words) = &hazard {
             if !message.contains(words.as_str()) {
@@ -685,11 +756,16 @@ impl AddSongs {
                 StepState::Failed,
                 "No song could be added to the playlist.",
             );
-            let why = why_all.clone();
+            let why = match &blocked {
+                Some(block) => block.words(),
+                None => why_all.clone(),
+            };
             return Ok((
                 // Something live on the outputs is not a "press Try again" case: it stops and is looked at.
                 if hazard.is_some() {
                     ApplyOutcome::Stopped
+                } else if blocked.is_some() {
+                    ApplyOutcome::ScreenBlocked
                 } else {
                     ApplyOutcome::NeedsLibraryOpen
                 },
@@ -697,6 +773,15 @@ impl AddSongs {
                     .trim()
                     .to_string(),
             ));
+        }
+        if blocked.is_some() && left > 0 && hazard.is_none() {
+            run.say(
+                None,
+                Step::ReadBack,
+                StepState::Failed,
+                format!("{left} song(s) are left for the screen."),
+            );
+            return Ok((ApplyOutcome::ScreenBlocked, message));
         }
         if report.differences.is_empty() {
             run.say(
@@ -771,7 +856,7 @@ impl AddSongs {
             };
             let mut confirmed = false;
             let mut clicked = false;
-            let mut window_words: Option<&'static str> = None;
+            let mut window_words: Option<String> = None;
             // One click, and one more when the first was not confirmed.
             for attempt in 1..=2 {
                 let started = std::time::Instant::now();
@@ -781,7 +866,7 @@ impl AddSongs {
                 } else {
                     self.screen_problem_with_layers(true)
                         .await
-                        .map(|block| block.text)
+                        .map(|block| block.words())
                 };
                 if let Some(why) = skip {
                     log_screen_step("select_item", &why, started.elapsed());
@@ -829,7 +914,10 @@ impl AddSongs {
                             &format!("attempt {attempt}: {}", error.words()),
                             started.elapsed(),
                         );
-                        window_words = main_window_words(&error);
+                        window_words = match self.screen_reason_of(&error.words()).await {
+                            Some(block) => Some(block.words()),
+                            None => main_window_words(&error).map(str::to_string),
+                        };
                         continue;
                     }
                 }

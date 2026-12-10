@@ -1106,6 +1106,7 @@ describe("progress, the result and Try again, in the section", () => {
     ["stopped", "Stopped"],
     ["song_playing", "Song playing: wait"],
     ["live_on_screen", "Live on screen: clear it, then try again"],
+    ["screen_blocked", "Screen not usable: fix it, then try again"],
     ["playlist_refused", "ProPresenter refused it"],
     ["playlist_failed", "Playlist not changed"],
     ["backup_failed", "Stopped: no backup"],
@@ -1124,6 +1125,16 @@ describe("progress, the result and Try again, in the section", () => {
     expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
     // Try again is under the result, in the section.
     expect(done.compareDocumentPosition(screen.getByRole("button", { name: "Try again" })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("a locked screen shows the job's own words in the result, not 'open the Playback library'", async () => {
+    const words = "The screen of the ProPresenter computer is locked. Unlock it, then press Try again.";
+    const user = await start();
+    vi.mocked(api.getAddSongsJob).mockResolvedValue(jobOf({ state: "done", report: report({ outcome: "screen_blocked", message: words, playlist_changed: false, backup: null }) }));
+    await press(user);
+    await tick(5);
+    expect(await screen.findByTestId("add-songs-screen-blocked")).toHaveTextContent(words);
+    expect(screen.queryByTestId("add-songs-open-library")).toBeNull();
   });
 
   it("a job that stopped without an answer says so and keeps the sentence it was given", async () => {

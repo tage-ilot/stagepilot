@@ -99,6 +99,7 @@ export function Result({ add, headingId }: { add: AddSongsController; headingId:
       <h3 className={cx("font-semibold", HEADING_TONE[heading.tone] ?? "text-ink")} id={headingId} tabIndex={-1}><span aria-hidden="true">{heading.mark} </span>{heading.text}</h3>
       <p className="sr-only" data-testid="add-songs-result-message">{report.message}</p>
       {report.outcome === "needs_library_open" && <SectionNotice tone="warning"><span data-testid="add-songs-open-library">{OPEN_LIBRARY_ONCE}</span></SectionNotice>}
+      {report.outcome === "screen_blocked" && <SectionNotice tone="warning"><span data-testid="add-songs-screen-blocked">{report.message}</span></SectionNotice>}
       {report.outcome === "playlist_refused" && report.songs.some((song) => song.code === "not_opened") && <SectionNotice tone="warning"><span data-testid="add-songs-not-opened">{report.message}</span></SectionNotice>}
       {counts.includes("\u00B7") && <p className="text-sm tabular-nums text-ink-muted" data-testid="add-songs-counts">{counts}</p>}
       <ul aria-label="Result for each song" className="divide-y divide-dashed divide-edge-medium border-y border-edge-medium" data-testid="add-songs-result-songs">

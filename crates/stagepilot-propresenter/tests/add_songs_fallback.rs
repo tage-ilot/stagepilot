@@ -4,7 +4,8 @@
 use serde_json::{json, Value};
 use stagepilot_propresenter::link::add_songs::{
     AddSongs, ApplyOutcome, ApplyReport, CheckState, Event, Fallback, FallbackKind, Guard, Place,
-    PlanRequest, Progress, SongAction, SongStatus, StepState, Timing, WantedSong,
+    PlanRequest, Progress, SongAction, SongStatus, Step, StepState, Timing, WantedSong,
+    LOCKED_WORDS, NO_WINDOW_WORDS,
 };
 use stagepilot_propresenter::link::api::fake::{entry_uuid, FakeApi, Loading};
 use stagepilot_propresenter::link::api::Layers;
@@ -751,13 +752,18 @@ async fn the_preflight_says_ready_not_ready_or_unknown_for_each_check_and_never_
         CheckState::NotReady
     );
 
-    // No song uses the screen: no preflight at all.
+    // BUILD-22E: a plain copy needs the screen too (ProPresenter loads it when its library is selected on screen), so the preview says
+    // whether the screen is locked BEFORE Add is pressed.
+    rig.api.set_layers(Layers::default());
+    rig.host.set_locked(Some(true));
     let plain = rig
         .engine
         .preview(&request(&rig, vec![sunday_songs().remove(1)]))
         .await
         .unwrap();
-    assert!(plain.preflight.is_none());
+    let pre = plain.preflight.expect("a copy needs the screen");
+    assert_eq!(pre.checks[0].id, "screen_unlocked");
+    assert_eq!(pre.checks[0].state, CheckState::NotReady);
 }
 
 #[tokio::test]
@@ -1524,13 +1530,21 @@ async fn where_the_screen_cannot_be_used_the_copies_without_an_id_wait_and_nothi
             let id = "2";
             let song = report.songs.iter().find(|s| s.ref_id == id).unwrap();
             assert_eq!(song.status, SongStatus::NotLoaded, "{id}");
-            assert_eq!(song.code.as_deref(), Some("needs_library_open"));
-            assert!(
-                song.text
-                    .starts_with("ProPresenter has not loaded this song's copy yet."),
-                "{}",
-                song.text
-            );
+            if locked {
+                // BUILD-22E: the reason is the screen, said in the job's words, never "open the Playback library".
+                assert_eq!(song.code.as_deref(), Some("screen_locked"));
+                assert_eq!(song.text, LOCKED_WORDS);
+                assert_eq!(report.outcome, ApplyOutcome::ScreenBlocked, "{report:#?}");
+                assert!(report.message.contains(LOCKED_WORDS), "{}", report.message);
+            } else {
+                assert_eq!(song.code.as_deref(), Some("needs_library_open"));
+                assert!(
+                    song.text
+                        .starts_with("ProPresenter has not loaded this song's copy yet."),
+                    "{}",
+                    song.text
+                );
+            }
         }
         assert_eq!(
             locked,
@@ -1907,7 +1921,7 @@ async fn a_missing_main_window_adds_one_plain_line_to_the_note_and_changes_nothi
         events.iter().any(|e| e.state == StepState::Note
             && e.text
                 .starts_with("Could not select \"Goodness of God\" in the playlist. ")
-            && e.text.contains("could not find ProPresenter's main window")
+            && e.text.contains("ProPresenter has no open window")
             && e.text.ends_with(words)),
         "{events:#?}"
     );
@@ -2380,4 +2394,281 @@ async fn a_camera_input_or_audio_that_was_on_before_is_not_something_put_on_the_
     assert_eq!(report.outcome, ApplyOutcome::Done, "{report:#?}");
     assert!(!events.iter().any(|e| e.text.contains(HAZARD)));
     assert_eq!(rig.host.screen_adds().len(), 2);
+}
+
+// ---- BUILD-22E: a locked screen (or no window, or no permission) is named once, up front, in the same words everywhere -------------
+
+fn failed_texts(events: &[Event], step: Step) -> Vec<String> {
+    events
+        .iter()
+        .filter(|e| e.step == step && e.state == StepState::Failed)
+        .map(|e| e.text.clone())
+        .collect()
+}
+
+fn screen_script_calls(host: &FakeHost) -> usize {
+    host.calls()
+        .iter()
+        .filter(|c| {
+            [
+                "search_import(",
+                "select_library(",
+                "playlist_add_by_screen(",
+                "playlist_move_by_screen(",
+                "select_item_by_screen(",
+            ]
+            .iter()
+            .any(|p| c.starts_with(p))
+        })
+        .count()
+}
+
+async fn copy_kept(rig: &Rig, stem: &str) -> bool {
+    rig.host
+        .song_index()
+        .await
+        .unwrap()
+        .iter()
+        .any(|e| e.library == "Playback" && e.file == format!("{stem}.pro"))
+}
+
+fn song_of<'a>(
+    report: &'a ApplyReport,
+    ref_id: &str,
+) -> &'a stagepilot_propresenter::link::add_songs::SongResult {
+    report.songs.iter().find(|s| s.ref_id == ref_id).unwrap()
+}
+
+#[tokio::test]
+async fn a_locked_screen_is_found_before_the_first_screen_step_and_said_in_the_same_words_by_step_song_and_job(
+) {
+    // A copy ProPresenter lists without an id needs the screen (select the library, then add it). Locked: nothing is tried on screen.
+    let rig = no_id_rig();
+    rig.host.set_locked(Some(true));
+    let (report, events) = apply_with_log(&rig, &request(&rig, mixed_songs()[1..2].to_vec())).await;
+    assert_eq!(screen_script_calls(&rig.host), 0, "{:?}", rig.host.calls());
+    assert_eq!(report.outcome, ApplyOutcome::ScreenBlocked, "{report:#?}");
+    assert_ne!(report.outcome, ApplyOutcome::NeedsLibraryOpen);
+    // The step, the job's message, the song's result and its do_this: one text.
+    assert_eq!(failed_texts(&events, Step::Load), [LOCKED_WORDS]);
+    assert!(
+        report.message.starts_with(LOCKED_WORDS),
+        "{}",
+        report.message
+    );
+    let song = song_of(&report, "2");
+    assert_eq!(song.status, SongStatus::NotLoaded);
+    assert_eq!(song.code.as_deref(), Some("screen_locked"));
+    assert_eq!(song.text, LOCKED_WORDS);
+    assert_eq!(
+        song.do_this.as_deref(),
+        Some("Unlock it, then press Try again.")
+    );
+    assert!(
+        !report.message.contains("Open the Playback library"),
+        "{}",
+        report.message
+    );
+    assert!(
+        events
+            .iter()
+            .all(|e| !e.text.contains("Open the Playback library")),
+        "{events:#?}"
+    );
+    // The copy that was made is kept; the playlist was not written.
+    assert!(copy_kept(&rig, "Goodness of God (1)").await);
+    assert!(rig.api.puts().is_empty());
+}
+
+#[tokio::test]
+async fn a_screen_that_cannot_be_told_about_does_not_block_and_the_preview_says_so() {
+    let rig = no_id_rig();
+    screen_does_it(&rig);
+    rig.host.set_locked(None);
+    let req = request(&rig, mixed_songs()[1..2].to_vec());
+    let pre = rig
+        .engine
+        .preview(&req)
+        .await
+        .unwrap()
+        .preflight
+        .expect("a copy needs the screen");
+    assert_eq!(pre.checks[0].id, "screen_unlocked");
+    assert_eq!(pre.checks[0].state, CheckState::Unknown);
+    assert!(pre.ready);
+    // Ready, locked and cannot-tell are the three words of the preview.
+    rig.host.set_locked(Some(false));
+    let ok = rig.engine.preview(&req).await.unwrap().preflight;
+    assert_eq!(ok.map(|p| p.checks[0].state), Some(CheckState::Ready));
+    rig.host.set_locked(None);
+    let report = apply(&rig, &req).await;
+    assert_eq!(report.outcome, ApplyOutcome::Done, "{report:#?}");
+    assert_eq!(status_of(&report, "2"), SongStatus::Added);
+}
+
+#[tokio::test]
+async fn a_screen_that_locks_after_the_first_song_keeps_it_and_reports_the_ones_left_in_the_same_words(
+) {
+    // Two copies without an id go in through the screen, one by one; the display sleeps after the first.
+    let rig = no_id_rig();
+    let (api, playlist, host) = (rig.api.clone(), rig.playlist.clone(), rig.host.clone());
+    rig.host.on_screen_add(move |ask| {
+        api.add_with_arrangement(&playlist, &ask.library, &ask.item, "Playback");
+        if let Some(after) = &ask.after {
+            api.move_after(&playlist, &ask.item, Some(after));
+        }
+        host.set_locked(Some(true));
+        Ok(())
+    });
+    let (report, events) = apply_with_log(&rig, &request(&rig, mixed_songs()[..2].to_vec())).await;
+    assert_eq!(
+        rig.host.screen_adds().len(),
+        1,
+        "no second add after the lock"
+    );
+    assert!(
+        rig.host.item_selects().is_empty(),
+        "nothing is clicked on a locked screen"
+    );
+    assert_eq!(report.outcome, ApplyOutcome::ScreenBlocked, "{report:#?}");
+    assert_eq!(status_of(&report, "1"), SongStatus::Added, "{report:#?}");
+    let left = song_of(&report, "2");
+    assert_eq!(
+        (left.status, left.code.as_deref()),
+        (SongStatus::NotLoaded, Some("screen_locked"))
+    );
+    assert_eq!(left.text, LOCKED_WORDS);
+    assert!(report.message.contains(LOCKED_WORDS), "{}", report.message);
+    assert!(
+        report.message.contains("Added 1 song(s)"),
+        "{}",
+        report.message
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| e.song.as_deref() == Some("2") && e.text == LOCKED_WORDS),
+        "{events:#?}"
+    );
+    assert_eq!(playlist_names(&rig), ["Worship", ITG_COPY, "Message"]);
+    assert!(report.playlist_changed);
+}
+
+#[tokio::test]
+async fn a_screen_that_locks_between_two_imports_keeps_the_first_and_parks_the_second_in_the_same_words(
+) {
+    let rig = rig_from(sunday_host());
+    rig.host.set_import_song(
+        ITG_PLAYBACK,
+        &song_with("I Thank God", Some(ITG_PLAYBACK), 0xD4000000, &SECTIONS),
+    );
+    rig.host.set_import_song(
+        99_001,
+        &song_with("Holy Forever", Some(99_001), 0xD5000000, &SECTIONS),
+    );
+    rig.host.lock_after_imports(1);
+    let songs = vec![
+        wanted("1", "I Thank God", 1, ITG_PLAYBACK, &SECTIONS),
+        wanted("4", "Holy Forever", 2, 99_001, &SECTIONS),
+    ];
+    let (report, events) = apply_with_log(&rig, &request(&rig, songs)).await;
+    let imports = rig
+        .host
+        .calls()
+        .iter()
+        .filter(|c| c.starts_with("search_import("))
+        .count();
+    assert_eq!(imports, 1, "{:?}", rig.host.calls());
+    assert_eq!(status_of(&report, "1"), SongStatus::Added, "{report:#?}");
+    let left = song_of(&report, "4");
+    assert_eq!(
+        (left.status, left.code.as_deref()),
+        (SongStatus::NeedsChoice, Some("screen_locked"))
+    );
+    assert_eq!(
+        format!("{} {}", left.text, left.do_this.clone().unwrap()),
+        LOCKED_WORDS
+    );
+    assert!(report.message.contains(LOCKED_WORDS), "{}", report.message);
+    assert!(
+        events.iter().any(|e| e.song.as_deref() == Some("4")
+            && e.text
+                .contains("The screen of the ProPresenter computer is locked.")),
+        "{events:#?}"
+    );
+}
+
+#[tokio::test]
+async fn a_main_window_that_did_not_open_on_an_unlocked_screen_has_its_own_words_at_the_job_level()
+{
+    for locked in [Some(false), None] {
+        let rig = no_id_rig();
+        rig.host.set_locked(locked);
+        rig.host.set_select_tries(false);
+        rig.host.set_select_detail(Some(
+            "The library row was not found on screen (step \"open the main window\": ProPresenter's main window did not open.).",
+        ));
+        let (report, events) =
+            apply_with_log(&rig, &request(&rig, mixed_songs()[1..2].to_vec())).await;
+        assert_eq!(
+            report.outcome,
+            ApplyOutcome::ScreenBlocked,
+            "{locked:?} {report:#?}"
+        );
+        assert_eq!(failed_texts(&events, Step::Load), [NO_WINDOW_WORDS]);
+        assert!(
+            report.message.starts_with(NO_WINDOW_WORDS),
+            "{}",
+            report.message
+        );
+        let song = song_of(&report, "2");
+        assert_eq!(
+            (song.code.as_deref(), song.text.as_str()),
+            (Some("no_window"), NO_WINDOW_WORDS)
+        );
+        assert!(
+            !report.message.contains("Open the Playback library"),
+            "{}",
+            report.message
+        );
+        assert!(
+            screen_script_calls(&rig.host) <= 1,
+            "{:?}",
+            rig.host.calls()
+        );
+    }
+}
+
+#[tokio::test]
+async fn missing_accessibility_is_named_at_the_job_level_with_the_existing_words() {
+    use stagepilot_propresenter::link::screen::NO_ACCESS;
+    let rig = no_id_rig();
+    rig.host.set_locked(Some(false));
+    rig.host.set_select_tries(false);
+    rig.host.set_select_detail(Some(NO_ACCESS));
+    let (report, events) = apply_with_log(&rig, &request(&rig, mixed_songs()[1..2].to_vec())).await;
+    assert_eq!(report.outcome, ApplyOutcome::ScreenBlocked, "{report:#?}");
+    let step = failed_texts(&events, Step::Load);
+    assert_eq!(step.len(), 1);
+    assert!(step[0].starts_with(NO_ACCESS), "{}", step[0]);
+    let song = song_of(&report, "2");
+    assert_eq!(song.code.as_deref(), Some("no_access"));
+    assert_eq!(song.text, step[0]);
+    assert!(report.message.starts_with(NO_ACCESS), "{}", report.message);
+}
+
+#[tokio::test]
+async fn a_locked_screen_before_an_import_is_said_in_the_job_step_too() {
+    let rig = rig_from(sunday_host());
+    rig.host.set_locked(Some(true));
+    let (report, events) = apply_with_log(&rig, &request(&rig, sunday_songs())).await;
+    assert_eq!(screen_script_calls(&rig.host), 0, "{:?}", rig.host.calls());
+    assert_eq!(failed_texts(&events, Step::Check), [LOCKED_WORDS]);
+    let itg = song_of(&report, "1");
+    assert_eq!(itg.code.as_deref(), Some("screen_locked"));
+    assert_eq!(
+        format!("{} {}", itg.text, itg.do_this.clone().unwrap()),
+        LOCKED_WORDS
+    );
+    assert!(report.message.contains(LOCKED_WORDS), "{}", report.message);
 }
