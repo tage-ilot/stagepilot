@@ -1,6 +1,6 @@
 [package]
 name = "stagepilot-desktop"
-version = "2.46.3-rc.1"
+version = "2.46.3"
 description = "Native desktop shell for StagePilot"
 authors = ["StagePilot contributors"]
 edition = "2021"

@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+## [2.46.3] - 2026-12-09
+
+StagePilot 2.46.3 fixes the problems found when the new Presenter Link and Library Link were tested on the real Playback and ProPresenter computers. It includes release candidate 2.46.3-rc.1.
+
+### Fixed
+
+- **The Library Link switches Playback's Remote Connections back on in seconds.** With the permission granted it used to give up after 35 seconds ("took too long") and never switched it on. It now takes about 4 seconds, leaves Playback's menu closed, and starts correctly from whichever menu screen was left open. It also notices at once when you allow "Playback Library" in System Settings > Privacy & Security > Accessibility, so you no longer have to restart the helper. The card says "needs your OK" (not "timed out") while the permission is missing.
+- **Adding songs to a ProPresenter playlist never presses keys into ProPresenter unless the right-click menu is really open.** On a long Playback library the song's row was below the visible list, and the keys started slides on the live outputs instead. It now scrolls the row into view first, checks the menu, and says plainly when it could not add a song.
+- **Selecting an added song works even when ProPresenter keeps an invisible extra window**, and ProPresenter is brought to the front before every on-screen step (the Search panel only opens while it is in front).
+- **A locked ProPresenter computer is named up front, in the same words everywhere.** The preview, the job step, the message and each song say "The screen of the ProPresenter computer is locked. Unlock it, then press Try again.", and nothing is attempted until it is unlocked. It no longer tells you to open the Playback library.
+- **The countdown stops when a song ends and Playback goes quiet.** A song that ended on its own, with Playback moving to the next song without playing it, used to leave the countdown running.
+- **One stuck step can no longer hold up later Playback events.** Every step now has a 25-second limit.
+- **A timer left in "error" while ProPresenter was away comes back by itself.** When ProPresenter returns, the timer resumes at Playback's position if a song is playing, and otherwise becomes stopped.
+- **A song added "as it is" no longer keeps the whole playlist out.** The Auto-Presenter now says the true thing when ProPresenter has no active playlist.
+
+The release candidate 2.46.3-rc.1 below lists the same work as it arrived.
+
 ## [2.46.3-rc.1] - 2026-12-09
 
 ### Fixed
