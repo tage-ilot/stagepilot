@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "..", "crates", "stagepilot-playback
 import playback_library as pl  # noqa: E402
 
 T0 = 1_800_000_000.0
-NAMES = ["Menu", "Main Menu", "Hamburger", "Open Menu"]
+NAMES = ["Settings", "Menu", "Main Menu", "Hamburger", "Open Menu"]
 CLOSE = ["Close", "Close Menu", "Dismiss"]
 
 
@@ -27,12 +27,13 @@ class FakeAX:
     (a static text that refuses AXPress, so it is clicked), the row opens the `Allow Remote Connections` checkbox, the checkbox opens
     the port. Every call costs `cost` seconds of the fake clock (System Events: 0.035; the accessibility API itself: ~0.001)."""
 
-    def __init__(self, cost=0.001, filler=400, edit_mode=False, dialog=False, menu_label="Menu", box_on=False):
+    def __init__(self, cost=0.001, filler=400, edit_mode=False, dialog=False, menu_label="Settings", box_on=False, row_role="AXButton"):
         self.now, self.cost, self.calls, self.walks = 0.0, cost, 0, 0
         self.menu_open = self.row_open = False
         self.box_on, self.port = box_on, box_on
-        self.edit_mode, self.dialog, self.menu_label = edit_mode, dialog, menu_label
+        self.edit_mode, self.dialog, self.menu_label, self.row_role = edit_mode, dialog, menu_label, row_role
         self.presses, self.clicks = [], []
+        self.other_screen = False                                  # a sub screen such as "Waveform Size": a Back button and nothing else
         self.filler = [("filler%d" % n, "AXGroup" if n % 5 == 0 else "AXStaticText" if n % 2 else "AXButton",
                         ["item %d" % n]) for n in range(filler)]
 
@@ -55,7 +56,7 @@ class FakeAX:
     def _tree(self):
         tree = {"window": [n for n, _r, _l in self.filler] + ["menu_button"] + (["done"] if self.edit_mode else [])
                 + (["sheet"] if self.dialog else []) + (["panel"] if self.menu_open else []),
-                "panel": ["row", "back"] + (["box"] if self.row_open else [])}
+                "panel": ["back"] if self.other_screen else ["back", "box"] if self.row_open else ["row"]}
         return tree
 
     def children(self, element):
@@ -64,7 +65,7 @@ class FakeAX:
 
     def _node(self, element):
         fixed = {"window": ("AXWindow", []), "menu_button": ("AXButton", [self.menu_label]), "done": ("AXButton", ["DONE"]),
-                 "sheet": ("AXSheet", []), "panel": ("AXGroup", []), "row": ("AXStaticText", ["Playback Remote"]),
+                 "sheet": ("AXSheet", []), "panel": ("AXGroup", []), "row": (self.row_role, ["Playback Remote"]),
                  "back": ("AXButton", ["Back"]), "box": ("AXCheckBox", ["Allow Remote Connections"])}
         if element in fixed:
             return fixed[element]
@@ -95,7 +96,7 @@ class FakeAX:
 
     def press(self, element):
         self.spend()
-        if element == "row":
+        if element == "row" and self.row_role == "AXStaticText":
             return False                                           # a static text refuses AXPress
         self.presses.append(element)
         self._act(element)
@@ -107,20 +108,28 @@ class FakeAX:
         self._act(element)
         return True
 
+    def click_point(self, x, y):
+        self.spend()
+        self.clicks.append("point")                                # the bare X that closes the settings list
+        self.menu_open = self.row_open = False
+        self.points = getattr(self, "points", []) + [(round(x), round(y))]
+        return True
+
     def _act(self, element):
         if element == "menu_button":
-            self.menu_open = True
+            self.menu_open = not self.menu_open                    # the settings button toggles the list
+            self.row_open = self.row_open and self.menu_open
         elif element == "row":
             self.row_open = True
         elif element == "box":
             self.box_on = not self.box_on
             self.port = self.box_on
         elif element == "back":
-            self.menu_open = self.row_open = False
+            self.row_open = self.other_screen = False                                  # Back leaves the Playback Remote screen for the settings list
 
     def switcher(self, **kw):
         return pl.AXSwitcher(self, lambda: self.port, clock=self.clock, sleep=self.sleep, emit=self.lines.append if hasattr(self, "lines") else None,
-                             hamburger_names=NAMES, close_names=CLOSE, **kw)
+                             hamburger_names=NAMES, close_names=CLOSE, recipe={"screen": [1512, 982], "close": [1248, 83]}, **kw)
 
 
 def applescript_shaped(api, passes=5):
@@ -148,8 +157,8 @@ class NativeWalkTests(unittest.TestCase):
         self.assertLess(api.now, 10.0)                                   # the budget; the hard stop stays 35 s
         self.assertTrue(api.port)
         self.assertEqual((api.menu_open, api.row_open), (False, False))     # the menu is left closed
-        self.assertEqual(api.presses, ["menu_button", "box", "back"])
-        self.assertEqual(api.clicks, ["row"])                            # AXPress refused: the click, as before
+        self.assertEqual(api.presses, ["menu_button", "row", "box", "back"])   # open, row, switch, Back
+        self.assertEqual(api.clicks, ["point"])                          # AXPress works on the row button; the one click is the close X
         self.assertEqual([name for name, _s in run.steps], ["find_menu", "open_row", "press_box", "port", "close"])
         self.assertLessEqual(api.walks, 6)                               # one walk per step (the close step walks after each press)
 
@@ -188,10 +197,41 @@ class NativeWalkTests(unittest.TestCase):
         self.assertEqual(api.switcher().run("switch"), "switched|closed")
         self.assertEqual(api.presses[0], "menu_button")
 
-    def test_it_never_guesses_a_button_called_settings(self):
+    def test_the_row_is_a_button_on_playback_8_5_4_and_static_text_on_older_builds(self):
+        for role in ("AXButton", "AXStaticText"):
+            api = FakeAX(row_role=role)
+            self.assertEqual(api.switcher().run("switch"), "switched|closed", role)
+            self.assertEqual((api.menu_open, api.row_open), (False, False), role)      # Back, then the settings button: left closed
+
+    def test_it_starts_from_whatever_screen_of_the_menu_a_person_left_open(self):
+        # the rig left Playback on the Playback Remote screen (box visible) and then on another sub screen (Back, no row, no box)
+        api = FakeAX()
+        api.menu_open = api.row_open = True
+        self.assertEqual(api.switcher().run("switch"), "switched|closed")
+        self.assertEqual((api.menu_open, api.row_open), (False, False))
+        api = FakeAX()
+        api.menu_open, api.other_screen = True, True
+        self.assertEqual(api.switcher().run("switch"), "switched|closed")
+        self.assertEqual((api.menu_open, api.row_open, api.other_screen), (False, False, False))
+
+    def test_a_menu_left_open_on_a_sub_screen_is_closed_again(self):
+        api = FakeAX()
+        api.menu_open = api.row_open = True
+        self.assertEqual(api.switcher().run("close"), "close|closed")
+        self.assertEqual((api.menu_open, api.row_open), (False, False))
+
+    def test_playbacks_own_menu_button_is_called_settings(self):
+        # On Playback 8.5.4 the top-right button that opens the menu holding "Playback Remote" is labelled "Settings"
+        # (the rig, 2026-12-09); refusing it left the helper pressing the setlist menu button instead.
         api = FakeAX(menu_label="Settings")
-        self.assertEqual(api.switcher().run("switch"), "no_hamburger|closed")
-        self.assertEqual(api.presses, [])
+        self.assertEqual(api.switcher().run("switch"), "switched|closed")
+        self.assertEqual(api.presses[0], "menu_button")
+
+    def test_the_corner_guess_never_presses_sync_or_log_out(self):
+        for label in ("Playback Sync", "Log Out"):
+            api = FakeAX(menu_label=label)
+            self.assertEqual(api.switcher().run("switch"), "no_hamburger|closed", label)
+            self.assertEqual(api.presses, [], label)
 
     def test_a_window_that_answers_too_slowly_stops_at_the_budget_and_names_the_step(self):
         api = FakeAX(cost=0.5)                                           # 400 elements x 2 calls x 0.5 s: the first walk alone is 400 s
@@ -209,9 +249,9 @@ class NativeWalkTests(unittest.TestCase):
 
     def test_close_mode_only_closes(self):
         api = FakeAX()
-        api.menu_open = True
+        api.menu_open = True                                       # the settings list is open
         self.assertEqual(api.switcher().run("close"), "close|closed")
-        self.assertEqual(api.presses, ["back"])
+        self.assertEqual((api.presses, api.clicks, api.points), ([], ["point"], [(1248, 83)]))   # the X, scaled to the window
 
     def test_the_steps_are_written_as_they_happen_so_a_killed_run_says_where_it_was(self):
         api = FakeAX()

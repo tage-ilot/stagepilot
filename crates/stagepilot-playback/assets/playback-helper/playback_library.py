@@ -82,7 +82,7 @@ DEFAULTS = {
     "remote_permission_wait_s": 600.0,   # after macOS said no, look again at most this often
     "remote_script_timeout_s": 25.0,     # hard limit for one run of the switching script
     "remote_native": True,           # walk Playback's window through the accessibility API (false: always the System Events script)
-    "remote_hamburger_names": ["Menu", "Main Menu", "Hamburger", "Open Menu"],   # names of the top-right menu button; tried in order
+    "remote_hamburger_names": ["Settings", "Menu", "Main Menu", "Hamburger", "Open Menu"],   # names of the top-right menu button; tried in order
     "remote_close_names": ["Close", "Close Menu", "Dismiss"],                     # names of the control that closes the menu
     "remote_point_recipe": {"screen": [1512, 982], "hamburger": [1463, 96], "close": [1248, 83]},   # fallback clicks; null = never click a point
     "osascript": "/usr/bin/osascript",
@@ -1536,7 +1536,7 @@ def remote_opt(name):
 # that will not open).
 AX_STEPS = ("find_menu", "open_row", "press_box", "port", "close")
 AX_ROLE_BUTTON, AX_ROLE_TEXT, AX_ROLE_BOX, AX_ROLE_SHEET = "AXButton", "AXStaticText", "AXCheckBox", "AXSheet"
-AX_NEVER_PRESS = ("settings", "sync", "network", "log out", "logout", "sign out")     # the top-right guess never presses these
+AX_NEVER_PRESS = ("sync", "network", "log out", "logout", "sign out")     # the top-right guess never presses these
 AX_API_DISABLED = -25211                                                              # kAXErrorAPIDisabled: no permission (now)
 AX_MAX_NODES = 4000
 
@@ -1707,7 +1707,10 @@ class AXNative:
         box = self.frame(element)
         if not box:
             return False
-        point = self._Point(box[0] + box[2] / 2.0, box[1] + box[3] / 2.0)
+        return self.click_point(box[0] + box[2] / 2.0, box[1] + box[3] / 2.0)
+    def click_point(self, x, y):
+        """A left click at a screen point (the close control of Playback's menu is a bare overlay the accessibility tree does not name)."""
+        point = self._Point(x, y)
         for kind in (1, 2):                                                    # left mouse down, left mouse up
             event = self.cg.CGEventCreateMouseEvent(None, kind, point, 0)
             if not event:
@@ -1743,12 +1746,13 @@ class AXSwitcher:
     says where it was."""
 
     def __init__(self, api, port_open, clock=None, sleep=None, emit=None, hamburger_names=(), close_names=(), row="Playback Remote",
-                 box="Allow Remote Connections", budget=21.0, port_wait=5.0):
+                 box="Allow Remote Connections", budget=21.0, port_wait=5.0, recipe=None):
         self.api, self.port_open = api, port_open
         self.clock, self.sleep = clock or time.monotonic, sleep or time.sleep
         self.emit = emit or (lambda line: None)
         self.hamburger_names, self.close_names = list(hamburger_names), list(close_names)
         self.row, self.box, self.port_wait = row, box, port_wait
+        self.recipe = recipe                       # {"screen": [w, h], "close": [x, y]} on a screen that size: where the close control is
         self.started = self.clock()
         self.deadline = self.started + budget
         self.limit = self.deadline
@@ -1844,10 +1848,13 @@ class AXSwitcher:
                 best = (box[0] + box[2], box[1], element)
         return best[2] if best else None
 
+    def find_row(self, walk):
+        """The "Playback Remote" row of Playback's settings list: a button on Playback 8.5.4, static text on older builds."""
+        return self.find(walk, AX_ROLE_TEXT, [self.row]) or self.find(walk, AX_ROLE_BUTTON, [self.row])
     def wait_for(self, role, names, seconds):
         until = self.clock() + seconds
         while True:
-            found = self.find(self.walk(), role, names)
+            found = self.find_row(self.walk()) if role == "row" else self.find(self.walk(), role, names)
             if found is not None:
                 return found
             if self.clock() > until:
@@ -1873,21 +1880,25 @@ class AXSwitcher:
             return "edit_mode"
         if self.port_open():
             return "already_on"
-        row = self.find(walk, AX_ROLE_TEXT, [self.row])
+        row = self.find_row(walk)
+        if row is None and self.find(walk, AX_ROLE_BOX, [self.box]) is None:
+            walk = self.leave_sub_screen(walk)                   # a person left another screen of the menu open: Back to the list
+            row = self.find_row(walk)
         hamburger = None
-        if row is None:
+        if row is None and self.find(walk, AX_ROLE_BOX, [self.box]) is None:
             hamburger = self.find_menu_button(walk)
             if hamburger is None:
                 return "no_hamburger"
         self.begin("open_row")
-        if row is None:
+        if row is None and hamburger is not None:
             self.press(hamburger)
-            row = self.wait_for(AX_ROLE_TEXT, [self.row], 2.5)
+            row = self.wait_for("row", [self.row], 2.5)
             if row is None:
                 return "no_remote_row"
         if self.walk().dialog:
             return "dialog_open"
-        self.press(row)
+        if row is not None:
+            self.press(row)
         box = self.wait_for(AX_ROLE_BOX, [self.box], 3.0)
         if box is None:
             return "no_checkbox"
@@ -1905,23 +1916,51 @@ class AXSwitcher:
                 return "not_listening"
             self.pause(0.3)
 
+    def leave_sub_screen(self, walk):
+        """Press Back while the menu shows a sub screen (up to three times); the list with its row, or a closed menu, is what is left."""
+        for _ in range(3):
+            back = self.find(walk, AX_ROLE_BUTTON, ["Back"])
+            if back is None:
+                break
+            self.press(back)
+            self.pause(0.5)
+            walk = self.walk()
+            if self.find_row(walk) is not None:
+                break
+        return walk
+    def click_close(self, walk):
+        """The settings list has no named close control: click the X where it sits in the window (the recipe is for a window of `screen` size)."""
+        recipe = self.recipe or {}
+        if not walk.windows or not recipe.get("close") or not recipe.get("screen"):
+            return False
+        window = self.api.frame(walk.windows[0])
+        if not window or not recipe["screen"][0] or not recipe["screen"][1]:
+            return False
+        x = window[0] + recipe["close"][0] * window[2] / float(recipe["screen"][0])
+        y = window[1] + recipe["close"][1] * window[3] / float(recipe["screen"][1])
+        return bool(self.api.click_point(x, y))
+    def menu_is_open(self, walk):
+        """Playback's side panel is open when its Back button shows (a sub screen) or the settings list with its "Playback Remote" row does."""
+        return self.find(walk, AX_ROLE_BUTTON, ["Back"]) is not None or self.find_row(walk) is not None
     def close_menu(self):
-        """Leave Playback's menu closed: Back, else a close button, up to five tries. Returns closed | open | dialog_open."""
+        """Leave Playback's menu closed: Back out of a sub screen, then press the settings button again (it toggles the list), up to six tries.
+        Returns closed | open | dialog_open."""
         self.begin("close")
         self.limit = self.deadline + 3.0          # a run that ran out of time still gets these seconds to close the menu
-        for _ in range(5):
+        for _ in range(6):
             walk = self.walk()
             if walk.dialog:
                 return "dialog_open"
-            if self.find(walk, AX_ROLE_TEXT, [self.row]) is None:
+            if not self.menu_is_open(walk):
                 return "closed"
             target = self.find(walk, AX_ROLE_BUTTON, ["Back"]) or self.find(walk, AX_ROLE_BUTTON, self.close_names)
             if target is not None:
                 self.press(target)
-            self.pause(0.4)
+            else:
+                self.click_close(walk)
+            self.pause(0.5)
             self.changed()
-        return "closed" if self.find(self.walk(), AX_ROLE_TEXT, [self.row]) is None else "open"
-
+        return "closed" if not self.menu_is_open(self.walk()) else "open"
     def run(self, mode):
         """The reply the parent reads: `code|closed`, `timeout|<step>|closed`, `error|<number>|<text>|closed`, `close|closed`."""
         outcome = "close"
@@ -1995,7 +2034,8 @@ def ax_switch(mode, budget):
             return False
     try:
         run = AXSwitcher(api, port_open, emit=say, hamburger_names=remote_opt("remote_hamburger_names"),
-                         close_names=remote_opt("remote_close_names"), budget=budget)
+                         close_names=remote_opt("remote_close_names"), budget=budget,
+                         recipe=remote_opt("remote_point_recipe"))
         say(run.run(mode))
     finally:
         api.close()
