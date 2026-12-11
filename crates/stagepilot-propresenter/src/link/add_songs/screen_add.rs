@@ -14,12 +14,12 @@
 //! any more), then the unopened ones one by one through the screen, each moved after the item that comes before it in the plan.
 
 use super::apply::{
-    compare, library_of, not_opened_text, ApplyOutcome, ApplyReport, Block, Guard, Run, SongResult,
-    SongStatus, Step, StepState,
+    compare, library_of, not_opened_text, quoted_names, ApplyOutcome, ApplyReport, Block, Guard,
+    Run, SongResult, SongStatus, Step, StepState,
 };
 use super::plan::{item_name, items_of};
 use super::{AddSongs, Plan};
-use crate::link::api::{retry_while_unauthorised, FocusedItem};
+use crate::link::api::{retry_while_unauthorised, ApiError, FocusedItem};
 use crate::link::screen::{log_screen_step, main_window_words};
 use crate::link::{LinkError, ScreenAdd, ScreenSelect};
 use serde_json::Value;
@@ -190,7 +190,26 @@ impl AddSongs {
             )
             .await;
             if let Err(error) = put {
-                run.say(None, Step::Playlist, StepState::Failed, error.words());
+                let backup = report.backup.as_deref().unwrap_or_default();
+                let message = if error == ApiError::NotFound {
+                    let existing = self.existing_playlist_problem(job.items).await;
+                    let names: Vec<String> =
+                        job.unopened.iter().map(|(_, name)| name.clone()).collect();
+                    let omitted = quoted_names(&names);
+                    format!("ProPresenter refused to change the playlist (404) even after StagePilot left out the copies ProPresenter has not opened: {omitted}. Nothing in the playlist was changed; the backup is at {backup}.{existing}")
+                } else {
+                    format!("{} Look at the playlist in ProPresenter; it is saved as it was at {backup}.", error.words())
+                };
+                run.say(
+                    None,
+                    Step::Playlist,
+                    StepState::Failed,
+                    if error == ApiError::NotFound {
+                        message.clone()
+                    } else {
+                        error.words()
+                    },
+                );
                 for (ref_id, _, _) in job.added {
                     if let Some(result) = results.iter_mut().find(|r| &r.ref_id == ref_id) {
                         result.status = SongStatus::NotLoaded;
@@ -198,14 +217,7 @@ impl AddSongs {
                             "Not added: ProPresenter did not take the new playlist.".into();
                     }
                 }
-                return Ok((
-                    ApplyOutcome::PlaylistFailed,
-                    format!(
-                        "{} Look at the playlist in ProPresenter; it is saved as it was at {}.",
-                        error.words(),
-                        report.backup.clone().unwrap_or_default()
-                    ),
-                ));
+                return Ok((ApplyOutcome::PlaylistFailed, message));
             }
             report.playlist_changed = true;
             run.say(

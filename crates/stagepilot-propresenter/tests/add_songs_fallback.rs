@@ -1208,6 +1208,34 @@ async fn the_screen_fallback_is_not_used_when_the_write_works_and_not_on_windows
 }
 
 #[tokio::test]
+async fn a_refused_playlist_step_names_unopened_copies_and_the_unchanged_screen_guard() {
+    for blocker in ["slides, media", "locked", "Accessibility"] {
+        let rig = unopened_rig();
+        screen_does_it(&rig);
+        match blocker {
+            "locked" => rig.host.set_locked(Some(true)),
+            "Accessibility" => rig.host.set_import(
+                false,
+                Some("Allow StagePilot in System Settings > Privacy & Security > Accessibility."),
+            ),
+            _ => rig.api.set_layers(Layers {
+                slide: true,
+                media: true,
+                ..Layers::default()
+            }),
+        }
+        let req = request(&rig, vec![sunday_songs().remove(1)]);
+        let (report, events) = apply_with_log(&rig, &req).await;
+        assert_eq!(report.outcome, ApplyOutcome::PlaylistRefused, "{report:#?}");
+        assert!(report.message.contains("Goodness of God (1)"));
+        assert!(report.message.contains(blocker), "{}", report.message);
+        assert_eq!(failed_texts(&events, Step::Playlist), [report.message]);
+        assert!(rig.host.screen_adds().is_empty());
+        assert_eq!(playlist_names(&rig), ["Worship", "Message"]);
+    }
+}
+
+#[tokio::test]
 async fn a_locked_screen_or_no_permission_keeps_the_hand_sentence_and_says_why_nothing_was_tried_on_screen(
 ) {
     let rig = unopened_rig();

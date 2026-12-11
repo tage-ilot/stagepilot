@@ -82,6 +82,39 @@ pub struct WantedSong {
     pub lines_per_slide: Option<u8>,
 }
 
+impl WantedSong {
+    pub(super) fn click_lead_in(&self) -> Result<usize, crate::follow::CueProblem> {
+        use crate::follow::{click_has_cues, click_lead_in, CueProblem};
+        let count = click_lead_in(self.sections.iter().map(String::as_str))?;
+        if count > 0 {
+            let timed = self.follow.as_ref();
+            if (!self.cues.is_empty()
+                && timed.is_none_or(|song| song.cues.len() != self.cues.len()))
+                || timed.is_some_and(|song| {
+                    !song.sections.iter().map(|s| &s.name).eq(&self.sections)
+                        || click_has_cues(&song.sections[..count], &song.cues)
+                })
+            {
+                return Err(CueProblem::ClickNotLeadIn);
+            }
+        }
+        Ok(count)
+    }
+
+    /// The preview rejects an invalid Click before looking for a copy. The valid lead-in has one
+    /// arrangement entry, regardless of how many opening Click/Count Off sections Playback reports.
+    pub(super) fn copy_sections(&self) -> std::borrow::Cow<'_, [String]> {
+        match self.click_lead_in() {
+            Ok(count) if count > 0 => std::borrow::Cow::Owned(
+                std::iter::once("Count Off".to_string())
+                    .chain(self.sections[count..].iter().cloned())
+                    .collect(),
+            ),
+            _ => std::borrow::Cow::Borrowed(&self.sections),
+        }
+    }
+}
+
 /// Playback's content type of a MultiTracks song (the helper's `content_type_id`): the only one offered for import. The others
 /// measured: 12 click tracks, 33 soundbeds, 13, 18 and 44 other items.
 pub const SONG_CONTENT_TYPE: u32 = 26;

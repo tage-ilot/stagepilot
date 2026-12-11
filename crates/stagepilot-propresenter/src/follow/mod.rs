@@ -60,6 +60,41 @@ pub struct Section {
     pub end: f64,
 }
 
+pub(crate) fn is_click(name: &str) -> bool {
+    name.eq_ignore_ascii_case("Click")
+}
+
+/// Number of opening Click / Count Off sections sharing the one blank slide (zero for Count Off alone).
+/// Everything after the opening count-in is part of the song; do not silently drop a later Click.
+pub(crate) fn click_lead_in<'a>(
+    names: impl IntoIterator<Item = &'a str>,
+) -> Result<usize, CueProblem> {
+    let mut opening = true;
+    let mut count = 0;
+    let mut click = false;
+    for name in names {
+        if is_click(name) {
+            if !opening {
+                return Err(CueProblem::ClickNotLeadIn);
+            }
+            click = true;
+        } else if !name.eq_ignore_ascii_case("Count Off") && !name.eq_ignore_ascii_case("Count-Off")
+        {
+            opening = false;
+        }
+        count += usize::from(opening);
+    }
+    Ok(if click { count } else { 0 })
+}
+
+/// Physical Click interval (not the two-second cue lookahead); a cue at its end belongs elsewhere.
+pub(crate) fn click_has_cues(sections: &[Section], cues: &[LyricCue]) -> bool {
+    sections
+        .iter()
+        .filter(|s| is_click(&s.name))
+        .any(|s| cues.iter().any(|c| s.start <= c.time_s && c.time_s < s.end))
+}
+
 /// One group of the song file, in file order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileGroup {
@@ -298,6 +333,8 @@ pub enum Source {
 /// Why Playback's cues are not used for a song.
 #[derive(Debug, Clone, PartialEq)]
 pub enum CueProblem {
+    /// Click is only supported as part of a cue-free opening count-in.
+    ClickNotLeadIn,
     /// The library has no lyric cues for the song.
     NoCues,
     /// Fewer than `MIN_CUES`.
@@ -330,6 +367,7 @@ impl CueProblem {
             Self::BadTime => "a cue has no usable time".to_string(),
             Self::AfterEnd { .. } => "cue after the song end".to_string(),
             Self::NoSection { .. } => "a cue is in no section".to_string(),
+            Self::ClickNotLeadIn => "Click is not part of the opening count-in or has lyric cues".into(),
             Self::ClockUnknown => "cannot tell which clock these cues use".to_string(),
         }
     }
@@ -487,6 +525,23 @@ pub fn cue_plan_in(
         });
     }
     let (sorted, repaired, cut_strays) = (clocked.cues, clocked.repaired, clocked.strays);
+    let lead_in = click_lead_in(sections.iter().map(|s| s.name.as_str()))?;
+    if lead_in > 0 && click_has_cues(&sections[..lead_in], &sorted) {
+        return Err(CueProblem::ClickNotLeadIn);
+    }
+    // Keep the actual section timing for clock repair and for the status/hold indices, but let the
+    // cue mapper see the same single blank entry as the copy's ProPresenter arrangement.
+    let collapsed = (lead_in > 0).then(|| {
+        let mut combined = vec![Section {
+            name: "Count Off".into(),
+            start: sections[0].start,
+            end: sections[lead_in - 1].end,
+        }];
+        combined.extend_from_slice(&sections[lead_in..]);
+        combined
+    });
+    let playback_sections = sections;
+    let sections = collapsed.as_deref().unwrap_or(sections);
     let total = map.cue_total();
     let max_slide = sorted.iter().map(|c| c.slide).max().unwrap_or(0);
     let mismatch = CueProblem::Mismatch {
@@ -524,10 +579,24 @@ pub fn cue_plan_in(
         }
         done => done,
     };
-    planned.map(|plan| CuePlan {
-        skipped: plan.skipped + cut_strays,
-        repaired,
-        ..plan
+    planned.map(|mut plan| {
+        if lead_in > 1 {
+            for step in &mut plan.steps {
+                step.playback_section = if step.playback_section == 0 {
+                    walk::playback_section(&playback_sections[..lead_in], step.time_s)
+                } else {
+                    step.playback_section + lead_in - 1
+                };
+            }
+            if let Some(alignment) = &mut plan.alignment {
+                if alignment.check_section > 0 {
+                    alignment.check_section += lead_in - 1;
+                }
+            }
+        }
+        plan.skipped += cut_strays;
+        plan.repaired = repaired;
+        plan
     })
 }
 

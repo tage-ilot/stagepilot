@@ -94,13 +94,14 @@ export function Result({ add, headingId }: { add: AddSongsController; headingId:
   const heading = resultHeading(report);
   const backup = backupName(report.backup);
   const counts = resultCounts(report);
+  const playlistRefused = report.outcome === "playlist_refused" || report.outcome === "playlist_failed";
   return (
     <section aria-labelledby={headingId} className="space-y-2" data-outcome={report.outcome} data-testid="add-songs-result">
       <h3 className={cx("font-semibold", HEADING_TONE[heading.tone] ?? "text-ink")} id={headingId} tabIndex={-1}><span aria-hidden="true">{heading.mark} </span>{heading.text}</h3>
-      <p className="sr-only" data-testid="add-songs-result-message">{report.message}</p>
+      <p aria-hidden={playlistRefused || undefined} className="sr-only" data-testid="add-songs-result-message">{report.message}</p>
       {report.outcome === "needs_library_open" && <SectionNotice tone="warning"><span data-testid="add-songs-open-library">{OPEN_LIBRARY_ONCE}</span></SectionNotice>}
       {report.outcome === "screen_blocked" && <SectionNotice tone="warning"><span data-testid="add-songs-screen-blocked">{report.message}</span></SectionNotice>}
-      {report.outcome === "playlist_refused" && report.songs.some((song) => song.code === "not_opened") && <SectionNotice tone="warning"><span data-testid="add-songs-not-opened">{report.message}</span></SectionNotice>}
+      {playlistRefused && <SectionNotice tone="warning"><span data-testid={report.songs.some((song) => song.code === "not_opened") ? "add-songs-not-opened" : "add-songs-playlist-refused"}>{report.message}</span></SectionNotice>}
       {counts.includes("\u00B7") && <p className="text-sm tabular-nums text-ink-muted" data-testid="add-songs-counts">{counts}</p>}
       <ul aria-label="Result for each song" className="divide-y divide-dashed divide-edge-medium border-y border-edge-medium" data-testid="add-songs-result-songs">
         {report.songs.map((song) => {
