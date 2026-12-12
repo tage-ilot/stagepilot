@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [2.47.0] - 2026-12-12
+
+StagePilot 2.47.0 lets Presenter Link add songs that start with a Playback "Click" lead-in (such as Angels), explains more clearly why ProPresenter refused a playlist change, and makes the add job report its steps and their times honestly.
+
 ### Fixed
 
 - Presenter Link treats an opening Click without lyrics as part of Count Off. The copy starts with one blank slide, and Auto-Presenter keeps the lyric cues lined up.

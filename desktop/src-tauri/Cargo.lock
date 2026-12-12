@@ -4787,7 +4787,7 @@ dependencies = [
 
 [[package]]
 name = "stagepilot-desktop"
-version = "2.46.3"
+version = "2.47.0"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.2.17",
