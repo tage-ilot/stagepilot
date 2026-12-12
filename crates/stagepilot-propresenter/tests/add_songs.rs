@@ -276,6 +276,121 @@ async fn click_lead_in_shares_one_blank_slide_and_the_copy_is_reused() {
     assert_eq!(plan.songs[0].action, SongAction::Reuse);
 }
 
+/// Numbers of three real songs (no words), read on the real Playback 2026-12-12.
+const ANGELS_1212: &str = include_str!("fixtures/angels-1212.fixture.json");
+
+/// The real Angels (BUILD-25A): a `Click` of 4.068 s in front of everything and a cue list on the recording's clock (its first cue,
+/// 3.559 s, lies "inside" the Click's played 0 to 4.068 s). The song file is made up: the groups the real song has, one line each.
+fn angels_wanted() -> WantedSong {
+    use stagepilot_propresenter::follow::{prepare::SongInput, LyricCue, Section};
+    let v: Value = serde_json::from_str(ANGELS_1212).unwrap();
+    let rows = v["angels"]["sections"].as_array().unwrap();
+    let num = |row: &Value, i: usize| row[i].as_f64().unwrap();
+    let names: Vec<String> = rows
+        .iter()
+        .map(|r| r[0].as_str().unwrap().to_string())
+        .collect();
+    let cues: Vec<LyricCue> = v["angels"]["cues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| LyricCue {
+            time_s: c[0].as_f64().unwrap(),
+            slide: c[1].as_u64().unwrap() as u32,
+        })
+        .collect();
+    let mut song = wanted(
+        "30917515",
+        "Angels",
+        1,
+        Some(35441),
+        &names.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    song.cues = cues.iter().map(|c| c.slide).collect();
+    song.follow = Some(SongInput {
+        key: song.ref_id.clone(),
+        title: song.title.clone(),
+        playback_song_id: Some(30917515),
+        content_id: song.content_id,
+        sections: rows
+            .iter()
+            .map(|r| Section {
+                name: r[0].as_str().unwrap().to_string(),
+                start: num(r, 5),
+                end: num(r, 6),
+            })
+            .collect(),
+        original: rows
+            .iter()
+            .map(|r| Some((num(r, 1) + num(r, 3), num(r, 2) - num(r, 4))))
+            .collect(),
+        cues,
+    });
+    song
+}
+
+/// The file of Angels as ProPresenter has it: the song's groups (27 one-line slides), no blank Count Off.
+fn angels_file() -> Vec<u8> {
+    let groups: [(&str, usize); 11] = [
+        ("Intro", 1),
+        ("Verse 1", 4),
+        ("Chorus", 1),
+        ("Vamp", 1),
+        ("Verse 2", 4),
+        ("Interlude", 1),
+        ("Bridge", 6),
+        ("Verse 3", 4),
+        ("Chorus", 2),
+        ("Outro", 2),
+        ("Ending", 1),
+    ];
+    let mut built = SyntheticSong::new("Angels").id(35441).seed(0xA9E15000);
+    for (g, (name, slides)) in groups.iter().enumerate() {
+        let texts: Vec<String> = (0..*slides).map(|c| format!("g{g}c{c}")).collect();
+        let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+        built = built.group(name, &texts);
+    }
+    built
+        .arrangement("Full", &(0..groups.len()).collect::<Vec<_>>())
+        .selected(0)
+        .build()
+}
+
+#[tokio::test]
+async fn the_real_angels_with_an_opening_click_and_cues_on_the_recordings_clock_is_made_and_followed(
+) {
+    let host = Arc::new(
+        FakeHost::new()
+            .with_file("Songs", "Alpha.pro", &alpha())
+            .with_file("Songs", "Angels.pro", &angels_file()),
+    );
+    let rig = rig_from(host, Loading::Immediately);
+    let req = request(&rig, vec![angels_wanted()], Place::End);
+    let plan = rig.engine.preview(&req).await.unwrap();
+    let song = &plan.songs[0];
+    assert_eq!(song.action, SongAction::Copy, "{:?}", song.reason);
+    // The preview lets the song in; the Auto-Presenter verdict (the follower's own reading of the copy) says it can be followed.
+    assert!(
+        song.auto_presenter.works,
+        "{} {:?}",
+        song.auto_presenter.code, song.auto_presenter.text
+    );
+    let report = rig
+        .engine
+        .apply(&req, &plan.plan_id, &[], &Quiet, &Log::default())
+        .await
+        .unwrap();
+    assert_eq!(report.outcome, ApplyOutcome::Done);
+    let files = rig.host.files_of("Playback");
+    assert_eq!(files.len(), 1);
+    let copy = Song::read(&files[0].1).unwrap();
+    let names = copy.arrangement_group_names(copy.selected_arrangement().unwrap());
+    // One blank lead-in group for the Click and the Count Off together, then the song.
+    assert_eq!(names[0], "");
+    assert_eq!(names.iter().filter(|n| n.is_empty()).count(), 1);
+    assert_eq!(names[1], "Intro");
+}
+
 #[tokio::test]
 async fn click_is_blocked_after_lyrics_or_when_it_carries_a_cue() {
     use stagepilot_propresenter::follow::{prepare::SongInput, LyricCue, Section};

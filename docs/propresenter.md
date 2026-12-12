@@ -665,6 +665,21 @@ clearly better, otherwise the song is not followed and the status says `cannot t
 was done: `Following by Playback cues (the cues were made while this song was not loaded in Playback: times repaired; 1 cue of a cut
 section skipped)`.
 
+**An opening Click and the clock.** Playback puts a click track in front of some songs: a section named `Click`, borrowed from the END
+of the recording (Angels: the recording's 227.8 to 231.9 s played at 0 to 4.1 s). It is not part of the recording; it is time inserted
+at the front, so every section after it plays that many seconds later than it sits in the recording (Count Off, which is the
+recording's own start, is not inserted time). A list made while the song was not loaded is on the recording's clock, so its first cue
+(the first slide is sent a little before the first lyric section) can lie inside the Click's seconds while it is really inside the
+Count Off. StagePilot takes the Click off, reads the rest of the arrangement as above (cuts, then the section names, then the tail),
+and puts the Click's length back on every time; a list that is already on the played clock stays as it is. The cue check of the Click
+is made on the played clock, after that: a cue that really lies inside the Click still keeps the song out, a Click after the opening
+still does, and so does a song whose clock cannot be told (`cannot tell which clock these cues use`). Without the song file (the
+preview before anything is made) the names cannot be compared, so the preview refuses a Click only when it can prove a cue lies in it
+(the list cannot be the recording's clock because that would put a cue past the end of the song); otherwise it lets the song in and
+the Auto-Presenter verdict says whether it can be followed. When the library gives no recording times, the list is read as it is.
+Because moving a list by a few seconds changes the section of only a few cues, the names are compared by the cues that fall in the
+wrong section as well (a reading is refused when it has at least 3 of them and twice as many as the other).
+
 ### Extra slides in the song file
 
 Playback numbers the slides of the song as it was when the Presenter Link wrote it. Someone may add blank or background slides in
