@@ -1991,6 +1991,52 @@ mod tests {
         }
     }
 
+    /// BUILD-23B: System Events does not answer one property for a whole list of element references (measured on the rig:
+    /// `role of els` and `value of subList` fail every time with "Can't get class role of {...}"), so a list-wide question is dead code
+    /// that only looks like a speed-up. The scripts ask per element, as in 2.46.3; this pins that nothing asks for a whole list again.
+    #[test]
+    fn the_scripts_never_ask_system_events_for_a_property_of_a_whole_list() {
+        // The names the scripts give to lists of element references.
+        let lists = [
+            "els", "refs", "menuEls", "subList", "bulk", "cands", "elements", "items", "kids",
+        ];
+        for (name, text) in [("playlist_add", PLAYLIST_ADD), ("select_item", SELECT_ITEM)] {
+            for helper in ["on rolesOf", "on textsOf", "set bulk"] {
+                assert!(
+                    !text.contains(helper),
+                    "{name}: `{helper}` is the list-wide attempt that never works"
+                );
+            }
+            for (n, line) in text.lines().enumerate() {
+                let code = line.split("--").next().unwrap_or("");
+                for property in ["role", "value", "position", "size", "name"] {
+                    for list in lists {
+                        let question = format!("{property} of {list}");
+                        let found = code.match_indices(&question).any(|(at, _)| {
+                            // `value of els` is a list question, `value of elsewhere` is not.
+                            let rest = &code[at + question.len()..];
+                            !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_')
+                                && !code[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_')
+                        });
+                        assert!(
+                            !found,
+                            "{name} line {}: `{question}` asks for a property of a whole list",
+                            n + 1
+                        );
+                    }
+                }
+            }
+            // The per-element questions the row search and the menu count rely on are still there.
+            assert!(
+                text.contains("role of e"),
+                "{name}: asks the role per element"
+            );
+        }
+        let count = &PLAYLIST_ADD[PLAYLIST_ADD.find("on openMenuCount").unwrap()
+            ..PLAYLIST_ADD.find("end openMenuCount").unwrap()];
+        assert!(count.contains("(role of e) is \"AXMenu\""));
+    }
+
     #[tokio::test]
     async fn a_computer_that_is_not_a_mac_cannot_import() {
         if cfg!(target_os = "macos") {

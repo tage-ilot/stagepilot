@@ -95,6 +95,9 @@ pub enum StepState {
     Running,
     Done,
     Failed,
+    /// The step began and was not needed after all (nothing was written, or the song was left out): it never stays `Running` when
+    /// the job has ended (BUILD-23A).
+    Skipped,
     /// Something worth saying that is neither.
     Note,
 }
@@ -108,6 +111,12 @@ pub struct Event {
     pub step: Step,
     pub state: StepState,
     pub text: String,
+    /// Milliseconds since the job started (BUILD-23A: what each step cost can be read from the job).
+    #[ts(type = "number")]
+    pub elapsed_ms: u64,
+    /// For `Done`, `Failed` and `Skipped`: how long the step took from its `Running` event, in milliseconds.
+    #[ts(type = "number | null")]
+    pub took_ms: Option<u64>,
 }
 
 /// Where events go.
@@ -540,6 +549,9 @@ pub(super) struct Run<'a> {
     progress: &'a dyn Progress,
     /// When the job started: every step of it is written to the backend log with the milliseconds since (BUILD-20).
     started: std::time::Instant,
+    /// The steps that said `Running` and have not been closed yet: (song, step, when it began). BUILD-23A: whatever is left here when
+    /// the job ends is closed by [`Run::close_open`], so a finished job never lists a step as running.
+    open: std::sync::Mutex<Vec<(Option<String>, Step, std::time::Instant)>>,
 }
 
 /// What is said when ProPresenter's outputs went live while StagePilot was adding songs (BUILD-22D). The song is named; nothing was cleared.
@@ -548,6 +560,71 @@ pub(super) fn hazard_words(song: &str, showing: &[&str]) -> String {
         "ProPresenter put something on the output while StagePilot was adding songs ({}), at \"{song}\". StagePilot stopped and cleared nothing, because someone may be live. Look at ProPresenter's outputs, then press Try again.",
         showing.join(", ")
     )
+}
+
+fn millis(since: std::time::Duration) -> u64 {
+    u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// How a step that is still open when the job ends is closed: by what became of its song, or, for the job's own steps, by the
+/// outcome. A step that did its work is `Done`; one the job never needed is `Skipped`; one that was cut short is `Failed`.
+fn closing_state(song: Option<&str>, report: &ApplyReport) -> StepState {
+    if let Some(ref_id) = song {
+        return match report
+            .songs
+            .iter()
+            .find(|s| s.ref_id == ref_id)
+            .map(|s| s.status)
+        {
+            Some(SongStatus::Added | SongStatus::AlreadyThere) => StepState::Done,
+            Some(SongStatus::Failed | SongStatus::NotLoaded) => StepState::Failed,
+            _ => StepState::Skipped,
+        };
+    }
+    match report.outcome {
+        ApplyOutcome::Done | ApplyOutcome::DoneWithDifferences => StepState::Done,
+        ApplyOutcome::NeedsChoice | ApplyOutcome::NothingToDo => StepState::Skipped,
+        // Some songs were written, the screen could not be used for the rest: what was written is done.
+        ApplyOutcome::ScreenBlocked if report.playlist_changed => StepState::Done,
+        _ => StepState::Failed,
+    }
+}
+
+fn closing_words(step: Step, state: StepState) -> &'static str {
+    match (state, step) {
+        (StepState::Done, Step::Load) => "ProPresenter has the copies.",
+        (StepState::Done, Step::Playlist) => "The playlist is written.",
+        (StepState::Done, Step::ReadBack) => "The playlist was read back.",
+        (StepState::Done, _) => "Finished.",
+        (StepState::Skipped, _) => "Not needed: nothing was written for it.",
+        _ => "It did not finish.",
+    }
+}
+
+impl<'a> Run<'a> {
+    pub(super) fn new(progress: &'a dyn Progress) -> Self {
+        Self {
+            progress,
+            started: std::time::Instant::now(),
+            open: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Closes every step that began and was never closed, before the job reports its end (BUILD-23A: the 12/9 jobs ended `done`
+    /// with `load` and `playlist` still `running`). Each is said once, with how long it ran.
+    pub(super) fn close_open(&self, report: &ApplyReport) {
+        let left: Vec<(Option<String>, Step)> = self
+            .open
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .map(|(song, step, _)| (song.clone(), *step))
+            .collect();
+        for (song, step) in left {
+            let state = closing_state(song.as_deref(), report);
+            self.say(song.as_deref(), step, state, closing_words(step, state));
+        }
+    }
 }
 
 impl Run<'_> {
@@ -559,14 +636,39 @@ impl Run<'_> {
         text: impl Into<String>,
     ) {
         let text = text.into();
+        let now = std::time::Instant::now();
+        let took_ms = {
+            let mut open = self
+                .open
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let at = open
+                .iter()
+                .position(|(s, st, _)| s.as_deref() == song && *st == step);
+            match state {
+                StepState::Running => {
+                    if at.is_none() {
+                        open.push((song.map(str::to_string), step, now));
+                    }
+                    None
+                }
+                StepState::Note => None,
+                StepState::Done | StepState::Failed | StepState::Skipped => at
+                    .map(|i| open.remove(i).2)
+                    .map(|began| millis(now.duration_since(began))),
+            }
+        };
+        let elapsed_ms = millis(now.duration_since(self.started));
         // The 12/2 run that left three songs in the wrong place left no line in the log: every step, its state and its words are now
-        // written, so a run can be read afterwards. Songs and playlists are named; nothing secret ever is in a step.
+        // written, so a run can be read afterwards. Songs and playlists are named; nothing secret ever is in a step. `took_ms` is what
+        // a finished step cost (BUILD-23A).
         tracing::info!(
             song = song.unwrap_or(""),
             step = ?step,
             state = ?state,
             text = %crate::link::screen::loggable(&text),
-            elapsed_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            elapsed_ms,
+            took_ms = ?took_ms,
             "presenter_link_add_step"
         );
         self.progress.event(Event {
@@ -574,6 +676,8 @@ impl Run<'_> {
             step,
             state,
             text,
+            elapsed_ms,
+            took_ms,
         });
     }
 }
@@ -591,6 +695,31 @@ fn needs_entry(song: &SongPlan) -> bool {
 }
 
 impl AddSongs {
+    /// Reads the playlist's items until `ready` accepts them, asking again after a tenth of [`Timing::read_back`], for at most
+    /// `read_back` in all; the last answer is returned either way. BUILD-23A: the fixed wait of `read_back` (10 s) before every
+    /// read-back was three to four waits in a one-song screen add; now it is the longest wait, and a playlist that already is as
+    /// planned is accepted at once. What `ready` refuses is still read for the full time, so a real difference is found as before.
+    pub(super) async fn read_playlist_until(
+        &self,
+        playlist_id: &str,
+        ready: impl Fn(&[Value]) -> bool,
+    ) -> Result<Vec<Value>, ApiError> {
+        let began = tokio::time::Instant::now();
+        let every = (self.timing.read_back / 10).max(Duration::from_micros(100));
+        loop {
+            let read = self.api.playlist(playlist_id).await.map(|v| items_of(&v));
+            match &read {
+                Ok(items) if ready(items) => return read,
+                Err(_) => return read,
+                Ok(_) => {}
+            }
+            if began.elapsed() + every > self.timing.read_back {
+                return read;
+            }
+            tokio::time::sleep(every).await;
+        }
+    }
+
     /// Does the change the preview named: [`Self::begin`] and then [`Self::run`].
     pub async fn apply(
         &self,
@@ -661,7 +790,10 @@ impl AddSongs {
         guard: &dyn Guard,
         progress: &dyn Progress,
     ) -> ApplyReport {
-        let Ok(report) = self.run_inner(prepared, guard, progress).await;
+        let run = Run::new(progress);
+        let Ok(report) = self.run_inner(prepared, guard, &run).await;
+        // BUILD-23A: no step that began is left `running` once the job has an answer.
+        run.close_open(&report);
         report
     }
 
@@ -669,7 +801,7 @@ impl AddSongs {
         &self,
         prepared: &Prepared,
         guard: &dyn Guard,
-        progress: &dyn Progress,
+        run: &Run<'_>,
     ) -> Result<ApplyReport, std::convert::Infallible> {
         let (plan, request, skip) = (&prepared.plan, &prepared.request, &prepared.skip[..]);
         let active: Vec<&SongPlan> = plan
@@ -681,10 +813,6 @@ impl AddSongs {
                     && s.action != SongAction::NotASong
             })
             .collect();
-        let run = Run {
-            progress,
-            started: std::time::Instant::now(),
-        };
         let mut results: Vec<SongResult> = plan
             .songs
             .iter()
@@ -794,7 +922,7 @@ impl AddSongs {
                 park(
                     &mut results[at],
                     song,
-                    &run,
+                    run,
                     Failure {
                         code: "no_import",
                         text: why,
@@ -804,7 +932,7 @@ impl AddSongs {
                 continue;
             }
             if let (Some(block), SongAction::ImportThenCopy) = (&screen_block, song.action) {
-                park(&mut results[at], song, &run, block.failure());
+                park(&mut results[at], song, run, block.failure());
                 continue;
             }
             work.push(song);
@@ -919,7 +1047,7 @@ impl AddSongs {
             }
             // A reason that holds for every screen step (the screen locked, nothing allowed, something live): said once for the rest.
             if let (Some(block), SongAction::ImportThenCopy) = (&screen_block, song.action) {
-                park(&mut results[at], song, &run, block.failure());
+                park(&mut results[at], song, run, block.failure());
                 continue;
             }
             let wanted = request.songs.iter().find(|w| w.ref_id == song.ref_id);
@@ -952,7 +1080,7 @@ impl AddSongs {
                 }
                 (Some(wanted), SongAction::Copy | SongAction::ImportThenCopy) => {
                     self.make_song(
-                        &run,
+                        run,
                         wanted,
                         song,
                         &plan.playlist.id,
@@ -1002,7 +1130,7 @@ impl AddSongs {
                         StepState::Failed,
                         failed.text.clone(),
                     );
-                    park(&mut results[at], song, &run, failed);
+                    park(&mut results[at], song, run, failed);
                 }
             }
         }
@@ -1017,7 +1145,7 @@ impl AddSongs {
                     .map(|stem| (s.ref_id.clone(), stem.clone()))
             })
             .collect();
-        let (mut uuids, listed_only) = match self.wait_loaded(&run, &wait_for).await {
+        let (mut uuids, listed_only) = match self.wait_loaded(run, &wait_for).await {
             Ok(loaded) => (loaded.found, loaded.listed_only),
             Err(Waited::Api(error)) => {
                 run.say(None, Step::Load, StepState::Failed, error.words());
@@ -1275,7 +1403,7 @@ impl AddSongs {
                 unopened: &not_opened,
             };
             match self
-                .add_by_screen(&run, &job, guard, &mut results, &mut report)
+                .add_by_screen(run, &job, guard, &mut results, &mut report)
                 .await
             {
                 Ok((outcome, message)) => return Ok(done(report, results, outcome, message)),
@@ -1446,7 +1574,7 @@ impl AddSongs {
                     unopened: &not_opened,
                 };
                 match self
-                    .add_by_screen(&run, &job, guard, &mut results, &mut report)
+                    .add_by_screen(run, &job, guard, &mut results, &mut report)
                     .await
                 {
                     Ok((outcome, message)) => return Ok(done(report, results, outcome, message)),
@@ -1538,9 +1666,13 @@ impl AddSongs {
             StepState::Running,
             "Reading the playlist back from ProPresenter.",
         );
-        tokio::time::sleep(self.timing.read_back).await;
-        let differences = match self.api.playlist(&plan.playlist.id).await {
-            Ok(back) => compare(&list, new_from, &expected, &items_of(&back)),
+        let differences = match self
+            .read_playlist_until(&plan.playlist.id, |back| {
+                compare(&list, new_from, &expected, back).is_empty()
+            })
+            .await
+        {
+            Ok(back) => compare(&list, new_from, &expected, &back),
             Err(error) => vec![format!(
                 "The playlist could not be read back: {}",
                 error.words()
@@ -2524,10 +2656,7 @@ mod log_tests {
     #[test]
     fn every_step_of_the_job_is_written_to_the_log() {
         let lines = crate::link::log_capture::capture(|| {
-            let run = Run {
-                progress: &Nobody,
-                started: std::time::Instant::now(),
-            };
+            let run = Run::new(&Nobody);
             run.say(
                 Some("11"),
                 Step::Playlist,

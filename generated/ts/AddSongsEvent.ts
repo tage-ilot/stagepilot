@@ -9,4 +9,12 @@ export type AddSongsEvent = {
 /**
  * The song it is about (`ref_id`), or none for the playlist as a whole.
  */
-song: string | null, step: AddSongsStep, state: AddSongsStepState, text: string, };
+song: string | null, step: AddSongsStep, state: AddSongsStepState, text: string, 
+/**
+ * Milliseconds since the job started (BUILD-23A: what each step cost can be read from the job).
+ */
+elapsed_ms: number, 
+/**
+ * For `Done`, `Failed` and `Skipped`: how long the step took from its `Running` event, in milliseconds.
+ */
+took_ms: number | null, };

@@ -10,7 +10,7 @@ import type { Tone } from "./ui/types";
 
 // ---- the job and its result ---------------------------------------------------------------------------------------------------
 
-const STEP_TONE: Record<AddSongsJobStep["state"], Tone> = { running: "info", done: "success", failed: "danger", note: "idle" };
+const STEP_TONE: Record<AddSongsJobStep["state"], Tone> = { running: "info", done: "success", failed: "danger", skipped: "idle", note: "idle" };
 
 /** The steps of the job: one short word each in a chip, with a spinner, a check or a cross. What the step said is the hover text and the screen-reader text. */
 function StepChips({ steps, label }: { steps: AddSongsJobStep[]; label: string }) {

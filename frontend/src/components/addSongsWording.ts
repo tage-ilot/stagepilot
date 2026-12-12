@@ -254,6 +254,7 @@ export const STEP_STATE: Record<AddSongsStepState, { word: string; mark: string 
   running: { word: "Working", mark: "\u2026" },
   done: { word: "Done", mark: "\u2713" },
   failed: { word: "Failed", mark: "\u2715" },
+  skipped: { word: "Skipped", mark: "\u2212" },
   note: { word: "Note", mark: "i" },
 };
 

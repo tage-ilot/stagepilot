@@ -91,6 +91,9 @@ export interface AddSongsJobStep {
   state: AddSongsStepState;
   text: string;
   notes: string[];
+  /** Milliseconds from the job's start to the step's first word, and how long the step took (BUILD-23A). */
+  started_ms?: number;
+  took_ms?: number;
 }
 
 export interface AddSongsJobSong {
