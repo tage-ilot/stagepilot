@@ -483,14 +483,20 @@ fn a_file_that_is_not_the_playback_copy_is_not_followed() {
         result(&build(None, "Playback")),
         Unfollowable::File(MapError::PlaybackNotSelected)
     );
-    // The right arrangement, but not one entry per section.
+    // The right arrangement, but not one entry per section, and cues that do not fit it: Playback's sections changed (BUILD-25B: with
+    // no cues there is nothing that says so, the verdict is then the cue one).
     let song = build(Some(0), "Playback");
+    let cues = [cue(1.0, 0), cue(2.0, 1), cue(3.0, 2)];
     assert_eq!(
-        schedule_for_song(&song, &sections[..1], &[]).unwrap_err(),
+        schedule_for_song(&song, &sections[..1], &cues).unwrap_err(),
         Unfollowable::ArrangementDiffers {
             entries: 2,
             sections: 1
         }
+    );
+    assert_eq!(
+        schedule_for_song(&song, &sections[..1], &[]).unwrap_err(),
+        Unfollowable::Cues(CueProblem::NoCues)
     );
     assert_eq!(
         schedule_for_song(&song, &[], &[]).unwrap_err(),

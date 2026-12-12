@@ -123,6 +123,8 @@ pub struct CueNotes {
     pub repaired: bool,
     /// Cues left out: no slide of the arrangement shows them, or they lie inside a cut.
     pub skipped: usize,
+    /// Cues left out because they come at or after the end of the arranged song (Playback stops first).
+    pub after_end: usize,
 }
 
 impl CueNotes {
@@ -142,6 +144,16 @@ impl CueNotes {
                 self.skipped,
                 if self.skipped == 1 { "" } else { "s" }
             ));
+        }
+        if self.after_end > 0 {
+            parts.push(if self.after_end == 1 {
+                "1 cue after the end of the arranged song was left out".to_string()
+            } else {
+                format!(
+                    "{} cues after the end of the arranged song were left out",
+                    self.after_end
+                )
+            });
         }
         parts.join("; ")
     }
@@ -337,7 +349,9 @@ pub(crate) fn assess(map: &SongMap, song: &SongInput) -> (Readiness, Option<Sche
     };
     let notes = CueNotes {
         repaired: schedule.clock_repaired,
-        skipped: schedule.skipped_cues,
+        // `skipped_cues` counts the cues after the arranged end too; they have their own words.
+        skipped: schedule.skipped_cues - schedule.after_end_cues,
+        after_end: schedule.after_end_cues,
     };
     let readiness = if notes == CueNotes::default() {
         base
@@ -723,7 +737,11 @@ mod tests {
     fn noted(base: Readiness, repaired: bool, skipped: usize) -> Readiness {
         Readiness::CuesNoted {
             base: Box::new(base),
-            notes: CueNotes { repaired, skipped },
+            notes: CueNotes {
+                repaired,
+                skipped,
+                after_end: 0,
+            },
         }
     }
 

@@ -402,6 +402,9 @@ pub struct Schedule {
     /// Cues not used because no entry of the `Playback` arrangement holds their slide (a cut section's own lyrics) or they lie in a
     /// cut of the original recording (0 when all are used).
     pub skipped_cues: usize,
+    /// Of `skipped_cues`, the cues at or after the end of the arranged song (the clocks are the same one, Playback stops first, so
+    /// they can never be reached).
+    pub after_end_cues: usize,
     /// The list was made while the song was not loaded in Playback (the original recording's clock) and its times were mapped
     /// through the arrangement's cuts ([`clock`]).
     pub clock_repaired: bool,
@@ -461,8 +464,10 @@ pub struct Alignment {
 #[derive(Debug, Clone, PartialEq)]
 pub struct CuePlan {
     pub steps: Vec<Step>,
-    /// Cues left out: strays ([`walk`]) and cues inside a cut ([`clock`]).
+    /// Cues left out: strays ([`walk`]), cues inside a cut and cues after the end of the arranged song ([`clock`]).
     pub skipped: usize,
+    /// Of `skipped`, the cues after the end of the arranged song (see [`clock`]).
+    pub after_end: usize,
     /// The times were mapped from the original recording's clock.
     pub repaired: bool,
     /// `None` for the exact layout (nothing was added to the file).
@@ -526,7 +531,12 @@ pub fn cue_plan_in(
             cues: clocked.cues.len(),
         });
     }
-    let (sorted, repaired, cut_strays) = (clocked.cues, clocked.repaired, clocked.strays);
+    let (sorted, repaired, cut_strays, after_end) = (
+        clocked.cues,
+        clocked.repaired,
+        clocked.strays,
+        clocked.after_end,
+    );
     // Keep the actual section timing for clock repair and for the status/hold indices, but let the
     // cue mapper see the same single blank entry as the copy's ProPresenter arrangement.
     let collapsed = (lead_in > 0).then(|| {
@@ -592,7 +602,8 @@ pub fn cue_plan_in(
                 }
             }
         }
-        plan.skipped += cut_strays;
+        plan.skipped += cut_strays + after_end;
+        plan.after_end = after_end;
         plan.repaired = repaired;
         plan
     })
@@ -619,6 +630,38 @@ fn exact_or_aligned(
         return walk::align(map, sections, sorted, extras, mismatch);
     }
     walk::exact(map, sections, sorted, mismatch)
+}
+
+/// How many entries the add makes for the copy of these sections and cues ([`crate::pro_file::resolve_by_cues`], else one per section
+/// with the opening Click and Count Off sharing the blank one): the number the copy had when nothing changed in Playback.
+fn entries_made_for(
+    map: &SongMap,
+    sections: &[Section],
+    cues: &[LyricCue],
+    lead_in: usize,
+) -> usize {
+    let names: Vec<String> = if lead_in > 0 {
+        std::iter::once("Count Off".to_string())
+            .chain(sections[lead_in..].iter().map(|s| s.name.clone()))
+            .collect()
+    } else {
+        sections.iter().map(|s| s.name.clone()).collect()
+    };
+    let by_names = sections.len() - lead_in.saturating_sub(1);
+    let Ok(sorted) = sorted_cues(cues) else {
+        return by_names;
+    };
+    let slides: Vec<u32> = sorted.iter().map(|c| c.slide).collect();
+    // The add always leaves a blank group (Count Off) in the copy; a file without one is not a copy of this song.
+    let Some(blank) = map
+        .groups()
+        .iter()
+        .position(|g| crate::pro_file::normalise(&g.name).is_empty())
+    else {
+        return by_names;
+    };
+    crate::pro_file::cue_entries(map.groups(), blank, &names, &slides)
+        .map_or(by_names, |entries| entries.len())
 }
 
 /// The follow schedule for a song. Missing or unusable cues never produce a schedule.
@@ -648,14 +691,23 @@ pub fn build_schedule_in(
             Ok(lead_in) => lead_in,
             Err(problem) => return Unfollowable::Cues(problem),
         };
-        if map.arrangement.len() != sections.len() - lead_in.saturating_sub(1) {
-            Unfollowable::ArrangementDiffers {
-                entries: map.arrangement.len(),
-                sections: sections.len(),
+        // Name the real problem. A changed arrangement can only cause cues that do not fit the copy (a slide in no place, a cue in no
+        // section), and is told from a cue problem by the copy having another number of entries than the same rule makes for the
+        // sections Playback has NOW: a copy made from the cues has fewer entries than Playback has sections by design (a group no
+        // cue uses is left out), so a plain "fewer entries than sections" is no proof of anything (BUILD-25B).
+        if matches!(
+            problem,
+            CueProblem::Mismatch { .. } | CueProblem::NoSection { .. }
+        ) {
+            let entries = map.arrangement.len();
+            if entries != entries_made_for(map, sections, cues, lead_in) {
+                return Unfollowable::ArrangementDiffers {
+                    entries,
+                    sections: sections.len(),
+                };
             }
-        } else {
-            Unfollowable::Cues(problem)
         }
+        Unfollowable::Cues(problem)
     })?;
     Ok(Schedule {
         source: Source::Cues,
@@ -665,6 +717,7 @@ pub fn build_schedule_in(
         playback_lines: infer_playback_lines_in(map, sections, original, cues),
         cue_max_slide: cues.iter().map(|c| c.slide).max(),
         skipped_cues: plan.skipped,
+        after_end_cues: plan.after_end,
         clock_repaired: plan.repaired,
     })
 }
@@ -701,6 +754,8 @@ pub fn schedule_for_song(
     build_schedule(&map, sections, cues)
 }
 
+#[cfg(test)]
+mod after_end_tests;
 #[cfg(test)]
 mod align_tests;
 #[cfg(test)]

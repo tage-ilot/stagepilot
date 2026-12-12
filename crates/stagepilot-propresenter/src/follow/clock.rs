@@ -31,6 +31,16 @@
 //! clock plus the Click) are told apart as above, names then tail, and when neither look is clear the clock is unknown. The Click
 //! check is made on the cues on the PLAYED clock, after that.
 //!
+//! # Cues after the end of an arrangement that was not cut (BUILD-25B)
+//!
+//! When every section's recording range is known and equal to its played range ([`Edit::None`] with the ranges given), the original
+//! and the played clock are ONE clock and Playback stops at the end of the last section: a cue at or after that end can never be
+//! reached. It is left out (and said so, [`Clocked::after_end`]) instead of refusing the whole song: MultiTracks cues the lyrics of a
+//! whole recording, the arrangement may end before them (the real Holy: the arrangement ends at 309.2 s, the file's last Verse and
+//! its Ending are cued at 314.7 to 336.2 s and are not in it). Where the ranges are not known, or the arrangement was cut,
+//! repeated or reordered, a cue past the end is the proof of ANOTHER clock (or of a broken list) and stays refused / repaired as
+//! before.
+//!
 //! A cue that lies inside a CUT of the original recording has no place on the arranged clock. Playback anchors such a cue before
 //! the next kept start by the distance it had (when that is within [`SECTION_LEAD_MAX_S`], the first cue of a section a bar early);
 //! any other cue in a cut is a stray: skipped and counted.
@@ -110,6 +120,18 @@ pub fn edit_of(sections: &[Section], original: &[Option<(f64, f64)>]) -> Edit {
     }
 }
 
+/// Whether the arrangement's played clock and the recording's clock are PROVEN to be one: the recording's range is known for every
+/// section and each equals its played range ([`Edit::None`] says so only when ranges were given; without them it also says "nothing
+/// known", which proves nothing).
+pub fn one_clock(sections: &[Section], original: &[Option<(f64, f64)>]) -> bool {
+    !sections.is_empty()
+        && original.len() == sections.len()
+        && original.iter().all(|span| {
+            span.is_some_and(|(from, to)| from.is_finite() && to.is_finite() && to > from)
+        })
+        && edit_of(sections, original) == Edit::None
+}
+
 /// A time on the original recording's clock as the arranged clock has it: inside a kept piece at its place; inside a cut and within
 /// [`SECTION_LEAD_MAX_S`] of the next kept start, that same distance before it; else `None` (a stray).
 pub fn to_arranged(segments: &[Segment], t: f64) -> Option<f64> {
@@ -129,6 +151,8 @@ pub struct Clocked {
     pub repaired: bool,
     /// Cues inside a cut that were left out.
     pub strays: usize,
+    /// Cues at or after the end of an arrangement whose two clocks are the same one, left out (never reachable).
+    pub after_end: usize,
 }
 
 fn sorted_by_time(mut cues: Vec<LyricCue>) -> Vec<LyricCue> {
@@ -191,6 +215,7 @@ pub fn repair(
         cues: cues.to_vec(),
         repaired: false,
         strays: 0,
+        after_end: 0,
     };
     let Some(end) = sections.last().map(|s| s.end) else {
         return Ok(plain());
@@ -201,6 +226,21 @@ pub fn repair(
         Edit::Cuts(segments) => segments,
         Edit::None | Edit::Other => {
             return match after {
+                // One proven clock: the cues past the end cannot be reached, they are left out and counted.
+                Some(_) if one_clock(sections, original) => {
+                    let kept: Vec<LyricCue> =
+                        cues.iter().filter(|c| c.time_s < end).copied().collect();
+                    if kept.len() < MIN_CUES {
+                        Err(CueProblem::TooFew { cues: kept.len() })
+                    } else {
+                        Ok(Clocked {
+                            cues: kept,
+                            repaired: false,
+                            strays: 0,
+                            after_end,
+                        })
+                    }
+                }
                 Some(cue) => Err(CueProblem::AfterEnd {
                     time_s: cue.time_s,
                     slide: cue.slide,
@@ -225,6 +265,7 @@ pub fn repair(
             cues: sorted_by_time(out),
             repaired: true,
             strays,
+            after_end: 0,
         }
     };
     if after_end > 0 {
@@ -325,6 +366,7 @@ pub fn repair_for(
         cues: cues.clone(),
         repaired: false,
         strays: 0,
+        after_end: 0,
     };
     if lead_in == 0 {
         return match map {
@@ -349,6 +391,24 @@ pub fn repair_for(
             Some(map) => repair(map, sections, original, &cues)?,
             None => plain,
         });
+    };
+    // Nothing cut after the Click: a cue at or after the end cannot be reached on the played clock, nor on the recording's (the Click's
+    // length is only added to it): it is left out, as for a song with no Click.
+    let (cues, dropped) = if edit_of(&rest, &spans) == Edit::None {
+        let kept: Vec<LyricCue> = cues.iter().filter(|c| c.time_s < end).copied().collect();
+        let dropped = cues.len() - kept.len();
+        (kept, dropped)
+    } else {
+        (cues, 0)
+    };
+    if dropped > 0 && cues.len() < MIN_CUES {
+        return Err(CueProblem::TooFew { cues: cues.len() });
+    }
+    let plain = Clocked {
+        cues: cues.clone(),
+        repaired: false,
+        strays: 0,
+        after_end: dropped,
     };
     // The list on the recording's clock, as the played clock has it: through the cuts (if any), then the Click in front.
     let (original_cues, strays) = match edit_of(&rest, &spans) {
@@ -381,6 +441,7 @@ pub fn repair_for(
             cues: sorted_by_time(original_cues.clone()),
             repaired: true,
             strays,
+            after_end: dropped,
         })
     };
     // A cue later than the song's end cannot be on that clock.

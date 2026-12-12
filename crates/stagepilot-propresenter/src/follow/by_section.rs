@@ -136,6 +136,7 @@ pub fn by_sections(
     Ok(CuePlan {
         skipped: 0,
         repaired: false,
+        after_end: 0,
         steps,
         alignment: Some(Alignment {
             extras: 0,

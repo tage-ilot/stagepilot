@@ -12,7 +12,7 @@ use stagepilot_propresenter::follow::prepare::{
     Preparer, Readiness, SongInput, SongStatus, ARRANGEMENT_CHANGED, FOLLOWING_BY_CUES,
     LINK_NOT_READY, NOT_IN_PLAYLIST, NO_ACTIVE_PLAYLIST, NO_CUES_TEXT,
 };
-use stagepilot_propresenter::follow::{LyricCue, Section, HASH_VERSION};
+use stagepilot_propresenter::follow::{CueProblem, LyricCue, Section, HASH_VERSION};
 use stagepilot_propresenter::link::api::fake::{entry_uuid, FakeApi, Loading, Trigger};
 use stagepilot_propresenter::link::api::ApiError;
 use stagepilot_propresenter::link::fake::FakeHost;
@@ -1042,7 +1042,25 @@ async fn cues_that_do_not_fit_the_file_are_said_in_plain_words_and_not_followed(
     // Playback gives no sections, or sections that no longer fit the copy.
     let mut odd = inputs(true);
     odd[1].sections.clear();
-    odd[2].sections.pop();
+    // The third song's cues do not fit its file (BUILD-25B: with no cues, or cues that only fail in another way, there is nothing that says the
+    // sections changed): with the copy's one entry per section that is the cue problem, with a section gone it is a changed arrangement.
+    odd[2].cues = vec![(4.0, 1), (8.0, 2), (12.0, 3), (16.0, 4), (20.0, 99)]
+        .into_iter()
+        .map(|(time_s, slide)| LyricCue { time_s, slide })
+        .collect();
+    let statuses = rig
+        .preparer
+        .prepare(&*rig.host, &*rig.api, &odd, true)
+        .await;
+    assert!(matches!(
+        statuses[2].readiness,
+        Readiness::CuesUnavailable {
+            problem: CueProblem::Mismatch { .. },
+            ..
+        }
+    ));
+    odd[1].sections.clear();
+    odd[2].sections.remove(1);
     let statuses = rig
         .preparer
         .prepare(&*rig.host, &*rig.api, &odd, true)
