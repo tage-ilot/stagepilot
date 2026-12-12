@@ -103,6 +103,42 @@ fn playback_run(layout: &Layout, n: usize) -> (Vec<Section>, Vec<LyricCue>) {
     (sections, cues)
 }
 
+#[test]
+fn click_and_count_off_share_the_blank_before_the_first_lyric_cue() {
+    let layout = original();
+    let (mut sections, cues) = playback_run(&layout, 4);
+    assert!(sections[0].name.is_empty());
+    sections[0].name = "Count Off".into();
+    let base = assert_follows(&layout, &sections, &cues, 4, "Count Off alone");
+    sections[0].start = 4.0;
+    sections.insert(
+        0,
+        Section {
+            name: "Click".into(),
+            start: 0.0,
+            end: 4.0,
+        },
+    );
+    let with_click = assert_follows(&layout, &sections, &cues, 4, "Click then Count Off");
+    assert_eq!(cues[0].slide, 1);
+    assert_eq!(with_click.steps[0].flat_index, 1);
+    assert_eq!(
+        with_click.steps[0].playback_section,
+        base.steps[0].playback_section + 1
+    );
+    assert_eq!(
+        with_click
+            .steps
+            .iter()
+            .map(|s| (s.time_s, s.flat_index))
+            .collect::<Vec<_>>(),
+        base.steps
+            .iter()
+            .map(|s| (s.time_s, s.flat_index))
+            .collect::<Vec<_>>()
+    );
+}
+
 /// [`assert_follows`] for a file that is `numbered` (the song as Playback counted it) with nothing added.
 pub(super) fn assert_follows(
     layout: &Layout,

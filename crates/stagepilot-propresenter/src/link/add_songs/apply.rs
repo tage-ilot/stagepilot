@@ -1427,7 +1427,7 @@ impl AddSongs {
         }
         if let Err(error) = put {
             let backup = report.backup.clone().unwrap_or_default();
-            run.say(None, Step::Playlist, StepState::Failed, error.words());
+            let refused = matches!(error, ApiError::NotFound);
             // The API refuses the copies it has not opened, but ProPresenter's own screen takes them (macOS only, safety rules as for
             // the import): the opened songs are written, the others added on screen, the playlist read back.
             let mut screen_note: Option<String> = None;
@@ -1484,7 +1484,7 @@ impl AddSongs {
                     );
                 }
             }
-            let (outcome, message) = match error {
+            let (outcome, mut message) = match &error {
                 ApiError::NotFound if !not_opened.is_empty() => {
                     let names: Vec<String> = not_opened.iter().map(|(_, n)| n.clone()).collect();
                     let mut sentence = not_opened_sentence(
@@ -1506,6 +1506,21 @@ impl AddSongs {
                     format!("{} Look at the playlist in ProPresenter; it is saved as it was at {backup}.", other.words()),
                 ),
             };
+            if refused {
+                message.push_str(&self.existing_playlist_problem(&items).await);
+            }
+            // A 404 on PUT does not necessarily mean a missing playlist. The step/event says the same diagnosis
+            // as the result, including any reason the screen fallback could not run.
+            run.say(
+                None,
+                Step::Playlist,
+                StepState::Failed,
+                if refused {
+                    message.clone()
+                } else {
+                    error.words()
+                },
+            );
             return Ok(done(report, results, outcome, message));
         }
         report.playlist_changed = true;
@@ -1594,6 +1609,61 @@ impl AddSongs {
             }
         }
         out
+    }
+
+    /// Read-only diagnosis after a PUT refusal. Existing entries are also sent back in the PUT,
+    /// but must not become screen-add targets. Limit the time spent asking about them.
+    pub(super) async fn existing_playlist_problem(&self, items: &[Value]) -> String {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        let mut checked = HashMap::new();
+        let (mut unopened, mut no_id) = (Vec::new(), Vec::new());
+        for item in items
+            .iter()
+            .filter(|item| item_kind(item) == "presentation")
+        {
+            let name = item_name(item);
+            if name.is_empty() {
+                continue;
+            }
+            let id = item["presentation_info"]
+                .get("presentation_uuid")
+                .unwrap_or(&item["id"]["uuid"])
+                .as_str()
+                .unwrap_or_default();
+            if crate::link::api::plain_id(id).is_err() {
+                if !no_id.contains(&name) {
+                    no_id.push(name);
+                }
+                continue;
+            }
+            let key = id.to_ascii_uppercase();
+            let not_opened = if let Some(&cached) = checked.get(&key) {
+                cached
+            } else if tokio::time::Instant::now() >= deadline {
+                false
+            } else {
+                let confirmed = matches!(
+                    tokio::time::timeout_at(deadline, self.api.presentation_opened(id)).await,
+                    Ok(Ok(false))
+                );
+                checked.insert(key, confirmed);
+                confirmed
+            };
+            if not_opened && !unopened.contains(&name) {
+                unopened.push(name);
+            }
+        }
+        let mut words = String::new();
+        if !unopened.is_empty() {
+            words.push_str(&format!(
+                " Already in the playlist, but ProPresenter has not opened: {}.",
+                quoted_names(&unopened)
+            ));
+        }
+        if !no_id.is_empty() {
+            words.push_str(&format!(" Already in the playlist, but ProPresenter did not give a usable presentation ID for: {}.", quoted_names(&no_id)));
+        }
+        words
     }
 
     /// The songs of this write that ProPresenter answers 403 for on `GET /v1/presentation/{uuid}` (MultiTracks has not authorised
@@ -1732,7 +1802,7 @@ impl AddSongs {
             let copy = build_copy_for_cues(
                 &source,
                 &CopyRequest {
-                    sections: &wanted.sections,
+                    sections: &wanted.copy_sections(),
                     key: wanted.key.as_deref(),
                     arrangement_name: PLAYBACK_ARRANGEMENT,
                     now,
@@ -2023,7 +2093,11 @@ impl AddSongs {
             .song_of(PLAYBACK_LIBRARY, &format!("{stem}.pro"))
             .await?;
         (song.multitracks_id == Some(id)
-            && song.already_plays_with(&wanted.sections, &wanted.cues, wanted.key.as_deref()))
+            && song.already_plays_with(
+                &wanted.copy_sections(),
+                &wanted.cues,
+                wanted.key.as_deref(),
+            ))
         .then_some(song)
     }
 
@@ -2377,7 +2451,7 @@ pub(super) fn compare(
 }
 
 /// `"A"`, `"A" and "B"`, `"A", "B" and "C"`.
-fn quoted_names(names: &[String]) -> String {
+pub(super) fn quoted_names(names: &[String]) -> String {
     let quoted: Vec<String> = names.iter().map(|n| format!("\"{n}\"")).collect();
     match quoted.split_last() {
         Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),

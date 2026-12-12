@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Presenter Link treats an opening Click without lyrics as part of Count Off. The copy starts with one blank slide, and Auto-Presenter keeps the lyric cues lined up.
+- When ProPresenter refuses a playlist write, the job step now gives the same explanation as the result, including unopened songs and why the screen could not be used, when known.
+
 ## [2.46.3] - 2026-12-09
 
 StagePilot 2.46.3 fixes the problems found when the new Presenter Link and Library Link were tested on the real Playback and ProPresenter computers. It includes release candidate 2.46.3-rc.1.

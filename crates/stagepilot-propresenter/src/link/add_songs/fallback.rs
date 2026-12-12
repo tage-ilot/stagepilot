@@ -90,7 +90,7 @@ impl AddSongs {
     ) -> Option<&'a IndexEntry> {
         for entry in files {
             if let Some(song) = self.song_of(&entry.library, &entry.file).await {
-                let (mapping, _) = resolve_for(&song, &wanted.sections, &wanted.cues);
+                let (mapping, _) = resolve_for(&song, &wanted.copy_sections(), &wanted.cues);
                 if !mapping.is_empty() && mapping.iter().all(|m| m.how == How::Full) {
                     return Some(entry);
                 }
@@ -169,7 +169,8 @@ impl AddSongs {
                     );
                     return plan;
                 };
-                let (mapping, from_cues) = resolve_for(&song, &wanted.sections, &wanted.cues);
+                let (mapping, from_cues) =
+                    resolve_for(&song, &wanted.copy_sections(), &wanted.cues);
                 if from_cues {
                     plan.notes.push(super::plan::cue_arrangement_note(
                         mapping.len(),

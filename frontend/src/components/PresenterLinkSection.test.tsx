@@ -1111,7 +1111,7 @@ describe("progress, the result and Try again, in the section", () => {
     ["playlist_failed", "Playlist not changed"],
     ["backup_failed", "Stopped: no backup"],
     ["not_reachable", "ProPresenter not answering"],
-  ] as const)("%s: a short headline, the backend's sentence for screen readers only, and Try again", async (outcome, heading) => {
+  ] as const)("%s: a short headline, the backend's sentence, and Try again", async (outcome, heading) => {
     const user = await start();
     vi.mocked(api.getAddSongsJob).mockResolvedValue(jobOf({ state: "done", report: report({ outcome, message: `The backend's sentence for ${outcome}.`, playlist_changed: false, backup: null }) }));
     await press(user);
@@ -1120,6 +1120,9 @@ describe("progress, the result and Try again, in the section", () => {
     expect(within(done).getByRole("heading")).toHaveTextContent(heading);
     expect(screen.getByTestId("add-songs-result-message")).toHaveTextContent(`The backend's sentence for ${outcome}.`);
     expect(screen.getByTestId("add-songs-result-message")).toHaveClass("sr-only");
+    if (outcome === "playlist_refused" || outcome === "playlist_failed") {
+      expect(screen.getByTestId("add-songs-playlist-refused")).toBeVisible();
+    }
     expect(within(done).getByRole("heading").textContent!.split(/\s+/).length).toBeLessThanOrEqual(9);
     expect(screen.queryByTestId("add-songs-backup")).toBeNull();
     expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();

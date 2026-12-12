@@ -571,7 +571,20 @@ impl AddSongs {
                 "Playback gave no arrangement (no sections) for this song, so there is nothing to copy.".into(),
             );
         }
+        match wanted.click_lead_in() {
+            Err(problem) => {
+                return stuck(
+                    plan,
+                    format!("{}. Nothing is made for this song.", problem.words()),
+                );
+            }
+            Ok(count) if count > 0 => plan
+                .notes
+                .push("The opening Click shares the one blank slide used for Count Off.".into()),
+            Ok(_) => {}
+        }
         plan.notes.extend(key_note(wanted.key.as_deref()));
+        let sections = wanted.copy_sections();
         // 1. a copy in the Playback library that already plays what Playback plays
         let mut copies: Vec<&IndexEntry> = world
             .index
@@ -592,7 +605,7 @@ impl AddSongs {
         });
         for copy in copies.iter().take(MAX_COPIES_LOOKED_AT) {
             if let Some(song) = self.song_of(&copy.library, &copy.file).await {
-                if song.already_plays_with(&wanted.sections, &wanted.cues, wanted.key.as_deref()) {
+                if song.already_plays_with(&sections, &wanted.cues, wanted.key.as_deref()) {
                     plan.action = SongAction::Reuse;
                     plan.auto_presenter = follow_copy(wanted, &song);
                     plan.file = Some(stem(&copy.file).to_string());
@@ -733,7 +746,8 @@ impl AddSongs {
         let mut read: Vec<Candidate> = Vec::new();
         for entry in candidates {
             if let Some((song, bytes)) = self.song_with_bytes(&entry.library, &entry.file).await {
-                let (mapping, from_cues) = resolve_for(&song, &wanted.sections, &wanted.cues);
+                let (mapping, from_cues) =
+                    resolve_for(&song, &wanted.copy_sections(), &wanted.cues);
                 let full = song.arrangements.iter().any(|a| a.name == "Full");
                 read.push(Candidate {
                     entry: entry.clone(),
@@ -895,7 +909,7 @@ pub(super) fn preview_follow_copy(
     let copy = build_copy_for_cues(
         source,
         &CopyRequest {
-            sections: &wanted.sections,
+            sections: &wanted.copy_sections(),
             key: wanted.key.as_deref(),
             arrangement_name: PLAYBACK_ARRANGEMENT,
             now: 0,

@@ -236,7 +236,9 @@ preview says so.
 (only ProPresenter's own import adds one there); it touches only the Playback library folder, the Songs library (through
 ProPresenter's import) and **one** named playlist. It does not delete playlists (ProPresenter has no such call). When the
 playlist write is refused (a `404` makes ProPresenter drop the whole write), nothing in the playlist changed and the answer
-says so and names the backup.
+says so and names the backup. The playlist step uses the same explanation as the result, including why the screen could not
+be used if the fallback was blocked. A refused write can also name older playlist entries with no usable presentation ID or
+whose presentation returns `404`; it does not try to add or remove those entries.
 When that `404` happens StagePilot asks `GET /v1/presentation/<uuid>` for each song of the run that was in the write (a copy made
 or reused, or a song that goes in as it is: its row is then looked for in the Songs library, not Playback). If none answers `404`
 but one answers `403` (MultiTracks has not authorised it yet), that song is left out, the others are written again, and its row says
@@ -393,7 +395,8 @@ song` sends nothing at all and the song is left out of the apply by name (the ro
 used to be `blocked`. The copy now makes one: a new group with a blank name (the way every Count Off group is stored) and ONE blank
 slide made from the song's first slide with its elements removed, in front of the song's groups, so Count Off is slide 0 as
 Playback's lyric cues and the Auto-Presenter assume. The mapping line says `added`; every other section maps by name as before.
-Only the FIRST section may be a Count Off the file lacks. After an import the new file's MultiTracks number is read and a file
+An opening `Click` without lyric cues shares this same blank slide, including when `Count Off` follows it. Other sections still
+need their own matches. After an import the new file's MultiTracks number is read and a file
 with another number (ProPresenter showed the answer for the digit typed before) is never copied from: the row says
 `ProPresenter imported a different song (MultiTracks number 2870) than the one asked for (28708). That file was not used...`.
 
