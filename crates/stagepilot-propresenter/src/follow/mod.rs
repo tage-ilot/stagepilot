@@ -518,17 +518,15 @@ pub fn cue_plan_in(
     cues: &[LyricCue],
 ) -> Result<CuePlan, CueProblem> {
     let sorted = sorted_cues(cues)?;
-    let clocked = clock::repair(map, sections, original, &sorted)?;
+    let lead_in = click_lead_in(sections.iter().map(|s| s.name.as_str()))?;
+    // One function reads the clock and checks the opening Click, for the preview as well (BUILD-25A).
+    let clocked = clock::repair_for(Some(map), sections, original, &sorted, lead_in)?;
     if clocked.cues.len() < MIN_CUES {
         return Err(CueProblem::TooFew {
             cues: clocked.cues.len(),
         });
     }
     let (sorted, repaired, cut_strays) = (clocked.cues, clocked.repaired, clocked.strays);
-    let lead_in = click_lead_in(sections.iter().map(|s| s.name.as_str()))?;
-    if lead_in > 0 && click_has_cues(&sections[..lead_in], &sorted) {
-        return Err(CueProblem::ClickNotLeadIn);
-    }
     // Keep the actual section timing for clock repair and for the status/hold indices, but let the
     // cue mapper see the same single blank entry as the copy's ProPresenter arrangement.
     let collapsed = (lead_in > 0).then(|| {
@@ -644,7 +642,13 @@ pub fn build_schedule_in(
         return Err(Unfollowable::NoSections);
     }
     let plan = cue_plan_in(map, sections, original, cues).map_err(|problem| {
-        if map.arrangement.len() != sections.len() {
+        // The copy has one blank entry for the opening Click and Count Off together; a Click that is not part of the opening is a
+        // fact about the sections, not about the arrangement.
+        let lead_in = match click_lead_in(sections.iter().map(|s| s.name.as_str())) {
+            Ok(lead_in) => lead_in,
+            Err(problem) => return Unfollowable::Cues(problem),
+        };
+        if map.arrangement.len() != sections.len() - lead_in.saturating_sub(1) {
             Unfollowable::ArrangementDiffers {
                 entries: map.arrangement.len(),
                 sections: sections.len(),
@@ -682,7 +686,8 @@ fn infer_playback_lines_in(
     cues: &[LyricCue],
 ) -> Option<usize> {
     let sorted = sorted_cues(cues).ok()?;
-    let clocked = clock::repair(map, sections, original, &sorted).ok()?;
+    let lead_in = click_lead_in(sections.iter().map(|s| s.name.as_str())).ok()?;
+    let clocked = clock::repair_for(Some(map), sections, original, &sorted, lead_in).ok()?;
     lines::infer(map, sections, &clocked.cues)
 }
 
@@ -698,6 +703,8 @@ pub fn schedule_for_song(
 
 #[cfg(test)]
 mod align_tests;
+#[cfg(test)]
+mod click_clock_tests;
 #[cfg(test)]
 mod count_off_tests;
 #[cfg(test)]
