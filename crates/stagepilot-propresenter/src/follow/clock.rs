@@ -17,11 +17,27 @@
 //!   proves nothing: a list on the original clock whose cut is shorter than the usual tail looks the same). When neither
 //!   look is clear the clock is not known and the song is not followed.
 //!
+//! # An opening Click (BUILD-25A)
+//!
+//! Playback puts a click track in FRONT of some songs (a section named `Click`, borrowed from the END of the recording: Angels'
+//! `Click` plays the original's 227.8 to 231.9 s at 0 to 4.1 s). It is not part of the recording, it is time INSERTED at the front: every
+//! section after it plays 4.1 s later than it sits in the recording. [`edit_of`] only knows cuts, repeats and reorders and calls a
+//! shifted-later piece `Other`, so the original clock of such a song was never repaired, and the Click check ran on a list that was
+//! still on the original clock (its first cue, a bar before the first Intro, lay "inside" the Click, so the song was refused).
+//! [`repair_for`] is the ONE place that reads such a song, for the preview (no song file: `map` is `None`) and for the follower
+//! alike: the sections after the Click are re-based by the Click's length (so they sit where they do in the recording when nothing is
+//! cut), the existing analysis maps the list through any cuts, and the Click's length is put back on every time. The two readings
+//! (the list as it is = the played clock, Holy-like: the song was loaded when the template was chosen; the list on the recording's
+//! clock plus the Click) are told apart as above, names then tail, and when neither look is clear the clock is unknown. The Click
+//! check is made on the cues on the PLAYED clock, after that.
+//!
 //! A cue that lies inside a CUT of the original recording has no place on the arranged clock. Playback anchors such a cue before
 //! the next kept start by the distance it had (when that is within [`SECTION_LEAD_MAX_S`], the first cue of a section a bar early);
 //! any other cue in a cut is a stray: skipped and counted.
 
-use super::{CueProblem, LyricCue, Section, SongMap, SECTION_LEAD_MAX_S};
+use super::{
+    click_has_cues, is_click, CueProblem, LyricCue, Section, SongMap, MIN_CUES, SECTION_LEAD_MAX_S,
+};
 
 /// One kept piece of the original recording and where it starts on the arranged clock.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -121,8 +137,9 @@ fn sorted_by_time(mut cues: Vec<LyricCue>) -> Vec<LyricCue> {
     cues
 }
 
-/// How well a reading fits: of the cues far enough from a section start, the share whose slide's group is named like the section.
-fn fit(map: &SongMap, sections: &[Section], readings: &[(f64, u32)]) -> f64 {
+/// How a reading fits, as `(matched, counted)`: of the cues far enough from a section start, how many have a slide whose group is
+/// named like the section the cue falls in.
+fn score(map: &SongMap, sections: &[Section], readings: &[(f64, u32)]) -> (usize, usize) {
     let (mut matched, mut counted) = (0usize, 0usize);
     for (time_s, slide) in readings {
         let near_start = sections
@@ -149,6 +166,12 @@ fn fit(map: &SongMap, sections: &[Section], readings: &[(f64, u32)]) -> f64 {
             matched += 1;
         }
     }
+    (matched, counted)
+}
+
+/// [`score`] as a share (0 when nothing was counted).
+fn fit(map: &SongMap, sections: &[Section], readings: &[(f64, u32)]) -> f64 {
+    let (matched, counted) = score(map, sections, readings);
     if counted == 0 {
         0.0
     } else {
@@ -240,6 +263,181 @@ pub fn repair(
         (false, true) => Ok(remapped()),
         _ => Err(CueProblem::ClockUnknown),
     }
+}
+
+/// Seconds the opening Click sections (the Click ones of the first `lead_in` sections) add in front of the recording.
+pub fn inserted_by_click(sections: &[Section], lead_in: usize) -> f64 {
+    sections
+        .iter()
+        .take(lead_in)
+        .filter(|s| is_click(&s.name))
+        .map(|s| s.end - s.start)
+        .sum()
+}
+
+/// The sections after the opening Click and their original `(from, to)`.
+type AfterClick = (Vec<Section>, Vec<Option<(f64, f64)>>);
+
+/// Sections after the opening Click (Count Off stays: it is the recording's own), re-based by the Click's length, with their original
+/// `(from, to)`; `None` when the library gave no usable original times for them.
+fn after_click(
+    sections: &[Section],
+    original: &[Option<(f64, f64)>],
+    lead_in: usize,
+) -> Option<AfterClick> {
+    if original.len() != sections.len() {
+        return None;
+    }
+    let (mut rest, mut spans, mut shift) = (Vec::new(), Vec::new(), 0.0);
+    for (i, (section, span)) in sections.iter().zip(original).enumerate() {
+        if i < lead_in && is_click(&section.name) {
+            shift += section.end - section.start;
+            continue;
+        }
+        let (from, to) = (*span)?;
+        if !from.is_finite() || !to.is_finite() || to <= from {
+            return None;
+        }
+        rest.push(Section {
+            name: section.name.clone(),
+            start: section.start - shift,
+            end: section.end - shift,
+        });
+        spans.push(*span);
+    }
+    (!rest.is_empty()).then_some((rest, spans))
+}
+
+/// The cues on the arranged clock (see the module doc for an opening Click), or why that cannot be said. `lead_in` is the number of
+/// opening Click / Count Off sections ([`super::click_lead_in`]); zero is a song with no Click, read by [`repair`]. `map` is `None`
+/// where the song file is not at hand (the preview): the names cannot be scored, so a clock that only the names could tell is
+/// `ClockUnknown` there, and the caller says nothing about it. The check that no cue lies inside a Click (on the played clock) is
+/// made here, so the preview and the follower cannot disagree about it.
+pub fn repair_for(
+    map: Option<&SongMap>,
+    sections: &[Section],
+    original: &[Option<(f64, f64)>],
+    cues: &[LyricCue],
+    lead_in: usize,
+) -> Result<Clocked, CueProblem> {
+    let cues = sorted_by_time(cues.to_vec());
+    let plain = Clocked {
+        cues: cues.clone(),
+        repaired: false,
+        strays: 0,
+    };
+    if lead_in == 0 {
+        return match map {
+            Some(map) => repair(map, sections, original, &cues),
+            None => Ok(plain),
+        };
+    }
+    let checked = |clocked: Clocked| {
+        if click_has_cues(&sections[..lead_in.min(sections.len())], &clocked.cues) {
+            Err(CueProblem::ClickNotLeadIn)
+        } else {
+            Ok(clocked)
+        }
+    };
+    let inserted = inserted_by_click(sections, lead_in);
+    let (Some(end), Some((rest, spans))) = (
+        sections.last().map(|s| s.end),
+        after_click(sections, original, lead_in).filter(|_| inserted > EPS),
+    ) else {
+        // No original times: nothing says the list is on another clock, it is read as it is (as for any song).
+        return checked(match map {
+            Some(map) => repair(map, sections, original, &cues)?,
+            None => plain,
+        });
+    };
+    // The list on the recording's clock, as the played clock has it: through the cuts (if any), then the Click in front.
+    let (original_cues, strays) = match edit_of(&rest, &spans) {
+        Edit::Cuts(segments) => {
+            let mut strays = 0;
+            let mut out = Vec::with_capacity(cues.len());
+            for cue in &cues {
+                match to_arranged(&segments, cue.time_s) {
+                    Some(time_s) => out.push(LyricCue {
+                        time_s: time_s + inserted,
+                        slide: cue.slide,
+                    }),
+                    None => strays += 1,
+                }
+            }
+            (out, strays)
+        }
+        Edit::None | Edit::Other => (
+            cues.iter()
+                .map(|c| LyricCue {
+                    time_s: c.time_s + inserted,
+                    slide: c.slide,
+                })
+                .collect(),
+            0,
+        ),
+    };
+    let original_clock = || {
+        checked(Clocked {
+            cues: sorted_by_time(original_cues.clone()),
+            repaired: true,
+            strays,
+        })
+    };
+    // A cue later than the song's end cannot be on that clock.
+    let played_past = cues.iter().find(|c| c.time_s >= end);
+    let original_past = original_cues.iter().any(|c| c.time_s >= end);
+    match (played_past, original_past) {
+        (Some(cue), true) => {
+            return Err(CueProblem::AfterEnd {
+                time_s: cue.time_s,
+                slide: cue.slide,
+            })
+        }
+        (Some(_), false) => return original_clock(),
+        (None, true) => return checked(plain),
+        (None, false) => {}
+    }
+    let Some(map) = map else {
+        return Err(CueProblem::ClockUnknown);
+    };
+    let as_is: Vec<(f64, u32)> = cues.iter().map(|c| (c.time_s, c.slide)).collect();
+    let moved: Vec<(f64, u32)> = original_cues.iter().map(|c| (c.time_s, c.slide)).collect();
+    let (a, b) = (fit(map, sections, &as_is), fit(map, sections, &moved));
+    if b > 0.0 && b >= 2.0 * a {
+        return original_clock();
+    }
+    if a > 0.0 && a >= 2.0 * b {
+        return checked(plain);
+    }
+    // Moving a list by the Click's few seconds only changes the verdict of the cues near the section starts (a section's first slide
+    // is sent early), so the shares above seldom differ by a factor of two even when one reading is plainly wrong (Angels: 68 % and
+    // 96 %). The cues that are in the wrong section are what tells the clocks apart: a reading is refused when it has at least
+    // [`MIN_CUES`] of them and twice as many as the other.
+    let bad = |readings: &[(f64, u32)]| {
+        let (matched, counted) = score(map, sections, readings);
+        counted - matched
+    };
+    let (played_bad, original_bad) = (bad(&as_is), bad(&moved));
+    if played_bad >= MIN_CUES && played_bad >= 2 * original_bad {
+        return original_clock();
+    }
+    if original_bad >= MIN_CUES && original_bad >= 2 * played_bad {
+        return checked(plain);
+    }
+    match (plausible_tail(end, &as_is), plausible_tail(end, &moved)) {
+        (true, false) => checked(plain),
+        (false, true) => original_clock(),
+        _ => Err(CueProblem::ClockUnknown),
+    }
+}
+
+/// Whether the song goes on after its last cue for no longer than an Ending slide's tail.
+fn plausible_tail(end: f64, readings: &[(f64, u32)]) -> bool {
+    readings
+        .iter()
+        .map(|(t, _)| *t)
+        .reduce(f64::max)
+        .is_some_and(|last| (0.0..=MAX_TAIL_S).contains(&(end - last)))
 }
 
 #[cfg(test)]

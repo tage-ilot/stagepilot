@@ -83,8 +83,12 @@ pub struct WantedSong {
 }
 
 impl WantedSong {
+    /// The opening Click / Count Off sections, or why the Click is refused. The Click check is the follower's own
+    /// ([`crate::follow::clock::repair_for`]); the preview has no song file to score the cue list's clock by names, so it refuses
+    /// only what that function proves without one (a cue inside the Click on the played clock) and says nothing about a clock it
+    /// cannot decide: whether the song can be followed is the Auto-Presenter verdict's to say, as for any song.
     pub(super) fn click_lead_in(&self) -> Result<usize, crate::follow::CueProblem> {
-        use crate::follow::{click_has_cues, click_lead_in, CueProblem};
+        use crate::follow::{click_lead_in, clock, CueProblem};
         let count = click_lead_in(self.sections.iter().map(String::as_str))?;
         if count > 0 {
             let timed = self.follow.as_ref();
@@ -92,7 +96,13 @@ impl WantedSong {
                 && timed.is_none_or(|song| song.cues.len() != self.cues.len()))
                 || timed.is_some_and(|song| {
                     !song.sections.iter().map(|s| &s.name).eq(&self.sections)
-                        || click_has_cues(&song.sections[..count], &song.cues)
+                        || clock::repair_for(
+                            None,
+                            &song.sections,
+                            &song.original,
+                            &song.cues,
+                            count,
+                        ) == Err(CueProblem::ClickNotLeadIn)
                 })
             {
                 return Err(CueProblem::ClickNotLeadIn);

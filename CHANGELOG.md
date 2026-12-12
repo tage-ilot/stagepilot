@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **A song with an opening Click whose Playback cues were made while it was not loaded (Angels) is no longer refused, and the Auto-Presenter can follow it.** Playback's click track in front of the song is not part of the recording, so cues made on the recording's clock were wrongly read as lying inside the Click: the preview said "Click is not part of the opening count-in or has lyric cues" and the Auto-Presenter would have refused it too. StagePilot now takes the Click's length off, reads the clock as for any other song, and puts it back, so the first slide fires just before the first Intro (7.6 s on the real Angels, not inside the Click). A cue that really lies inside the Click, a Click later in the song, and a song whose clock cannot be told are still not followed; the preview, which has no song file, lets a song in unless it can prove the Click has a cue, and the Auto-Presenter verdict says whether it can be followed.
+
 ## [2.47.0] - 2026-12-12
 
 StagePilot 2.47.0 lets Presenter Link add songs that start with a Playback "Click" lead-in (such as Angels), explains more clearly why ProPresenter refused a playlist change, and makes the add job report its steps and their times honestly.
