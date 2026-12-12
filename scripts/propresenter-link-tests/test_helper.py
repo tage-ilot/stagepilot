@@ -588,6 +588,39 @@ class PlaylistAddAnswer(unittest.TestCase):
         self.assertEqual(self.ask("ADDED"), {"moved": False})
         self.assertEqual(self.ask("ADDED|"), {"moved": False})
 
+    def test_a_script_that_stopped_itself_says_it_was_too_slow_and_where_it_was(self):
+        """BUILD-26A: ERR|slow|<where> is one sentence (the limit, the second it stopped itself, where it was), the one StagePilot knows."""
+        with self.assertRaises(ppl.Refused) as caught:
+            self.ask("ERR|slow|pressing Down in the Add to list (menu level 2), key 3 of 5")
+        said = caught.exception
+        self.assertEqual((said.status, said.code), (502, "screen"))
+        self.assertTrue(said.message.startswith("ProPresenter's screen was too slow: "), said.message)
+        self.assertIn("300 seconds", said.message)
+        self.assertIn("240 seconds", said.message)
+        self.assertIn("key 3 of 5", said.message)
+        self.assertNotIn("did not answer", said.message)
+        self.assertNotIn("stopped at the step", said.message)
+
+    def test_the_self_stop_is_the_one_in_the_script_and_below_the_limit(self):
+        script = ppl.SCRIPTS["playlist_add.applescript"]
+        self.assertIn("property slowAfter : %d" % ppl.PLAYLIST_ADD_SELF_STOP_S, script)
+        self.assertLess(ppl.PLAYLIST_ADD_SELF_STOP_S, ppl.PLAYLIST_ADD_TIMEOUT_S)
+
+    def test_a_script_that_was_cut_off_says_so_and_a_control_character_never_reaches_the_text(self):
+        from unittest import mock
+        import subprocess as sp
+        with mock.patch.object(ppl.subprocess, "run", side_effect=sp.TimeoutExpired("osascript", 300)), mock.patch.object(ppl, "script_path", return_value="/x"):
+            with self.assertRaises(ppl.Refused) as caught:
+                ppl.run_script("playlist_add.applescript", [], 300)
+            self.assertTrue(caught.exception.message.startswith(ppl.SLOW_WORDS), caught.exception.message)
+            self.assertIn("300 seconds", caught.exception.message)
+            self.assertIn("Esc", caught.exception.message)
+            with self.assertRaises(ppl.Refused) as other:
+                ppl.run_script("select_library.applescript", [], 30)
+            self.assertEqual(other.exception.message, "ProPresenter did not answer on screen in time.")
+        self.assertNotIn("\x07", ppl.slow_words("a\x07b"))
+        self.assertIn("while working", ppl.slow_words(""))
+
 
 if __name__ == "__main__":
     unittest.main()

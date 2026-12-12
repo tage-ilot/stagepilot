@@ -1671,6 +1671,48 @@ async fn when_no_copy_can_be_added_nothing_is_written_nothing_is_reported_added_
     );
 }
 
+/// BUILD-26A: a screen add that stopped itself as too slow (`ERR|slow|...`) says so in the job's words, with the limit and where it was.
+/// Nothing was added and the next song would be as slow (up to 5 minutes each), so the job stops there and the songs left wait with the
+/// same words; it is not the generic \"did not answer\".
+#[tokio::test]
+async fn a_screen_add_that_was_too_slow_says_so_stops_the_job_and_is_not_a_did_not_answer() {
+    let rig = no_id_rig();
+    let said = stagepilot_propresenter::link::screen::parse_playlist_add_answer(
+        "ERR|slow|pressing Down in the Add to list (menu level 2), key 3 of 5",
+    )
+    .unwrap_err();
+    rig.host.fail_screen_adds(Some(said));
+    let songs = mixed_songs()[..2].to_vec();
+    let report = apply(&rig, &request(&rig, songs)).await;
+    assert_eq!(
+        report.outcome,
+        ApplyOutcome::NeedsLibraryOpen,
+        "{report:#?}"
+    );
+    let tried = rig
+        .host
+        .calls()
+        .iter()
+        .filter(|c| c.starts_with("playlist_add_by_screen("))
+        .count();
+    assert_eq!(
+        tried, 1,
+        "the second song was not tried after a slow screen"
+    );
+    for song in &report.songs {
+        assert_eq!(song.status, SongStatus::NotLoaded, "{}", song.ref_id);
+        assert!(
+            song.text.starts_with("ProPresenter's screen was too slow"),
+            "{}",
+            song.text
+        );
+        assert!(song.text.contains("300 seconds"), "{}", song.text);
+        assert!(song.text.contains("key 3 of 5"), "{}", song.text);
+        assert!(!song.text.contains("did not answer"), "{}", song.text);
+    }
+    assert!(rig.api.puts().is_empty(), "the playlist was not written");
+}
+
 #[tokio::test]
 async fn a_copy_that_was_never_listed_is_not_sent_to_the_screen_and_keeps_the_open_the_library_message(
 ) {

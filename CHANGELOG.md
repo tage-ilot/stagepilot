@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **Adding a song through ProPresenter's own screen reads ProPresenter's window far less, so it no longer runs out of its 5 minutes.** One song took longer than the 5 minutes the step may use and was never added, although ProPresenter's menu was open on the right song: StagePilot read ProPresenter's whole window again before every key it pressed (about 38 seconds each on the iMac). It now reads the window twice and looks for the menu once. Every key is still pressed only while ProPresenter's right-click menu is really open, and that is checked again right before Return. When the screen is still too slow, the step stops itself after 4 minutes, closes the menu it opened and says "ProPresenter's screen was too slow" and where it had got to (for example "pressing Down in the Add to list (menu level 2), key 3 of 5"), instead of "ProPresenter did not answer". The job also says how long the step may take (up to 5 minutes). The ProPresenter Link helper is now version 0.1.8. How much faster it is on the real ProPresenter has not been measured yet.
+
 ## [2.47.0] - 2026-12-12
 
 StagePilot 2.47.0 lets Presenter Link add songs that start with a Playback "Click" lead-in (such as Angels), explains more clearly why ProPresenter refused a playlist change, and makes the add job report its steps and their times honestly.

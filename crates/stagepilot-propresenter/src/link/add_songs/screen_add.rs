@@ -20,7 +20,9 @@ use super::apply::{
 use super::plan::{item_name, items_of};
 use super::{AddSongs, Plan};
 use crate::link::api::{retry_while_unauthorised, ApiError, FocusedItem};
-use crate::link::screen::{log_screen_step, main_window_words};
+use crate::link::screen::{
+    is_slow, log_screen_step, main_window_words, PLAYLIST_ADD_LIMIT_S, PLAYLIST_ADD_SELF_STOP_S,
+};
 use crate::link::{LinkError, ScreenAdd, ScreenSelect};
 use serde_json::Value;
 
@@ -76,6 +78,15 @@ pub(super) enum AddCheck {
     Unchanged,
     /// Something else changed. ProPresenter's state is not known: nothing more is done.
     Other,
+}
+
+/// What the job's row says while one song is added through the screen: how long it may take.
+pub(super) fn running_words(name: &str) -> String {
+    format!(
+        "Adding \"{name}\" through ProPresenter's screen. This step may take up to {} minutes; when it is not done after {} minutes it stops itself and says where it was.",
+        PLAYLIST_ADD_LIMIT_S.div_ceil(60),
+        PLAYLIST_ADD_SELF_STOP_S / 60
+    )
 }
 
 /// Compares the playlist before and after one add. Names are compared whole: "Holy Forever" is not "Holy Forever (1)".
@@ -343,7 +354,7 @@ impl AddSongs {
                 Some(ref_id),
                 Step::Playlist,
                 StepState::Running,
-                format!("Adding \"{name}\" through ProPresenter's screen."),
+                running_words(&name),
             );
             let asked = ScreenAdd {
                 library: library_of(job.plan, ref_id).to_string(),
@@ -418,6 +429,13 @@ impl AddSongs {
                     // Not added, and nothing in the playlist changed. With nothing live either, the next song is tried.
                     let words = match (&live, &script_said) {
                         (Some(live), _) => format!("{live} The song was not added."),
+                        // Too slow: nothing was added and the script closed its menu, but the next song would be as slow (up to
+                        // PLAYLIST_ADD_LIMIT_S seconds each): the job stops here and the songs left wait, said in the same words.
+                        (None, Some(error)) if is_slow(error) => {
+                            let words = format!("{} The song was not added.", error.words());
+                            stopped = Some(words.clone());
+                            words
+                        }
                         (None, Some(error)) => match self.screen_reason_of(&error.words()).await {
                             // The screen cannot be used at all: said in the words of the job, and the songs left wait.
                             Some(block) => {
@@ -995,9 +1013,24 @@ impl AddSongs {
 
 #[cfg(test)]
 mod tests {
-    use super::{classify_add, menu_problem, AddCheck};
+    use super::{classify_add, menu_problem, running_words, AddCheck};
     use crate::link::api::{LibraryRef, PlaylistRef};
     use serde_json::{json, Value};
+
+    /// BUILD-26A: the job's row says how long the on-screen step may take (the limit, in minutes) and when it stops itself.
+    #[test]
+    fn the_row_of_a_song_added_on_screen_says_how_long_the_step_may_take() {
+        let said = running_words("Holy (2)");
+        assert!(
+            said.starts_with("Adding \"Holy (2)\" through ProPresenter's screen."),
+            "{said}"
+        );
+        assert!(said.contains("up to 5 minutes"), "{said}");
+        assert!(
+            said.contains("not done after 4 minutes it stops itself and says where it was"),
+            "{said}"
+        );
+    }
 
     fn items(names: &[&str]) -> Vec<Value> {
         names.iter().map(|n| json!({"id": {"name": n}})).collect()

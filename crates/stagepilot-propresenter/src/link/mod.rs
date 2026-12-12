@@ -219,6 +219,10 @@ impl LinkError {
                 "The file arrived changed (its checksum does not match). Nothing was added."
                     .to_string()
             }
+            // The add that was too slow says so in its own sentence (see `screen::slow_words`), not as a step that stopped.
+            Self::Screen { message, .. } if message.starts_with(screen::SLOW_WORDS) => {
+                message.clone()
+            }
             Self::Screen { step, message } => {
                 format!("The import stopped at the step \"{step}\": {message}")
             }

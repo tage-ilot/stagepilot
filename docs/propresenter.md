@@ -270,7 +270,7 @@ number of libraries (`GET /v1/libraries`) and the folder of the screen programs;
 odd counts stop with nothing added (a wrong count would choose a library). The playlist is always read back and a song is reported
 as added only when it is in the planned place. Measured on the iMac: about 25 s per song. A copy that could not be added
 keeps the `not_opened` status and its hand-written sentence, after the reason. Windows keeps the old message and no screen step is
-tried. The helper has the same steps as `POST /playlist-add` (helper 0.1.6, which also takes `libraries` and answers `not_moved` with the reason a song was not moved).
+tried. The helper has the same steps as `POST /playlist-add` (helper 0.1.6 and later, which also takes `libraries` and answers `not_moved` with the reason a song was not moved).
 
 **No key without a menu (BUILD-22D).** On the rig (2026-12-09, a library of 24 rows of which the list showed 15) the right click landed below
 the list, no menu opened, and the Down/Right/Return keys that followed went to ProPresenter's main window and started a slide and a
@@ -289,8 +289,38 @@ playlist that did not change) is reported for that song with "The song was not a
 the next song; a playlist that changed in another way, a timeout or a refusal by macOS ends the job because ProPresenter's state is
 not known. (5) After every screen step StagePilot reads `GET /v1/status/layers`: when a layer that shows something to the room
 (`slide`, `media`, `announcements`, `props`, `messages`) is live, the job stops, clears nothing (someone may be live) and says
-"ProPresenter put something on the output while StagePilot was adding songs" with the song's name. Because the menu is checked before
-every key and the check reads the whole window's screen tree, an add takes longer than the 25 s measured before (the timeouts are 300 s).
+"ProPresenter put something on the output while StagePilot was adding songs" with the song's name. Every key is still checked
+against an open menu (see "The screen add's time budget" next).
+
+**The screen add's time budget (BUILD-26A).** On the iMac (ProPresenter 19.0.1, 2026-12-12) one add ran past its 300 s: the menu check read
+the role of every element of the window (598 elements; System Events answers about 64 ms per element, so one such read is about 38 s)
+before EVERY key (Down, Right, Down x N, Return) and the row searches read the whole window four more times: 8 reads plus N, over 300 s.
+The script was right (the menu was open on the right row with the playlist highlighted when it was cut off), only too slow. Now, counted
+in the script's text and held by a test (`a_run_of_the_playlist_script_reads_the_whole_window_at_most_twice_and_looks_for_the_menu_once`):
+(1) **two whole-window reads per add**: the first finds the song's row and the playlist's row in ONE pass (`rowsNamedMany`), the second
+(after the playlist was selected) finds the song's row and the item it goes after in one pass, and the places of the second are asked
+for again one row at a time instead of by a third read; a move-only run (the song is already in) has the second read only, plus one for the
+playlist's row; (2) **one look for the menu** after the right click: it reads the elements in order and stops at the first `AXMenu`
+(the first of six is at place 170 of 598), and remembers that element; (3) **every key** (Down, Right, each Down, Return, and Escape
+when closing) still goes through `pressMenuKey`, which checks that ProPresenter is in front and asks the remembered menu element whether
+it still says `AXMenu` (one question, about 0.1 s). When that element is gone or cannot be read the answer is "closed" and the whole
+window is looked at again (so a menu that moved is found, and one that closed is not taken for open): this can only make a check slower,
+never let a key through without a menu. What the new check can miss that the old one could not: nothing for the question "is any
+context menu open"; it asks one menu where the old one counted all of them. By the numbers: 2 reads (about 76 s) + the look (about 11 s)
+is about 90 s a song where the old script needed 304 s and more (8 reads of 38 s; the card measured a timeout at 300 002 ms). Not measured
+by StagePilot (needs the rig): the real number of reads of the old script per run (counted from the code: 4 row reads + 1 for the menu
+after the click + 3 + N for the keys = 8 + N, N = (libraries - 1) + the playlist's place), and the real time of the new one.
+
+**It says when it was too slow.** The script stops itself after 240 s (`property slowAfter`, checked every 20 elements of a read, before
+every scroll turn, before the right click, before every key and right before Return) with `ERR|slow|<where it was>`, after trying to close the menu it
+opened, and the job says: *ProPresenter's screen was too slow: the on-screen add may take up to 300 seconds, and it stopped itself after
+240 seconds while pressing Down in the Add to list (menu level 2), key 3 of 5. It tried to close any menu it had opened. The song was not
+added.* (level 1 is the row's right-click menu, level 2 is its Add to list). The playlist is still read back, so a song that did go in is
+reported as added; when it did not, the job stops (a slow screen is slow for the next song too) and the songs left wait with the same
+words. A run that is cut off at 300 s anyway (a read that never returns) says *...did not finish within 300 seconds and was stopped. A
+right-click menu may still be open in ProPresenter; press Esc there before trying again.* The job's row for each song says how long it
+may take (*up to 5 minutes; when it is not done after 4 minutes it stops itself and says where it was*). The 300 s limit itself is not
+raised. The helper (0.1.8) has the same script and the same sentences; the scripts and its copy are kept equal by a test.
 
 **What the log says (BUILD-20).** Every screen step is written to the backend log at info level, so a run that left a song in the wrong
 place can be read afterwards (the 12/2 run left no line): `presenter_link_screen_step` with `step` (the script or program:
