@@ -145,6 +145,21 @@ mod tests {
         assert!(NO_WINDOW_WORDS.contains("Window > ProPresenter"));
     }
 
+    /// BUILD-26A: a slow add is a reason of that one step; it is never taken for a locked screen, a missing window or a missing
+    /// permission (which would stop every screen step and name the wrong button).
+    #[test]
+    fn a_slow_add_is_not_a_reason_that_holds_for_every_screen_step() {
+        use crate::link::screen::{cut_off_words, slow_words};
+        for text in [
+            slow_words("the Add to list (menu level 2), Down key 3 of 5"),
+            slow_words("looking at the window for the song's row (nothing was pressed yet)"),
+            cut_off_words(),
+        ] {
+            assert!(classify_screen_words(&text, None).is_none(), "{text}");
+            assert!(classify_screen_words(&text, Some(true)).is_none(), "{text}");
+        }
+    }
+
     #[test]
     fn a_missing_window_is_the_lock_only_when_the_screen_is_locked() {
         let said = "The library row was not found on screen (step \"open the main window\": ProPresenter's main window did not open.).";

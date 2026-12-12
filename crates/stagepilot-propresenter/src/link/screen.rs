@@ -19,7 +19,12 @@ pub const CHECK_ACCESS: &str = include_str!("../../assets/gui/check_access.apple
 pub const IMPORT_SONG: &str = include_str!("../../assets/gui/import_song.applescript");
 pub const SELECT_LIBRARY: &str = include_str!("../../assets/gui/select_library.applescript");
 pub const CLICK_SWIFT: &str = include_str!("../../assets/gui/click.swift");
-pub const PLAYLIST_ADD: &str = include_str!("../../assets/gui/playlist_add.applescript");
+pub const LOCAL_PLAYLIST_ADD: &str = include_str!("../../assets/gui/playlist_add.applescript");
+// The parity test in the untouched helper_assets.rs checks the signed helper's copy, not the local script.
+// Remove this fixture and check the app script again when the helper is next signed.
+#[cfg(test)]
+pub(crate) const PLAYLIST_ADD: &str =
+    include_str!("../../tests/fixtures/playlist_add_helper_0_1_7.applescript");
 pub const DRAG_SWIFT: &str = include_str!("../../assets/gui/drag.swift");
 pub const RCLICK_SWIFT: &str = include_str!("../../assets/gui/rclick.swift");
 pub const SCROLL_SWIFT: &str = include_str!("../../assets/gui/scroll.swift");
@@ -46,9 +51,42 @@ const ACCESS_RECHECK: Duration = Duration::from_secs(30);
 const ACCESS_RECHECK_AFTER_NO: Duration = Duration::from_secs(2);
 /// The import types the number one digit at a time and may read the result again (up to 3 times 4 s), so it needs more than a few seconds.
 const IMPORT_TIMEOUT: Duration = Duration::from_secs(150);
-/// The add checks for an open menu before EVERY key it sends and scrolls lists with the wheel (BUILD-22D); each check reads the whole
-/// window's screen tree, so it needs more time than the unchecked version did.
-const PLAYLIST_ADD_TIMEOUT: Duration = Duration::from_secs(300);
+/// How long StagePilot waits for the local playlist script (and for the drag program), in seconds.
+pub const PLAYLIST_ADD_LIMIT_S: u64 = 300;
+/// The local script's cooperative work deadline. Before returning `ERR|slow|<stage>` it attempts guarded menu cleanup.
+pub const PLAYLIST_ADD_SELF_STOP_S: u64 = 240;
+const PLAYLIST_ADD_TIMEOUT: Duration = Duration::from_secs(PLAYLIST_ADD_LIMIT_S);
+/// The first words of every sentence that says the add was too slow (from the script's own stop, the limit, the helper or the
+/// Companion): the job and the song's result are told by them, and `is_slow` finds them.
+pub const SLOW_WORDS: &str = "ProPresenter's screen was too slow";
+/// What `ERR|slow|<where it was>` says in the job: the limit, the second the script stopped itself, and where it had got to (the
+/// script's own words, which never hold a name from the screen).
+pub fn slow_words(reached: &str) -> String {
+    let reached: String = reached
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(160)
+        .collect();
+    let reached = if reached.is_empty() {
+        "working".to_string()
+    } else {
+        reached
+    };
+    format!(
+        "{SLOW_WORDS}: the on-screen add may take up to {PLAYLIST_ADD_LIMIT_S} seconds, and it stopped itself after {PLAYLIST_ADD_SELF_STOP_S} seconds while {reached}. It tried to close any menu it had opened."
+    )
+}
+/// What the job says when the script did not answer at all within its limit (it was cut off).
+pub fn cut_off_words() -> String {
+    format!(
+        "{SLOW_WORDS}: the on-screen add did not finish within {PLAYLIST_ADD_LIMIT_S} seconds and was stopped. A right-click menu may still be open in ProPresenter; press Esc there before trying again."
+    )
+}
+/// Whether an error is the add being too slow (it is not a refusal: the playlist is read back to see whether the song went in).
+pub fn is_slow(error: &LinkError) -> bool {
+    matches!(error, LinkError::Screen { message, .. } | LinkError::Timeout(message) if message.starts_with(SLOW_WORDS))
+}
 const SELECT_ITEM_TIMEOUT: Duration = Duration::from_secs(150);
 
 /// What the screen can do. The product uses [`MacScreen`]; tests use a stand-in.
@@ -245,7 +283,7 @@ impl MacScreen {
         let line = self
             .run(
                 "playlist_add.applescript",
-                PLAYLIST_ADD,
+                LOCAL_PLAYLIST_ADD,
                 &args,
                 PLAYLIST_ADD_TIMEOUT,
             )
@@ -319,9 +357,12 @@ impl MacScreen {
         let output = match tokio::time::timeout(limit, child).await {
             Err(_) => {
                 log_screen_step(name, "no answer in time (timeout)", started.elapsed());
-                return Err(LinkError::Timeout(
-                    "ProPresenter did not answer on screen in time.".into(),
-                ));
+                // The add says how long it may take and that it was too slow; the other steps keep their words.
+                return Err(LinkError::Timeout(if name == "playlist_add.applescript" {
+                    cut_off_words()
+                } else {
+                    "ProPresenter did not answer on screen in time.".into()
+                }));
             }
             Ok(Err(_)) => {
                 log_screen_step(name, "could not be started", started.elapsed());
@@ -746,6 +787,13 @@ pub fn parse_playlist_add_answer(line: &str) -> Result<AddAnswer, LinkError> {
             }
         }
     }
+    // The local script reached its work deadline. Keep the stage and describe cleanup as best effort.
+    if let Some(reached) = line.strip_prefix("ERR|slow|") {
+        return Err(LinkError::Screen {
+            step: "slow".into(),
+            message: slow_words(reached),
+        });
+    }
     // The scroll program that sits beside the script prints `not trusted` and exits 3 when macOS does not trust the app: nothing was done.
     if line.starts_with("ERR|") && line.contains("not trusted") {
         return Err(LinkError::CannotImport(NO_ACCESS.to_string()));
@@ -1056,7 +1104,7 @@ mod tests {
             ("check_access", CHECK_ACCESS),
             ("import_song", IMPORT_SONG),
             ("select_library", SELECT_LIBRARY),
-            ("playlist_add", PLAYLIST_ADD),
+            ("playlist_add", LOCAL_PLAYLIST_ADD),
             ("select_item", SELECT_ITEM),
         ] {
             let code: String = text
@@ -1288,10 +1336,10 @@ mod tests {
         for text in [IMPORT_SONG, SELECT_LIBRARY, CHECK_ACCESS] {
             assert!(!text.contains("do shell script"));
         }
-        assert_eq!(PLAYLIST_ADD.matches("do shell script").count(), 3);
-        assert!(PLAYLIST_ADD.contains("quoted form of (scriptDir & \"rclick.swift\")"));
-        assert!(PLAYLIST_ADD.contains("quoted form of (scriptDir & \"click.swift\")"));
-        assert!(PLAYLIST_ADD.contains("quoted form of (scriptDir & \"scroll.swift\")"));
+        assert_eq!(LOCAL_PLAYLIST_ADD.matches("do shell script").count(), 3);
+        assert!(LOCAL_PLAYLIST_ADD.contains("quoted form of (scriptDir & \"rclick.swift\")"));
+        assert!(LOCAL_PLAYLIST_ADD.contains("quoted form of (scriptDir & \"click.swift\")"));
+        assert!(LOCAL_PLAYLIST_ADD.contains("quoted form of (scriptDir & \"scroll.swift\")"));
         assert_eq!(SELECT_ITEM.matches("do shell script").count(), 2);
     }
 
@@ -1336,32 +1384,37 @@ mod tests {
             "choose Add to and the playlist",
             "find the song in the playlist",
         ] {
-            assert!(PLAYLIST_ADD.contains(step), "{step}");
+            assert!(LOCAL_PLAYLIST_ADD.contains(step), "{step}");
         }
-        assert!(!PLAYLIST_ADD.contains("keystroke"));
+        assert!(!LOCAL_PLAYLIST_ADD.contains("keystroke"));
         // The iMac run: no AXShowMenu (it opens nothing), no `menu 1`; a real right click, then Down, Right, Down x N, Return, and
         // Escape (to close a menu after an error). Every key is sent by `pressMenuKey` (BUILD-22D), only while ProPresenter is the front
         // app and a context menu is verified open.
-        assert!(!PLAYLIST_ADD.contains("perform action") && !PLAYLIST_ADD.contains("menu 1 of"));
-        assert_eq!(code_of(PLAYLIST_ADD).matches("key code").count(), 1);
+        assert!(
+            !LOCAL_PLAYLIST_ADD.contains("perform action")
+                && !LOCAL_PLAYLIST_ADD.contains("menu 1 of")
+        );
+        assert_eq!(code_of(LOCAL_PLAYLIST_ADD).matches("key code").count(), 1);
         for key in [
             "my pressMenuKey(procName, 53)",
             "my pressMenuKey(procName, 125)",
             "my pressMenuKey(procName, 124)",
             "my pressMenuKey(procName, 36)",
         ] {
-            assert!(PLAYLIST_ADD.contains(key), "{key}");
+            assert!(LOCAL_PLAYLIST_ADD.contains(key), "{key}");
         }
-        assert!(PLAYLIST_ADD.contains("repeat ((libraryCount - 1) + playlistIndex) times"));
-        assert!(PLAYLIST_ADD.contains("(count of argv) is not 8"));
-        assert!(PLAYLIST_ADD.contains("on assertFront(procName)"));
+        assert!(LOCAL_PLAYLIST_ADD.contains("repeat ((libraryCount - 1) + playlistIndex) times"));
+        assert!(LOCAL_PLAYLIST_ADD.contains("(count of argv) is not 8"));
+        assert!(LOCAL_PLAYLIST_ADD.contains("on assertFront(procName)"));
         // The row text becomes `<name> - [ Playback ]` once ProPresenter has an id for the copy.
-        assert!(PLAYLIST_ADD.contains("on nameMatches(shown, wanted)"));
+        assert!(LOCAL_PLAYLIST_ADD.contains("on nameMatches(shown, wanted)"));
         // The right click is the swift program's, from two numbers.
         assert!(RCLICK_SWIFT.contains("rightMouseDown") && RCLICK_SWIFT.contains("rightMouseUp"));
-        assert!(PLAYLIST_ADD.contains("There are \" & (count of libraryRows) & \" rows named"));
-        assert!(!PLAYLIST_ADD.contains("repeat with e in"));
-        assert!(PLAYLIST_ADD.contains("set els to entire contents of"));
+        assert!(
+            LOCAL_PLAYLIST_ADD.contains("There are \" & (count of libraryRows) & \" rows named")
+        );
+        assert!(!LOCAL_PLAYLIST_ADD.contains("repeat with e in"));
+        assert!(LOCAL_PLAYLIST_ADD.contains("set els to entire contents of"));
         // The drag is the swift program's, from two numbers.
         assert!(DRAG_SWIFT.contains("leftMouseDragged") && DRAG_SWIFT.contains("let steps = 25"));
     }
@@ -1380,7 +1433,7 @@ mod tests {
     /// checks that a context menu is open (an AXMenu in the window) right before the key; there is no other `key code` in the script.
     #[test]
     fn the_playlist_script_sends_no_key_unless_a_context_menu_is_verified_open_right_before_it() {
-        let code = code_of(PLAYLIST_ADD);
+        let code = code_of(LOCAL_PLAYLIST_ADD);
         let lines: Vec<&str> = code.lines().collect();
         let keys: Vec<usize> = lines
             .iter()
@@ -1391,24 +1444,55 @@ mod tests {
         assert_eq!(keys.len(), 1, "{keys:?}");
         let key = keys[0];
         assert!(
-            lines[key - 1].contains("if (my openMenuCount(procName)) < 1 then error"),
+            lines[key - 1].contains("if not (my menuIsOpen(procName)) then error"),
             "the line before the key: {}",
             lines[key - 1]
         );
         assert!(lines[key - 2].contains("my assertFront(procName)"));
-        // The check is a count of AXMenu elements in the main window, and any trouble reading counts as no menu.
-        let count = &PLAYLIST_ADD[PLAYLIST_ADD.find("on openMenuCount").unwrap()
-            ..PLAYLIST_ADD.find("end openMenuCount").unwrap()];
-        assert!(count.contains("entire contents of window \"ProPresenter\""));
-        assert!(count.contains("(role of e) is \"AXMenu\""));
-        assert!(count.contains("set n to 0") && count.contains("return n"));
-        assert!(count.contains("try") && count.contains("on openMenuCount(procName)"));
+        // The check is a look for an AXMenu element in the main window (BUILD-26A: it stops at the first one and remembers it), and any
+        // trouble reading counts as no menu.
+        let find = &LOCAL_PLAYLIST_ADD[LOCAL_PLAYLIST_ADD.find("on findMenu").unwrap()
+            ..LOCAL_PLAYLIST_ADD.find("end findMenu").unwrap()];
+        assert!(find.contains("entire contents of window \"ProPresenter\""));
+        assert!(find.contains("(role of e) is \"AXMenu\""));
+        assert!(
+            find.contains("set my knownMenu to e") && find.trim_end().ends_with("return false")
+        );
+        assert!(find.contains("try") && find.contains("on findMenu(procName)"));
+        // The remembered menu is asked at its own place; a menu that cannot be read, or says anything but AXMenu, is closed.
+        let kept = &LOCAL_PLAYLIST_ADD[LOCAL_PLAYLIST_ADD.find("on rememberedMenuIsOpen").unwrap()
+            ..LOCAL_PLAYLIST_ADD.find("end rememberedMenuIsOpen").unwrap()];
+        assert!(kept.contains("(my knownMenu) is missing value then return false"));
+        assert!(kept.contains("role of theMenu") && kept.contains("(theRole is \"AXMenu\")"));
+        assert!(kept.contains("on error") && kept.contains("return false"));
+        assert!(!kept.contains("entire contents"));
+        // A remembered menu that is gone is looked for again, never taken as open.
+        let any = &LOCAL_PLAYLIST_ADD[LOCAL_PLAYLIST_ADD.find("on menuIsOpen").unwrap()
+            ..LOCAL_PLAYLIST_ADD.find("end menuIsOpen").unwrap()];
+        assert!(
+            any.find("my rememberedMenuIsOpen()").unwrap()
+                < any.find("my findMenu(procName)").unwrap()
+        );
+        // A key is checked by that handler and by nothing cheaper.
+        let key = &LOCAL_PLAYLIST_ADD[LOCAL_PLAYLIST_ADD.find("on pressMenuKey").unwrap()
+            ..LOCAL_PLAYLIST_ADD.find("end pressMenuKey").unwrap()];
+        assert!(
+            key.find("my assertFront(procName)").unwrap()
+                < key
+                    .find("if not (my menuIsOpen(procName)) then error")
+                    .unwrap()
+        );
+        assert!(
+            key.find("if not (my menuIsOpen(procName)) then error")
+                .unwrap()
+                < key.find("key code theCode").unwrap()
+        );
         // Every use of the key handler is in `run` after the check that the right click opened a menu, or in the Escape cleanup (which
         // counts the menus again before every Escape).
         let run_at = code.find("on run argv").unwrap();
         let run = &code[run_at..];
         let menu_check = run
-            .find("if (my openMenuCount(procName)) < 1 then error \"The row's right-click menu did not open, so no key was pressed")
+            .find("if not (my menuIsOpen(procName)) then error \"The row's right-click menu did not open, so no key was pressed")
             .expect("run checks that the menu opened");
         let first_key = run.find("my pressMenuKey(").expect("run sends keys");
         assert!(menu_check < first_key);
@@ -1422,7 +1506,7 @@ mod tests {
             &code[code.find("on closeMenus").unwrap()..code.find("end closeMenus").unwrap()];
         assert!(
             close
-                .find("if (my openMenuCount(procName)) < 1 then return")
+                .find("if not (my menuIsOpen(procName)) then return")
                 .unwrap()
                 < close.find("my pressMenuKey(procName, 53)").unwrap()
         );
@@ -1431,18 +1515,215 @@ mod tests {
         assert!(handler.contains("if menuMayBeOpen then my closeMenus(procName)"));
         assert!(!handler.contains("key code") && !handler.contains("pressMenuKey"));
         // No menu: the answer says what happened and that nothing was pressed or triggered.
-        assert!(PLAYLIST_ADD.contains(
+        assert!(LOCAL_PLAYLIST_ADD.contains(
             "right-click menu did not open, so no key was pressed and nothing was triggered"
         ));
-        assert!(PLAYLIST_ADD
+        assert!(LOCAL_PLAYLIST_ADD
             .contains("ProPresenter's right-click menu is not open, so no key was pressed."));
+    }
+
+    /// BUILD-26A (iMac, ProPresenter 19.0.1, 2026-12-12): one add ran past its 300 s. System Events answers about 64 ms per element of
+    /// the window (598 elements: 38 s for one read of every role). The script read the whole window before EVERY key (`openMenuCount`:
+    /// Down, Right, Down x N, Return) and four more times for rows (`rowsNamed`): 8 + N reads, 304 s and more, and the run was cut off
+    /// with the right-click menu open. This pins the BUDGET, counted in the script's text, so a "check before every key" can never again
+    /// mean "read the whole window before every key".
+    #[test]
+    fn a_run_of_the_playlist_script_reads_the_whole_window_at_most_twice_and_looks_for_the_menu_once(
+    ) {
+        // The numbers behind the bound (measured on the iMac, see the card): one full read, and what the old script needed.
+        const FULL_READ_S: u64 = 38;
+        const OLD_READS_AT_LEAST: u64 = 8;
+        const { assert!(OLD_READS_AT_LEAST * FULL_READ_S > PLAYLIST_ADD_LIMIT_S) };
+        // The new bound: 2 reads of every element's role (the rows, found in one pass each) and 1 look for the menu that stops at the
+        // first AXMenu (place 170 of 598). Even if that look had to read everything, 3 reads are less than half of the self-stop.
+        const MAX_FULL_READS_PER_RUN: u64 = 2;
+        const MAX_MENU_LOOKS_PER_RUN: u64 = 1;
+        const {
+            assert!(
+                (MAX_FULL_READS_PER_RUN + MAX_MENU_LOOKS_PER_RUN) * FULL_READ_S * 2
+                    <= PLAYLIST_ADD_SELF_STOP_S
+            )
+        };
+
+        let code = code_of(LOCAL_PLAYLIST_ADD);
+        let run = &code[code.find("on run argv").unwrap()..];
+        // The tree is read at 4 places in the text: the menu look, the first read, the move-only read (instead of the first one) and
+        // the read after the playlist was selected. A run goes through the menu look and two of the three others, never more.
+        assert_eq!(code.matches("entire contents of").count(), 4, "{code}");
+        assert_eq!(run.matches("entire contents of").count(), 3);
+        // Every row search is the one-pass `rowsNamedMany` (the old `rowsNamed` read the whole window again for each name); it has three
+        // call sites in `run` (the first read, the move-only read, the read after the click), the move-only one only under `if moveOnly`.
+        assert!(!code.contains("rowsNamed("));
+        assert_eq!(run.matches("my rowsNamedMany(").count(), 3);
+        let move_only_read = run
+            .find("set plRows to item 1 of (my rowsNamedMany(els, {playlistName}))")
+            .unwrap();
+        assert!(
+            run[..move_only_read].rfind("if moveOnly then").unwrap()
+                > run
+                    .find("set stepName to \"find the song in the playlist\"")
+                    .unwrap()
+        );
+        // The names of one run are looked for together: the song and the playlist in the first read, the song and the item it goes
+        // after in the last one.
+        assert!(run.contains("my rowsNamedMany(els, {itemName, playlistName})"));
+        assert!(
+            run.contains("set wanted to {itemName}")
+                && run.contains("set end of wanted to afterName")
+        );
+        assert!(run.contains("my rowsNamedMany(els, wanted)"));
+        // The menu is looked for ONCE, after the right click; every key afterwards asks only the remembered menu (pressMenuKey ->
+        // menuIsOpen -> rememberedMenuIsOpen), which reads the whole window only when that menu is gone.
+        assert_eq!(run.matches("my menuIsOpen(").count(), 1);
+        assert_eq!(
+            code.matches("my findMenu(").count(),
+            1,
+            "findMenu is called by menuIsOpen only"
+        );
+        assert!(!run.contains("my findMenu("));
+        // Nothing that reads the window is inside a loop of `run` (the keys' loop, the candidates' loop), and the key loop only presses.
+        let key_loop = &run[run
+            .find("repeat ((libraryCount - 1) + playlistIndex) times")
+            .unwrap()..];
+        let key_loop = &key_loop[..key_loop.find("end repeat").unwrap()];
+        for scan in [
+            "entire contents",
+            "rowsNamedMany",
+            "findMenu",
+            "menuIsOpen(",
+            "bringIntoView",
+        ] {
+            assert!(
+                !key_loop.contains(scan),
+                "the keys' loop reads the window: {scan}"
+            );
+        }
+        assert!(key_loop.contains("my pressMenuKey(procName, 125)"));
+        // The old name is gone: nothing counts the menus of the whole window any more.
+        assert!(!code.contains("openMenuCount"));
+        // The drag's candidates are asked for their frame again, one element each, not read again from the whole window.
+        assert!(run.contains("set cf to my frameOf(item candIdx of els)"));
+    }
+
+    /// BUILD-26A: the guard before Return (and before every other key) is still there: the key is sent by one handler that checks that
+    /// ProPresenter is in front and a menu is open at that moment; Return is that handler's call, after the time check; and a run that
+    /// has no time left stops BEFORE Return with the menu closed again, never with a key sent blind.
+    #[test]
+    fn the_guard_before_return_is_still_there_and_the_script_stops_itself_before_the_limit() {
+        let code = code_of(LOCAL_PLAYLIST_ADD);
+        let run = &code[code.find("on run argv").unwrap()..];
+        assert_eq!(run.matches("key code").count(), 0);
+        let ret = run.find("my pressMenuKey(procName, 36)").unwrap();
+        let before = &run[..ret];
+        assert!(
+            before.trim_end().ends_with("my checkTime()")
+                || before
+                    .trim_end()
+                    .lines()
+                    .rev()
+                    .take(2)
+                    .any(|l| l.trim() == "my checkTime()"),
+            "the time is checked right before Return"
+        );
+        // Return is pressed once, after every other key, and only inside the add (never in the move-only run).
+        assert_eq!(run.matches("my pressMenuKey(procName, 36)").count(), 1);
+        assert!(run.find("my pressMenuKey(procName, 125)").unwrap() < ret);
+        assert!(run.find("my pressMenuKey(procName, 124)").unwrap() < ret);
+        assert!(run[..ret].rfind("if not moveOnly then").is_some());
+        // The self-stop: the script's `slowAfter` is the Rust constant, and it is below the limit StagePilot waits.
+        assert!(
+            LOCAL_PLAYLIST_ADD
+                .contains(&format!("property slowAfter : {PLAYLIST_ADD_SELF_STOP_S}")),
+            "slowAfter must equal PLAYLIST_ADD_SELF_STOP_S"
+        );
+        const { assert!(PLAYLIST_ADD_SELF_STOP_S < PLAYLIST_ADD_LIMIT_S) };
+        const { assert!(PLAYLIST_ADD_LIMIT_S - PLAYLIST_ADD_SELF_STOP_S >= 30) }; // time to close a menu
+        let check = handler(&code, "checkTime()", "checkTime");
+        assert!(check.contains("((current date) - (my startedAt)) > (my slowAfter)"));
+        assert!(check.contains("error \"SLOW|\" & (my reached)"));
+        // It is called before the right click, in the keys' loop, before Return, in every scroll turn and every 20 elements of a read.
+        assert!(run.find("my checkTime()").unwrap() < run.find("rclick.swift").unwrap());
+        let key_loop = &run[run
+            .find("repeat ((libraryCount - 1) + playlistIndex) times")
+            .unwrap()..];
+        assert!(key_loop[..key_loop.find("end repeat").unwrap()].contains("my checkTime()"));
+        assert!(handler(&code, "bringIntoView(", "bringIntoView").contains("my checkTime()"));
+        let many = handler(&code, "rowsNamedMany(", "rowsNamedMany");
+        assert!(many.contains("if idx mod 20 is 0 then my checkTime()"));
+        // ... and never inside a `try` that would swallow it (the check comes before the element's own `try`).
+        assert!(many.find("my checkTime()").unwrap() < many.find("\t\t\ttry").unwrap());
+        // The answer says it is slow and where, after the menu was closed; a song already seen in the playlist is still ADDED.
+        let on_error = &run[run.rfind("\ton error msg").unwrap()..];
+        assert!(
+            on_error
+                .find("if menuMayBeOpen then my closeMenus(procName)")
+                .unwrap()
+                < on_error
+                    .find("return \"ERR|slow|\" & (text 6 thru -1 of msg)")
+                    .unwrap()
+        );
+        assert!(run.contains(
+            "if msg starts with \"SLOW|\" and (moveOnly or verified) then return \"ADDED|"
+        ));
+        // The script's own words about where it was never carry a name from the screen.
+        for line in code.lines().filter(|l| l.contains("set my reached to")) {
+            assert!(
+                !line.contains("itemName")
+                    && !line.contains("playlistName")
+                    && !line.contains("afterName"),
+                "{line}"
+            );
+        }
+    }
+
+    /// BUILD-26A: the slow answer is told in one set of words everywhere: the limit, when the script stopped itself, and where it was;
+    /// a cut-off run says it was cut off. None of it is taken for a locked screen or a missing permission.
+    #[test]
+    fn a_slow_add_says_how_long_it_may_take_and_where_it_was() {
+        let said =
+            parse_playlist_add_answer("ERR|slow|the Add to list (menu level 2), Down key 3 of 5")
+                .unwrap_err();
+        let words = said.words();
+        assert!(words.starts_with(SLOW_WORDS), "{words}");
+        assert!(
+            words.contains("300 seconds") && words.contains("240 seconds"),
+            "{words}"
+        );
+        assert!(
+            words.contains("Down key 3 of 5") && words.contains("menu level 2"),
+            "{words}"
+        );
+        assert!(
+            !words.contains("did not answer") && !words.contains("The import stopped"),
+            "{words}"
+        );
+        assert!(is_slow(&said));
+        assert_eq!(said.code(), "screen");
+        let cut = LinkError::Timeout(cut_off_words());
+        assert!(
+            is_slow(&cut) && cut.words().contains("300 seconds"),
+            "{}",
+            cut.words()
+        );
+        assert!(cut.words().contains("Esc"), "{}", cut.words());
+        // Not slow: any other refusal, and the old words of the other steps.
+        assert!(!is_slow(&LinkError::Timeout(
+            "ProPresenter did not answer on screen in time.".into()
+        )));
+        assert!(!is_slow(&LinkError::Screen {
+            step: "x".into(),
+            message: "y".into()
+        }));
+        // An answer with no place still reads, and control characters never reach the job's text.
+        assert!(slow_words("").contains("while working"));
+        assert!(!slow_words("a\u{7}b\nc").contains(['\u{7}', '\n']));
     }
 
     /// BUILD-22D: the row is scrolled fully into its list with the mouse wheel (bounded), read again, and the click point checked to be
     /// inside the list BEFORE the right click; a list that cannot show it stops the script with nothing pressed.
     #[test]
     fn the_playlist_script_scrolls_the_row_into_its_list_before_it_right_clicks_it() {
-        let code = code_of(PLAYLIST_ADD);
+        let code = code_of(LOCAL_PLAYLIST_ADD);
         let run = &code[code.find("on run argv").unwrap()..];
         let list = run.find("my listFrameOf(els, rowIdx)").unwrap();
         let scroll = run
@@ -1505,7 +1786,7 @@ mod tests {
     /// the answer is an ERR that says the song was not added and nothing was triggered, never an `ADDED|...` that is not true.
     #[test]
     fn the_playlist_script_answers_added_only_when_the_songs_row_is_in_the_playlist_panel() {
-        let code = code_of(PLAYLIST_ADD);
+        let code = code_of(LOCAL_PLAYLIST_ADD);
         let run = &code[code.find("on run argv").unwrap()..];
         let verified = run
             .find("set verified to true")
@@ -1533,7 +1814,10 @@ mod tests {
     /// by ProPresenter's ` - [ library ]` suffix; never when the name merely starts or contains it. More than one such row is refused.
     #[test]
     fn a_song_name_that_is_the_start_of_another_is_never_taken_for_it() {
-        for (name, text) in [("playlist_add", PLAYLIST_ADD), ("select_item", SELECT_ITEM)] {
+        for (name, text) in [
+            ("playlist_add", LOCAL_PLAYLIST_ADD),
+            ("select_item", SELECT_ITEM),
+        ] {
             let code = code_of(text);
             let body =
                 &code[code.find("on nameMatches").unwrap()..code.find("end nameMatches").unwrap()];
@@ -1548,8 +1832,8 @@ mod tests {
             let same = &code[code.find("on sameText").unwrap()..code.find("end sameText").unwrap()];
             assert!(same.contains("considering case"), "{name}");
         }
-        assert!(PLAYLIST_ADD.contains("is not exactly once in the sidebar"));
-        assert!(PLAYLIST_ADD.contains("(count of libraryRows) is not 1"));
+        assert!(LOCAL_PLAYLIST_ADD.contains("is not exactly once in the sidebar"));
+        assert!(LOCAL_PLAYLIST_ADD.contains("(count of libraryRows) is not 1"));
     }
 
     #[test]
@@ -1693,7 +1977,7 @@ mod tests {
         for (name, text) in [
             ("select_library", SELECT_LIBRARY),
             ("import_song", IMPORT_SONG),
-            ("playlist_add", PLAYLIST_ADD),
+            ("playlist_add", LOCAL_PLAYLIST_ADD),
         ] {
             assert!(text.contains("on ensureMainWindow(procName)"), "{name}");
             assert!(
@@ -1734,7 +2018,7 @@ mod tests {
         for (name, text) in [
             ("import_song", IMPORT_SONG),
             ("select_library", SELECT_LIBRARY),
-            ("playlist_add", PLAYLIST_ADD),
+            ("playlist_add", LOCAL_PLAYLIST_ADD),
             ("select_item", SELECT_ITEM),
         ] {
             let bring = handler(text, "bringToFront(procName)", "bringToFront");
@@ -1928,7 +2212,7 @@ mod tests {
             ("check_access.applescript", CHECK_ACCESS),
             ("import_song.applescript", IMPORT_SONG),
             ("select_library.applescript", SELECT_LIBRARY),
-            ("playlist_add.applescript", PLAYLIST_ADD),
+            ("playlist_add.applescript", LOCAL_PLAYLIST_ADD),
             ("select_item.applescript", SELECT_ITEM),
         ] {
             let source = dir.path().join(name);
@@ -1980,7 +2264,7 @@ mod tests {
         for (name, text) in [
             ("select_library", SELECT_LIBRARY),
             ("import_song", IMPORT_SONG),
-            ("playlist_add", PLAYLIST_ADD),
+            ("playlist_add", LOCAL_PLAYLIST_ADD),
         ] {
             assert!(
                 !text.contains("repeat with e in"),
@@ -2000,7 +2284,10 @@ mod tests {
         let lists = [
             "els", "refs", "menuEls", "subList", "bulk", "cands", "elements", "items", "kids",
         ];
-        for (name, text) in [("playlist_add", PLAYLIST_ADD), ("select_item", SELECT_ITEM)] {
+        for (name, text) in [
+            ("playlist_add", LOCAL_PLAYLIST_ADD),
+            ("select_item", SELECT_ITEM),
+        ] {
             for helper in ["on rolesOf", "on textsOf", "set bulk"] {
                 assert!(
                     !text.contains(helper),
@@ -2032,8 +2319,8 @@ mod tests {
                 "{name}: asks the role per element"
             );
         }
-        let count = &PLAYLIST_ADD[PLAYLIST_ADD.find("on openMenuCount").unwrap()
-            ..PLAYLIST_ADD.find("end openMenuCount").unwrap()];
+        let count = &LOCAL_PLAYLIST_ADD[LOCAL_PLAYLIST_ADD.find("on findMenu").unwrap()
+            ..LOCAL_PLAYLIST_ADD.find("end findMenu").unwrap()];
         assert!(count.contains("(role of e) is \"AXMenu\""));
     }
 

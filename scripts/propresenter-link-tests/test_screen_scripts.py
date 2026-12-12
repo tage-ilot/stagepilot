@@ -10,7 +10,7 @@ nobody removes them by accident:
   `ERR|type the song number|...` with at most 40 characters of what it held;
 * after the name is typed, the Name field is read back and must equal the name exactly, the other text fields of the dialog
   must still hold what they held before, and the Library must still read Songs (`verifyDialog`), again right before Import;
-* the helper's own copy of each script is the file that ships with StagePilot.
+* the helper's script copies match the app, except playlist-add until the helper is next signed (see test_helper.py).
 
 This proves the text is there, NOT that it works in ProPresenter: that needs the rig.
 
@@ -156,18 +156,46 @@ class PlaylistAddScript(unittest.TestCase):
         keys = [(n, line) for n, line in self.code if anywhere.search(line)]
         self.assertEqual(len(keys), 1, [k[1].strip() for k in keys])
         index = [i for i, (_, line) in enumerate(self.code) if anywhere.search(line)][0]
-        self.assertRegex(self.code[index - 1][1].strip(), r"^if \(my openMenuCount\(procName\)\) < 1 then error ")
+        self.assertRegex(self.code[index - 1][1].strip(), r"^if not \(my menuIsOpen\(procName\)\) then error ")
         self.assertEqual(self.code[index - 2][1].strip(), "my assertFront(procName)")
-        count = handler(self.text, "openMenuCount")
-        self.assertIn('entire contents of window "ProPresenter"', count)
-        self.assertIn('(role of e) is "AXMenu"', count)
+        # BUILD-26A: the look reads the window once and stops at the first menu; every key after that asks the remembered menu only.
+        look = handler(self.text, "findMenu")
+        self.assertIn('entire contents of window "ProPresenter"', look)
+        self.assertIn('(role of e) is "AXMenu"', look)
+        self.assertIn("set my knownMenu to e", look)
+        kept = handler(self.text, "rememberedMenuIsOpen")
+        self.assertNotIn("entire contents", kept)
+        self.assertIn('(theRole is "AXMenu")', kept)
+        either = handler(self.text, "menuIsOpen")
+        self.assertLess(either.index("my rememberedMenuIsOpen()"), either.index("my findMenu(procName)"))
+
+    def test_a_run_reads_the_whole_window_at_most_twice_and_looks_for_the_menu_once(self):
+        """BUILD-26A: System Events answers about 64 ms per element (598 in the window = 38 s per full read on the iMac). The first
+        version read the whole window before every key: 8 and more reads, past the 300 s. Counted in the text of the script."""
+        code = "\n".join(line for _, line in self.code)
+        run = code[code.index("on run argv"):]
+        self.assertEqual(code.count("entire contents of"), 4)   # the menu look + 3 reads, of which a run goes through 2
+        self.assertEqual(run.count("entire contents of"), 3)
+        self.assertEqual(run.count("my rowsNamedMany("), 3)
+        self.assertNotIn("rowsNamed(", code)
+        self.assertEqual(run.count("my menuIsOpen("), 1)
+        self.assertEqual(code.count("my findMenu("), 1)
+        self.assertNotIn("openMenuCount", code)
+        loop = run[run.index("repeat ((libraryCount - 1) + playlistIndex) times"):]
+        loop = loop[:loop.index("end repeat")]
+        for scan in ("entire contents", "rowsNamedMany", "findMenu", "menuIsOpen("):
+            self.assertNotIn(scan, loop)
+        # the self-stop and the guard before Return
+        self.assertIn("property slowAfter : 240", self.text)
+        self.assertIn('return "ERR|slow|"', run)
+        self.assertLess(run.index("my checkTime()", run.index("repeat ((libraryCount")), run.index("my pressMenuKey(procName, 36)"))
 
     def test_the_row_is_scrolled_into_its_list_and_the_menu_is_verified_before_any_key(self):
         run = self.text[self.text.index("on run argv"):]
         scroll = run.index("my bringIntoView(els, rowIdx, rowIdx, lf, scriptDir, procName)")
         inside = run.index("my pointInside(rx, ry, lf)")
         click = run.index("rclick.swift")
-        opened = run.index("if (my openMenuCount(procName)) < 1 then error \"The row's right-click menu did not open")
+        opened = run.index("if not (my menuIsOpen(procName)) then error \"The row's right-click menu did not open")
         first_key = run.index("my pressMenuKey(")
         self.assertLess(scroll, inside)
         self.assertLess(inside, click)
@@ -175,7 +203,7 @@ class PlaylistAddScript(unittest.TestCase):
         self.assertLess(opened, first_key)
         # Escape is sent the same way and only while a menu is open.
         close = handler(self.text, "closeMenus")
-        self.assertLess(close.index("if (my openMenuCount(procName)) < 1 then return"), close.index("my pressMenuKey(procName, 53)"))
+        self.assertLess(close.index("if not (my menuIsOpen(procName)) then return"), close.index("my pressMenuKey(procName, 53)"))
 
     def test_select_item_and_the_library_scripts_press_no_key_at_all(self):
         for name in ("select_item.applescript", "select_library.applescript", "check_access.applescript"):
@@ -204,12 +232,11 @@ class OtherScripts(unittest.TestCase):
                 self.assertIsNone(KEYS.match(line), "%s line %d sends keys: %s" % (name, number, line.strip()))
                 self.assertNotIn("click at", line, "%s line %d clicks a position" % (name, number))
 
-    def test_the_helper_carries_exactly_the_scripts_that_ship_with_stagepilot(self):
+    def test_the_helpers_unchanged_scripts_match_the_ones_that_ship_with_stagepilot(self):
         with open(HELPER, encoding="utf-8", newline="") as handle:
             helper = handle.read()
         for variable, name in (("CHECK_ACCESS_APPLESCRIPT", "check_access.applescript"), ("IMPORT_SONG_APPLESCRIPT", "import_song.applescript"),
-                               ("SELECT_LIBRARY_APPLESCRIPT", "select_library.applescript"),
-                               ("PLAYLIST_ADD_APPLESCRIPT", "playlist_add.applescript")):
+                               ("SELECT_LIBRARY_APPLESCRIPT", "select_library.applescript")):
             self.assertIn("%s = r'''%s'''\n" % (variable, read(name)), helper, "%s differs from %s" % (variable, name))
 
 

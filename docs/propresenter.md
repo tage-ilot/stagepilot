@@ -270,7 +270,7 @@ number of libraries (`GET /v1/libraries`) and the folder of the screen programs;
 odd counts stop with nothing added (a wrong count would choose a library). The playlist is always read back and a song is reported
 as added only when it is in the planned place. Measured on the iMac: about 25 s per song. A copy that could not be added
 keeps the `not_opened` status and its hand-written sentence, after the reason. Windows keeps the old message and no screen step is
-tried. The helper has the same steps as `POST /playlist-add` (helper 0.1.6, which also takes `libraries` and answers `not_moved` with the reason a song was not moved).
+tried. The helper has the same steps as `POST /playlist-add` (helper 0.1.6 and later, which also takes `libraries` and answers `not_moved` with the reason a song was not moved).
 
 **No key without a menu (BUILD-22D).** On the rig (2026-12-09, a library of 24 rows of which the list showed 15) the right click landed below
 the list, no menu opened, and the Down/Right/Return keys that followed went to ProPresenter's main window and started a slide and a
@@ -289,8 +289,27 @@ playlist that did not change) is reported for that song with "The song was not a
 the next song; a playlist that changed in another way, a timeout or a refusal by macOS ends the job because ProPresenter's state is
 not known. (5) After every screen step StagePilot reads `GET /v1/status/layers`: when a layer that shows something to the room
 (`slide`, `media`, `announcements`, `props`, `messages`) is live, the job stops, clears nothing (someone may be live) and says
-"ProPresenter put something on the output while StagePilot was adding songs" with the song's name. Because the menu is checked before
-every key and the check reads the whole window's screen tree, an add takes longer than the 25 s measured before (the timeouts are 300 s).
+"ProPresenter put something on the output while StagePilot was adding songs" with the song's name. Every key is still checked
+against an open menu (see "The screen add's time budget" next).
+
+**Adding on this Mac (BUILD-26B).** The local script finds the needed song and playlist rows together instead of searching for
+each name separately. After right-clicking, it finds the first `AXMenu` and rechecks that element before each key, including Return
+and Escape. If it cannot verify that element, it looks for an open menu again. If ProPresenter is not in front or no menu is
+confirmed open, it does not send the key.
+
+Measured on one iMac running ProPresenter 19.0.1 on December 12, 2026 (598 elements in its window): **61 s** to add at the end,
+**62 s** for the script to add and return drag coordinates (the drag was then run separately), **38 s** for a move-only run to
+return coordinates, and **17 s** to refuse a song missing from the list. The earlier script had run past **300 s** on that iMac
+without answering. These are individual runs, not a time guarantee.
+
+**If the screen is too slow.** The job allows up to five minutes per screen add. On this Mac the script checks a four-minute work
+budget, then tries to close its menu and reports the stage it reached. The playlist is still read back: if the song did not go in,
+the job stops and the remaining songs wait. A script cut off at five minutes cannot report its stage; the job says that
+ProPresenter's screen was too slow and asks you to press Esc in ProPresenter if the right-click menu is still open.
+
+**A paired Mac keeps the previous, slower script until the Presenter Link helper is next signed.** The signed helper (0.1.7) has
+not changed. Its five-minute timeout gets the same operator message, but it cannot report a stage or attempt the local script's
+early cleanup. Tests keep the signed copy tied to its own fixture until the two copies can be brought back together and signed.
 
 **What the log says (BUILD-20).** Every screen step is written to the backend log at info level, so a run that left a song in the wrong
 place can be read afterwards (the 12/2 run left no line): `presenter_link_screen_step` with `step` (the script or program:

@@ -8,7 +8,7 @@
 //!   network is never asked, not even the question. A name is looked up and every address it gives must be private; the
 //!   connection then goes to the address that was checked.
 //! * Time limits: 3 s for the small reads (`info`, `list_library`, `ensure_library`), 15 s for the song index, 30 s for a file
-//!   and for `select_library`, 150 s for an import, 100 s for an add on screen. An answer is read up to a fixed size and no further.
+//!   and for `select_library`, 150 s for an import, 330 s for the HTTP request for a screen add. An answer is read up to a fixed size.
 
 use super::paths::{
     ensure_name, import_name, library_name, lines_per_slide, playlist_name, screen_name,
@@ -612,6 +612,19 @@ impl ProPresenterHost for HelperHost {
         self.post_json("/playlist-add", &body, PLAYLIST_ADD_TIME)
             .await
             .map(|answer| super::companion::not_moved(&answer))
+            .map_err(|error| match error {
+                // The signed helper reports its 300 s osascript timeout as a plain 502 screen error.
+                // Translate only for this operation; other screen commands can return the same text.
+                LinkError::Screen { step, message }
+                    if message == "ProPresenter did not answer on screen in time." =>
+                {
+                    LinkError::Screen {
+                        step,
+                        message: super::screen::cut_off_words(),
+                    }
+                }
+                other => other,
+            })
     }
 
     async fn select_library(&self, name: &str) -> Result<SelectOutcome, LinkError> {
