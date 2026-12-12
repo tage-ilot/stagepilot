@@ -346,7 +346,9 @@ write route; a remote viewer cannot use them; ids are numbers or plain text, nev
   every step is `{step, state: running | done | failed | skipped | note, text, notes, started_ms, took_ms}`: a step that started never stays
   `running` once the job has a report (it ends `done`, `failed` or `skipped`), `started_ms` is the time since the job began and `took_ms`
   what the step cost, so a slow step can be read from the job (every event also has `elapsed_ms`, and the backend log line of every
-  step has `elapsed_ms` and `took_ms`); the
+  step has `elapsed_ms` and `took_ms`). The read-back after a write is polled: it reads at once, asks again every tenth of the
+  10 s limit and stops as soon as the playlist is as planned, so it waits the full 10 s only when the playlist is not as planned (a
+  screen add used to wait a fixed 10 s three or four times); the
   report has `outcome` (`done`, `done_with_differences`, `needs_library_open`, `stopped`, `song_playing`, `playlist_refused`,
   `playlist_failed`, `backup_failed`, `not_reachable`, `nothing_to_do`, `live_on_screen`, `screen_blocked`), `message`, `version`, `backup`,
   `differences` and one result per song (with its `guesses`, also for a song that was imported first).

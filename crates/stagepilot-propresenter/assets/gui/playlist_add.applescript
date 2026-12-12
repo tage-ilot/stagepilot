@@ -79,94 +79,23 @@ on nameMatches(shown, wanted)
 	return false
 end nameMatches
 
--- The role of every element of `els`, in order ("" for one that cannot be read). BUILD-23A: every System Events question costs about
--- 35 ms, so one question per element of a window with some hundreds of elements took tens of seconds, and a one-song add asked it
--- dozens of times (every key, every row search): that was the 2.5-5 minutes. System Events answers one question for a whole list at
--- once, so that is tried first; only when it does not return a list of the same length is every element asked, as before.
-on rolesOf(els)
-	set n to count of els
-	try
-		tell application "System Events" to set bulk to role of els
-		if ((class of bulk) is list) and ((count of bulk) is n) then
-			set out to {}
-			repeat with idx from 1 to n
-				try
-					set end of out to ((item idx of bulk) as text)
-				on error
-					set end of out to ""
-				end try
-			end repeat
-			return out
-		end if
-	end try
-	set out to {}
-	repeat with idx from 1 to n
-		try
-			tell application "System Events" to set r to role of (item idx of els)
-			set end of out to (r as text)
-		on error
-			set end of out to ""
-		end try
-	end repeat
-	return out
-end rolesOf
-
--- The text of every element of `refs`, in order ("" for one that has none): one question for the whole list, else one per element.
-on textsOf(refs)
-	set n to count of refs
-	try
-		tell application "System Events" to set bulk to value of refs
-		if ((class of bulk) is list) and ((count of bulk) is n) then
-			set out to {}
-			repeat with idx from 1 to n
-				try
-					set v to item idx of bulk
-					if v is missing value then
-						set end of out to ""
-					else
-						set end of out to (v as text)
-					end if
-				on error
-					set end of out to ""
-				end try
-			end repeat
-			return out
-		end if
-	end try
-	set out to {}
-	repeat with idx from 1 to n
-		set end of out to my textOf(item idx of refs)
-	end repeat
-	return out
-end textsOf
-
 on rowsNamed(els, wanted)
 	set found to {}
-	-- Only the elements that can be a row are asked for their text and place (BUILD-23A).
-	set rs to my rolesOf(els)
-	set candIdx to {}
-	set cands to {}
-	repeat with idx from 1 to (count of rs)
-		set r to item idx of rs
-		if r is "AXStaticText" or r is "AXTextField" then
-			set end of candIdx to idx
-			set end of cands to (item idx of els)
-		end if
-	end repeat
-	if (count of cands) is 0 then return found
-	set texts to my textsOf(cands)
-	repeat with k from 1 to (count of cands)
-		if my nameMatches(item k of texts, wanted) then
+	tell application "System Events"
+		repeat with idx from 1 to (count of els)
 			try
-				set e to item k of cands
-				tell application "System Events"
-					set p to position of e
-					set s to size of e
-				end tell
-				set end of found to {(item k of candIdx), (item 1 of p), (item 2 of p), (item 1 of s), (item 2 of s)}
+				set e to item idx of els
+				set r to role of e
+				if r is "AXStaticText" or r is "AXTextField" then
+					if my nameMatches(my textOf(e), wanted) then
+						set p to position of e
+						set s to size of e
+						set end of found to {idx, (item 1 of p), (item 2 of p), (item 1 of s), (item 2 of s)}
+					end if
+				end if
 			end try
-		end if
-	end repeat
+		end repeat
+	end tell
 	return found
 end rowsNamed
 
@@ -180,10 +109,14 @@ on openMenuCount(procName)
 				set menuEls to entire contents of window "ProPresenter"
 			end tell
 		end tell
-		set rs to my rolesOf(menuEls)
-		repeat with idx from 1 to (count of rs)
-			if (item idx of rs) is "AXMenu" then set n to n + 1
-		end repeat
+		tell application "System Events"
+			repeat with idx from 1 to (count of menuEls)
+				try
+					set e to item idx of menuEls
+					if (role of e) is "AXMenu" then set n to n + 1
+				end try
+			end repeat
+		end tell
 	end try
 	return n
 end openMenuCount

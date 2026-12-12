@@ -1400,9 +1400,7 @@ mod tests {
         let count = &PLAYLIST_ADD[PLAYLIST_ADD.find("on openMenuCount").unwrap()
             ..PLAYLIST_ADD.find("end openMenuCount").unwrap()];
         assert!(count.contains("entire contents of window \"ProPresenter\""));
-        assert!(count.contains("(item idx of rs) is \"AXMenu\""));
-        // BUILD-23A: the roles come from `rolesOf` (one question for the whole list, else one per element), never from a slow loop here.
-        assert!(count.contains("my rolesOf(menuEls)"));
+        assert!(count.contains("(role of e) is \"AXMenu\""));
         assert!(count.contains("set n to 0") && count.contains("return n"));
         assert!(count.contains("try") && count.contains("on openMenuCount(procName)"));
         // Every use of the key handler is in `run` after the check that the right click opened a menu, or in the Escape cleanup (which
@@ -1989,46 +1987,54 @@ mod tests {
                 "{name}: loops over references"
             );
             assert!(text.contains("set els to entire contents of"), "{name}");
-            assert!(text.contains("item idx of els"), "{name}");
+            assert!(text.contains("set e to item idx of els"), "{name}");
         }
     }
 
-    /// BUILD-23A: every System Events question costs about 35 ms, and the add asked one per element of the window for every key and
-    /// every row search (minutes for one song). The roles are read for the whole list at once, one question per element only when
-    /// that does not answer a list of the same length, and only text rows are asked for their text and place. The checks stay.
+    /// BUILD-23B: System Events does not answer one property for a whole list of element references (measured on the rig:
+    /// `role of els` and `value of subList` fail every time with "Can't get class role of {...}"), so a list-wide question is dead code
+    /// that only looks like a speed-up. The scripts ask per element, as in 2.46.3; this pins that nothing asks for a whole list again.
     #[test]
-    fn the_scripts_ask_for_the_roles_of_a_list_at_once_and_keep_every_check() {
+    fn the_scripts_never_ask_system_events_for_a_property_of_a_whole_list() {
+        // The names the scripts give to lists of element references.
+        let lists = [
+            "els", "refs", "menuEls", "subList", "bulk", "cands", "elements", "items", "kids",
+        ];
         for (name, text) in [("playlist_add", PLAYLIST_ADD), ("select_item", SELECT_ITEM)] {
-            let roles =
-                &text[text.find("on rolesOf(els)").unwrap()..text.find("end rolesOf").unwrap()];
-            assert!(roles.contains("set bulk to role of els"), "{name}");
+            for helper in ["on rolesOf", "on textsOf", "set bulk"] {
+                assert!(
+                    !text.contains(helper),
+                    "{name}: `{helper}` is the list-wide attempt that never works"
+                );
+            }
+            for (n, line) in text.lines().enumerate() {
+                let code = line.split("--").next().unwrap_or("");
+                for property in ["role", "value", "position", "size", "name"] {
+                    for list in lists {
+                        let question = format!("{property} of {list}");
+                        let found = code.match_indices(&question).any(|(at, _)| {
+                            // `value of els` is a list question, `value of elsewhere` is not.
+                            let rest = &code[at + question.len()..];
+                            !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_')
+                                && !code[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_')
+                        });
+                        assert!(
+                            !found,
+                            "{name} line {}: `{question}` asks for a property of a whole list",
+                            n + 1
+                        );
+                    }
+                }
+            }
+            // The per-element questions the row search and the menu count rely on are still there.
             assert!(
-                roles.contains("((class of bulk) is list) and ((count of bulk) is n)"),
-                "{name}: the answer is used only when it is a list of the same length"
-            );
-            assert!(
-                roles.contains("role of (item idx of els)"),
-                "{name}: the slow way stays as the fallback"
-            );
-            let rows = &text[text.find("on rowsNamed(els, wanted)").unwrap()
-                ..text.find("end rowsNamed").unwrap()];
-            assert!(
-                rows.contains("my rolesOf(els)") && rows.contains("my textsOf(cands)"),
-                "{name}"
-            );
-            assert!(
-                !rows.contains("role of e"),
-                "{name}: no question per element in the row search"
+                text.contains("role of e"),
+                "{name}: asks the role per element"
             );
         }
-        // The #460 checks are all still there.
-        assert!(PLAYLIST_ADD.contains("on pressMenuKey"));
-        assert!(PLAYLIST_ADD.contains(
-            "my assertFront(procName)\n\tif (my openMenuCount(procName)) < 1 then error"
-        ));
-        assert!(
-            PLAYLIST_ADD.contains("bringIntoView(els, rowIdx, rowIdx, lf, scriptDir, procName)")
-        );
+        let count = &PLAYLIST_ADD[PLAYLIST_ADD.find("on openMenuCount").unwrap()
+            ..PLAYLIST_ADD.find("end openMenuCount").unwrap()];
+        assert!(count.contains("(role of e) is \"AXMenu\""));
     }
 
     #[tokio::test]

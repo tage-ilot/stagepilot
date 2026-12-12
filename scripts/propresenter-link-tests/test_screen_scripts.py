@@ -160,8 +160,7 @@ class PlaylistAddScript(unittest.TestCase):
         self.assertEqual(self.code[index - 2][1].strip(), "my assertFront(procName)")
         count = handler(self.text, "openMenuCount")
         self.assertIn('entire contents of window "ProPresenter"', count)
-        self.assertIn('(item idx of rs) is "AXMenu"', count)
-        self.assertIn('my rolesOf(menuEls)', count)
+        self.assertIn('(role of e) is "AXMenu"', count)
 
     def test_the_row_is_scrolled_into_its_list_and_the_menu_is_verified_before_any_key(self):
         run = self.text[self.text.index("on run argv"):]
