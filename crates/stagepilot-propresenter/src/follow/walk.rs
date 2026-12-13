@@ -120,6 +120,7 @@ pub fn exact(
         skipped,
         alignment: None,
         repaired: false,
+        after_end: 0,
     })
 }
 
@@ -256,6 +257,7 @@ pub fn align(
         steps,
         skipped,
         repaired: false,
+        after_end: 0,
         alignment: Some(Alignment {
             extras,
             shifts,

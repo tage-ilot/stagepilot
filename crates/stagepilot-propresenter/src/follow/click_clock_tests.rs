@@ -389,26 +389,25 @@ fn a_click_with_a_real_cut_elsewhere_still_repairs() {
 }
 
 #[test]
-fn holy_is_unchanged() {
-    // Holy / Agnus Dei has no Click and no cut. Its list runs past the end of the arrangement (the cues go to 336.2 s, the song is
-    // 309.2 s long) and was refused for that before this change; it still is, and no clock is guessed for it.
+fn holy_has_no_click_and_no_cut_so_its_cues_after_the_end_are_left_out() {
+    // Holy / Agnus Dei has no Click and no cut: the played and the recording's clock are one clock (BUILD-25B). Its list runs past the
+    // end of the arrangement (the cues go to 336.2 s, the song is 309.2 s long): those four can never be reached and are left out
+    // (before BUILD-25B the whole song was refused for them).
     let holy = real("holy");
     assert_eq!(
         click_lead_in(holy.sections.iter().map(|s| s.name.as_str())),
         Ok(0)
     );
     let map = empty_map();
-    let old = clock::repair(&map, &holy.sections, &holy.original, &holy.cues);
+    let got = clock::repair(&map, &holy.sections, &holy.original, &holy.cues).unwrap();
     assert_eq!(
-        old,
-        Err(CueProblem::AfterEnd {
-            time_s: 314.717,
-            slide: 52
-        })
+        (got.cues.len(), got.after_end, got.strays, got.repaired),
+        (holy.cues.len() - 4, 4, 0, false)
     );
+    assert!(got.cues.iter().all(|c| c.time_s < 309.182));
     assert_eq!(
         repair_for(Some(&map), &holy.sections, &holy.original, &holy.cues, 0),
-        old
+        Ok(got)
     );
     // The part of the list inside the song is on the played clock and stays as it is.
     let inside: Vec<LyricCue> = holy
@@ -419,7 +418,15 @@ fn holy_is_unchanged() {
         .collect();
     let got = repair_for(Some(&map), &holy.sections, &holy.original, &inside, 0).unwrap();
     assert!(!got.repaired);
-    assert_eq!((got.cues, got.strays), (inside, 0));
+    assert_eq!((got.cues, got.strays, got.after_end), (inside, 0, 0));
+    // Without the recording's times nothing proves the clocks are one: a cue past the end stays refused.
+    assert_eq!(
+        clock::repair(&map, &holy.sections, &[], &holy.cues),
+        Err(CueProblem::AfterEnd {
+            time_s: 314.717,
+            slide: 52
+        })
+    );
 }
 
 #[test]

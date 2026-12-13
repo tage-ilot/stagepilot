@@ -1128,8 +1128,8 @@ pub fn resolve(song: &Song, sections: &[String]) -> Vec<Mapped> {
 /// `slides` are the cues' slide numbers in time order. `None` (the section names are used) when there are fewer than
 /// [`crate::follow::MIN_CUES`] cues or their numbers do not fit the file (see [`crate::follow::walk::shifts`]).
 pub fn resolve_by_cues(song: &Song, sections: &[String], slides: &[u32]) -> Option<Vec<Mapped>> {
-    use crate::follow::{file_groups, walk, FileGroup, SongMap, MAX_EXTRA_CUES, MIN_CUES};
-    if slides.len() < MIN_CUES || sections.is_empty() {
+    use crate::follow::{file_groups, FileGroup};
+    if slides.len() < crate::follow::MIN_CUES || sections.is_empty() {
         return None;
     }
     let mut groups = file_groups(song);
@@ -1151,7 +1151,51 @@ pub fn resolve_by_cues(song: &Song, sections: &[String], slides: &[u32]) -> Opti
         );
     }
     let blank_group = blank.unwrap_or(0);
-    let map = SongMap::new(groups, Vec::new()).ok()?;
+    let entries = cue_entries(&groups, blank_group, sections, slides)?;
+    let made_blank = blank.is_none();
+    Some(
+        entries
+            .into_iter()
+            .map(|group| {
+                // With a blank group made by the copy, its index in `groups` is one more than in the song's own list.
+                let own = if made_blank {
+                    group.checked_sub(1)
+                } else {
+                    Some(group)
+                };
+                let found = own.and_then(|g| song.groups.get(g));
+                let name = groups[group].name.clone();
+                Mapped {
+                    section: if name.trim().is_empty() {
+                        "Count Off".to_string()
+                    } else {
+                        name.clone()
+                    },
+                    how: if found.is_none() {
+                        How::AddedCountOff
+                    } else {
+                        How::Full
+                    },
+                    group_uuid: found.map(|g| g.uuid.clone()),
+                    group_name: Some(name),
+                    guess: None,
+                }
+            })
+            .collect(),
+    )
+}
+
+/// The arrangement entries (indexes into `groups`) [`resolve_by_cues`] builds from the cue sequence: ONE place for the rule, so
+/// the follower can ask how many entries a copy made for the CURRENT sections and cues has (BUILD-25B) and cannot disagree with
+/// the add. `groups` is the file's groups with a blank one (`blank_group`) in them; `None` when the numbers do not fit the file.
+pub(crate) fn cue_entries(
+    groups: &[crate::follow::FileGroup],
+    blank_group: usize,
+    sections: &[String],
+    slides: &[u32],
+) -> Option<Vec<usize>> {
+    use crate::follow::{walk, SongMap, MAX_EXTRA_CUES};
+    let map = SongMap::new(groups.to_vec(), Vec::new()).ok()?;
     let total = map.cue_total();
     let numbered = *slides.iter().max()? as usize + 1;
     if numbered > total || total - numbered > MAX_EXTRA_CUES {
@@ -1187,37 +1231,7 @@ pub fn resolve_by_cues(song: &Song, sections: &[String], slides: &[u32]) -> Opti
     if entries.first() != Some(&blank_group) {
         entries.insert(0, blank_group);
     }
-    let made_blank = blank.is_none();
-    Some(
-        entries
-            .into_iter()
-            .map(|group| {
-                // With a blank group made by the copy, its index in `map` is one more than in the song's own list.
-                let own = if made_blank {
-                    group.checked_sub(1)
-                } else {
-                    Some(group)
-                };
-                let found = own.and_then(|g| song.groups.get(g));
-                let name = map.groups()[group].name.clone();
-                Mapped {
-                    section: if name.trim().is_empty() {
-                        "Count Off".to_string()
-                    } else {
-                        name.clone()
-                    },
-                    how: if found.is_none() {
-                        How::AddedCountOff
-                    } else {
-                        How::Full
-                    },
-                    group_uuid: found.map(|g| g.uuid.clone()),
-                    group_name: Some(name),
-                    guess: None,
-                }
-            })
-            .collect(),
-    )
+    Some(entries)
 }
 
 /// [`resolve`], or the cue sequence's arrangement ([`resolve_by_cues`]) when the song has cues that fit the file. The flag says which.

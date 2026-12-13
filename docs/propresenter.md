@@ -657,7 +657,7 @@ text). Time only says WHEN to show the slide.
 **Which clock the cues use.** Playback writes the lyric cues when the template is chosen and maps them through the song's arrangement (its
 cuts) only if that song is the loaded song at that moment. A list made while the song was not loaded is on the original recording's
 clock (the last cue of one real song was at 533 s on an arrangement 514 s long); the same list made while loaded is on the arranged one.
-An arrangement with nothing cut has one clock. With cuts: a cue later than the arrangement's end proves the original clock, and every time
+An arrangement with nothing cut has one clock, and when the library gives the recording's range of EVERY section and each equals the range the section plays, that is proven: Playback stops at the end of the last section, so a cue at or after that end can never be reached. Those cues are left out and counted (`4 cues after the end of the arranged song were left out`; the real Holy: the arrangement ends at 309.2 s, the file's last Verse and Ending are cued at 314.7 to 336.2 s and are not in it), and the song is followed with the rest; fewer than 3 cues left is `too few`. The same holds after an opening Click when nothing else is cut. Where the ranges are not known, or the arrangement is cut, repeated or reordered, a cue past the end is not that proof and is handled as below (a cut: the original clock; otherwise `cue after the song end` and the song is not followed). With cuts: a cue later than the arrangement's end proves the original clock, and every time
 is mapped through the arrangement's own pieces (a cue inside a cut within 4 s of the next kept start goes that same distance before it;
 any other cue inside a cut is skipped). When no cue is past the end, the section names are compared with the slides' group names for
 both readings and, when they do not say, the tail (the last cue against the end of the song); one reading is used only when it is
@@ -862,6 +862,7 @@ Each plan song says, in the words of the screen:
 | `cues_by_lines` | Aligned by lines (Playback 2 per slide, the file 1 per slide) (followed by cues; `advice`: Matching the template is still best: in Playback choose a ProPresenter 1 Line Template for this song) |
 | `cues_by_section` | Aligned by section (Playback has fewer slides than the file) (followed by cues; `advice`: Matching the template is still best: in Playback choose a ProPresenter 1 Line Template for this song) |
 | `cues_skipping` | Following by Playback cues (4 cues of a cut section skipped) (followed by cues; also after the base words of an aligned song) |
+| `cues_skipping` | Following by Playback cues (4 cues after the end of the arranged song were left out) (the same code; the cues were beyond the end of an arrangement that is not cut, so Playback never gets there) |
 | `cues_repaired` | Following by Playback cues (the cues were made while this song was not loaded in Playback: times repaired; 1 cue of a cut section skipped) (followed by cues) |
 | `no_cues` | Not available: Playback has no lyric cues for this song (`advice`: In Playback open the song, Lyrics Bus, and choose {template}. If Playback only offers "Request Production Cues", MultiTracks has not made cues for this song yet.) |
 | `too_few_cues` | Not available: only N lyric cues (at least 3 are needed) (`advice`: In Playback choose {template} for this song) |
@@ -873,7 +874,7 @@ Each plan song says, in the words of the screen:
 | `link_not_ready` | ProPresenter Link not ready |
 | `switch_off` | Switch is off |
 | `not_in_playback` | Not in Playback's setlist |
-| `sections_changed` | The song's sections changed in Playback since it was added to ProPresenter |
+| `sections_changed` | The song's sections changed in Playback since it was added to ProPresenter | (only when the cues do not fit the copy and the copy has a different number of arrangement entries than the same rule makes for Playback's sections today; a copy made from the cues has fewer entries than Playback has sections by design, and a cue after the end, an unknown clock, a Click problem, too few cues or no cues is told as itself under `cues_unusable`, `too_few_cues` or `no_cues`) |
 | `no_sections` | Playback has not given this song's sections yet |
 | `library_not_ready` | Playback's Library Link not ready |
 | `not_shown` | ProPresenter would not show Oh My Soul (it answered 403) (`advice`: In ProPresenter click the song once in the playlist, or restart ProPresenter, then press Try again.) |
