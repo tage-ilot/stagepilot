@@ -405,10 +405,15 @@ class ScreenTests(Base):
             out = out(argv)
         return type("Done", (), {"stdout": out + "\n", "stderr": "", "returncode": 0})()
 
-    def test_the_scripts_inside_the_helper_are_the_bundled_files_byte_for_byte(self):
-        for name in ("check_access.applescript", "import_song.applescript", "select_library.applescript", "playlist_add.applescript", "click.swift", "scroll.swift"):
-            with open(os.path.join(GUI, name), encoding="utf-8") as f:
+    def test_the_helper_scripts_match_the_app_except_playlist_add_until_the_helper_is_next_signed(self):
+        for name in ("check_access.applescript", "import_song.applescript", "select_library.applescript", "click.swift", "scroll.swift"):
+            with open(os.path.join(GUI, name), encoding="utf-8", newline="") as f:
                 self.assertEqual(ppl.SCRIPTS[name], f.read(), name)
+        fixture = os.path.join(GUI, "playlist_add_helper_0_1_7.applescript")
+        with open(fixture, encoding="utf-8", newline="") as f:
+            self.assertEqual(ppl.SCRIPTS["playlist_add.applescript"], f.read())
+        with open(os.path.join(GUI, "playlist_add.applescript"), encoding="utf-8", newline="") as f:
+            self.assertNotEqual(ppl.SCRIPTS["playlist_add.applescript"], f.read())
 
     def test_nothing_is_built_into_a_script_or_a_shell_line(self):
         for name, text in ppl.SCRIPTS.items():

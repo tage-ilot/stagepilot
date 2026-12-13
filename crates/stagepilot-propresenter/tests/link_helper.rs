@@ -277,3 +277,68 @@ async fn a_computer_that_is_not_on_this_network_is_never_asked() {
     let nothing = HelperHost::new("", keys(KEY));
     assert!(matches!(nothing.info().await, Err(LinkError::BadPath(_))));
 }
+
+#[tokio::test]
+async fn the_legacy_helper_playlist_timeout_is_a_slow_add_not_a_generic_screen_error() {
+    use axum::{http::StatusCode, routing::post, Json, Router};
+    use stagepilot_propresenter::link::{screen::is_slow, ScreenAdd};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let serve = tokio::spawn(async move {
+        let app = Router::new()
+            .route(
+                "/playlist-add",
+                post(|| async {
+                    (
+                        StatusCode::BAD_GATEWAY,
+                        Json(serde_json::json!({
+                            "code": "screen",
+                            "error": "ProPresenter did not answer on screen in time."
+                        })),
+                    )
+                }),
+            )
+            .route(
+                "/select-library",
+                post(|| async {
+                    (
+                        StatusCode::BAD_GATEWAY,
+                        Json(serde_json::json!({
+                            "code": "screen",
+                            "error": "ProPresenter did not answer on screen in time."
+                        })),
+                    )
+                }),
+            );
+        axum::serve(listener, app).await.unwrap();
+    });
+    let host = HelperHost::new(&format!("http://{address}"), keys(KEY));
+    let err = host
+        .playlist_add_by_screen(&ScreenAdd {
+            library: "Playback".into(),
+            item: "Synthetic song".into(),
+            playlist: "Test playlist".into(),
+            playlist_index: 0,
+            playlists: 1,
+            libraries: 2,
+            after: None,
+        })
+        .await
+        .unwrap_err();
+    let words = err.words();
+    assert!(is_slow(&err), "{words}");
+    assert!(
+        words.contains("300 seconds") && words.contains("Esc"),
+        "{words}"
+    );
+    assert!(
+        !words.contains("240 seconds") && !words.contains("did not answer"),
+        "{words}"
+    );
+
+    let other = host.select_library("Playback").await.unwrap_err();
+    assert!(!is_slow(&other), "{}", other.words());
+    assert!(other.words().contains("did not answer on screen in time"));
+    serve.abort();
+}
