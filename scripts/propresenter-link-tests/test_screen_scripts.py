@@ -18,9 +18,11 @@ This proves the text is there, NOT that it works in ProPresenter: that needs the
 """
 
 import os
+import posixpath
 import re
 import sys
 import unittest
+from fnmatch import fnmatchcase
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -44,6 +46,33 @@ def code_lines(text):
 def handler(text, name):
     match = re.search(r"^on %s\(.*?^end %s$" % (name, name), text, re.S | re.M)
     return match.group(0) if match else ""
+
+
+class ScriptAttributes(unittest.TestCase):
+    def test_the_helper_playlist_add_reference_is_protected_from_line_ending_conversion(self):
+        screen = "crates/stagepilot-propresenter/src/link/screen.rs"
+        with open(os.path.join(ROOT, screen), encoding="utf-8") as handle:
+            include = re.search(r'\bconst PLAYLIST_ADD: &str\s*=\s*include_str!\("([^"]+)"\)', handle.read())
+        if include is None:
+            self.fail("could not find the script used by the Rust helper parity test")
+        script = posixpath.normpath(posixpath.join(posixpath.dirname(screen), include.group(1)))
+        parts = script.split("/")
+        text = None
+        # Read the repo's root rules without Git; its simple globs match one path component at a time.
+        with open(os.path.join(ROOT, ".gitattributes"), encoding="utf-8") as handle:
+            for line in handle:
+                fields = line.split()
+                if not fields or fields[0].startswith("#"):
+                    continue
+                pattern, *attributes = fields
+                components = pattern.lstrip("/").split("/")
+                target = parts if "/" in pattern else parts[-1:]
+                if len(components) != len(target) or not all(map(fnmatchcase, target, components)):
+                    continue
+                for attribute in attributes:
+                    if attribute in ("-text", "text", "!text") or attribute.startswith("text="):
+                        text = attribute  # the last matching assignment wins
+        self.assertEqual(text, "-text", f"{script} must be marked -text in .gitattributes")
 
 
 class ImportScript(unittest.TestCase):

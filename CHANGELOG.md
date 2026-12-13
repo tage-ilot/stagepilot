@@ -8,6 +8,8 @@
 
 - **Adding a song through ProPresenter's screen on this Mac does less repeated work.** An add to the end took 61 seconds on one iMac, where the previous script had run past five minutes. The job shows the five-minute limit and tells you when ProPresenter's screen was too slow. On this Mac the script tries to close its menu and report where it got stuck after four minutes. A paired Mac keeps the previous, slower script until the Presenter Link helper is next signed.
 
+- The Windows build now checks the paired Mac's playlist script without changing its line endings. Neither the local script nor the signed Presenter Link helper changed in this fix.
+
 ## [2.47.0] - 2026-12-12
 
 StagePilot 2.47.0 lets Presenter Link add songs that start with a Playback "Click" lead-in (such as Angels), explains more clearly why ProPresenter refused a playlist change, and makes the add job report its steps and their times honestly.

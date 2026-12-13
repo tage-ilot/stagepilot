@@ -21,10 +21,11 @@ pub const SELECT_LIBRARY: &str = include_str!("../../assets/gui/select_library.a
 pub const CLICK_SWIFT: &str = include_str!("../../assets/gui/click.swift");
 pub const LOCAL_PLAYLIST_ADD: &str = include_str!("../../assets/gui/playlist_add.applescript");
 // The parity test in the untouched helper_assets.rs checks the signed helper's copy, not the local script.
-// Remove this fixture and check the app script again when the helper is next signed.
+// Keep this reference in assets/gui so Git preserves its bytes on Windows. Remove it and check the app script
+// again when the helper is next signed.
 #[cfg(test)]
 pub(crate) const PLAYLIST_ADD: &str =
-    include_str!("../../tests/fixtures/playlist_add_helper_0_1_7.applescript");
+    include_str!("../../assets/gui/playlist_add_helper_0_1_7.applescript");
 pub const DRAG_SWIFT: &str = include_str!("../../assets/gui/drag.swift");
 pub const RCLICK_SWIFT: &str = include_str!("../../assets/gui/rclick.swift");
 pub const SCROLL_SWIFT: &str = include_str!("../../assets/gui/scroll.swift");

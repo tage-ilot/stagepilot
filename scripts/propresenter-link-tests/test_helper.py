@@ -409,7 +409,7 @@ class ScreenTests(Base):
         for name in ("check_access.applescript", "import_song.applescript", "select_library.applescript", "click.swift", "scroll.swift"):
             with open(os.path.join(GUI, name), encoding="utf-8", newline="") as f:
                 self.assertEqual(ppl.SCRIPTS[name], f.read(), name)
-        fixture = os.path.join(GUI, "..", "..", "tests", "fixtures", "playlist_add_helper_0_1_7.applescript")
+        fixture = os.path.join(GUI, "playlist_add_helper_0_1_7.applescript")
         with open(fixture, encoding="utf-8", newline="") as f:
             self.assertEqual(ppl.SCRIPTS["playlist_add.applescript"], f.read())
         with open(os.path.join(GUI, "playlist_add.applescript"), encoding="utf-8", newline="") as f:
