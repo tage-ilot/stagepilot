@@ -1641,11 +1641,21 @@ async fn decisions_are_once_bounded_by_scope_by_time_by_count_and_never_by_a_vie
     );
     // Ten may wait; the eleventh is told to try later (through its own redirect); a lapsed one makes room.
     let env = Env::on().await;
-    let client = env.client().await;
     let mut seen = Vec::new();
     for _ in 0..10 {
-        seen.push(env.ask(&client, &[]).await);
+        // One waiting question for each app, so ten places need ten apps.
+        let app = env
+            .db
+            .oauth_register("App", &[LOOPBACK_APP.to_string()], now())
+            .unwrap()
+            .client_id;
+        seen.push(env.ask(&app, &[]).await);
     }
+    let client = env
+        .db
+        .oauth_register("App", &[LOOPBACK_APP.to_string()], now())
+        .unwrap()
+        .client_id;
     let eleventh = env.authorize(&Env::query(&client, &[("state", "q")])).await;
     let (_, pairs) = query_of(&eleventh.header("location"));
     assert_eq!(
@@ -2032,22 +2042,191 @@ async fn expiry_codes_after_a_minute_access_after_an_hour_refresh_after_thirty_d
     }
 }
 
+/// A token request as the tunnel client sends it: the caller's address in `CF-Connecting-IP`.
+async fn token_from(env: &Env, address: Option<&str>, pairs: &[(&str, &str)]) -> Answer {
+    let mut form = url::form_urlencoded::Serializer::new(String::new());
+    for (key, value) in pairs {
+        form.append_pair(key, value);
+    }
+    let headers: Vec<(&str, &str)> = address
+        .map(|a| ("cf-connecting-ip", a))
+        .into_iter()
+        .collect();
+    env.call("POST", "/oauth/token", &headers, Body::Form(form.finish()))
+        .await
+}
+
+fn refresh_pairs<'a>(client: &'a str, refresh: &'a str) -> [(&'a str, &'a str); 3] {
+    [
+        ("grant_type", "refresh_token"),
+        ("client_id", client),
+        ("refresh_token", refresh),
+    ]
+}
+
+fn failures_written(env: &Env) -> usize {
+    env.db
+        .audit(now(), 500)
+        .unwrap()
+        .iter()
+        .filter(|row| row.tool == "oauth_token" && row.status == 400)
+        .count()
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn failed_attempts_trip_their_own_tighter_throttle_and_the_door_has_a_ceiling() {
+async fn failed_attempts_write_only_so_much_and_never_lock_out_a_caller_with_a_valid_token() {
     let env = Env::on().await;
     let client = env.client().await;
-    for _ in 0..10 {
-        assert_eq!(env.exchange(&client, &"A".repeat(43)).await.status, 400);
+    let bad = "A".repeat(43);
+    // Far more failures than the old failure budget (10 a minute), from many sources and from one.
+    for n in 0..30 {
+        let from = format!("198.51.100.{}", 100 + n);
+        let answer = token_from(&env, Some(&from), &refresh_pairs(&client, &bad)).await;
+        assert_eq!(
+            (answer.status, answer.json()["error"].clone()),
+            (400, json!("invalid_grant")),
+            "failure {n} is answered like the first"
+        );
     }
-    let tripped = env.exchange(&client, &"A".repeat(43)).await;
+    for n in 0..50 {
+        let answer = token_from(&env, Some("198.51.100.1"), &refresh_pairs(&client, &bad)).await;
+        // The flooding source runs out of ITS share (429) but is never answered with anything about others.
+        assert!(
+            matches!(answer.status, 400 | 429),
+            "request {n}: {}",
+            answer.status
+        );
+    }
     assert_eq!(
-        (tripped.status, tripped.json()["error"].clone()),
-        (429, json!("temporarily_unavailable"))
+        failures_written(&env),
+        10,
+        "the failure budget limits what is written, not who is answered"
     );
-    assert_eq!(tripped.header("retry-after"), "60");
-    // While tripped even a good code is held back (the budget is global, the tunnel hides addresses).
+    // Valid callers: from another source key, from the shared bucket (no header), and a good code.
+    let one = env.connect("propose").await;
+    let two = env.connect("read").await;
+    let ok = token_from(
+        &env,
+        Some("198.51.100.2"),
+        &refresh_pairs(&one.client, &one.refresh),
+    )
+    .await;
+    assert_eq!(ok.status, 200, "{}", ok.text);
+    let ok = token_from(&env, None, &refresh_pairs(&two.client, &two.refresh)).await;
+    assert_eq!(ok.status, 200, "{}", ok.text);
+    let client = env.client().await;
     let code = env.code(&client, &[], "read").await;
-    assert_eq!(env.exchange(&client, &code).await.status, 429);
+    assert_eq!(env.exchange(&client, &code).await.status, 200);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_noisy_source_runs_out_of_its_own_share_and_the_shared_bucket_is_its_own() {
+    let env = Env::on().await;
+    let conn = env.connect("propose").await;
+    let bad = "A".repeat(43);
+    let mut statuses = Vec::new();
+    for _ in 0..25 {
+        statuses.push(
+            token_from(
+                &env,
+                Some("198.51.100.1"),
+                &refresh_pairs(&conn.client, &bad),
+            )
+            .await
+            .status,
+        );
+    }
+    assert_eq!(statuses.iter().filter(|s| **s == 400).count(), 20);
+    assert_eq!(statuses.iter().filter(|s| **s == 429).count(), 5);
+    // The same source, even with a valid token, waits for its next minute: that is its own share.
+    let held = token_from(
+        &env,
+        Some("198.51.100.1"),
+        &refresh_pairs(&conn.client, &conn.refresh),
+    )
+    .await;
+    assert_eq!(held.status, 429);
+    // A malformed or absent address is the shared bucket, which that source did not touch.
+    for odd in ["", "not-an-address", "1.2.3.4, 5.6.7.8"] {
+        let answer = token_from(&env, Some(odd), &refresh_pairs(&conn.client, &bad)).await;
+        assert_eq!(answer.status, 400, "{odd:?} goes to the shared bucket");
+    }
+    let ok = token_from(
+        &env,
+        Some("198.51.100.2"),
+        &refresh_pairs(&conn.client, &conn.refresh),
+    )
+    .await;
+    assert_eq!(ok.status, 200, "{}", ok.text);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_app_cannot_hold_the_waiting_places_and_its_new_question_replaces_the_old() {
+    let env = Env::on().await;
+    let app = env.client().await;
+    let first = env.ask(&app, &[]).await;
+    let second = env.ask(&app, &[]).await;
+    assert_ne!(first, second);
+    let (gone, _) = env
+        .lan("GET", &format!("/oauth/requests/{first}"), Value::Null)
+        .await;
+    assert_eq!(gone, 404, "the old question is gone");
+    let late = env
+        .decide(&first, json!({"allow": true, "scope": "read"}))
+        .await;
+    assert_eq!(late.status, 404);
+    let (seen, view) = env
+        .lan("GET", &format!("/oauth/requests/{second}"), Value::Null)
+        .await;
+    assert_eq!(seen, 200, "{view}");
+    for _ in 0..25 {
+        env.ask(&app, &[]).await;
+    }
+    let other = env.client().await;
+    env.ask(&other, &[]).await;
+    let (_, summary) = env.lan("GET", "/oauth", Value::Null).await;
+    assert_eq!(
+        summary["pending_requests"], 2,
+        "one waiting question for each app"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refresh_token_sent_again_right_after_a_lost_answer_keeps_the_connection_but_not_after_the_new_one_was_used(
+) {
+    let env = Env::on().await;
+    let conn = env.connect("propose").await;
+    let second = env.refresh(&conn.client, &conn.refresh).await.json();
+    let (access2, refresh2) = (
+        second["access_token"].as_str().unwrap().to_string(),
+        second["refresh_token"].as_str().unwrap().to_string(),
+    );
+    // The app never saw that answer and asks again with the old token.
+    let retry = env.refresh(&conn.client, &conn.refresh).await;
+    assert_eq!(
+        (retry.status, retry.json()["error"].clone()),
+        (400, json!("invalid_grant"))
+    );
+    assert_eq!(
+        env.mcp(Some(&access2), "tools/list", json!({}))
+            .await
+            .status,
+        200,
+        "the connection was not ended"
+    );
+    // The new refresh token is used. Now the old one coming back means a copy: the connection ends.
+    let third = env.refresh(&conn.client, &refresh2).await;
+    assert_eq!(third.status, 200, "{}", third.text);
+    let access3 = third.json()["access_token"].as_str().unwrap().to_string();
+    let replay = env.refresh(&conn.client, &conn.refresh).await;
+    assert_eq!(replay.status, 400);
+    assert_eq!(
+        env.mcp(Some(&access3), "tools/list", json!({}))
+            .await
+            .status,
+        401,
+        "ended"
+    );
 }
 
 // ---- 7. /mcp over the remote door ----------------------------------------------------------------------

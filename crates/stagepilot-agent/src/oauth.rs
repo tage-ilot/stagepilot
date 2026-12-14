@@ -26,6 +26,8 @@ pub const REQUEST_SECONDS: i64 = 10 * 60;
 pub const MAX_CLIENTS: i64 = 50;
 pub const MAX_PENDING: i64 = 10;
 pub const MAX_GRANTS: i64 = 32;
+/// An honest retry of a refresh whose answer was lost: the same token again, this soon after it was rotated.
+pub const REFRESH_GRACE_SECONDS: i64 = 10;
 pub const UNUSED_CLIENT_SECONDS: i64 = 60 * 60;
 const USED_CLIENT_SECONDS: i64 = 30 * 24 * 60 * 60;
 /// Used authorization codes are kept this long past their expiry, to notice a replay.
@@ -518,6 +520,12 @@ impl Store {
         let mut db = self.db();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute("DELETE FROM oauth_requests WHERE expires_at<=?1", [now])?;
+        // One waiting question per app: a new one replaces the old (the old id then answers 404), so one
+        // registered app can never hold all the places.
+        tx.execute(
+            "DELETE FROM oauth_requests WHERE client_pk=?1 AND decided=0",
+            [client_pk],
+        )?;
         let waiting: i64 = tx.query_row(
             "SELECT COUNT(*) FROM oauth_requests WHERE decided=0 AND expires_at>?1",
             [now],
@@ -849,8 +857,26 @@ impl Store {
         if client_pk != client.pk {
             return Err(TokenError::InvalidGrant);
         }
-        if rotated_at.is_some() {
-            // Someone presented a refresh token that was already used: it may have been copied. End it all.
+        if let Some(rotated) = rotated_at {
+            // An honest retry after a lost answer: the same client, within seconds, and the token that came
+            // out of this rotation has not been used yet. Refuse it, but leave the connection alone.
+            let within = (0..=REFRESH_GRACE_SECONDS).contains(&(now - rotated));
+            let successor_unused = || -> rusqlite::Result<bool> {
+                Ok(tx
+                    .query_row(
+                        "SELECT rotated_at IS NULL FROM oauth_refresh WHERE grant_id=?1
+                         AND rowid>(SELECT rowid FROM oauth_refresh WHERE hash=?2) ORDER BY rowid LIMIT 1",
+                        params![grant, hash.as_slice()],
+                        |r| r.get::<_, bool>(0),
+                    )
+                    .optional()?
+                    .unwrap_or(false))
+            };
+            if revoked_at.is_none() && within && successor_unused()? {
+                return Err(TokenError::InvalidGrant);
+            }
+            // Otherwise someone presented a refresh token that was already used (and the new one was used,
+            // or too long ago): it may have been copied. End it all.
             revoke_grant(&tx, grant, now)?;
             tx.commit()?;
             return Err(TokenError::InvalidGrant);
@@ -1429,8 +1455,7 @@ mod tests {
     #[test]
     fn at_most_ten_requests_wait_and_expired_ones_make_room() {
         let db = store();
-        let c = client(&db, 100);
-        for _ in 0..MAX_PENDING {
+        let ask = |c: &Client, now: i64| {
             db.oauth_start(
                 c.pk,
                 REDIRECT,
@@ -1439,11 +1464,23 @@ mod tests {
                 Scope::Read,
                 None,
                 "https://x.test",
-                100,
+                now,
             )
-            .unwrap();
+        };
+        let apps: Vec<Client> = (0..=MAX_PENDING).map(|_| client(&db, 100)).collect();
+        for app in &apps[..MAX_PENDING as usize] {
+            ask(app, 100).unwrap();
         }
-        assert_eq!(
+        let last = &apps[MAX_PENDING as usize];
+        assert_eq!(ask(last, 101).unwrap_err(), StartError::Busy);
+        ask(last, 100 + REQUEST_SECONDS).unwrap();
+    }
+
+    #[test]
+    fn one_app_has_one_waiting_request_and_the_new_one_replaces_the_old() {
+        let db = store();
+        let c = client(&db, 100);
+        let ask = |now: i64| {
             db.oauth_start(
                 c.pk,
                 REDIRECT,
@@ -1452,22 +1489,134 @@ mod tests {
                 Scope::Read,
                 None,
                 "https://x.test",
-                101
+                now,
             )
-            .unwrap_err(),
-            StartError::Busy
+            .unwrap()
+        };
+        let first = ask(100);
+        let second = ask(101);
+        assert_ne!(first, second);
+        assert!(
+            db.oauth_request(&first, 102).unwrap().is_none(),
+            "the old question is gone"
         );
+        assert!(db.oauth_request(&second, 102).unwrap().is_some());
+        assert_eq!(
+            db.oauth_decide(&first, true, None, "user-1", 102)
+                .unwrap_err(),
+            DecisionError::NotFound
+        );
+        // Asking again and again never fills the ten places, so another app still gets one.
+        for n in 0..(MAX_PENDING * 3) {
+            ask(110 + n);
+        }
+        assert_eq!(db.oauth_summary(200).unwrap().pending, 1);
+        let other = client(&db, 100);
         db.oauth_start(
-            c.pk,
+            other.pk,
             REDIRECT,
             &s256(VERIFIER),
             None,
             Scope::Read,
             None,
             "https://x.test",
-            100 + REQUEST_SECONDS,
+            200,
         )
         .unwrap();
+        // A question that was already answered is not replaced and does not count as waiting.
+        let answered = ask(300);
+        db.oauth_decide(&answered, false, None, "user-1", 301)
+            .unwrap();
+        let again = ask(302);
+        assert!(db.oauth_request(&again, 303).unwrap().is_some());
+    }
+
+    #[test]
+    fn the_same_refresh_token_again_right_after_a_lost_answer_is_refused_but_keeps_the_connection()
+    {
+        let db = store();
+        let (c, code) = code(&db, 100);
+        let first = db.oauth_exchange(&exchange(&c, &code), 110).unwrap();
+        let second = db
+            .oauth_refresh(&first.refresh_token, &c.client_id, 200)
+            .unwrap();
+        // The answer was lost; the app asks again with the same token, a few seconds later.
+        assert_eq!(
+            db.oauth_refresh(&first.refresh_token, &c.client_id, 205)
+                .unwrap_err(),
+            TokenError::InvalidGrant
+        );
+        assert!(
+            db.verify(&second.access_token, 206).unwrap().is_some(),
+            "nothing was revoked"
+        );
+        let third = db
+            .oauth_refresh(&second.refresh_token, &c.client_id, 207)
+            .expect("the new refresh token still works");
+        assert!(db.verify(&third.access_token, 208).unwrap().is_some());
+    }
+
+    #[test]
+    fn the_rotated_token_replayed_after_the_new_one_was_used_or_after_the_grace_ends_the_connection(
+    ) {
+        // After the new refresh token was used, even within the grace.
+        let db = store();
+        let (c, text) = code(&db, 100);
+        let first = db.oauth_exchange(&exchange(&c, &text), 110).unwrap();
+        let second = db
+            .oauth_refresh(&first.refresh_token, &c.client_id, 200)
+            .unwrap();
+        let third = db
+            .oauth_refresh(&second.refresh_token, &c.client_id, 202)
+            .unwrap();
+        assert_eq!(
+            db.oauth_refresh(&first.refresh_token, &c.client_id, 203)
+                .unwrap_err(),
+            TokenError::InvalidGrant
+        );
+        assert!(db.verify(&third.access_token, 204).unwrap().is_none());
+        assert_eq!(
+            db.oauth_refresh(&third.refresh_token, &c.client_id, 205)
+                .unwrap_err(),
+            TokenError::InvalidGrant,
+            "the whole connection ended"
+        );
+        // After the grace, the new token not yet used.
+        let db = store();
+        let (c, text) = code(&db, 100);
+        let first = db.oauth_exchange(&exchange(&c, &text), 110).unwrap();
+        let second = db
+            .oauth_refresh(&first.refresh_token, &c.client_id, 200)
+            .unwrap();
+        assert_eq!(
+            db.oauth_refresh(
+                &first.refresh_token,
+                &c.client_id,
+                200 + REFRESH_GRACE_SECONDS + 1
+            )
+            .unwrap_err(),
+            TokenError::InvalidGrant
+        );
+        assert!(db.verify(&second.access_token, 215).unwrap().is_none());
+        assert_eq!(
+            db.oauth_refresh(&second.refresh_token, &c.client_id, 216)
+                .unwrap_err(),
+            TokenError::InvalidGrant
+        );
+        // Another client never gets the grace.
+        let db = store();
+        let (c, text) = code(&db, 100);
+        let other = client(&db, 100);
+        let first = db.oauth_exchange(&exchange(&c, &text), 110).unwrap();
+        let second = db
+            .oauth_refresh(&first.refresh_token, &c.client_id, 200)
+            .unwrap();
+        assert_eq!(
+            db.oauth_refresh(&first.refresh_token, &other.client_id, 201)
+                .unwrap_err(),
+            TokenError::InvalidGrant
+        );
+        assert!(db.verify(&second.access_token, 202).unwrap().is_some());
     }
 
     #[test]

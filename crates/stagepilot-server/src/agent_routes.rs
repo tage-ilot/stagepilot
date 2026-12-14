@@ -301,6 +301,10 @@ fn remote_operator(remote: &RemoteContext, method: &Method, path: &str) -> bool 
 /// The FIXED list of agent-admin requests a remote Operator may make from the phone: look at and decide
 /// requests, pause, see the connections and cut one off. Not token creation, routines, habits, preferences,
 /// the audit, the bridge file, the switch or the redirect allow-list: those stay on the LAN or the desktop.
+///
+/// The web screens call ONLY these paths from a remote session: the same list lives in
+/// `frontend/src/access/remoteAdmin.ts` (checked at the browser's door and by a test that reads this function).
+/// Change one, change the other.
 pub(crate) fn remote_admin_allowed(method: &Method, path: &str) -> bool {
     let Some(rest) = path.strip_prefix(ADMIN) else {
         return false;

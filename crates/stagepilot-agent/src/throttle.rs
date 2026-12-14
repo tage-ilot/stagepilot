@@ -94,6 +94,8 @@ pub enum Limit {
     Register,
     Authorize,
     Token,
+    /// Failed code or refresh attempts. It caps what failures WRITE (audit rows), never who is answered:
+    /// the secrets are 256-bit random, so guessing is no threat, and a valid caller must never be locked out.
     TokenFailure,
 }
 
@@ -113,17 +115,52 @@ impl Limit {
     }
 }
 
-pub struct OauthLimits(Mutex<(Instant, [u32; 5])>);
+/// Who a token request is counted against, as a FAIRNESS key only (never a credential, never logged).
+/// The tunnel client is the only TCP peer on the remote listener and it is on this computer, so the address
+/// the tunnel puts in `CF-Connecting-IP` is believed ONLY when the peer is loopback; from any other peer the
+/// header is ignored. A missing or malformed header means the one shared bucket.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Source {
+    Shared,
+    Header(IpAddr),
+}
+
+impl Source {
+    pub fn from_request(peer: Option<IpAddr>, header: Option<&str>) -> Self {
+        if !peer.is_some_and(|ip| ip.is_loopback()) {
+            return Self::Shared;
+        }
+        match header.and_then(|text| text.trim().parse::<IpAddr>().ok()) {
+            Some(ip) => Self::Header(ip),
+            None => Self::Shared,
+        }
+    }
+}
+
+/// One source may use this many token requests a minute, so one noisy caller cannot spend the whole door.
+pub const TOKEN_PER_SOURCE: u32 = 20;
+/// Sources tracked at once; more than this share the one bucket (memory stays bounded).
+const MAX_SOURCES: usize = 64;
+
+type Sources = (Instant, HashMap<Source, u32>);
+
+pub struct OauthLimits {
+    counts: Mutex<(Instant, [u32; 5])>,
+    sources: Mutex<Sources>,
+}
 
 impl Default for OauthLimits {
     fn default() -> Self {
-        Self(Mutex::new((Instant::now(), [0; 5])))
+        Self {
+            counts: Mutex::new((Instant::now(), [0; 5])),
+            sources: Mutex::new((Instant::now(), HashMap::new())),
+        }
     }
 }
 
 impl OauthLimits {
     fn with<T>(&self, f: impl FnOnce(&mut [u32; 5]) -> T) -> T {
-        let mut state = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let mut state = self.counts.lock().unwrap_or_else(|p| p.into_inner());
         let now = Instant::now();
         if now.duration_since(state.0) >= WINDOW {
             *state = (now, [0; 5]);
@@ -146,6 +183,26 @@ impl OauthLimits {
     /// Is this minute's budget spent? (No count.)
     pub fn spent(&self, limit: Limit) -> bool {
         self.with(|counts| counts[limit.slot()] >= limit.cap())
+    }
+
+    /// Count one token request against its source. False when that source has used its share this minute.
+    pub fn allow_source(&self, source: Source) -> bool {
+        let mut state = self.sources.lock().unwrap_or_else(|p| p.into_inner());
+        let now = Instant::now();
+        if now.duration_since(state.0) >= WINDOW {
+            *state = (now, HashMap::new());
+        }
+        let key = if state.1.contains_key(&source) || state.1.len() < MAX_SOURCES {
+            source
+        } else {
+            Source::Shared
+        };
+        let count = state.1.entry(key).or_default();
+        if *count >= TOKEN_PER_SOURCE {
+            return false;
+        }
+        *count += 1;
+        true
     }
 }
 
@@ -170,8 +227,58 @@ mod tests {
             assert!(limits.allow(Limit::TokenFailure));
         }
         assert!(limits.spent(Limit::TokenFailure));
-        limits.0.lock().unwrap().0 -= WINDOW;
+        limits.counts.lock().unwrap().0 -= WINDOW;
         assert!(limits.allow(Limit::Register));
+    }
+
+    #[test]
+    fn a_source_key_trusts_the_header_only_from_a_loopback_peer() {
+        let loopback = Some(IpAddr::from([127, 0, 0, 1]));
+        let outside = Some(IpAddr::from([203, 0, 113, 9]));
+        let ip = IpAddr::from([198, 51, 100, 7]);
+        assert_eq!(
+            Source::from_request(loopback, Some(" 198.51.100.7 ")),
+            Source::Header(ip)
+        );
+        assert_eq!(
+            Source::from_request(
+                Some(IpAddr::from([0u16, 0, 0, 0, 0, 0, 0, 1])),
+                Some("198.51.100.7")
+            ),
+            Source::Header(ip)
+        );
+        assert_eq!(
+            Source::from_request(outside, Some("198.51.100.7")),
+            Source::Shared,
+            "a header from a peer that is not the tunnel is ignored"
+        );
+        assert_eq!(
+            Source::from_request(None, Some("198.51.100.7")),
+            Source::Shared
+        );
+        for bad in ["", "not an address", "1.2.3.4, 5.6.7.8", "999.1.1.1"] {
+            assert_eq!(Source::from_request(loopback, Some(bad)), Source::Shared);
+        }
+        assert_eq!(Source::from_request(loopback, None), Source::Shared);
+    }
+
+    #[test]
+    fn each_source_has_its_own_share_and_the_table_is_bounded() {
+        let limits = OauthLimits::default();
+        let a = Source::Header(IpAddr::from([198, 51, 100, 1]));
+        let b = Source::Header(IpAddr::from([198, 51, 100, 2]));
+        for _ in 0..TOKEN_PER_SOURCE {
+            assert!(limits.allow_source(a));
+        }
+        assert!(!limits.allow_source(a), "a is spent");
+        assert!(limits.allow_source(b), "b is not affected by a");
+        assert!(limits.allow_source(Source::Shared), "nor the shared bucket");
+        for n in 0..MAX_SOURCES as u8 * 2 {
+            limits.allow_source(Source::Header(IpAddr::from([10, 0, 0, n])));
+        }
+        assert!(limits.sources.lock().unwrap().1.len() <= MAX_SOURCES);
+        limits.sources.lock().unwrap().0 -= WINDOW;
+        assert!(limits.allow_source(a));
     }
 
     #[test]

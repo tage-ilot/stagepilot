@@ -14,6 +14,7 @@
 
 use crate::{
     agent_routes::{on_store, payload, Failure, INVALID, NOT_FOUND, UNAVAILABLE},
+    app::peer_of,
     remote_types::{RemoteContext, RemoteOpen},
     validation::http_error,
     Runtime,
@@ -33,7 +34,7 @@ use stagepilot_agent::{
         TokenError, MAX_CLIENT_REDIRECTS, MAX_STATE,
     },
     store::now,
-    throttle::Limit,
+    throttle::{Limit, Source},
     tokens::Scope,
 };
 use std::{borrow::Cow, collections::HashMap, sync::Arc, time::Duration};
@@ -527,7 +528,17 @@ async fn authorize(rt: &Rt, origin: &str, request: Request) -> Response {
 }
 
 async fn token(rt: &Rt, origin: &str, request: Request) -> Response {
-    if !rt.agent.oauth.allow(Limit::Token) || rt.agent.oauth.spent(Limit::TokenFailure) {
+    // Two ceilings, nothing about failures: one source cannot spend more than its share of the minute, and the
+    // door as a whole has a ceiling. A caller with a valid code or refresh token is always answered inside
+    // them; the failure budget below only limits what failures WRITE (see `Limit::TokenFailure`).
+    let source = Source::from_request(
+        peer_of(&request).map(|peer| peer.ip()),
+        request
+            .headers()
+            .get("cf-connecting-ip")
+            .and_then(|value| value.to_str().ok()),
+    );
+    if !rt.agent.oauth.allow_source(source) || !rt.agent.oauth.allow(Limit::Token) {
         return too_many();
     }
     if !content_type_is(&request, "application/x-www-form-urlencoded") {
@@ -619,10 +630,10 @@ async fn token(rt: &Rt, origin: &str, request: Request) -> Response {
         }
         Ok(Err(error)) => {
             // Only failures inside the failure budget are written down: flooding must not grow the file.
-            if !rt.agent.oauth.allow(Limit::TokenFailure) {
-                return too_many();
+            // The answer is the same either way: a failure never costs a valid caller anything.
+            if rt.agent.oauth.allow(Limit::TokenFailure) {
+                audit(rt, "oauth_token", 400).await;
             }
-            audit(rt, "oauth_token", 400).await;
             match error {
                 TokenError::InvalidGrant => oauth_error(
                     400,
