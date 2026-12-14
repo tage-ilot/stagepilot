@@ -6,8 +6,12 @@ import { invalidateAccess, LOCAL_CAPABILITIES, NO_CAPABILITIES, setApiAccess } f
 import { useDashboardAccess } from "../access/AccessContext";
 import type { DashboardAccess } from "../types";
 
-const mocks = vi.hoisted(() => ({ getAccess: vi.fn(), isDesktop: vi.fn(), login: vi.fn(), remoteLogin: vi.fn(), logout: vi.fn() }));
-vi.mock("../api", () => ({ getAccess: mocks.getAccess, loginDashboard: mocks.login, loginRemote: mocks.remoteLogin, logoutRemote: mocks.logout }));
+const mocks = vi.hoisted(() => ({ getAccess: vi.fn(), isDesktop: vi.fn(), login: vi.fn(), remoteLogin: vi.fn(), logout: vi.fn(), oauthRequest: vi.fn(), oauthDecide: vi.fn() }));
+vi.mock("../api", () => ({
+  getAccess: mocks.getAccess, loginDashboard: mocks.login, loginRemote: mocks.remoteLogin, logoutRemote: mocks.logout,
+  agentAdmin: { oauthRequest: mocks.oauthRequest, oauthDecide: mocks.oauthDecide },
+  ApiError: class ApiError extends Error { constructor(message: string, readonly status: number) { super(message); } },
+}));
 vi.mock("../desktop", () => ({ isDesktopShell: mocks.isDesktop }));
 
 import { DashboardAccessGate } from "./DashboardAccessGate";
@@ -201,4 +205,77 @@ it("shows a failed PIN under the PIN field and keeps one primary button", async 
   expect(pin).toHaveAttribute("aria-invalid", "true");
   expect(pin.getAttribute("aria-describedby")).toContain(alert.id);
   expect(screen.getAllByRole("button")).toHaveLength(1);
+});
+
+describe("a web AI app sends the person here: /?connect=<id>", () => {
+  const ID = "0123456789abcdef0123456789abcdef";
+  const operator: DashboardAccess = { ...remote, authenticated: true, capabilities: LOCAL_CAPABILITIES, user: { email: "operator@example.com", role: "Operator" }, csrf_token: "test-csrf" };
+  const asked = { id: ID, client_name: "Claude", redirect_host: "claude.ai", known_app: "Claude", unfamiliar: false, loopback: false, scope_requested: "propose", expires_at: 4_000_000_000 };
+  afterEach(() => { window.history.replaceState(null, "", "/"); window.sessionStorage.clear(); });
+
+  async function signIn(role: "Operator" | "Viewer" = "Operator") {
+    const user = userEvent.setup();
+    mocks.getAccess.mockResolvedValue(remote);
+    mocks.remoteLogin.mockResolvedValue({ authenticated: true, csrf_token: "test-csrf" });
+    renderGate();
+    await user.type(await screen.findByLabelText("Email"), "someone@example.com");
+    await user.type(screen.getByLabelText("Password"), "test-password");
+    mocks.getAccess.mockResolvedValue(role === "Operator" ? operator : { ...operator, user: { email: "viewer@example.com", role: "Viewer" }, capabilities: { ...NO_CAPABILITIES, canRead: true } });
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+  }
+
+  it("keeps ONLY the id through sign-in and shows the same screen afterwards, then forgets it", async () => {
+    window.history.replaceState(null, "", `/?next=https://evil.example/&connect=${ID}`);
+    mocks.oauthRequest.mockResolvedValue(asked);
+    await signIn();
+    expect(await screen.findByText("Claude wants to connect to your StagePilot")).toBeInTheDocument();
+    expect(mocks.oauthRequest).toHaveBeenCalledTimes(1);
+    expect(mocks.oauthRequest.mock.calls[0]![0]).toBe(ID);
+    expect(screen.queryByText(/Dashboard ·/)).not.toBeInTheDocument();
+    // In memory only: nothing in storage while it waited, and nothing from the rest of the address went anywhere.
+    expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain(ID);
+    expect(JSON.stringify(mocks.remoteLogin.mock.calls)).not.toContain("evil.example");
+    expect(mocks.oauthDecide).not.toHaveBeenCalled();
+  });
+
+  it("goes on to the dashboard from the way-back button, and the id is gone from the address", async () => {
+    window.history.replaceState(null, "", `/?connect=${ID}`);
+    mocks.oauthRequest.mockRejectedValue(Object.assign(new Error("Not Found"), { status: 404 }));
+    await signIn();
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Open StagePilot" }));
+    expect(await screen.findByText("Dashboard · full")).toBeInTheDocument();
+    expect(window.location.search).toBe("");
+  });
+
+  it.each([
+    ["upper case", `?connect=${"0123456789ABCDEF".repeat(2)}`],
+    ["too short", "?connect=abc"],
+    ["a different name", `?next=${ID}`],
+    ["twice", `?connect=${ID}&connect=${ID}`],
+  ])("ignores a request id that is %s: the dashboard opens as always", async (_name, search) => {
+    window.history.replaceState(null, "", "/" + search);
+    await signIn();
+    expect(await screen.findByText("Dashboard · full")).toBeInTheDocument();
+    expect(mocks.oauthRequest).not.toHaveBeenCalled();
+  });
+
+  it("tells a Viewer to ask the owner, and asks the server nothing", async () => {
+    window.history.replaceState(null, "", `/?connect=${ID}`);
+    await signIn("Viewer");
+    expect(await screen.findByText("Ask the owner of this StagePilot to approve this.")).toBeInTheDocument();
+    expect(mocks.oauthRequest).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Allow" })).not.toBeInTheDocument();
+  });
+
+  it("does not take over the LAN PIN dashboard", async () => {
+    window.history.replaceState(null, "", `/?connect=${ID}`);
+    const user = userEvent.setup();
+    mocks.login.mockResolvedValue({ authenticated: true });
+    renderGate();
+    await user.type(await screen.findByLabelText("Dashboard PIN"), "1234");
+    mocks.getAccess.mockResolvedValue({ ...lan, authenticated: true, capabilities: LOCAL_CAPABILITIES });
+    await user.click(screen.getByRole("button", { name: "Open dashboard" }));
+    expect(await screen.findByText("Dashboard · full")).toBeInTheDocument();
+    expect(mocks.oauthRequest).not.toHaveBeenCalled();
+  });
 });

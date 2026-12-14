@@ -20,6 +20,10 @@ export const PAGE_FILES = [
   // The "What StagePilot has learned" part of the Connect an AI page: settings sections, notices and buttons only.
   "src/components/AiHabitsSection.tsx",
   "src/components/AiRoutinesSection.tsx",
+  // Claude and ChatGPT on the web (the Connect an AI page), the phone's AI access section, and the Allow screen web apps send people to.
+  "src/components/AiWebSection.tsx",
+  "src/components/PhoneAiAccess.tsx",
+  "src/components/ConnectConsent.tsx",
 ];
 
 const USE = "Use the section templates (import from components/sections, see DESIGN.md 6.6)";

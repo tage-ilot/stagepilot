@@ -9,6 +9,21 @@ export interface AgentToken {
   expires_at: number | null;
   revoked_at: number | null;
   last_used_at: number | null;
+  /** `manual` (made here) or `oauth` (a web AI app connected through Remote Access). */
+  source?: "manual" | "oauth";
+  /** The web app's own name for itself: untrusted text. */
+  client_name?: string | null;
+  /** Works through Remote Access (always for a web connection; for one made here only if the person ticked it). */
+  remote_ok?: boolean;
+}
+/** What `GET /api/v1/agent-admin/oauth` says about Claude and ChatGPT in a browser. LAN and desktop only. */
+export interface OauthSummary {
+  enabled: boolean;
+  remote_enabled: boolean;
+  redirect_allow: string[];
+  clients: number;
+  pending_requests: number;
+  connections: number;
 }
 export interface AgentSummary { pending: number; running: number; paused: boolean; auto_unseen: number }
 export interface AgentAudit { id: number; ts: number; token_id: number | null; tool: string; ok: boolean }
@@ -97,6 +112,12 @@ export const agentText = (text: string | null | undefined, max = 300): string =>
 
 export const agentWhen = (ts: number | null, fallback = "Never") =>
   whenWords(ts === null ? null : ts * 1000, new Date(), fallback);
+
+/** Where a connection came from, in words: made in StagePilot, or an app that connected from the web. The app's name is untrusted text. */
+export const tokenSource = (t: Pick<AgentToken, "source" | "client_name" | "created_at">): string =>
+  t.source === "oauth"
+    ? `Connected from the web, ${agentWhen(t.created_at)}${t.client_name ? ` · App: ${agentText(t.client_name, 80)}` : ""}`
+    : `Made here, ${agentWhen(t.created_at)}`;
 
 export const agentBusy = (status: string) => status === "running" || status === "approved";
 
