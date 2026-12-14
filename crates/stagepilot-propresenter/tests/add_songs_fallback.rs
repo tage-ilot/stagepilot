@@ -8,7 +8,7 @@ use stagepilot_propresenter::link::add_songs::{
     LOCKED_WORDS, NO_WINDOW_WORDS,
 };
 use stagepilot_propresenter::link::api::fake::{entry_uuid, FakeApi, Loading};
-use stagepilot_propresenter::link::api::Layers;
+use stagepilot_propresenter::link::api::{ApiError, Layers};
 use stagepilot_propresenter::link::fake::FakeHost;
 use stagepilot_propresenter::link::{LinkError, ProPresenterHost};
 use stagepilot_propresenter::pro_file::synthetic::SyntheticSong;
@@ -2127,9 +2127,46 @@ async fn a_slide_that_goes_live_during_the_last_add_stops_the_job_and_nothing_is
     }
 }
 
+fn camera_and_audio() -> Layers {
+    Layers {
+        video_input: true,
+        audio: true,
+        ..Layers::default()
+    }
+}
+
+fn selection_note(events: &[Event]) -> Option<&str> {
+    events
+        .iter()
+        .find(|e| {
+            e.state == StepState::Note && e.text.starts_with("Did not complete playlist selection")
+        })
+        .map(|e| e.text.as_str())
+}
+
 #[tokio::test]
-async fn a_camera_sent_live_before_selection_also_skips_the_clicks() {
+async fn selection_opens_and_confirms_added_rows_with_camera_and_audio_on() {
     let rig = select_rig();
+    rig.api.set_layers(camera_and_audio());
+    let (report, events) = apply_with_log(&rig, &request(&rig, mixed_songs())).await;
+    assert_eq!(report.outcome, ApplyOutcome::Done);
+    assert_eq!(selection_note(&events), None);
+    let selects = rig.host.item_selects();
+    let rows: Vec<_> = selects
+        .iter()
+        .map(|s| (s.playlist.as_str(), s.item.as_str()))
+        .collect();
+    assert_eq!(rows, [("Sunday", ITG_COPY), ("Sunday", GOG_COPY)]);
+    for title in [ITG_TITLE, "Goodness of God"] {
+        assert!(events.iter().any(|e| e.state == StepState::Done
+            && e.text
+                == format!("Selected \"{title}\" in the playlist so ProPresenter loads it.")));
+    }
+}
+
+async fn selection_blocked_by(layers: Result<Layers, ApiError>) -> String {
+    let rig = select_rig();
+    rig.api.set_layers(camera_and_audio());
     let (api, playlist) = (rig.api.clone(), rig.playlist.clone());
     rig.host.on_screen_add(move |ask| {
         assert!(api.add_with_arrangement(&playlist, &ask.library, &ask.item, "Playback"));
@@ -2137,19 +2174,48 @@ async fn a_camera_sent_live_before_selection_also_skips_the_clicks() {
             api.move_after(&playlist, &ask.item, Some(after));
         }
         if ask.item == GOG_COPY {
-            api.set_layers(Layers {
-                video_input: true,
-                ..Layers::default()
-            });
+            // The post-add hazard check still sees a clear screen; the next read is the pre-click guard.
+            api.queue_layers(vec![Ok(camera_and_audio()), layers.clone()]);
         }
         Ok(())
     });
     let (report, events) = apply_with_log(&rig, &request(&rig, mixed_songs())).await;
     assert_eq!(report.outcome, ApplyOutcome::Done);
+    assert_eq!(rig.host.screen_adds().len(), 2);
     assert!(rig.host.item_selects().is_empty());
-    assert!(events
-        .iter()
-        .any(|e| e.state == StepState::Note && e.text.contains("video input")));
+    selection_note(&events).expect("selection skip note").into()
+}
+
+#[tokio::test]
+async fn selection_is_blocked_by_a_live_slide_and_names_only_the_slide() {
+    let note = selection_blocked_by(Ok(Layers {
+        slide: true,
+        ..camera_and_audio()
+    }))
+    .await;
+    assert!(note.contains("ProPresenter is showing something on screen (slides). Clear it or wait, then press Try again."), "{note}");
+}
+
+#[tokio::test]
+async fn selection_treats_an_unreadable_layers_answer_as_live() {
+    let unreadable = "StagePilot could not read what ProPresenter is showing on screen, so it treats the screen as live and does not touch it.";
+    let note = selection_blocked_by(Err(ApiError::Unreadable)).await;
+    assert!(note.contains(unreadable), "{note}");
+
+    // Losing a readable answer after a safe click must also block the next click.
+    let rig = select_rig();
+    rig.api.set_layers(camera_and_audio());
+    let api = rig.api.clone();
+    rig.host.on_item_select(move |_| {
+        api.queue_layers(vec![Ok(camera_and_audio()), Err(ApiError::Unreadable)]);
+    });
+    let (report, events) = apply_with_log(&rig, &request(&rig, mixed_songs())).await;
+    assert_eq!(report.outcome, ApplyOutcome::Done);
+    let note = selection_note(&events).expect("selection skip note");
+    assert!(note.contains(unreadable), "{note}");
+    let selects = rig.host.item_selects();
+    assert_eq!(selects.len(), 1, "{selects:?}");
+    assert_eq!(selects[0].item, ITG_COPY);
 }
 
 #[tokio::test]
@@ -2463,14 +2529,35 @@ async fn a_slide_that_goes_live_while_nothing_was_added_stops_the_job_names_the_
 
 #[tokio::test]
 async fn something_that_goes_live_during_a_selection_click_ends_the_selecting_and_is_said() {
-    let rig = select_rig();
-    let api = rig.api.clone();
-    rig.host.on_item_select(move |_| {
-        api.set_layers(Layers {
+    selection_click_hazard(
+        Layers::default(),
+        Layers {
             media: true,
             ..Layers::default()
-        });
-    });
+        },
+        "media",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn selection_stops_when_a_slide_appears_after_the_click_with_camera_and_audio_on() {
+    selection_click_hazard(
+        camera_and_audio(),
+        Layers {
+            slide: true,
+            ..camera_and_audio()
+        },
+        "slides",
+    )
+    .await;
+}
+
+async fn selection_click_hazard(before: Layers, after: Layers, showing: &str) {
+    let rig = select_rig();
+    rig.api.set_layers(before);
+    let api = rig.api.clone();
+    rig.host.on_item_select(move |_| api.set_layers(after));
     let (report, events) = apply_with_log(&rig, &request(&rig, mixed_songs())).await;
     // The first click was made; the second was never made.
     assert_eq!(
@@ -2479,9 +2566,9 @@ async fn something_that_goes_live_during_a_selection_click_ends_the_selecting_an
         "{:?}",
         rig.host.item_selects()
     );
-    assert!(events
-        .iter()
-        .any(|e| e.state == StepState::Failed && e.text.contains(HAZARD)));
+    assert!(events.iter().any(|e| e.state == StepState::Failed
+        && e.text.contains(HAZARD)
+        && e.text.contains(showing)));
     assert!(song(&report, "1")
         .warning
         .as_deref()
@@ -2500,7 +2587,7 @@ async fn something_that_goes_live_during_a_selection_click_ends_the_selecting_an
 
 #[tokio::test]
 async fn a_camera_input_or_audio_that_was_on_before_is_not_something_put_on_the_output() {
-    // Only the layers that show something to the room count for the guard; the select step's stricter rule is unchanged.
+    // Only the layers that show something to the room count for the hazard check.
     let rig = unopened_rig();
     screen_does_it(&rig);
     rig.api.set_layers(Layers {

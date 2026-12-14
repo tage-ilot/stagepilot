@@ -894,13 +894,11 @@ impl AddSongs {
             // One click, and one more when the first was not confirmed.
             for attempt in 1..=2 {
                 let started = std::time::Instant::now();
-                // Reuse the existing precondition, requiring every layer off immediately before either click.
+                // Reuse the other screen steps' guard immediately before either click.
                 let skip = if let Err(why) = guard.check() {
                     Some(why)
                 } else {
-                    self.screen_problem_with_layers(true)
-                        .await
-                        .map(|block| block.words())
+                    self.screen_problem().await.map(|block| block.words())
                 };
                 if let Some(why) = skip {
                     log_screen_step("select_item", &why, started.elapsed());
