@@ -27,8 +27,8 @@ function Recipes({ secret, copy, download }: { secret: string; copy: (text: stri
     <Button type="button" variant="secondary" onClick={download}>Download the connector file</Button>
     {recipes.map(([app, text]) => <div className="space-y-2" key={app}>
       <h4 className="text-type-text-strong font-bold text-ink">{app}</h4>
-      <pre className="whitespace-pre-wrap break-words text-type-body-sm text-ink-body">{text}</pre>
-      <Button type="button" variant="secondary" onClick={() => copy(text)}>Copy {app} instructions</Button>
+      <pre className="whitespace-pre-wrap break-words rounded-ds-lg bg-surface-950 p-3 font-mono text-type-body-sm text-ink-body">{text}</pre>
+      <Button aria-label={`Copy ${app} instructions`} type="button" variant="secondary" onClick={() => copy(text)}>Copy instructions</Button>
     </div>)}
   </div>;
 }
@@ -97,8 +97,9 @@ export function ConnectAiSetupPanel({ summary, onChange, api = agentAdmin }: {
   return <div data-testid="connect-ai">
     <PanelBody summaryAt="top" summary={<StatusSummary label="Status" variant="cards" items={[
       { label: "Access", value: active.length ? `${active.length} ${active.length === 1 ? "AI can" : "AIs can"} reach StagePilot` : "No AI connected" },
-      { label: "AI actions", value: summary ? (summary.paused ? "Paused" : "Not paused") : "Checking…", tone: summary?.paused ? "warn" : undefined },
       { label: "Requests waiting", value: summary?.pending ?? "—", tabular: true },
+      { label: "AI actions", value: summary ? (summary.paused ? "Paused" : "Not paused") : "Checking…", tone: summary?.paused ? "warn" : undefined },
+      { label: "Last used", value: agentWhen(active.reduce<number | null>((latest, t) => t.last_used_at !== null && (latest === null || t.last_used_at > latest) ? t.last_used_at : latest, null), "Never") },
     ]} />}
       settings={<form onSubmit={create} className="space-y-3">
         <SettingsSection busy={busy || secret !== null} columns="pair" title="Create access" testId="create-ai-access">
