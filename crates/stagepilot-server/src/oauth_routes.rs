@@ -9,6 +9,9 @@
 //! Nothing here reads a cookie. The issuer and the resource address come only from the configured public
 //! origin, never from a request header.
 
+// The helpers return `Result<_, Response>` and the early-return `Response` is the answer (as in `remote_routes`).
+#![allow(clippy::result_large_err)]
+
 use crate::{
     agent_routes::{on_store, payload, Failure, INVALID, NOT_FOUND, UNAVAILABLE},
     remote_types::{RemoteContext, RemoteOpen},

@@ -425,6 +425,9 @@ pub(crate) const OLDER_THAN_OAUTH: &str = "DROP TABLE oauth_clients; DROP TABLE 
     ALTER TABLE tokens DROP COLUMN source; ALTER TABLE tokens DROP COLUMN client_name; ALTER TABLE tokens DROP COLUMN remote_ok; ALTER TABLE tokens DROP COLUMN grant_id;
     DELETE FROM agent_state WHERE key IN ('web_ai','oauth_redirect_allow');";
 
+/// grant id, expiry, rotated-at, client, scope, revoked-at.
+type RefreshRow = (i64, i64, Option<i64>, i64, String, Option<i64>);
+
 fn scope_of(text: &str) -> rusqlite::Result<Scope> {
     match text {
         "read" => Ok(Scope::Read),
@@ -823,7 +826,7 @@ impl Store {
         let next = random_secret().map_err(|_| TokenError::Store)?;
         let mut db = self.db();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let row: Option<(i64, i64, Option<i64>, i64, String, Option<i64>)> = tx
+        let row: Option<RefreshRow> = tx
             .query_row(
                 "SELECT f.grant_id,f.expires_at,f.rotated_at,g.client_pk,g.scope,g.revoked_at
                  FROM oauth_refresh f JOIN oauth_grants g ON g.id=f.grant_id WHERE f.hash=?1",
@@ -999,6 +1002,7 @@ fn insert_token(
 mod tests {
     use super::*;
 
+    type Change = Box<dyn Fn(&mut CodeGrant<'_>)>;
     const REDIRECT: &str = "http://127.0.0.1:4000/callback";
     const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 
@@ -1206,7 +1210,7 @@ mod tests {
 
     #[test]
     fn a_wrong_verifier_redirect_client_resource_or_a_late_code_fails_and_burns_the_code() {
-        let wrong: [(&str, Box<dyn Fn(&mut CodeGrant<'_>)>); 4] = [
+        let wrong: [(&str, Change); 4] = [
             ("verifier", Box::new(|g| g.verifier = "a".repeat(43).leak())),
             (
                 "redirect",
