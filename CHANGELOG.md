@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- StagePilot now opens added songs in ProPresenter even while a camera input is showing, so the Auto-Presenter can find the playlist without someone clicking a song by hand.
+
 ## [2.47.1] - 2026-12-13
 
 StagePilot 2.47.1 lets the Auto-Presenter follow two more kinds of real songs, one with an opening Playback Click (Angels) and one whose cues run past the end of its arrangement (Holy), names the real reason when a song cannot be followed, and makes adding a song through ProPresenter's screen on the same Mac much faster.

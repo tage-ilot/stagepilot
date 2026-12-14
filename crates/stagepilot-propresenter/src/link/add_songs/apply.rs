@@ -2036,11 +2036,6 @@ impl AddSongs {
 
     /// Why the screen cannot be used now, when it cannot: locked, StagePilot not allowed to control ProPresenter, or something live.
     pub(super) async fn screen_problem(&self) -> Option<Block> {
-        self.screen_problem_with_layers(false).await
-    }
-
-    /// Selection is stricter than the existing screen add: do not click if any layer (including audio or video input) is on.
-    pub(super) async fn screen_problem_with_layers(&self, all_layers: bool) -> Option<Block> {
         if self.host.screen_locked().await == Some(true) {
             return Some(locked_block());
         }
@@ -2054,7 +2049,7 @@ impl AddSongs {
                 return Some(block);
             }
         }
-        match self.check_screen_layers(all_layers).await {
+        match self.screen_is_free().await {
             Ok(()) => None,
             Err(failed) => Some(Block {
                 code: "live_on_screen",
@@ -2129,13 +2124,6 @@ impl AddSongs {
         report
     }
 
-    /// `Ok` only when ProPresenter's layers say nothing is on screen (`slide`, `media`, `announcements`, `props`, `messages`
-    /// all off; a camera input and audio do not count). An answer that cannot be read counts as live. Asked right before every
-    /// screen step: nothing is typed or clicked unless this said yes.
-    pub(super) async fn screen_is_free(&self) -> Result<(), Failure> {
-        self.check_screen_layers(false).await
-    }
-
     /// BUILD-22D: asked right after every screen step of an add. `Some(words)` when something is live on ProPresenter's outputs now
     /// (`slide`, `media`, `announcements`, `props`, `messages`): the add only runs while `screen_is_free` said nothing was, so anything
     /// live now was put there while StagePilot was pressing things (a key that reached the wrong place starts a slide or a video).
@@ -2147,22 +2135,13 @@ impl AddSongs {
         (!showing.is_empty()).then(|| hazard_words(song, &showing))
     }
 
-    /// The optional selection step requires *all* layers off, including video input and audio.
-    async fn check_screen_layers(&self, all_layers: bool) -> Result<(), Failure> {
-        let layers = if all_layers {
-            self.api.all_layers().await
-        } else {
-            self.api.layers().await
-        };
-        match layers {
+    /// `Ok` only when ProPresenter's layers say nothing is on screen (`slide`, `media`, `announcements`, `props`, `messages`
+    /// all off; a camera input and audio do not count). An answer that cannot be read counts as live. Asked right before every
+    /// screen step: nothing is typed or clicked unless this said yes.
+    pub(super) async fn screen_is_free(&self) -> Result<(), Failure> {
+        match self.api.layers().await {
             Ok(layers) => {
-                let mut showing = layers.on_screen();
-                if all_layers && layers.video_input {
-                    showing.push("video input");
-                }
-                if all_layers && layers.audio {
-                    showing.push("audio");
-                }
+                let showing = layers.on_screen();
                 if showing.is_empty() {
                     Ok(())
                 } else {
