@@ -21,6 +21,10 @@ struct W {
     token: i64,
 }
 
+/// Something that spoils a ready routine, and a change to a request's steps.
+type Spoil = Box<dyn Fn(&W, &str, i64)>;
+type Reshape = Box<dyn Fn(&mut Vec<NewStep>)>;
+
 fn w() -> W {
     let s = Store::open(None).unwrap();
     let token = s
@@ -523,7 +527,7 @@ fn rule4_a_request_that_did_not_come_from_a_routine_is_never_approved_by_one() {
 #[test]
 fn rule4a_it_waits_unless_auto_run_is_on_and_nothing_stops_it() {
     // Control: ready() approves.
-    let scenarios: Vec<(&str, Box<dyn Fn(&W, &str, i64)>, &str)> = vec![
+    let scenarios: Vec<(&str, Spoil, &str)> = vec![
         (
             "auto-run is off",
             Box::new(|w, rid, t| w.s.set_auto_run(rid, false, None, "x", t).unwrap()),
@@ -751,7 +755,7 @@ fn ask_with_lengths(w: &W, rid: &str, plan: &str, now: i64) -> Created {
 fn rule4d_a_new_warning_or_a_different_kind_of_change_keeps_it_waiting() {
     let (w, rid, t) = ready();
     // Standing notices alone are fine (the baseline). Anything else is news.
-    let cases: Vec<(&str, Box<dyn Fn(&mut Vec<NewStep>)>)> = vec![
+    let cases: Vec<(&str, Reshape)> = vec![
         (
             "a new warning",
             Box::new(|s| {
@@ -816,7 +820,7 @@ fn rule4e_three_runs_approved_as_shown_in_a_row_are_needed() {
 /// What breaks a streak, and switches running without asking off with a notice.
 #[test]
 fn rule4e_a_run_that_was_edited_rejected_expired_undone_or_failed_breaks_the_streak() {
-    let breakers: Vec<(&str, Box<dyn Fn(&W, &str, i64)>)> = vec![
+    let breakers: Vec<(&str, Spoil)> = vec![
         (
             "edited",
             Box::new(|w, rid, t| {
