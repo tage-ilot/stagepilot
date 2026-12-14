@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [2.47.1-rc.1] - 2026-12-13
+
 ### Fixed
 
 - **A song whose Playback cues run past the end of its arrangement (Holy) is no longer refused, and a cue problem is no longer reported as "the song's sections changed".** MultiTracks cues the lyrics of the whole recording, and the arrangement can end before the last verse (the real Holy ends at 309.2 s; its last four cues are at 314.7 to 336.2 s). When Playback plays every section exactly as it sits in the recording, nothing can play after the end, so those cues are left out and the Auto-Presenter says so (`4 cues after the end of the arranged song were left out`) and follows the rest. Where that is not certain (the recording's times are unknown, or the arrangement was cut or repeated) the song is refused as before. The card also stops saying "The song's sections changed in Playback since it was added to ProPresenter" when nothing changed: a copy made from the cues has fewer arrangement entries than Playback has sections by design, so Holy and Angels were told that wrongly. It now names the real cause (a cue after the end, a clock that cannot be told, too few cues) and keeps the "sections changed" words for cues that do not fit a copy whose number of entries really differs.
