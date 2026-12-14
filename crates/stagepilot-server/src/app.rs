@@ -69,6 +69,7 @@ pub fn default_web_root() -> Option<PathBuf> {
 
 pub fn build_app(runtime: Rt, options: AppOptions) -> Router {
     let api = Router::new()
+        .merge(crate::agent_routes::routes())
         .route("/api/v1/access", get(access))
         .route("/api/v1/health", get(health))
         .route("/api/v1/health/live", get(liveness))
@@ -140,11 +141,21 @@ pub fn build_app(runtime: Rt, options: AppOptions) -> Router {
         .method_not_allowed_fallback(method_not_allowed)
         // Keyed retries of remote one-shot requests (`RemoteRetryRoute`); inside the PIN guard.
         .layer(middleware::from_fn(crate::remote_routes::remote_retry))
-        .layer(middleware::from_fn_with_state(runtime, dashboard_guard))
+        .layer(middleware::from_fn_with_state(
+            runtime.clone(),
+            dashboard_guard,
+        ))
+        .layer(middleware::from_fn_with_state(
+            runtime,
+            crate::agent_routes::guard,
+        ))
         // m15: a browser on another origin cannot make the dashboard change anything, and every
         // response (including CORS preflights) carries the security headers.
         .layer(middleware::from_fn(crate::security::origin_guard))
         .layer(cors())
+        .layer(middleware::from_fn(
+            crate::agent_routes::reject_misplaced_bearer,
+        ))
         .layer(middleware::from_fn(crate::security::security_headers))
         .layer(middleware::from_fn(crate::security::log_server_errors))
 }
@@ -186,7 +197,7 @@ async fn method_not_allowed() -> Json {
 
 // ---- dashboard PIN guard ----------------------------------------------------------------------
 
-fn loopback(peer: Option<SocketAddr>) -> bool {
+pub(crate) fn loopback(peer: Option<SocketAddr>) -> bool {
     peer.is_some_and(|p| p.ip().is_loopback())
 }
 
@@ -198,7 +209,7 @@ fn desktop_origin(headers: &HeaderMap, peer: Option<SocketAddr>) -> bool {
         && loopback(peer)
 }
 
-fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
+pub(crate) fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
     headers
         .get_all(header::COOKIE)
         .iter()
@@ -209,7 +220,7 @@ fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
         .map(|(_, v)| v.to_string())
 }
 
-fn peer_of(request: &Request) -> Option<SocketAddr> {
+pub(crate) fn peer_of(request: &Request) -> Option<SocketAddr> {
     request
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
@@ -217,8 +228,10 @@ fn peer_of(request: &Request) -> Option<SocketAddr> {
 }
 
 async fn dashboard_guard(State(rt): State<Rt>, request: Request, next: Next) -> Response {
-    if request.extensions().get::<RemoteContext>().is_some() {
-        // Only the trusted remote wrapper sets this, after remote authorisation.
+    if request.extensions().get::<RemoteContext>().is_some()
+        || crate::agent_routes::is_agent_namespace(request.uri().path())
+    {
+        // Already covered by the remote/Agent Access guards, not the dashboard exemption.
         return next.run(request).await;
     }
     let path = request.uri().path().to_string();
@@ -292,11 +305,32 @@ async fn health(
     };
     let state = rt.store.snapshot();
     let plugins = rt.plugins.health().await;
+    if rt.settings.integration_modes.midi_source == MidiSource::PlaybackApi {
+        rt.playback.publish_connection().await;
+    }
+    let healthy = backend_healthy(&rt, &state, &plugins);
+    let mut body = json!({
+        "status": if healthy { "healthy" } else { "degraded" },
+        "version": rt.settings.version,
+        "application_status": state.application_status,
+    });
+    if detailed {
+        body["plugins"] = json!(plugins);
+        body["started_at"] = json!(rt.started_at);
+    }
+    ok(body)
+}
+
+pub(crate) fn backend_healthy(
+    rt: &Runtime,
+    state: &ApplicationState,
+    plugins: &[stagepilot_core::state::PluginHealth],
+) -> bool {
     let service_ready = if rt.settings.uses_demo_service() {
         state.service_load.status != ServiceLoadStatus::Error
     } else {
         production_service_ready(
-            &state,
+            state,
             // The pco contract profile pins the clock (Python patches `routes._current_local_date`);
             // `PcoOptions::today` is only ever set by tests and that profile.
             rt.pco
@@ -313,24 +347,13 @@ async fn health(
         MidiSource::Simulated => true,
         MidiSource::Real => rt.outputs.link.connected(),
         MidiSource::PlaybackApi => {
-            rt.playback.publish_connection().await;
             !rt.playback.config().enabled || rt.playback.connection().connected
         }
     };
-    let healthy = state.application_status == ApplicationStatus::Running
+    state.application_status == ApplicationStatus::Running
         && plugins.iter().all(|p| p.status == PluginStatus::Running)
         && service_ready
-        && playback_ready;
-    let mut body = json!({
-        "status": if healthy { "healthy" } else { "degraded" },
-        "version": rt.settings.version,
-        "application_status": state.application_status,
-    });
-    if detailed {
-        body["plugins"] = json!(plugins);
-        body["started_at"] = json!(rt.started_at);
-    }
-    ok(body)
+        && playback_ready
 }
 
 async fn state(State(rt): State<Rt>) -> Json {

@@ -80,11 +80,11 @@ struct Job {
 }
 
 #[derive(Clone)]
-struct PlaylistInfo {
-    id: String,
-    name: String,
-    folder: Option<String>,
-    headers: Vec<String>,
+pub(crate) struct PlaylistInfo {
+    pub id: String,
+    pub name: String,
+    pub folder: Option<String>,
+    pub headers: Vec<String>,
 }
 
 #[derive(Default)]
@@ -825,27 +825,34 @@ async fn engine(rt: &Rt) -> Result<AddSongs, Json> {
 
 /// `GET /api/v1/propresenter-link/playlists`: every playlist (folders flattened) with the names of its headers.
 async fn playlists(State(rt): State<Rt>) -> Json {
-    let settings = rt.settings_service.effective_snapshot().propresenter;
+    match read_playlists(&rt).await {
+        Ok(list) => ok(playlists_json(&list)),
+        Err(error) => error,
+    }
+}
+
+pub(crate) async fn read_playlists(rt: &Runtime) -> Result<Vec<PlaylistInfo>, Json> {
+    let settings = rt.settings_service.effective_snapshot_propresenter();
     if !settings.enabled {
-        return coded(
+        return Err(coded(
             409,
             "no_propresenter",
             crate::propresenter_link::NO_COMPUTER,
-        );
+        ));
     }
     let key = format!("{}:{}", settings.host, settings.port);
     {
         let inner = rt.propresenter_add_songs.lock();
         if let Some((at, for_key, list)) = &inner.playlists {
             if *for_key == key && at.elapsed() < PLAYLIST_CACHE {
-                return ok(playlists_json(list));
+                return Ok(list.clone());
             }
         }
     }
-    let api = rt.propresenter_add_songs.api_for(&rt);
+    let api = rt.propresenter_add_songs.api_for(rt);
     let listed = match api.playlists().await {
         Ok(listed) => listed,
-        Err(error) => return plan_error(&PlanError::Api(error)),
+        Err(error) => return Err(plan_error(&PlanError::Api(error))),
     };
     let reads = listed.iter().take(MAX_PLAYLISTS_LISTED).map(|p| {
         let api = api.clone();
@@ -878,9 +885,8 @@ async fn playlists(State(rt): State<Rt>) -> Json {
             headers: headers.unwrap_or_default(),
         })
         .collect();
-    let body = playlists_json(&list);
-    rt.propresenter_add_songs.lock().playlists = Some((Instant::now(), key, list));
-    ok(body)
+    rt.propresenter_add_songs.lock().playlists = Some((Instant::now(), key, list.clone()));
+    Ok(list)
 }
 
 fn playlists_json(list: &[PlaylistInfo]) -> Value {

@@ -426,10 +426,14 @@ impl FollowService {
         }
     }
 
+    pub(crate) fn current_status(&self) -> stagepilot_propresenter::follow::engine::FollowStatus {
+        self.handle.status()
+    }
+
     /// The status the window shows.
     pub fn status_json(&self, rt: &Runtime) -> Value {
         let follow = self.config(rt).settings.presenter_follow.clone();
-        let status = self.handle.status();
+        let status = self.current_status();
         let (mut songs, mut summary) = if follow.enabled {
             let snapshot = lock(&self.inner).snapshot.clone();
             status_songs(snapshot.songs.iter())

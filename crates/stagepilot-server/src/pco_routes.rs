@@ -762,7 +762,7 @@ pub async fn select_plan(State(rt): State<Rt>, body: Bytes) -> Response {
 // ---- the service date picker (arrows, calendar, pin) ----------------------------------------------------------------
 
 /// The running Services source that can offer a picker (Demo or Planning Center).
-fn picker_plugin(rt: &Rt) -> Option<Arc<dyn stagepilot_core::plugin::Plugin>> {
+pub(crate) fn picker_plugin(rt: &Runtime) -> Option<Arc<dyn stagepilot_core::plugin::Plugin>> {
     rt.plugins
         .get("demo")
         .or_else(|| rt.plugins.get(PLUGIN_NAME))

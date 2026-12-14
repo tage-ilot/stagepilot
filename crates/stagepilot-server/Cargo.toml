@@ -25,6 +25,7 @@ cpal-backend = ["stagepilot-lights/cpal-backend"]
 mas = ["stagepilot-core/mas", "stagepilot-propresenter/mas"]
 
 [dependencies]
+stagepilot-agent = { path = "../stagepilot-agent" }
 stagepilot-core = { path = "../stagepilot-core" }
 stagepilot-pco = { path = "../stagepilot-pco" }
 stagepilot-remote = { path = "../stagepilot-remote" }

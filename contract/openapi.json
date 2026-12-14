@@ -1,6 +1,18 @@
 {
  "components": {
+  "securitySchemes": {
+   "AgentBearer": {"type": "http","scheme": "bearer","bearerFormat": "StagePilot spa_ token"},
+   "DashboardPinSession": {"type": "apiKey","in": "cookie","name": "stagepilot_dashboard_session","description": "A valid human dashboard session when the PIN is enabled."},
+   "DesktopLaunchCredential": {"type": "apiKey","in": "header","name": "x-stagepilot-agent-admin","description": "Loopback only, when the PIN is off."}
+  },
+  "responses": {
+   "AgentError": {"description": "Request refused; no credentials or input are echoed.","content": {"application/json": {"schema": {"type": "object","required": ["detail"],"properties": {"detail": {"type": "string"}}}}}}
+  },
   "schemas": {
+   "AgentIdentity": {"type": "object","required": ["name","scopes"],"properties": {"name": {"type": "string"},"scopes": {"type": "array","items": {"type": "string","enum": ["read","propose"]}}}},
+   "AgentTokenMetadata": {"allOf": [{"$ref": "#/components/schemas/AgentIdentity"},{"type": "object","required": ["id","created_at","expires_at","revoked_at","last_used_at"],"properties": {"id": {"type": "integer"},"created_at": {"type": "integer"},"expires_at": {"type": ["integer","null"]},"revoked_at": {"type": ["integer","null"]},"last_used_at": {"type": ["integer","null"]}}}]},
+   "AgentTool": {"type": "object","required": ["name","title","description","scope","risk","input_schema"],"properties": {"name": {"type": "string"},"title": {"type": "string"},"description": {"type": "string"},"scope": {"const": "read"},"risk": {"const": "read"},"input_schema": {"type": "object"}}},
+   "AgentAuditEntry": {"type": "object","required": ["id","ts","token_id","tool","ok","status","bytes"],"properties": {"id": {"type": "integer"},"ts": {"type": "integer"},"token_id": {"type": ["integer","null"]},"tool": {"type": "string"},"ok": {"type": "boolean"},"status": {"type": "integer"},"bytes": {"type": "integer","minimum": 0}}},
    "ActionName": {
     "enum": [
      "start_next",
@@ -5245,6 +5257,305 @@
  },
  "openapi": "3.1.0",
  "paths": {
+  "/api/v1/agent/tools": {
+   "get": {
+    "operationId": "listAgentTools",
+    "summary": "List tools and input schemas",
+    "security": [
+     {
+      "AgentBearer": []
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Tools available to this credential.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "$ref": "#/components/schemas/AgentTool"
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent/tools/{name}": {
+   "post": {
+    "operationId": "callAgentTool",
+    "summary": "Call a read tool",
+    "security": [
+     {
+      "AgentBearer": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "name",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "arguments"
+        ],
+        "properties": {
+         "arguments": {
+          "type": "object",
+          "additionalProperties": false
+         }
+        },
+        "additionalProperties": false
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Tool-specific output (256 KiB maximum). Not set up: configured:false with a reason. Incomplete output: truncated:true.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent/whoami": {
+   "get": {
+    "operationId": "agentIdentity",
+    "summary": "Read the current agent name and scopes",
+    "security": [
+     {
+      "AgentBearer": []
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The agent name and scopes.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/AgentIdentity"
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/tokens": {
+   "get": {
+    "operationId": "listAgentTokens",
+    "summary": "List token metadata (human only)",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "At most 256 records; active credentials first. No secrets or hashes.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "$ref": "#/components/schemas/AgentTokenMetadata"
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   },
+   "post": {
+    "operationId": "createAgentToken",
+    "summary": "Create and reveal a token once (human only)",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "name",
+         "scope"
+        ],
+        "additionalProperties": false,
+        "properties": {
+         "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "At most 120 UTF-8 bytes."
+         },
+         "scope": {
+          "type": "string",
+          "enum": [
+           "read",
+           "propose"
+          ]
+         },
+         "expires_at": {
+          "type": [
+           "integer",
+           "null"
+          ],
+          "description": "Future Unix time in seconds, or null for no expiry."
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "New credential. Keep the secret securely; it cannot be retrieved later.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "allOf": [
+          {
+           "$ref": "#/components/schemas/AgentTokenMetadata"
+          },
+          {
+           "type": "object",
+           "required": [
+            "secret"
+           ],
+           "properties": {
+            "secret": {
+             "type": "string",
+             "pattern": "^spa_[A-Za-z0-9_-]{43}$"
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/tokens/{id}": {
+   "delete": {
+    "operationId": "revokeAgentToken",
+    "summary": "Revoke a token (human only)",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "204": {
+      "description": "Revoked."
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/audit": {
+   "get": {
+    "operationId": "readAgentAudit",
+    "summary": "Read recent Agent Access activity (human only)",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "limit",
+      "in": "query",
+      "schema": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 100,
+       "default": 50
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Recent attempts, newest first. No arguments or response bodies.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "$ref": "#/components/schemas/AgentAuditEntry"
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
   "/api/v1/access": {
    "get": {
     "operationId": "access_api_v1_access_get",

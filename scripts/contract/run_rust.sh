@@ -40,6 +40,7 @@ wait_for() {
 ./target/debug/stagepilot-server --demo --host 127.0.0.1 --port "$PORT" >"$LOG" 2>&1 &
 PIDS+=($!)
 wait_for "http://127.0.0.1:$PORT/api/v1/health/live"
+python3 scripts/contract/agent_profile.py "http://127.0.0.1:$PORT"
 python3 scripts/contract/contract.py replay "http://127.0.0.1:$PORT"
 
 python3 scripts/contract/mock_pco.py "$MOCK_PORT" >>"$LOG" 2>&1 &

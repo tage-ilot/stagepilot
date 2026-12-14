@@ -148,7 +148,11 @@ async fn authorise(
     // The Lighting and Playback computers' installers are LAN only, whoever is logged in remotely (the
     // Playback and ProPresenter ones carry the helper's key).
     // VerseVision is for this computer and the local network behind the PIN (docs/versevision.md).
-    if crate::versevision_addon::is_versevision_path(&path) {
+    if crate::versevision_addon::is_versevision_path(&path)
+        || crate::agent_routes::is_agent_namespace(&path)
+        || path == "/mcp"
+        || path.starts_with("/mcp/")
+    {
         return Err(denial(404, "Not Found"));
     }
     if [

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- StagePilot can give an AI client its own read-only access to service plans, connected systems, and recent activity. A dashboard PIN session or an authorized local desktop launch can issue or revoke access. This API cannot run the show or change settings.
+
 ## [2.47.1] - 2026-12-13
 
 StagePilot 2.47.1 lets the Auto-Presenter follow two more kinds of real songs, one with an opening Playback Click (Angels) and one whose cues run past the end of its arrangement (Holy), names the real reason when a song cannot be followed, and makes adding a song through ProPresenter's screen on the same Mac much faster.
