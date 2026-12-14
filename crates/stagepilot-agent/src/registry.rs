@@ -16,21 +16,42 @@ pub enum Risk {
     Blocked,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ToolError {
     NotFound,
     Forbidden,
     InvalidArguments,
     Unavailable,
+    /// The request was understood and refused; the reason is plain words the caller can act on.
+    Rejected(String),
+}
+
+/// Who is calling. Only what a tool needs; never the credential.
+#[derive(Clone, Debug)]
+pub struct Caller {
+    pub token_id: i64,
+    pub name: String,
+    pub scope: Scope,
 }
 
 pub type ToolFuture<'a> = Pin<Box<dyn Future<Output = Result<Value, ToolError>> + Send + 'a>>;
 
 pub trait ToolContext: Send + Sync {
-    fn read(&self, name: &'static str) -> ToolFuture<'_>;
+    fn read(&self, caller: &Caller, name: &'static str) -> ToolFuture<'_>;
+
+    /// Tools that prepare or look at proposals. Only `Risk::Setup` tools reach this.
+    fn act<'a>(
+        &'a self,
+        _caller: &'a Caller,
+        _name: &'static str,
+        _args: Map<String, Value>,
+    ) -> ToolFuture<'a> {
+        Box::pin(async { Err(ToolError::Unavailable) })
+    }
 }
 
-pub type Handler = for<'a> fn(&'a dyn ToolContext, Map<String, Value>) -> ToolFuture<'a>;
+pub type Handler =
+    for<'a> fn(&'a dyn ToolContext, &'a Caller, Map<String, Value>) -> ToolFuture<'a>;
 
 #[derive(Serialize)]
 pub struct ToolSpec {
@@ -62,6 +83,25 @@ impl ToolSpec {
         }
     }
 
+    /// An AI-facing tool that only prepares or looks at proposals: needs a `propose` token.
+    pub fn setup(
+        name: &'static str,
+        title: &'static str,
+        description: &'static str,
+        input_schema: Value,
+        handler: Handler,
+    ) -> Self {
+        Self {
+            name,
+            title,
+            description,
+            scope: Scope::Propose,
+            risk: Risk::Setup,
+            input_schema,
+            handler,
+        }
+    }
+
     fn permitted(&self, scope: Scope) -> bool {
         self.risk != Risk::Blocked
             && scope.allows(self.scope)
@@ -87,15 +127,15 @@ impl Registry {
     pub async fn call(
         &self,
         name: &str,
-        scope: Scope,
+        caller: &Caller,
         ctx: &dyn ToolContext,
         args: Map<String, Value>,
     ) -> Result<Vec<u8>, ToolError> {
         let tool = self.lookup(name).ok_or(ToolError::NotFound)?;
-        if !tool.permitted(scope) {
+        if !tool.permitted(caller.scope) {
             return Err(ToolError::Forbidden);
         }
-        let value = (tool.handler)(ctx, args).await?;
+        let value = (tool.handler)(ctx, caller, args).await?;
         Ok(encode_output(&value))
     }
 }
@@ -109,6 +149,13 @@ pub fn safe_text(text: &str) -> String {
     stagepilot_core::redact::redact_text(
         &regex.replace_all(text, stagepilot_core::redact::REDACTED),
     )
+}
+
+/// The same two layers every agent response goes through, for text that is stored.
+pub fn sanitize(value: &Value) -> Value {
+    let mut safe = stagepilot_core::redact::redact_value(value, "");
+    redact_agent_formats(&mut safe);
+    safe
 }
 
 fn redact_agent_formats(value: &mut Value) {
@@ -137,19 +184,26 @@ mod tests {
 
     struct Context;
     impl ToolContext for Context {
-        fn read(&self, _: &'static str) -> ToolFuture<'_> {
+        fn read(&self, _: &Caller, _: &'static str) -> ToolFuture<'_> {
             panic!("no reads expected")
+        }
+    }
+    fn caller(scope: Scope) -> Caller {
+        Caller {
+            token_id: 1,
+            name: "Test".into(),
+            scope,
         }
     }
 
     #[tokio::test]
     async fn setup_requires_propose_and_blocked_never_runs_or_lists() {
-        let mut tool = ToolSpec::read("setup", "Setup", "Test only", |_, _| {
+        let mut tool = ToolSpec::read("setup", "Setup", "Test only", |_, _, _| {
             Box::pin(async { Ok(json!({})) })
         });
         // Even with an accidentally broad scope, Setup requires propose.
         tool.risk = Risk::Setup;
-        let mut blocked = ToolSpec::read("blocked", "Blocked", "Test only", |_, _| {
+        let mut blocked = ToolSpec::read("blocked", "Blocked", "Test only", |_, _, _| {
             panic!("blocked handler ran")
         });
         blocked.risk = Risk::Blocked;
@@ -164,17 +218,17 @@ mod tests {
         );
         assert_eq!(
             registry
-                .call("setup", Scope::Read, &Context, Map::new())
+                .call("setup", &caller(Scope::Read), &Context, Map::new())
                 .await,
             Err(ToolError::Forbidden)
         );
         assert!(registry
-            .call("setup", Scope::Propose, &Context, Map::new())
+            .call("setup", &caller(Scope::Propose), &Context, Map::new())
             .await
             .is_ok());
         assert_eq!(
             registry
-                .call("blocked", Scope::Propose, &Context, Map::new())
+                .call("blocked", &caller(Scope::Propose), &Context, Map::new())
                 .await,
             Err(ToolError::Forbidden)
         );

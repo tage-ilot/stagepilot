@@ -11,8 +11,10 @@
   "schemas": {
    "AgentIdentity": {"type": "object","required": ["name","scopes"],"properties": {"name": {"type": "string"},"scopes": {"type": "array","items": {"type": "string","enum": ["read","propose"]}}}},
    "AgentTokenMetadata": {"allOf": [{"$ref": "#/components/schemas/AgentIdentity"},{"type": "object","required": ["id","created_at","expires_at","revoked_at","last_used_at"],"properties": {"id": {"type": "integer"},"created_at": {"type": "integer"},"expires_at": {"type": ["integer","null"]},"revoked_at": {"type": ["integer","null"]},"last_used_at": {"type": ["integer","null"]}}}]},
-   "AgentTool": {"type": "object","required": ["name","title","description","scope","risk","input_schema"],"properties": {"name": {"type": "string"},"title": {"type": "string"},"description": {"type": "string"},"scope": {"const": "read"},"risk": {"const": "read"},"input_schema": {"type": "object"}}},
+   "AgentTool": {"type": "object","required": ["name","title","description","scope","risk","input_schema"],"properties": {"name": {"type": "string"},"title": {"type": "string"},"description": {"type": "string"},"scope": {"enum": ["read","propose"]},"risk": {"enum": ["read","setup"]},"input_schema": {"type": "object"}}},
    "AgentAuditEntry": {"type": "object","required": ["id","ts","token_id","tool","ok","status","bytes"],"properties": {"id": {"type": "integer"},"ts": {"type": "integer"},"token_id": {"type": ["integer","null"]},"tool": {"type": "string"},"ok": {"type": "boolean"},"status": {"type": "integer"},"bytes": {"type": "integer","minimum": 0}}},
+   "AgentProposalRow": {"type": "object","required": ["id","agent_name","title","status","created_at","expires_at","decided_at","finished_at","summary","steps"],"properties": {"id": {"type": "string"},"agent_name": {"type": "string"},"title": {"type": "string"},"status": {"type": "string"},"created_at": {"type": "integer"},"expires_at": {"type": "integer"},"decided_at": {"type": ["integer","null"]},"finished_at": {"type": ["integer","null"]},"summary": {"type": ["string","null"]},"steps": {"type": "integer"}}},
+   "AgentProposal": {"type": "object","required": ["id","token_id","agent_name","title","reason","sources","created_at","expires_at","status","digest","decided_at","finished_at","summary","steps"],"properties": {"id": {"type": "string"},"token_id": {"type": "integer"},"agent_name": {"type": "string"},"title": {"type": "string","maxLength": 120},"reason": {"type": "string","maxLength": 1000},"sources": {"type": "array","maxItems": 10,"items": {"type": "object","required": ["label","kind"],"properties": {"label": {"type": "string"},"kind": {"type": "string","enum": ["email","document","chat","other"]},"when": {"type": "string"},"excerpt": {"type": "string","maxLength": 300}}}},"created_at": {"type": "integer"},"expires_at": {"type": "integer"},"status": {"type": "string"},"digest": {"type": "string","pattern": "^[0-9a-f]{64}$"},"decided_at": {"type": ["integer","null"]},"finished_at": {"type": ["integer","null"]},"summary": {"type": ["string","null"]},"steps": {"type": "array","items": {"type": "object","required": ["idx","tool","args","why","preview","status","result","started_at","finished_at"],"properties": {"idx": {"type": "integer"},"tool": {"type": "string","enum": ["select_planning_center_plan","reload_service_plan","set_auto_presenter","choose_playback_setlist"]},"args": {"type": "object"},"why": {"type": "string"},"preview": {"type": "object","required": ["summary","changes","warnings","writes_external"],"properties": {"summary": {"type": "string"},"changes": {"type": "array","items": {"type": "string"}},"warnings": {"type": "array","items": {"type": "string"}},"writes_external": {"type": "boolean"}}},"status": {"type": "string","enum": ["pending","removed","running","done","failed","stale","not_run"]},"result": {"type": ["object","null"]},"started_at": {"type": ["integer","null"]},"finished_at": {"type": ["integer","null"]}}}},"events": {"type": "array","items": {"type": "object","required": ["ts","kind","detail"],"properties": {"ts": {"type": "integer"},"kind": {"type": "string"},"detail": {"type": "string"}}}}}},
    "ActionName": {
     "enum": [
      "start_next",
@@ -5260,7 +5262,7 @@
   "/mcp": {
    "post": {
     "operationId": "callAgentMcp",
-    "summary": "MCP Streamable HTTP endpoint (JSON response mode, read-only tools)",
+    "summary": "MCP Streamable HTTP endpoint (JSON response mode; read tools, and propose tools for propose tokens)",
     "description": "Protocol versions 2025-06-18 and 2025-03-26. Responses are always application/json; there is no SSE stream and no session. Notifications return 202 with no body. A JSON array batch is accepted only for 2025-03-26 clients. Bearer only: cookies and the desktop exemption are refused, and the path is not available over Remote Access. Request body limit 64 KiB.",
     "security": [
      {
@@ -5291,7 +5293,7 @@
     },
     "responses": {
      "200": {
-      "description": "A JSON-RPC response, or an array of responses for a 2025-03-26 batch. Protocol errors are JSON-RPC errors; a tool failure is a result with isError true.",
+      "description": "A JSON-RPC response, or an array of responses for a 2025-03-26 batch. Protocol errors are JSON-RPC errors; a tool failure is a result with isError true; a connection that is not set up is a normal result (isError false, configured false).",
       "content": {
        "application/json": {
         "schema": {
@@ -5399,7 +5401,7 @@
   "/api/v1/agent/tools/{name}": {
    "post": {
     "operationId": "callAgentTool",
-    "summary": "Call a read tool",
+    "summary": "Call a tool (read, or propose with a propose token)",
     "security": [
      {
       "AgentBearer": []
@@ -5427,7 +5429,7 @@
         "properties": {
          "arguments": {
           "type": "object",
-          "additionalProperties": false
+          "description": "Read tools take no arguments. propose_setup, get_proposal, list_proposals and cancel_proposal (propose tokens only) take the arguments in their input_schema; refused arguments answer 400, or 422 with a reason for a refused proposal."
          }
         },
         "additionalProperties": false
@@ -5655,6 +5657,375 @@
          "type": "array",
          "items": {
           "$ref": "#/components/schemas/AgentAuditEntry"
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/proposals": {
+   "get": {
+    "operationId": "listAgentProposals",
+    "summary": "List AI requests (human only)",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "status",
+      "in": "query",
+      "schema": {
+       "type": "string",
+       "enum": [
+        "pending",
+        "approved",
+        "running",
+        "done",
+        "partial",
+        "failed",
+        "rejected",
+        "expired",
+        "cancelled",
+        "interrupted"
+       ]
+      }
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "schema": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 100,
+       "default": 50
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Newest first. Lapsed requests are shown as expired.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "$ref": "#/components/schemas/AgentProposalRow"
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/proposals/summary": {
+   "get": {
+    "operationId": "readAgentProposalSummary",
+    "summary": "Counts for the header badge (human only)",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "How many requests wait, how many are approved or running, and whether AI actions are paused.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "pending",
+          "running",
+          "paused"
+         ],
+         "properties": {
+          "pending": {
+           "type": "integer"
+          },
+          "running": {
+           "type": "integer"
+          },
+          "paused": {
+           "type": "boolean"
+          }
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/proposals/{id}": {
+   "get": {
+    "operationId": "readAgentProposal",
+    "summary": "Everything the person sees about one request (human only)",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{32}$"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The reason, sources, every step with its plain-words preview, the digest to approve, and the event log.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/AgentProposal"
+        }
+       }
+      }
+     },
+     "404": {
+      "description": "No such request."
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/proposals/{id}/approve": {
+   "post": {
+    "operationId": "approveAgentProposal",
+    "summary": "Approve exactly what was shown (human only)",
+    "description": "The digest must be the one of the request as the person saw it. A missing or different digest, a request that changed, one that has lapsed or was decided otherwise, a paused queue, or a revoked token is 409 and nothing runs. Removed steps never run and one must remain. Approving again after approval is answered with repeated:true and runs nothing more.",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{32}$"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+         "digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+         },
+         "remove_steps": {
+          "type": "array",
+          "items": {
+           "type": "integer",
+           "minimum": 0
+          },
+          "maxItems": 12
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Approved; the steps run in the background.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "id",
+          "status",
+          "repeated"
+         ],
+         "properties": {
+          "id": {
+           "type": "string"
+          },
+          "status": {
+           "type": "string"
+          },
+          "repeated": {
+           "type": "boolean"
+          }
+         }
+        }
+       }
+      }
+     },
+     "409": {
+      "description": "Refused; nothing ran."
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/proposals/{id}/reject": {
+   "post": {
+    "operationId": "rejectAgentProposal",
+    "summary": "Say no (human only)",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{32}$"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+         "note": {
+          "type": "string",
+          "maxLength": 300
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Rejected. The AI can read the note.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "id",
+          "status",
+          "repeated"
+         ],
+         "properties": {
+          "id": {
+           "type": "string"
+          },
+          "status": {
+           "type": "string"
+          },
+          "repeated": {
+           "type": "boolean"
+          }
+         }
+        }
+       }
+      }
+     },
+     "409": {
+      "description": "It was no longer waiting."
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/pause": {
+   "post": {
+    "operationId": "pauseAgentActions",
+    "summary": "Pause or resume AI actions (human only)",
+    "description": "While paused, approving is refused and no new step starts.",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "paused"
+        ],
+        "additionalProperties": false,
+        "properties": {
+         "paused": {
+          "type": "boolean"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "The new state.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "paused"
+         ],
+         "properties": {
+          "paused": {
+           "type": "boolean"
+          }
          }
         }
        }

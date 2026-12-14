@@ -1,7 +1,8 @@
 //! Local Agent Access REST transport. Agent auth and human admin auth are disjoint.
 
 use crate::{
-    agent_tools,
+    agent_setup::RuntimeSteps,
+    agent_tools::{self, Ctx},
     app::{cookie_value, loopback, peer_of, COOKIE_NAME},
     mcp_route,
     validation::http_error,
@@ -9,7 +10,7 @@ use crate::{
 };
 use axum::{
     body::{to_bytes, Bytes, HttpBody},
-    extract::{rejection::PathRejection, Path, Request, State},
+    extract::{rejection::PathRejection, Path, Query, Request, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
     middleware::Next,
     response::{IntoResponse, Response},
@@ -19,7 +20,9 @@ use axum::{
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{Map, Value};
 use stagepilot_agent::{
-    registry::ToolError,
+    engine::run_next,
+    proposals::{DecideError, ProposalStatus},
+    registry::{Caller, ToolError},
     store::{now, Store, MAX_AUDIT_ROWS},
     throttle::Throttle,
     tokens::{CreateError, LaunchSecret, Scope, Token},
@@ -27,7 +30,10 @@ use stagepilot_agent::{
 use stagepilot_core::settings::SettingsService;
 use std::{
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::Duration,
 };
 use tokio::{sync::Semaphore, task::spawn_blocking, time::timeout};
@@ -50,6 +56,8 @@ pub(crate) struct AgentAccess {
     throttle: Throttle,
     in_flight: Semaphore,
     db_tasks: Arc<Semaphore>,
+    /// True while the one executor task is alive: approved proposals run one at a time.
+    executing: AtomicBool,
 }
 
 impl AgentAccess {
@@ -66,10 +74,22 @@ impl AgentAccess {
             throttle: Throttle::default(),
             in_flight: Semaphore::new(16),
             db_tasks: Arc::new(Semaphore::new(16)),
+            executing: AtomicBool::new(false),
         }
     }
 
-    fn store(&self) -> Result<Arc<Store>, Failure> {
+    /// The store, only when the database already exists or was opened: a timer must not create it.
+    pub(crate) fn store_if_present(&self) -> Option<Arc<Store>> {
+        let present = self
+            .store
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_some()
+            || self.path.as_deref().is_some_and(|p| p.exists());
+        present.then(|| self.store().ok()).flatten()
+    }
+
+    pub(crate) fn store(&self) -> Result<Arc<Store>, Failure> {
         let mut slot = self.store.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(db) = &*slot {
             return Ok(db.clone());
@@ -92,6 +112,15 @@ pub(crate) fn routes() -> Router<Rt> {
         )
         .route("/api/v1/agent-admin/tokens/{id}", delete(revoke_token))
         .route("/api/v1/agent-admin/audit", get(audit))
+        .route("/api/v1/agent-admin/proposals", get(list_proposals))
+        .route(
+            "/api/v1/agent-admin/proposals/summary",
+            get(proposal_summary),
+        )
+        .route("/api/v1/agent-admin/proposals/{id}", get(read_proposal))
+        .route("/api/v1/agent-admin/proposals/{id}/approve", post(approve))
+        .route("/api/v1/agent-admin/proposals/{id}/reject", post(reject))
+        .route("/api/v1/agent-admin/pause", post(pause))
         .route("/api/v1/agent-admin/bridge.mjs", get(bridge))
 }
 
@@ -195,7 +224,7 @@ fn human(rt: &Runtime, request: &Request) -> bool {
     })
 }
 
-async fn on_store<T: Send + 'static>(
+pub(crate) async fn on_store<T: Send + 'static>(
     rt: &Rt,
     work: impl FnOnce(&Store) -> Result<T, Failure> + Send + 'static,
 ) -> Result<T, Failure> {
@@ -410,19 +439,26 @@ async fn call_tool(
 ) -> Result<Response, Failure> {
     let Path(name) = path.map_err(|_| INVALID)?;
     let call: Call = payload(request).await?;
-    let bytes = timeout(
+    let caller = Caller {
+        token_id: token.id,
+        name: token.name.clone(),
+        scope: token.scope,
+    };
+    let result = timeout(
         TOOL_TIMEOUT,
-        agent_tools::registry().call(&name, token.scope, rt.as_ref(), call.arguments),
+        agent_tools::registry().call(&name, &caller, &Ctx(rt.clone()), call.arguments),
     )
     .await
-    .map_err(|_| Failure(504, "Agent tool timed out."))?
-    .map_err(|error| match error {
-        ToolError::NotFound => NOT_FOUND,
-        ToolError::Forbidden => Failure(403, "Agent tool is not permitted."),
-        ToolError::InvalidArguments => INVALID,
-        ToolError::Unavailable => Failure(503, "Agent tool data is unavailable."),
-    })?;
-    Ok(([(header::CONTENT_TYPE, "application/json")], bytes).into_response())
+    .map_err(|_| Failure(504, "Agent tool timed out."))?;
+    match result {
+        Ok(bytes) => Ok(([(header::CONTENT_TYPE, "application/json")], bytes).into_response()),
+        Err(ToolError::NotFound) => Err(NOT_FOUND),
+        Err(ToolError::Forbidden) => Err(Failure(403, "Agent tool is not permitted.")),
+        Err(ToolError::InvalidArguments) => Err(INVALID),
+        Err(ToolError::Unavailable) => Err(Failure(503, "Agent tool data is unavailable.")),
+        // A refusal that says in plain words what to correct; the text is already cleaned.
+        Err(ToolError::Rejected(reason)) => Ok(http_error(422, &reason).into_response()),
+    }
 }
 
 async fn list_tokens(State(rt): State<Rt>) -> Result<Response, Failure> {
@@ -478,4 +514,230 @@ async fn audit(State(rt): State<Rt>, request: Request) -> Result<Response, Failu
         .await?,
     )
     .into_response())
+}
+
+// ---- proposals: what the person sees and decides (human credential only) -------------------------------------
+
+/// Start the one executor if it is not already running. It runs approved proposals oldest first,
+/// one at a time, and stops when none is waiting (or AI actions are paused).
+pub(crate) fn kick(rt: &Rt) {
+    if rt.agent.executing.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let rt = rt.clone();
+    tokio::spawn(async move {
+        use futures_util::FutureExt;
+        let finished = std::panic::AssertUnwindSafe(execute_waiting(rt.clone()))
+            .catch_unwind()
+            .await;
+        if finished.is_err() {
+            // A step panicked: never leave the queue blocked by a proposal nobody is running.
+            if let Ok(store) = rt.agent.store() {
+                let _ = store.interrupt_running(now());
+            }
+        }
+        rt.agent.executing.store(false, Ordering::SeqCst);
+        // An approval may have landed between the last look and clearing the flag.
+        if finished.is_ok() && waiting(&rt) {
+            kick(&rt);
+        }
+    });
+}
+
+fn waiting(rt: &Rt) -> bool {
+    rt.agent.store().is_ok_and(|store| {
+        store.paused().is_ok_and(|paused| !paused) && store.approved_waiting().unwrap_or(false)
+    })
+}
+
+async fn execute_waiting(rt: Rt) {
+    let steps = RuntimeSteps(rt.clone());
+    while let Ok(store) = rt.agent.store() {
+        if store.paused().unwrap_or(true) {
+            break;
+        }
+        match run_next(&store, &steps).await {
+            Ok(true) => {}
+            _ => break,
+        }
+    }
+}
+
+/// Runs lazily-expiring maintenance on a timer, only for a database that exists.
+pub(crate) fn spawn_maintenance(rt: &Rt) {
+    let weak = Arc::downgrade(rt);
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            let Some(rt) = weak.upgrade() else {
+                return;
+            };
+            let Some(store) = rt.agent.store_if_present() else {
+                continue;
+            };
+            let _ = spawn_blocking(move || store.maintain(now())).await;
+        }
+    });
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProposalQuery {
+    status: Option<String>,
+    limit: Option<usize>,
+}
+
+fn proposal_id(id: &str) -> Option<&str> {
+    (id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))).then_some(id)
+}
+
+async fn list_proposals(
+    State(rt): State<Rt>,
+    query: Result<Query<ProposalQuery>, axum::extract::rejection::QueryRejection>,
+) -> Result<Response, Failure> {
+    let Query(query) = query.map_err(|_| INVALID)?;
+    let status = match query.status.as_deref() {
+        None | Some("") => None,
+        Some(text) => Some(ProposalStatus::parse(text).ok_or(INVALID)?),
+    };
+    let limit = query.limit.unwrap_or(50);
+    Ok(Json(
+        on_store(&rt, move |db| {
+            db.proposals(None, status, limit, now())
+                .map_err(|_| UNAVAILABLE)
+        })
+        .await?,
+    )
+    .into_response())
+}
+
+async fn proposal_summary(State(rt): State<Rt>) -> Result<Response, Failure> {
+    Ok(
+        Json(on_store(&rt, |db| db.queue_summary(now()).map_err(|_| UNAVAILABLE)).await?)
+            .into_response(),
+    )
+}
+
+async fn read_proposal(
+    State(rt): State<Rt>,
+    path: Result<Path<String>, PathRejection>,
+) -> Result<Response, Failure> {
+    let Path(id) = path.map_err(|_| INVALID)?;
+    let id = proposal_id(&id).ok_or(NOT_FOUND)?.to_string();
+    let view = on_store(&rt, move |db| {
+        db.proposal(&id, None, now()).map_err(|_| UNAVAILABLE)
+    })
+    .await?
+    .ok_or(NOT_FOUND)?;
+    Ok(Json(view).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Approve {
+    digest: Option<String>,
+    #[serde(default)]
+    remove_steps: Vec<i64>,
+}
+
+fn decide_failure(error: DecideError) -> Response {
+    let (status, text) = match error {
+        DecideError::NotFound => (404, "Not Found".to_string()),
+        DecideError::Digest => (
+            409,
+            "This request changed, or the digest is missing. Open it again and review it.".into(),
+        ),
+        DecideError::Expired => (409, "This request has expired. Ask your AI again.".into()),
+        DecideError::NotPending(status) => (
+            409,
+            format!("This request is no longer waiting: it is {status}."),
+        ),
+        DecideError::Steps => (
+            400,
+            "Remove steps by their numbers, each once, and leave at least one.".into(),
+        ),
+        DecideError::Paused => (409, "AI actions are paused. Resume them first.".into()),
+        DecideError::TokenRevoked => (409, "That AI's access was removed.".into()),
+        DecideError::Store => (503, "Agent Access is unavailable.".into()),
+    };
+    http_error(status, &text).into_response()
+}
+
+async fn approve(
+    State(rt): State<Rt>,
+    path: Result<Path<String>, PathRejection>,
+    request: Request,
+) -> Result<Response, Failure> {
+    let Path(id) = path.map_err(|_| INVALID)?;
+    let body: Approve = payload(request).await?;
+    let Some(id) = proposal_id(&id).map(str::to_string) else {
+        return Err(NOT_FOUND);
+    };
+    let answer = {
+        let id = id.clone();
+        on_store(&rt, move |db| {
+            Ok(db.approve(&id, body.digest.as_deref(), &body.remove_steps, now()))
+        })
+        .await?
+    };
+    match answer {
+        Ok(decided) => {
+            kick(&rt);
+            Ok(Json(serde_json::json!({
+                "id": id, "status": decided.status, "repeated": decided.repeated
+            }))
+            .into_response())
+        }
+        Err(error) => Ok(decide_failure(error)),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Reject {
+    note: Option<String>,
+}
+
+async fn reject(
+    State(rt): State<Rt>,
+    path: Result<Path<String>, PathRejection>,
+    request: Request,
+) -> Result<Response, Failure> {
+    let Path(id) = path.map_err(|_| INVALID)?;
+    let body: Reject = payload(request).await?;
+    let Some(id) = proposal_id(&id).map(str::to_string) else {
+        return Err(NOT_FOUND);
+    };
+    let answer = {
+        let id = id.clone();
+        on_store(&rt, move |db| {
+            Ok(db.reject(&id, body.note.as_deref(), now()))
+        })
+        .await?
+    };
+    match answer {
+        Ok(decided) => Ok(Json(serde_json::json!({
+            "id": id, "status": decided.status, "repeated": decided.repeated
+        }))
+        .into_response()),
+        Err(error) => Ok(decide_failure(error)),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Pause {
+    paused: bool,
+}
+
+async fn pause(State(rt): State<Rt>, request: Request) -> Result<Response, Failure> {
+    let body: Pause = payload(request).await?;
+    on_store(&rt, move |db| {
+        db.set_paused(body.paused, now()).map_err(|_| UNAVAILABLE)
+    })
+    .await?;
+    if !body.paused {
+        kick(&rt);
+    }
+    Ok(Json(serde_json::json!({"paused": body.paused})).into_response())
 }

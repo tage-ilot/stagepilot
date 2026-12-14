@@ -3,6 +3,7 @@
 
 import json
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -61,6 +62,50 @@ def call_text(method, path, expected, *, cookie):
         return result.read(256 * 1024).decode(), result.headers
 
 
+def proposals(cookie):
+    """A propose token prepares, a person approves: refusals first, then one real run on the demo plan."""
+    created, _ = call("POST", f"{ADMIN}/tokens", 201, body={"name": "Proposer", "scope": "propose"}, cookie=cookie)
+    secret = created["secret"]
+    names = {t["name"] for t in call("GET", f"{AGENT}/tools", 200, auth=secret)[0]}
+    assert {"propose_setup", "get_proposal", "list_proposals", "cancel_proposal"} <= names and len(names) == 17
+    reader, _ = call("POST", f"{ADMIN}/tokens", 201, body={"name": "Reader", "scope": "read"}, cookie=cookie)
+    call("POST", f"{AGENT}/tools/propose_setup", 403, auth=reader["secret"], body={"arguments": {}})
+    call("DELETE", f"{ADMIN}/tokens/{reader['id']}", 204, cookie=cookie)
+    # The service that is already loaded: a real approved run that leaves the demo state (and the replay after this) untouched.
+    plans, _ = call("POST", f"{AGENT}/tools/list_planning_center_service_types_and_plans", 200, auth=secret, body={"arguments": {}})
+    loaded = plans["upcoming_id"]
+    steps = [{"tool": "select_planning_center_plan", "args": {"plan_id": loaded}, "why": "This is the Sunday service."}]
+    refused = {"title": "Sunday", "reason": "Usual.", "steps": [{"tool": "start_timer", "args": {}, "why": "x"}]}
+    detail, _ = call("POST", f"{AGENT}/tools/propose_setup", 422, auth=secret, body={"arguments": refused})
+    assert "not a setup tool" in detail["detail"]
+    made, _ = call("POST", f"{AGENT}/tools/propose_setup", 200, auth=secret, body={"arguments": {
+        "title": "Sunday", "reason": "The usual setup.", "steps": steps,
+        "sources": [{"label": "Email: Sunday order", "kind": "email", "when": "Dec 10"}]}})
+    pid, digest = made["proposal_id"], made["digest"]
+    assert made["status"] == "pending" and made["how_to_approve"] == "Open StagePilot > AI requests"
+    call("POST", f"{ADMIN}/proposals/{pid}/approve", 401, auth=secret, cookie=cookie, body={"digest": digest})
+    call("POST", f"{ADMIN}/pause", 401, auth=secret, cookie=cookie, body={"paused": True})
+    call("POST", f"{ADMIN}/proposals/{pid}/approve", 409, cookie=cookie, body={"remove_steps": []})
+    call("POST", f"{ADMIN}/proposals/{pid}/approve", 409, cookie=cookie, body={"digest": "0" * 64})
+    assert call("GET", f"{ADMIN}/proposals/summary", 200, cookie=cookie)[0] == {"pending": 1, "running": 0, "paused": False}
+    shown, _ = call("GET", f"{ADMIN}/proposals/{pid}", 200, cookie=cookie)
+    assert shown["digest"] == digest and shown["steps"][0]["status"] == "pending" and shown["sources"][0]["kind"] == "email"
+    approved, _ = call("POST", f"{ADMIN}/proposals/{pid}/approve", 200, cookie=cookie, body={"digest": digest})
+    assert approved["status"] in ("approved", "running", "done") and approved["repeated"] is False
+    for _ in range(100):
+        shown, _ = call("GET", f"{ADMIN}/proposals/{pid}", 200, cookie=cookie)
+        if shown["status"] not in ("approved", "running"):
+            break
+        time.sleep(0.1)
+    assert shown["status"] == "done" and shown["steps"][0]["status"] == "done", shown
+    mine, _ = call("POST", f"{AGENT}/tools/get_proposal", 200, auth=secret, body={"arguments": {"id": pid}})
+    assert mine["status"] == "done" and "args" not in mine["steps"][0]
+    listed, _ = call("GET", f"{ADMIN}/proposals?status=done&limit=5", 200, cookie=cookie)
+    assert [row["id"] for row in listed] == [pid]
+    assert secret not in json.dumps((made, shown, mine, listed))
+    call("DELETE", f"{ADMIN}/tokens/{created['id']}", 204, cookie=cookie)
+
+
 def main():
     spec = json.loads((Path(__file__).resolve().parents[2] / "contract/openapi.json").read_text())
     documented = {path: set(methods) for path, methods in spec["paths"].items() if path.startswith(AGENT)}
@@ -68,6 +113,9 @@ def main():
         f"{AGENT}/tools": {"get"}, f"{AGENT}/tools/{{name}}": {"post"}, f"{AGENT}/whoami": {"get"},
         f"{ADMIN}/tokens": {"get", "post"}, f"{ADMIN}/tokens/{{id}}": {"delete"}, f"{ADMIN}/audit": {"get"},
         f"{ADMIN}/bridge.mjs": {"get"},
+        f"{ADMIN}/proposals": {"get"}, f"{ADMIN}/proposals/summary": {"get"}, f"{ADMIN}/proposals/{{id}}": {"get"},
+        f"{ADMIN}/proposals/{{id}}/approve": {"post"}, f"{ADMIN}/proposals/{{id}}/reject": {"post"},
+        f"{ADMIN}/pause": {"post"},
     }
     assert set(spec["paths"]["/mcp"]) == {"post", "get", "delete"}
     call("GET", f"{AGENT}/tools", 401)
@@ -103,6 +151,7 @@ def main():
     assert headers["Content-Disposition"] == 'attachment; filename="stagepilot-mcp.mjs"'
     call("DELETE", f"{ADMIN}/tokens/{created['id']}", 204, cookie=cookie)
     call("GET", f"{AGENT}/whoami", 401, auth=secret)
+    proposals(cookie)
     print(f"agent: {COUNT} HTTP checks passed")
 
 

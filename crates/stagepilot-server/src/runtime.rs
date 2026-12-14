@@ -636,6 +636,8 @@ impl Runtime {
         // Following Playback: two tasks of their own (the 100 ms follower and the slow reader of ProPresenter), idle while the
         // switch is off. Nothing here is a plugin and nothing here is part of the verdict.
         self.propresenter_follow.spawn(Arc::downgrade(self));
+        // Agent Access: lets requests nobody decided lapse on time (a database that does not exist is not created).
+        crate::agent_routes::spawn_maintenance(self);
         self.plugins.start_all().await;
         // Proactive OAuth refresh: one lifespan-owned task polling a stop signal.
         let _ = self.oauth_stop.send(false);

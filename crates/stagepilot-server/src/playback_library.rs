@@ -2161,6 +2161,11 @@ async fn choose_setlist(State(rt): State<Rt>, body: Bytes) -> Json {
             )
         }
     };
+    choose_setlist_for(&rt, setlist_id).await
+}
+
+/// The choosing itself, for the route above and for the approved "choose a Playback setlist" step.
+pub(crate) async fn choose_setlist_for(rt: &Runtime, setlist_id: Option<i64>) -> Json {
     let loaded = rt.store.snapshot().plan;
     let Some(plan) = loaded.as_ref() else {
         return http_error(409, "No service plan is loaded.");
@@ -2172,9 +2177,9 @@ async fn choose_setlist(State(rt): State<Rt>, body: Bytes) -> Json {
             "StagePilot could not save the Playback setlist choice.",
         );
     }
-    let settings = effective_settings(&rt);
+    let settings = effective_settings(rt);
     let answer = rt.playback_library.plan(&settings, Some(plan), true).await;
-    note_in_use(&rt, answer.state == LibraryState::Ready && answer.enabled).await;
+    note_in_use(rt, answer.state == LibraryState::Ready && answer.enabled).await;
     ok(to_json(&answer))
 }
 

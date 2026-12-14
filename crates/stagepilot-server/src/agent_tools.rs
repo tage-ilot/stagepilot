@@ -2,14 +2,15 @@
 //! settings objects, wire payloads, or diagnostic messages is an agent response type.
 
 use crate::{
-    app::backend_healthy, pco_routes::picker_plugin, propresenter_add_songs::read_playlists,
-    Runtime,
+    agent_proposals, agent_setup, app::backend_healthy, pco_routes::picker_plugin,
+    propresenter_add_songs::read_playlists, Runtime,
 };
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::Serialize;
 use serde_json::Value;
-use stagepilot_agent::registry::{
-    safe_text, Registry, ToolContext, ToolError, ToolFuture, ToolSpec,
+use stagepilot_agent::{
+    registry::{safe_text, Caller, Registry, ToolContext, ToolError, ToolFuture, ToolSpec},
+    tokens::Scope,
 };
 use stagepilot_core::{
     config::{LightingMethod, MidiSource, ServiceSource, TimerOutput},
@@ -21,26 +22,44 @@ use stagepilot_core::{
 use stagepilot_lights::lightkey::LightkeyLink;
 use stagepilot_playback::library::{LibrarySetlist, LibrarySong, LibraryState, PlanMatch};
 use stagepilot_propresenter::follow::engine::FollowState;
-use std::{collections::BTreeMap, sync::OnceLock};
+use std::{collections::BTreeMap, sync::Arc, sync::OnceLock};
+
+/// What the tools run against: the runtime, owned, so a tool can start work that outlives its call.
+pub(crate) struct Ctx(pub Arc<Runtime>);
 
 macro_rules! tools {
     ($($name:ident: $title:literal, $description:literal;)+) => {
         pub(crate) fn registry() -> &'static Registry {
             static REGISTRY: OnceLock<Registry> = OnceLock::new();
-            REGISTRY.get_or_init(|| Registry::new(vec![$(
-                ToolSpec::read(stringify!($name), $title, $description, |ctx, args| {
-                    if args.is_empty() { ctx.read(stringify!($name)) }
-                    else { Box::pin(async { Err(ToolError::InvalidArguments) }) }
-                }),
-            )+]))
+            REGISTRY.get_or_init(|| {
+                let mut tools = vec![$(
+                    ToolSpec::read(stringify!($name), $title, $description, |ctx, caller, args| {
+                        if args.is_empty() { ctx.read(caller, stringify!($name)) }
+                        else { Box::pin(async { Err(ToolError::InvalidArguments) }) }
+                    }),
+                )+];
+                tools.extend(agent_proposals::specs());
+                Registry::new(tools)
+            })
         }
 
-        impl ToolContext for Runtime {
-            fn read(&self, name: &'static str) -> ToolFuture<'_> {
+        impl ToolContext for Ctx {
+            fn act<'a>(
+                &'a self,
+                caller: &'a Caller,
+                name: &'static str,
+                args: serde_json::Map<String, Value>,
+            ) -> ToolFuture<'a> {
+                Box::pin(agent_proposals::act(&self.0, caller, name, args))
+            }
+
+            fn read(&self, caller: &Caller, name: &'static str) -> ToolFuture<'_> {
+                let caller_scope = caller.scope;
                 Box::pin(async move {
-                    let mut bounds = Bounds::default();
+                    let rt: &Runtime = &self.0;
+                    let mut bounds = Bounds::for_scope(caller_scope);
                     let result = match name {
-                        $(stringify!($name) => $name(self, &mut bounds).await?,)+
+                        $(stringify!($name) => $name(rt, &mut bounds).await?,)+
                         _ => return Err(ToolError::NotFound),
                     };
                     let mut result = result;
@@ -72,12 +91,19 @@ type Answer = Result<Value, ToolError>;
 const LIST_LIMIT: usize = 64;
 const TEXT_LIMIT: usize = 384;
 
-#[derive(Default)]
 struct Bounds {
     truncated: bool,
+    scope: Scope,
 }
 
 impl Bounds {
+    fn for_scope(scope: Scope) -> Self {
+        Self {
+            truncated: false,
+            scope,
+        }
+    }
+
     fn text(&mut self, input: &str) -> String {
         let mut text = safe_text(input);
         if text.len() > TEXT_LIMIT {
@@ -135,14 +161,15 @@ fn present(data: impl Serialize) -> Answer {
     })
 }
 
-const NO_PLAN: &str = "Not set up: no service plan is loaded.";
-const NO_PCO: &str = "Not set up: connect Planning Center or select demo Services.";
-const NO_PLAYBACK: &str = "Not set up: choose and connect the Playback API in Playback / MIDI.";
-const NO_LIBRARY: &str = "Not set up: connect the Playback Library Link.";
-const NO_PP: &str = "Not set up: connect ProPresenter in Presentation.";
-const NO_FOLLOW: &str = "Not set up: turn on Auto-Presenter in Presentation.";
-const NO_LIGHTS: &str = "Not set up: choose a lighting output.";
-const NO_MIDI: &str = "Not set up: choose a MIDI input in Playback / MIDI.";
+pub(crate) const NO_PLAN: &str = "Not set up: no service plan is loaded.";
+pub(crate) const NO_PCO: &str = "Not set up: connect Planning Center or select demo Services.";
+pub(crate) const NO_PLAYBACK: &str =
+    "Not set up: choose and connect the Playback API in Playback / MIDI.";
+pub(crate) const NO_LIBRARY: &str = "Not set up: connect the Playback Library Link.";
+pub(crate) const NO_PP: &str = "Not set up: connect ProPresenter in Presentation.";
+pub(crate) const NO_FOLLOW: &str = "Not set up: turn on Auto-Presenter in Presentation.";
+pub(crate) const NO_LIGHTS: &str = "Not set up: choose a lighting output.";
+pub(crate) const NO_MIDI: &str = "Not set up: choose a MIDI input in Playback / MIDI.";
 
 fn playback_configured(rt: &Runtime) -> bool {
     let config = rt.playback.config();
@@ -151,10 +178,12 @@ fn playback_configured(rt: &Runtime) -> bool {
         && (config.host.is_some_and(|h| !h.is_empty())
             || rt.playback.connection().playback_api.connected)
 }
-fn library_configured(settings: &stagepilot_core::config::PlaybackLibrarySettings) -> bool {
+pub(crate) fn library_configured(
+    settings: &stagepilot_core::config::PlaybackLibrarySettings,
+) -> bool {
     settings.enabled != Some(false) && !settings.address.trim().is_empty()
 }
-fn pp_configured(rt: &Runtime) -> bool {
+pub(crate) fn pp_configured(rt: &Runtime) -> bool {
     let settings = rt.settings_service.effective_snapshot_propresenter();
     settings.enabled && !settings.host.trim().is_empty()
 }
@@ -182,6 +211,8 @@ struct Capability {
     connected: bool,
     can_read: bool,
     can_propose: bool,
+    /// The setup steps this connection can be asked for in a proposal, for a token that may propose.
+    agent_can_propose: Vec<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<&'static str>,
 }
@@ -193,18 +224,53 @@ impl Capability {
             connected: configured && connected,
             can_read: configured,
             can_propose: false,
+            agent_can_propose: Vec::new(),
             reason: (!configured).then_some(reason),
         }
     }
+
+    fn proposes(mut self, scope: Scope, steps: &[&'static str]) -> Self {
+        if scope.allows(Scope::Propose) {
+            self.agent_can_propose = steps.to_vec();
+            self.can_propose = !steps.is_empty();
+        }
+        self
+    }
 }
+
+/// Said to every agent in plain words, whatever its token may do.
+const AGENT_CANNOT_DO: [&str; 8] = [
+    "Start, stop, or move the timer.",
+    "Fire triggers, or change what is live on the screens, layers, or lights.",
+    "Read or change passwords, keys, tokens, or PINs, or add or remove users.",
+    "Change Remote Access.",
+    "Install or update helpers or StagePilot itself.",
+    "Send diagnostics, or read or write files or run commands on the computer.",
+    "Approve, reject, or pause its own requests: only a person does that, in StagePilot.",
+    "Change anything that is not listed under agent_can_propose.",
+];
 
 #[derive(Serialize)]
 struct Capabilities<'a> {
     mode: ServiceSource,
     connections: &'a [Capability],
+    agent_cannot_do: [&'static str; 8],
 }
 
-async fn list_capabilities(rt: &Runtime, _: &mut Bounds) -> Answer {
+/// The plan steps that can be asked for now: the picker exists, and reloading has a source.
+fn service_steps(rt: &Runtime) -> Vec<&'static str> {
+    let mut steps = Vec::new();
+    if picker_plugin(rt).is_some() {
+        steps.push(agent_setup::SELECT_PLAN);
+    }
+    if rt.live_service_source() == ServiceSource::Demo || rt.pco.effective().is_configured() {
+        steps.push(agent_setup::RELOAD_PLAN);
+    }
+    steps
+}
+
+async fn list_capabilities(rt: &Runtime, b: &mut Bounds) -> Answer {
+    let scope = b.scope;
     let (library, lights_method) = rt
         .settings_service
         .with_persistent(|p| (p.playback_library.clone(), p.lights.method));
@@ -231,7 +297,8 @@ async fn list_capabilities(rt: &Runtime, _: &mut Bounds) -> Answer {
     value(Capabilities {
         mode: rt.live_service_source(),
         connections: &[
-            Capability::new("service_plan", plan_loaded, plan_loaded, NO_PLAN),
+            Capability::new("service_plan", plan_loaded, plan_loaded, NO_PLAN)
+                .proposes(scope, &service_steps(rt)),
             Capability::new(
                 "planning_center",
                 pco.is_configured(),
@@ -244,7 +311,14 @@ async fn list_capabilities(rt: &Runtime, _: &mut Bounds) -> Answer {
                 playback.playback_api.connected,
                 NO_PLAYBACK,
             ),
-            Capability::new("playback_library", library_set, library_online, NO_LIBRARY),
+            Capability::new("playback_library", library_set, library_online, NO_LIBRARY).proposes(
+                scope,
+                if library_set {
+                    &[agent_setup::CHOOSE_SETLIST]
+                } else {
+                    &[]
+                },
+            ),
             Capability::new("propresenter", pp_configured(rt), pp_connected, NO_PP),
             Capability::new(
                 "auto_presenter",
@@ -254,6 +328,14 @@ async fn list_capabilities(rt: &Runtime, _: &mut Bounds) -> Answer {
                     FollowState::Ready | FollowState::Following | FollowState::Held
                 ),
                 NO_FOLLOW,
+            )
+            .proposes(
+                scope,
+                if pp_configured(rt) {
+                    &[agent_setup::AUTO_PRESENTER]
+                } else {
+                    &[]
+                },
             ),
             Capability::new("lights", lights, lights_connected, NO_LIGHTS),
             Capability::new("lightkey", lightkey, lightkey_online, NO_LIGHTS),
@@ -266,6 +348,7 @@ async fn list_capabilities(rt: &Runtime, _: &mut Bounds) -> Answer {
                 NO_PP,
             ),
         ],
+        agent_cannot_do: AGENT_CANNOT_DO,
     })
 }
 

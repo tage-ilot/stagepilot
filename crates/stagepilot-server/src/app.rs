@@ -434,7 +434,7 @@ async fn put_settings(State(rt): State<Rt>, body: Bytes) -> Json {
     let Some(value @ Value::Object(_)) = parsed.clone() else {
         return unprocessable(validation::invalid_body(&body, parsed.as_ref()));
     };
-    let mut requested = match PersistentSettings::from_value(value) {
+    let requested = match PersistentSettings::from_value(value) {
         Ok((settings, _migration)) => settings,
         Err(errors) => {
             let detail = errors
@@ -450,7 +450,6 @@ async fn put_settings(State(rt): State<Rt>, body: Bytes) -> Json {
             return unprocessable(detail);
         }
     };
-    let _serialised = rt.pco.lock.lock().await;
     // The ProPresenter Link's folder (`propresenter.link`) is kept when the window did not send it, so an older window or a save of
     // anything else never clears it.
     let sent_link = parsed
@@ -458,9 +457,6 @@ async fn put_settings(State(rt): State<Rt>, body: Bytes) -> Json {
         .and_then(|v| v.get("propresenter"))
         .and_then(|p| p.get("link"))
         .is_some();
-    if !sent_link {
-        requested.propresenter.link = rt.settings_service.snapshot().propresenter.link;
-    }
     // The same for the follow-Playback switch (`propresenter.presenter_follow`): an older window never sends it, and a save of
     // anything else must not switch it off.
     let sent_follow = parsed
@@ -468,6 +464,21 @@ async fn put_settings(State(rt): State<Rt>, body: Bytes) -> Json {
         .and_then(|v| v.get("propresenter"))
         .and_then(|p| p.get("presenter_follow"))
         .is_some();
+    apply_settings(&rt, requested, sent_link, sent_follow).await
+}
+
+/// Everything `PUT /api/v1/settings` does once the body is parsed: the caller holds `rt.reconcile`. Shared with the
+/// approved Auto-Presenter step, which changes only that one setting through exactly this path.
+pub(crate) async fn apply_settings(
+    rt: &Rt,
+    mut requested: PersistentSettings,
+    sent_link: bool,
+    sent_follow: bool,
+) -> Json {
+    let _serialised = rt.pco.lock.lock().await;
+    if !sent_link {
+        requested.propresenter.link = rt.settings_service.snapshot().propresenter.link;
+    }
     if !sent_follow {
         requested.propresenter.presenter_follow =
             rt.settings_service.snapshot().propresenter.presenter_follow;
@@ -547,11 +558,11 @@ async fn put_settings(State(rt): State<Rt>, body: Bytes) -> Json {
     // than MIDI, Playback, the Services source and the Presentation output changed.
     let restart_required = restart_relevant(&previous_effective) != restart_relevant(&updated);
     // The Services source is applied live (as Python does), so it never needs a restart.
-    let service_warning = match crate::pco_routes::apply_service_source(&rt).await {
+    let service_warning = match crate::pco_routes::apply_service_source(rt).await {
         Ok(warning) => warning,
         Err(message) => return http_error(409, message),
     };
-    let mut response = settings_response(&rt, false, restart_required);
+    let mut response = settings_response(rt, false, restart_required);
     if let Some(warning) = service_warning {
         let existing = response["warning"].as_str().unwrap_or_default().to_string();
         response["warning"] = json!(format!("{existing} {warning}").trim().to_string());
@@ -780,7 +791,7 @@ fn bad_action(input: &str) -> Json {
     })])
 }
 
-async fn run_action(rt: &Runtime, action: ActionName) -> Json {
+pub(crate) async fn run_action(rt: &Runtime, action: ActionName) -> Json {
     let outcome = rt.state_service.dispatch(action, "api").await;
     ok(json!({
         "action": action,

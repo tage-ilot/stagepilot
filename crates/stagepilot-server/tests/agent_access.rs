@@ -987,10 +987,8 @@ async fn mcp_session(
         let text = items[0]["text"].as_str().unwrap();
         assert!(text.len() <= MAX_OUTPUT_BYTES);
         assert_eq!(text, output["structuredContent"].to_string());
-        assert_eq!(
-            output["isError"],
-            output["structuredContent"]["configured"] == false
-        );
+        // "Not set up" is information for the AI to pass on, not a failed call.
+        assert_eq!(output["isError"], false);
         assert!(tools
             .insert(name.into(), output["structuredContent"].clone())
             .is_none());
@@ -1019,7 +1017,7 @@ async fn mcp_session(
         assert_eq!(content["mimeType"], mime);
         let text = content["text"].as_str().unwrap();
         if tool.is_empty() {
-            assert!(text.contains(instructions) && text.contains("instructions v1"));
+            assert!(text.contains(instructions) && text.contains("instructions v2"));
         } else if tool == "get_overview" {
             let data: Value = serde_json::from_str(text).unwrap();
             assert_eq!(
@@ -1055,7 +1053,7 @@ async fn mcp_session(
         );
         assert!(text.contains("Sunday\\n") && text.contains("[REDACTED]"));
         if name == "prepare_this_sunday" {
-            assert!(text.contains("proposals arrive in a later version"));
+            assert!(text.contains("propose_setup") && text.contains("AI requests"));
         }
     }
     (tools, hello)
@@ -1273,7 +1271,8 @@ async fn mcp_call_failures_are_results_and_audit_is_sanitized() {
     let not_configured = client
         .call("tools/call", json!({"name":"get_playback_status"}))
         .await;
-    assert_eq!(not_configured["isError"], true);
+    assert_eq!(not_configured["isError"], false);
+    assert_eq!(not_configured["structuredContent"]["configured"], false);
     assert!(not_configured["structuredContent"]["reason"]
         .as_str()
         .unwrap()
@@ -1308,7 +1307,7 @@ async fn mcp_call_failures_are_results_and_audit_is_sanitized() {
     assert_eq!(rows.len(), 6);
     for (row, (label, status, ok)) in rows.iter().rev().zip([
         ("initialize", 200, true),
-        ("get_playback_status", 503, false),
+        ("get_playback_status", 200, true),
         ("get_overview", 400, false),
         ("unknown_tool", 404, false),
         ("mcp", 400, false),

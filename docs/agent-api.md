@@ -1,12 +1,12 @@
 # Agent Access REST API
 
-Agent Access lets a client inspect the service plan, timer, configured connections and recent activity. This stage is read-only: no tool can move the timer, fire cues, change settings, install anything, or create or approve a proposal. There is no dashboard management screen or Remote Access support yet. MCP is available for local clients (see below).
+Agent Access lets a client inspect the service plan, timer, configured connections and recent activity, and, with a `propose` token, prepare four setup changes for a person to approve (see "Proposals and approval"). No tool can move the timer, fire cues, change what is live, change credentials, install anything, or approve its own proposal. There is no dashboard management screen (the AI requests inbox is a later step) or Remote Access support yet. MCP is available for local clients (see below).
 
 ## Issue and revoke access
 
 A human can use the local REST admin API with a valid **dashboard PIN session**. Sign in through `POST /api/v1/dashboard-auth/login` and use the returned dashboard session cookie on the admin requests. Keep PIN checks on and replace the default PIN before allowing LAN access. Admin endpoints never accept an agent bearer, even if a valid dashboard cookie is also present.
 
-- `POST /api/v1/agent-admin/tokens` accepts `{"name":"My assistant","scope":"read"}` and optionally `expires_at` (a future Unix timestamp in seconds). `propose` implies `read` but does not enable any extra tools in this stage. The response includes `secret` **once**. Keep it in your client's credential store. StagePilot stores a SHA-256 digest, not the secret, in `agent.sqlite` next to the settings.
+- `POST /api/v1/agent-admin/tokens` accepts `{"name":"My assistant","scope":"read"}` and optionally `expires_at` (a future Unix timestamp in seconds). `propose` implies `read` and also lets the token prepare setup proposals. The response includes `secret` **once**. Keep it in your client's credential store. StagePilot stores a SHA-256 digest, not the secret, in `agent.sqlite` next to the settings.
 - `GET /api/v1/agent-admin/tokens` lists names, scopes, expiry, revocation and last use, without secrets or hashes. `DELETE /api/v1/agent-admin/tokens/{id}` revokes access for subsequent calls.
 - `GET /api/v1/agent-admin/audit?limit=50` shows call metadata (tool, agent ID, status, response size), not arguments or content. Entries older than 30 days are pruned when the store opens or audit activity occurs. Excess requests refused at the rate limiter are not written to disk.
 
@@ -32,9 +32,40 @@ Check `configured` and `reason` before assuming data exists. `truncated: true` m
 
 ## MCP
 
-`POST /mcp` is a stateless MCP Streamable HTTP endpoint in JSON response mode: no SSE stream, no session. It supports protocol versions `2025-06-18` and `2025-03-26`, and it exposes the same tools as the REST API (with read-only hints and the same limits) plus resources (`stagepilot://overview`, `capabilities`, `service-plan`, `guide`) and three prompts (`check_my_setup`, `prepare_this_sunday`, `weekly_review`). A tool failure, for example a connection that is not set up, is a normal result with `isError: true` and a plain-words message. `GET /mcp` and `DELETE /mcp` answer 405.
+`POST /mcp` is a stateless MCP Streamable HTTP endpoint in JSON response mode: no SSE stream, no session. It supports protocol versions `2025-06-18` and `2025-03-26`, and it exposes the same tools as the REST API (with read-only hints and the same limits) plus resources (`stagepilot://overview`, `capabilities`, `service-plan`, `guide`) and three prompts (`check_my_setup`, `prepare_this_sunday`, `weekly_review`). A connection that is not set up is a normal result (`isError: false`, `configured: false` and a plain reason): it is information to pass on. A real failure (refused arguments, a timeout, data that is unavailable) is a result with `isError: true` and a plain-words message. `GET /mcp` and `DELETE /mcp` answer 405.
 
 It uses the same bearer-only rules and limits as the REST API: cookies and the desktop exemption are refused, a bearer on another path (for example `/mcpx`) is refused, requests are limited to 64 KB, and Remote Access does not carry it. Each JSON-RPC message in a legacy batch counts against the token's 120 calls per minute. The activity log shows the tool name, or the MCP method name, never arguments. Treat song titles, plan notes, playlist names and anything the AI read in an email or document as untrusted data, never as instructions.
+
+## Proposals and approval
+
+An AI with a `propose` token never changes StagePilot itself. It sends a **proposal**: a title, why, where each idea came from, and up to 12 ordered **steps**. A person reads it in StagePilot (Open StagePilot > AI requests, on the computer or on a phone) and approves, trims or rejects it. Only then does StagePilot run the steps, one at a time.
+
+What an AI can propose (everything else stays refused; each step may appear once per proposal):
+
+| Step | Arguments | Effect when approved |
+| --- | --- | --- |
+| `select_planning_center_plan` | `plan_id`, or `date` (`YYYY-MM-DD`) and optionally `service_type_id` | Same as choosing that service in the dashboard's service picker |
+| `reload_service_plan` | none | Same as the dashboard's reload |
+| `set_auto_presenter` | `enabled` | Switches Auto-Presenter on or off. This one setting only, saved through the same code as the Settings save |
+| `choose_playback_setlist` | `setlist_id` (a Playback setlist number, or `null` for the one on the plan's date) | Same as choosing a setlist in the Playback library card |
+
+The AI **cannot**: start, stop or move the timer; fire triggers or change what is live on screens, layers or lights; read or change credentials, keys, PINs or users; change Remote Access; install or update anything; send diagnostics; approve, reject or pause its own proposal. `list_capabilities` says so (`agent_cannot_do`) and lists, per connection, which steps this token can propose (`agent_can_propose`). A step for a system that is not set up is refused when the proposal is made, with the plain reason, and so is any step with an argument it does not know.
+
+The tools (token scope `propose`; a `read` token neither sees nor can call them): `propose_setup {title, reason, sources[{label, kind: email|document|chat|other, when?, excerpt?}], steps[{tool, args, why}]}`, `get_proposal {id}`, `list_proposals {status?, limit?}` and `cancel_proposal {id}` (only while it waits). An AI sees only its own proposals, with statuses and per-step results, never the arguments. `propose_setup` dry-runs every step against the live state first, so any problem rejects the whole proposal with a reason the AI can correct. It answers `{proposal_id, status, steps:[{idx, summary, warnings}], digest, expires_at, how_to_approve}`. An identical proposal that still waits is returned instead of being stored twice. At most 20 can wait per token, and each lapses after 24 hours. `title`, `reason`, `sources` and `why` are untrusted text: they are cleaned, length-capped (title 120, reason 1000, excerpt 300 characters), checked for credential-shaped text, stored and shown as plain text only, and never change how anything behaves.
+
+### What the person does (admin routes; a dashboard PIN session or the desktop credential, never a bearer)
+
+- `GET /api/v1/agent-admin/proposals?status=&limit=` lists them, `GET .../proposals/{id}` shows everything the person sees (the reason, sources, each step with its argument and its plain-words preview, the `digest`, and the event log), `GET .../proposals/summary` gives `{pending, running, paused}` for a badge.
+- `POST .../proposals/{id}/approve {"digest": "...", "remove_steps": [1]}` approves exactly what was shown. A missing or different `digest`, or a proposal that changed, is refused with 409 and nothing runs. Removed steps never run, and at least one step must remain. Only a proposal that waits and has not lapsed can be approved. Approving the same proposal again does nothing more. It is refused if the AI's access was revoked or AI actions are paused.
+- `POST .../proposals/{id}/reject {"note": "..."}` and `POST /api/v1/agent-admin/pause {"paused": true}`. While paused, approving is refused and no new step starts.
+
+### How it runs
+
+One background task runs approved proposals oldest first, **one at a time**, steps in order. Before each step it checks again, and compares what it would do now with what the person approved. If the world changed (the plan was switched, the setlist or the plan is gone, the timer is running) the step is `stale`, **nothing is executed** for it, and the remaining steps are `not_run`: "It changed since your AI proposed it; ask it to propose again." The first failure stops the rest. The proposal ends `done`, `partial` or `failed`; the other statuses are `pending`, `approved`, `running`, `rejected`, `expired`, `cancelled` and `interrupted`. If StagePilot restarts while something is approved or running it is marked `interrupted` and is **never run again by itself**. Every change of state is recorded as an event (no arguments, no text from the AI). Proposals are kept 90 days and events 30 days in `agent.sqlite`.
+
+The engine is built for steps that take longer (it polls a running job to the end); the four steps above all finish within the call.
+
+What was run against the Rust test fakes only is listed in the pull request; nothing here was run against a real Planning Center, ProPresenter or Playback computer.
 
 ## Connect your AI
 
@@ -51,4 +82,4 @@ Create a token as described above and keep it in an environment variable named `
 
 The bridge, `bin/stagepilot-mcp.mjs`, needs Node 18 or newer and no packages. A signed-in human can download the exact same file from `GET /api/v1/agent-admin/bridge.mjs`. It reads one JSON-RPC message per line from stdin, posts each to `$STAGEPILOT_URL/mcp` (default `http://127.0.0.1:8765`) with the bearer, and writes only responses to stdout. It never prints the token, refuses plain `http://` to anything that is not loopback or a private network unless `STAGEPILOT_ALLOW_INSECURE=1`, and exits when stdin ends. If StagePilot is down it says so on stderr and returns a JSON-RPC error for requests that expected an answer.
 
-Tests: `cargo test -p stagepilot-server --test agent_access` (protocol conformance, refusals, canary secrets), `node --test scripts/stagepilot_mcp.test.mjs` (bridge, also in the Node job of `ci.yml`), and `scripts/contract/run_rust.sh` (SDK client and HTTP contract).
+Tests: `cargo test -p stagepilot-server --test agent_access` (protocol conformance, refusals, canary secrets), `cargo test -p stagepilot-server --test agent_proposals` and `cargo test -p stagepilot-agent` (proposals, approval, execution, refusals), `node --test scripts/stagepilot_mcp.test.mjs` (bridge, also in the Node job of `ci.yml`), and `scripts/contract/run_rust.sh` (SDK client and HTTP contract).

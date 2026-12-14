@@ -70,8 +70,11 @@ impl Store {
             [],
             |r| r.get(0),
         )?;
-        match version {
-            0 => tx.execute_batch(
+        if version > 2 {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+        if version < 1 {
+            tx.execute_batch(
                 "CREATE TABLE tokens (id INTEGER PRIMARY KEY, name TEXT NOT NULL,
                    hash BLOB NOT NULL CHECK(length(hash)=32), scopes TEXT NOT NULL CHECK(scopes IN ('read','propose')),
                    created_at INTEGER NOT NULL, expires_at INTEGER, revoked_at INTEGER, last_used_at INTEGER);
@@ -80,10 +83,13 @@ impl Store {
                  CREATE INDEX audit_ts ON audit(ts);
                  CREATE INDEX tokens_active ON tokens(expires_at) WHERE revoked_at IS NULL;
                  INSERT INTO schema_version VALUES (1);",
-            )?,
-            1 => (),
-            _ => return Err(rusqlite::Error::InvalidQuery),
+            )?;
         }
+        if version < 2 {
+            crate::proposals::migrate_v2(&tx)?;
+        }
+        // A restart never silently re-runs anything that was approved or running.
+        crate::proposals::recover_and_trim(&tx, now())?;
         tx.execute(
             "DELETE FROM audit WHERE ts <= ?1",
             [now() - AUDIT_RETENTION_SECONDS],

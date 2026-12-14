@@ -1,6 +1,10 @@
 //! Local, stateless Streamable HTTP in JSON response mode (no SSE or session IDs).
 
-use crate::{agent_routes, agent_tools, Runtime};
+use crate::{
+    agent_routes,
+    agent_tools::{self, Ctx},
+    Runtime,
+};
 use axum::{
     extract::{Request, State},
     http::{header, Method, StatusCode},
@@ -10,8 +14,8 @@ use axum::{
 use serde_json::{json, Map, Value};
 use stagepilot_agent::{
     mcp::{self, Request as RpcRequest, RpcError, INVALID_PARAMS, INVALID_REQUEST, UNKNOWN_METHOD},
-    registry::{Registry, ToolContext, ToolError},
-    tokens::{Scope, Token},
+    registry::{Caller, Registry, ToolContext, ToolError},
+    tokens::Token,
 };
 use std::sync::Arc;
 use tokio::time::{timeout_at, Instant};
@@ -96,6 +100,12 @@ async fn handle_authenticated(
     }
     let deadline = Instant::now() + agent_routes::TOOL_TIMEOUT;
     let registry = agent_tools::registry();
+    let caller = Caller {
+        token_id: token.id,
+        name: token.name.clone(),
+        scope: token.scope,
+    };
+    let ctx = Ctx(rt.clone());
     let mut replies = Vec::new();
     let mut audit = Vec::new();
     for item in items {
@@ -105,15 +115,9 @@ async fn handle_authenticated(
                 match rpc.id {
                     None => (None, label, 202), // Includes initialized and any other notification.
                     Some(id) => {
-                        let (result, status) = dispatch(
-                            &rpc.method,
-                            rpc.params,
-                            registry,
-                            token.scope,
-                            rt.as_ref(),
-                            deadline,
-                        )
-                        .await;
+                        let (result, status) =
+                            dispatch(&rpc.method, rpc.params, registry, &caller, &ctx, deadline)
+                                .await;
                         let reply = match result {
                             Ok(result) => json!({"jsonrpc":"2.0", "id":id, "result":result}),
                             Err(error) => error.response(id),
@@ -142,7 +146,7 @@ async fn dispatch(
     method: &str,
     params: Option<Value>,
     registry: &Registry,
-    scope: Scope,
+    caller: &Caller,
     ctx: &dyn ToolContext,
     deadline: Instant,
 ) -> (Result<Value, RpcError>, u16) {
@@ -167,17 +171,17 @@ async fn dispatch(
     let result = match method {
         "initialize" => mcp::initialize(&params, env!("CARGO_PKG_VERSION")),
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(mcp::tools(registry, scope)),
+        "tools/list" => Ok(mcp::tools(registry, caller.scope)),
         "resources/list" => Ok(mcp::resources()),
         "prompts/list" => Ok(mcp::prompts()),
         "prompts/get" => mcp::prompt(&params),
         "tools/call" => {
             return match tool_params(params) {
-                Ok((name, args)) => call(registry, scope, ctx, &name, args, deadline).await,
+                Ok((name, args)) => call(registry, caller, ctx, &name, args, deadline).await,
                 Err(error) => (Err(error), 400),
             }
         }
-        "resources/read" => return read_resource(&params, registry, scope, ctx, deadline).await,
+        "resources/read" => return read_resource(&params, registry, caller, ctx, deadline).await,
         _ => unreachable!("validated method"),
     };
     let status = if result.is_ok() { 200 } else { 400 };
@@ -198,33 +202,36 @@ fn tool_params(mut params: Map<String, Value>) -> Result<(String, Map<String, Va
 
 async fn call(
     registry: &Registry,
-    scope: Scope,
+    caller: &Caller,
     ctx: &dyn ToolContext,
     name: &str,
     args: Map<String, Value>,
     deadline: Instant,
 ) -> (Result<Value, RpcError>, u16) {
-    let (data, status) = match timeout_at(deadline, registry.call(name, scope, ctx, args)).await {
+    let (data, status) = match timeout_at(deadline, registry.call(name, caller, ctx, args)).await {
         Ok(Ok(bytes)) => {
             let data: Value = serde_json::from_slice(&bytes).expect("registry returns valid JSON");
-            let status = if data["configured"] == false {
-                503
-            } else {
-                200
-            };
-            (data, status)
+            // "Not set up" is information for the AI to pass on, not a failure of the call.
+            (data, 200)
         }
         Ok(Err(error)) => {
             let (status, message) = match error {
-                ToolError::NotFound => (404, "StagePilot tool not found."),
-                ToolError::Forbidden => (403, "This StagePilot token cannot call that tool."),
-                ToolError::InvalidArguments => {
-                    (400, "That StagePilot tool does not accept those arguments.")
-                }
+                ToolError::NotFound => (404, "StagePilot tool not found.".to_string()),
+                ToolError::Forbidden => (
+                    403,
+                    "This StagePilot token cannot call that tool.".to_string(),
+                ),
+                ToolError::InvalidArguments => (
+                    400,
+                    "That StagePilot tool does not accept those arguments.".to_string(),
+                ),
                 ToolError::Unavailable => (
                     503,
-                    "StagePilot tool data is unavailable. Check the connection in the app.",
+                    "StagePilot tool data is unavailable. Check the connection in the app."
+                        .to_string(),
                 ),
+                // Already plain words and cleaned: it says what the AI should correct.
+                ToolError::Rejected(reason) => (422, reason),
             };
             (json!({"message":message}), status)
         }
@@ -244,7 +251,7 @@ async fn call(
 async fn read_resource(
     params: &Map<String, Value>,
     registry: &Registry,
-    scope: Scope,
+    caller: &Caller,
     ctx: &dyn ToolContext,
     deadline: Instant,
 ) -> (Result<Value, RpcError>, u16) {
@@ -256,12 +263,13 @@ async fn read_resource(
     };
     let text = match resource.tool {
         None => mcp::guide(),
-        Some(tool) => match timeout_at(deadline, registry.call(tool, scope, ctx, Map::new())).await
-        {
-            Ok(Ok(bytes)) => String::from_utf8(bytes).expect("registry returns valid JSON"),
-            Ok(Err(_)) => return (Err(RESOURCE_FAILED), 503),
-            Err(_) => return (Err(RESOURCE_FAILED), 504),
-        },
+        Some(tool) => {
+            match timeout_at(deadline, registry.call(tool, caller, ctx, Map::new())).await {
+                Ok(Ok(bytes)) => String::from_utf8(bytes).expect("registry returns valid JSON"),
+                Ok(Err(_)) => return (Err(RESOURCE_FAILED), 503),
+                Err(_) => return (Err(RESOURCE_FAILED), 504),
+            }
+        }
     };
     (
         Ok(json!({"contents":[{"uri":resource.uri, "mimeType":resource.mime_type, "text":text}]})),
@@ -272,18 +280,28 @@ async fn read_resource(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use stagepilot_agent::registry::{Risk, ToolFuture, ToolSpec};
+    use stagepilot_agent::{
+        registry::{Risk, ToolFuture, ToolSpec},
+        tokens::Scope,
+    };
 
     struct NoContext;
     impl ToolContext for NoContext {
-        fn read(&self, _: &'static str) -> ToolFuture<'_> {
+        fn read(&self, _: &Caller, _: &'static str) -> ToolFuture<'_> {
             panic!("unexpected handler dispatch")
+        }
+    }
+    fn caller(scope: Scope) -> Caller {
+        Caller {
+            token_id: 1,
+            name: "Test".into(),
+            scope,
         }
     }
 
     #[tokio::test]
     async fn mcp_setup_is_hidden_and_forbidden_with_read_scope() {
-        let mut setup = ToolSpec::read("setup", "Setup", "Test only", |_, _| {
+        let mut setup = ToolSpec::read("setup", "Setup", "Test only", |_, _, _| {
             panic!("read token reached setup handler")
         });
         setup.risk = Risk::Setup;
@@ -297,7 +315,7 @@ mod tests {
             "tools/list",
             None,
             &registry,
-            Scope::Read,
+            &caller(Scope::Read),
             &NoContext,
             deadline,
         )
@@ -307,7 +325,7 @@ mod tests {
             "tools/call",
             Some(json!({"name":"setup"})),
             &registry,
-            Scope::Read,
+            &caller(Scope::Read),
             &NoContext,
             deadline,
         )
@@ -318,14 +336,14 @@ mod tests {
 
     #[tokio::test]
     async fn mcp_tool_deadline_returns_an_error_result() {
-        let pending = ToolSpec::read("pending", "Pending", "Test only", |_, _| {
+        let pending = ToolSpec::read("pending", "Pending", "Test only", |_, _, _| {
             Box::pin(std::future::pending())
         });
         let (reply, status) = dispatch(
             "tools/call",
             Some(json!({"name":"pending"})),
             &Registry::new(vec![pending]),
-            Scope::Read,
+            &caller(Scope::Read),
             &NoContext,
             Instant::now(),
         )
