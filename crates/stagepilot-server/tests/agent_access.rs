@@ -785,6 +785,10 @@ async fn every_read_projection_excludes_the_credential_canaries_in_configured_de
     rt.playback_library.set_key_for_test(&helper);
     rt.set_remote_access(Some(RemoteAccess::new(remote)));
     rt.start().await;
+    // Freeze the simulated follower after its first tick. Otherwise the first tick can
+    // change Off to Idle between REST and MCP, which are meant to compare one fixture.
+    rt.propresenter_follow.stop();
+    rt.propresenter_follow.tick_for_test(&rt).await;
     let router = app(&rt);
     let dashboard_cookie = cookie(&rt);
     let cookie_value = dashboard_cookie.split_once('=').unwrap().1;
@@ -859,6 +863,7 @@ async fn every_read_projection_excludes_the_credential_canaries_in_configured_de
         reads["get_playback_library_plan"]["setlist"]["title"],
         "Fixture library set"
     );
+    assert_eq!(reads["get_auto_presenter_status"]["state"], "idle");
     assert_eq!(
         reads["get_midi_status"]["selected_input"],
         "StagePilot Test In"
