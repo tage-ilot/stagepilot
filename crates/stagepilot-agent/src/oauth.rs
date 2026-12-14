@@ -731,7 +731,9 @@ impl Store {
             && client_pk == client.pk
             && bool::from(redirect_uri.as_bytes().ct_eq(g.redirect_uri.as_bytes()))
             && verified
-            && g.resource.is_none_or(|sent| resource.as_deref() == Some(sent));
+            // There is one resource (the MCP door); the route already checked that a sent one is that address.
+            // An app that names it at only one of the two steps is fine; two different names are not.
+            && g.resource.is_none_or(|sent| resource.as_deref().is_none_or(|bound| bound == sent));
         if !valid {
             tx.commit()?;
             return Err(TokenError::InvalidGrant);
