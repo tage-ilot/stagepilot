@@ -6055,6 +6055,431 @@
     }
    }
   },
+  "/api/v1/agent-admin/habits": {
+   "get": {
+    "operationId": "readAgentHabits",
+    "summary": "What StagePilot has learned about how this person sets up a service (human only)",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Habits as plain words with the evidence, and whether learning is on. Nothing here is sent anywhere.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "learning",
+          "setups",
+          "habits"
+         ],
+         "properties": {
+          "learning": {
+           "type": "boolean"
+          },
+          "setups": {
+           "type": "integer"
+          },
+          "habits": {
+           "type": "array",
+           "items": {
+            "type": "object",
+            "required": [
+             "id",
+             "step",
+             "context",
+             "service_type_id",
+             "evidence",
+             "confirmed",
+             "opportunities",
+             "edited",
+             "rejected",
+             "last_done",
+             "status"
+            ],
+            "properties": {
+             "id": {
+              "type": "string"
+             },
+             "step": {
+              "type": "string"
+             },
+             "context": {
+              "type": "string"
+             },
+             "service_type_id": {
+              "type": "string"
+             },
+             "evidence": {
+              "type": "string"
+             },
+             "confirmed": {
+              "type": "integer"
+             },
+             "opportunities": {
+              "type": "integer"
+             },
+             "edited": {
+              "type": "integer"
+             },
+             "rejected": {
+              "type": "integer"
+             },
+             "last_done": {
+              "type": [
+               "string",
+               "null"
+              ]
+             },
+             "status": {
+              "type": "string",
+              "enum": [
+               "suggested",
+               "learning",
+               "stopped"
+              ]
+             }
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   },
+   "delete": {
+    "operationId": "forgetAllAgentHabits",
+    "summary": "Forget everything learned, including the journal (human only)",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "responses": {
+     "204": {
+      "description": "Forgotten. Preferences are kept."
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/habits/learning": {
+   "put": {
+    "operationId": "setAgentLearning",
+    "summary": "Switch learning from setups on or off (human only)",
+    "description": "Off: nothing more is journaled; what exists is kept until forgotten.",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "enabled"
+        ],
+        "additionalProperties": false,
+        "properties": {
+         "enabled": {
+          "type": "boolean"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "The new state.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "learning"
+         ],
+         "properties": {
+          "learning": {
+           "type": "boolean"
+          }
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/habits/{id}": {
+   "delete": {
+    "operationId": "forgetAgentHabit",
+    "summary": "Forget one habit: its journal rows are deleted and it is not suggested until new evidence (human only)",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{24}$"
+      }
+     }
+    ],
+    "responses": {
+     "204": {
+      "description": "Forgotten."
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/preferences": {
+   "get": {
+    "operationId": "listAgentPreferences",
+    "summary": "Preferences a person or an AI saved (human only)",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Each preference with who wrote it.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "preferences",
+          "allowed_keys"
+         ],
+         "properties": {
+          "preferences": {
+           "type": "array",
+           "items": {
+            "type": "object",
+            "required": [
+             "key",
+             "value",
+             "source",
+             "updated_at"
+            ],
+            "properties": {
+             "key": {
+              "type": "string"
+             },
+             "value": {
+              "type": [
+               "string",
+               "boolean",
+               "null"
+              ]
+             },
+             "source": {
+              "type": "string",
+              "description": "`you`, or `ai:<token name>`."
+             },
+             "updated_at": {
+              "type": "integer"
+             },
+             "tag": {
+              "type": "string",
+              "description": "`from your AI` when an AI wrote it."
+             }
+            }
+           }
+          },
+          "allowed_keys": {
+           "type": "array",
+           "items": {
+            "type": "string"
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/preferences/{key}": {
+   "put": {
+    "operationId": "saveAgentPreference",
+    "summary": "Write a preference as the person (human only)",
+    "description": "The value is type-checked for its key and an id must exist right now. An AI can never overwrite a preference written here.",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "key",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "enum": [
+        "songs.after_header",
+        "songs.playlist",
+        "service.default_type",
+        "auto_presenter.default",
+        "notes"
+       ]
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "value"
+        ],
+        "additionalProperties": false,
+        "properties": {
+         "value": {
+          "type": [
+           "string",
+           "boolean"
+          ]
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Saved.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "key",
+          "value",
+          "source",
+          "updated_at"
+         ],
+         "properties": {
+          "key": {
+           "type": "string"
+          },
+          "value": {
+           "type": [
+            "string",
+            "boolean",
+            "null"
+           ]
+          },
+          "source": {
+           "type": "string",
+           "description": "`you`, or `ai:<token name>`."
+          },
+          "updated_at": {
+           "type": "integer"
+          },
+          "tag": {
+           "type": "string",
+           "description": "`from your AI` when an AI wrote it."
+          }
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   },
+   "delete": {
+    "operationId": "deleteAgentPreference",
+    "summary": "Delete a preference (human only)",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "key",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "enum": [
+        "songs.after_header",
+        "songs.playlist",
+        "service.default_type",
+        "auto_presenter.default",
+        "notes"
+       ]
+      }
+     }
+    ],
+    "responses": {
+     "204": {
+      "description": "Deleted."
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
   "/api/v1/agent-admin/pause": {
    "post": {
     "operationId": "pauseAgentActions",

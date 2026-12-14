@@ -594,7 +594,7 @@ async fn an_unfinished_request_body_expires_with_a_json_error() {
     assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
 }
 
-const READS: [&str; 15] = [
+const READS: [&str; 17] = [
     "find_propresenter_songs",
     "get_planning_center_lengths_status",
     "list_capabilities",
@@ -610,6 +610,8 @@ const READS: [&str; 15] = [
     "get_midi_status",
     "get_settings_summary",
     "get_recent_events",
+    "suggest_setup",
+    "list_preferences",
 ];
 
 async fn read_every_tool(
@@ -1034,6 +1036,14 @@ async fn mcp_session(
         assert!(READS.contains(&name));
         if name == "find_propresenter_songs" {
             assert_eq!(spec["inputSchema"]["properties"]["titles"]["maxItems"], 25);
+        } else if name == "suggest_setup" {
+            let mut keys: Vec<_> = spec["inputSchema"]["properties"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .collect();
+            keys.sort();
+            assert_eq!(keys, ["date", "plan_id"]);
         } else {
             assert_eq!(
                 spec["inputSchema"],

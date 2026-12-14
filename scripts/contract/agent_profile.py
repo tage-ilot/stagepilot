@@ -67,7 +67,7 @@ def proposals(cookie):
     created, _ = call("POST", f"{ADMIN}/tokens", 201, body={"name": "Proposer", "scope": "propose"}, cookie=cookie)
     secret = created["secret"]
     names = {t["name"] for t in call("GET", f"{AGENT}/tools", 200, auth=secret)[0]}
-    assert {"propose_setup", "get_proposal", "list_proposals", "cancel_proposal", "find_propresenter_songs", "get_planning_center_lengths_status"} <= names and len(names) == 19
+    assert {"propose_setup", "get_proposal", "list_proposals", "cancel_proposal", "find_propresenter_songs", "get_planning_center_lengths_status"} <= names and len(names) == 22
     reader, _ = call("POST", f"{ADMIN}/tokens", 201, body={"name": "Reader", "scope": "read"}, cookie=cookie)
     call("POST", f"{AGENT}/tools/propose_setup", 403, auth=reader["secret"], body={"arguments": {}})
     call("DELETE", f"{ADMIN}/tokens/{reader['id']}", 204, cookie=cookie)
@@ -118,6 +118,8 @@ def main():
         f"{ADMIN}/proposals": {"get"}, f"{ADMIN}/proposals/summary": {"get"}, f"{ADMIN}/proposals/{{id}}": {"get"},
         f"{ADMIN}/proposals/{{id}}/approve": {"post"}, f"{ADMIN}/proposals/{{id}}/reject": {"post"},
         f"{ADMIN}/proposals/{{id}}/undo": {"post"}, f"{ADMIN}/pause": {"post"},
+        f"{ADMIN}/habits": {"get", "delete"}, f"{ADMIN}/habits/learning": {"put"}, f"{ADMIN}/habits/{{id}}": {"delete"},
+        f"{ADMIN}/preferences": {"get"}, f"{ADMIN}/preferences/{{key}}": {"put", "delete"},
     }
     assert set(spec["paths"]["/mcp"]) == {"post", "get", "delete"}
     call("GET", f"{AGENT}/tools", 401)
@@ -127,7 +129,7 @@ def main():
     secret = created["secret"]
     assert secret.startswith("spa_") and len(secret) == 47
     tools, _ = call("GET", f"{AGENT}/tools", 200, auth=secret)
-    assert len(tools) == 15 and len({t["name"] for t in tools}) == len(tools)
+    assert len(tools) == 17 and len({t["name"] for t in tools}) == len(tools)
     assert all(t["risk"] == "read" and t["input_schema"]["type"] == "object" for t in tools)
     identity, _ = call("GET", f"{AGENT}/whoami", 200, auth=secret)
     assert identity == {"name": "Contract", "scopes": ["read"]}
@@ -141,6 +143,15 @@ def main():
     audit, _ = call("GET", f"{ADMIN}/audit?limit=1", 200, cookie=cookie)
     assert len(audit) == 1 and audit[0]["tool"] == "get_service_plan" and audit[0]["ok"]
     assert secret not in json.dumps((answer, tokens, audit))
+    # Habits: a read token may ask what is usual (thin history is a normal answer) and list preferences, never write one.
+    suggested, _ = call("POST", f"{AGENT}/tools/suggest_setup", 200, auth=secret, body={"arguments": {}})
+    assert suggested["learning"] == "on" and suggested["candidates"] == [] and "Fewer than 3" in suggested["not_enough_history"]
+    prefs, _ = call("POST", f"{AGENT}/tools/list_preferences", 200, auth=secret, body={"arguments": {}})
+    assert prefs["preferences"] == []
+    call("POST", f"{AGENT}/tools/remember_preference", 403, auth=secret, body={"arguments": {"key": "notes", "value": "x"}})
+    call("GET", f"{ADMIN}/habits", 401, auth=secret)
+    habits, _ = call("GET", f"{ADMIN}/habits", 200, cookie=cookie)
+    assert habits["learning"] is True and habits["habits"] == []
     found, _ = call("POST", f"{AGENT}/tools/find_propresenter_songs", 200, auth=secret, body={"arguments": {"titles": ["Battle Belongs"]}})
     assert found["available"] is False and found["titles"] == []
     lengths, _ = call("POST", f"{AGENT}/tools/get_planning_center_lengths_status", 200, auth=secret, body={"arguments": {}})
