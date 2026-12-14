@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { activeAgentTokens, agentAction, agentText, agentWhen, AI_LIMITS, type AgentAudit, type AgentScope, type AgentSummary, type AgentToken } from "../agentAccess";
+import { activeAgentTokens, agentAction, agentText, agentWhen, AI_LIMITS, tokenSource, type AgentAudit, type AgentScope, type AgentSummary, type AgentToken } from "../agentAccess";
 import { agentAdmin, apiOrigin } from "../api";
 import { agentError } from "../hooks/useAgentAccess";
 import { ActionRow, PanelBody, SectionNotice, SettingsSection, StatusSummary } from "./sections";
@@ -10,7 +10,11 @@ import { Select } from "./ui/Select";
 import { Switch } from "./ui/Switch";
 import { AiHabitsSection, type HabitsApi } from "./AiHabitsSection";
 import { AiRoutinesSection, type RoutinesApi } from "./AiRoutinesSection";
+import { AiWebSection, type WebAiApi } from "./AiWebSection";
+import type { RemoteFacts } from "../webAiAddress";
+import { Badge } from "./ui/Badge";
 
+const NO_REMOTE: RemoteFacts = { on: false, url: null };
 const accessWords = { read: "Can look at StagePilot", propose: "Can look and prepare setups for me to approve" };
 const origin = new URL(apiOrigin, window.location.href).origin;
 const mcp = origin + "/mcp";
@@ -35,9 +39,12 @@ function Recipes({ secret, copy, download }: { secret: string; copy: (text: stri
   </div>;
 }
 
-export function ConnectAiSetupPanel({ summary, onChange, api = agentAdmin, habitsApi = agentAdmin, routinesApi = agentAdmin }: {
+export function ConnectAiSetupPanel({ summary, onChange, api = agentAdmin, habitsApi = agentAdmin, routinesApi = agentAdmin, webApi = agentAdmin, remote = NO_REMOTE }: {
   summary: AgentSummary | null;
   onChange: () => void;
+  /** What Remote Access says about itself (on, its public address): the address for web apps is built from this and nothing else. */
+  remote?: RemoteFacts;
+  webApi?: WebAiApi;
   api?: Pick<typeof agentAdmin, "tokens" | "audit" | "create" | "revoke" | "pause" | "bridge">;
   habitsApi?: HabitsApi;
   routinesApi?: RoutinesApi;
@@ -47,6 +54,8 @@ export function ConnectAiSetupPanel({ summary, onChange, api = agentAdmin, habit
   const [activity, setActivity] = useState<AgentAudit[]>([]);
   const [name, setName] = useState("");
   const [scope, setScope] = useState<AgentScope>("propose");
+  const [webOn, setWebOn] = useState(false);
+  const [fromInternet, setFromInternet] = useState(false);
   const [secret, setSecret] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<AgentToken | null>(null);
   const [error, setError] = useState("");
@@ -76,10 +85,10 @@ export function ConnectAiSetupPanel({ summary, onChange, api = agentAdmin, habit
     event.preventDefault();
     if (secret || !name.trim()) return;
     void run(async () => {
-      const created = await api.create(name.trim(), scope);
+      const created = await (webOn && fromInternet ? api.create(name.trim(), scope, true) : api.create(name.trim(), scope));
       onChange();
       if (alive.current) {
-        setSecret(created.secret); setName(""); setRevision((value) => value + 1);
+        setSecret(created.secret); setName(""); setFromInternet(false); setRevision((value) => value + 1);
       }
     }, "Couldn't create access. Use a shorter name and try again.");
   };
@@ -111,6 +120,11 @@ export function ConnectAiSetupPanel({ summary, onChange, api = agentAdmin, habit
           <Field label="What this AI can do" hint={<><span className="font-semibold text-ink" data-testid="access-description">{accessWords[scope]}.</span> Preparing setups is recommended. You still approve every request.</>}><Select value={scope} onChange={(e) => setScope(e.target.value === "read" ? "read" : "propose")}>
             <option value="propose">{accessWords.propose}</option><option value="read">{accessWords.read}</option>
           </Select></Field>
+          {webOn && <label className="flex min-h-ds-touch-target touch-manipulation items-center gap-2 rounded-ds-lg bg-surface-900/60 px-3 py-2.5 text-sm text-ink-body">
+            <input checked={fromInternet} className="accent-integration-backend" onChange={(e) => setFromInternet(e.target.checked)} type="checkbox" />
+            Also let this access work from the internet
+          </label>}
+          {webOn && <SectionNotice tone="info" variant="line" quiet>Off by default. With it ticked, this access code also works through your Remote Access address, from anywhere.</SectionNotice>}
         </SettingsSection>
         {!secret && <ActionRow><Button disabled={busy} type="submit" variant="primary">Create access</Button></ActionRow>}
         {secret && <SectionNotice group="New access code" tone="info" neutral>
@@ -122,14 +136,16 @@ export function ConnectAiSetupPanel({ summary, onChange, api = agentAdmin, habit
           </ActionRow>
         </SectionNotice>}
         {secret && <Recipes secret={secret} copy={copy} download={download} />}
-        <SectionNotice tone="info" variant="line" quiet>Claude and ChatGPT in a browser need a remote setup that isn't available yet.</SectionNotice>
       </form>}
       content={<>
+        <AiWebSection api={webApi} remote={remote} onChange={onChange} onLoaded={setWebOn} />
         <SettingsSection columns="single" divided title="Connected AIs" testId="connected-ais">
           {visible.length === 0 && <SectionNotice tone="info" variant="line" quiet>No access has been created.</SectionNotice>}
           <ul className="divide-y divide-edge-subtle">{visible.map((t) => <li className="space-y-2 break-words py-2 text-sm" key={t.id}>
-            <p className="font-semibold text-ink">{agentText(t.name, 120)}</p>
+            <p className="flex flex-wrap items-center gap-2 font-semibold text-ink">{agentText(t.name, 120)}{t.remote_ok && <Badge tone="info" data-testid="works-from-internet">Works from the internet</Badge>}</p>
             <p>{accessWords[t.scopes.includes("propose") ? "propose" : "read"]}</p>
+            {t.source === "oauth" && <p data-testid="web-source">{tokenSource(t)}</p>}
+            {t.source !== "oauth" && <p className="text-ink-muted" data-testid="web-source">Made here</p>}
             <p className="text-ink-muted">Created: {agentWhen(t.created_at)} · Last used: {agentWhen(t.last_used_at)} · Expires: {agentWhen(t.expires_at, "No expiry")}</p>
             {confirm?.id !== t.id ? <Button aria-label={'Remove access for ' + agentText(t.name, 120)} type="button" variant="secondary" disabled={busy} onClick={() => setConfirm(t)}>Remove access</Button> :
               <SectionNotice group="Confirm remove access" tone="warning" actions={<ActionRow>

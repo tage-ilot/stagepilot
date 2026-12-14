@@ -38,6 +38,10 @@ const habitsApi = (learned: AgentHabit[] = [habit], learning = true, saved: Agen
   preferences: vi.fn().mockResolvedValue({ preferences: saved, allowed_keys: allowed }),
   savePreference: vi.fn().mockResolvedValue(prefs[0]), deletePreference: vi.fn().mockResolvedValue(undefined),
 });
+const webApi = (over: Partial<{ enabled: boolean; remote_enabled: boolean; redirect_allow: string[]; connections: number }> = {}) => ({
+  oauth: vi.fn().mockResolvedValue({ enabled: false, remote_enabled: true, redirect_allow: [], clients: 0, pending_requests: 0, connections: 0, ...over }),
+  setOauthSwitch: vi.fn().mockResolvedValue({ enabled: true }), setRedirectAllow: vi.fn().mockResolvedValue({ redirect_allow: [] }),
+});
 const open = async () => fireEvent.click(await screen.findByRole("button", { name: "Review Sunday setup" }));
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
@@ -48,7 +52,7 @@ describe("Connect an AI", () => {
       tokens: vi.fn().mockResolvedValue([token]), audit: vi.fn().mockResolvedValue([]),
       create: vi.fn().mockResolvedValue({ ...token, secret }), revoke: vi.fn(), pause: vi.fn(), bridge: vi.fn(),
     };
-    const { container, unmount } = render(<ConnectAiSetupPanel api={api} habitsApi={habitsApi()} routinesApi={routinesApi()} summary={queue} onChange={vi.fn()} />);
+    const { container, unmount } = render(<ConnectAiSetupPanel api={api} habitsApi={habitsApi()} routinesApi={routinesApi()} summary={queue} onChange={vi.fn()} webApi={webApi()} />);
     expect(container.textContent).not.toContain(secret);
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: token.name } });
     fireEvent.click(screen.getByRole("button", { name: "Create access" }));
@@ -69,7 +73,7 @@ describe("Connect an AI", () => {
       tokens: vi.fn().mockResolvedValue([token]), audit: vi.fn().mockResolvedValue([]),
       create: vi.fn(), revoke: vi.fn().mockResolvedValue(undefined), pause: vi.fn().mockResolvedValue(undefined), bridge: vi.fn(),
     };
-    render(<ConnectAiSetupPanel api={api} habitsApi={habitsApi()} routinesApi={routinesApi()} summary={queue} onChange={vi.fn()} />);
+    render(<ConnectAiSetupPanel api={api} habitsApi={habitsApi()} routinesApi={routinesApi()} summary={queue} onChange={vi.fn()} webApi={webApi()} />);
     fireEvent.click(await screen.findByRole("button", { name: /Remove access for/ }));
     expect(api.revoke).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Confirm remove access" }));
@@ -84,7 +88,7 @@ const connectApi = () => ({ tokens: vi.fn().mockResolvedValue([token]), audit: v
 
 describe("What this AI can do", () => {
   it("says the whole selected permission in words under the control, so a narrow screen never cuts it", async () => {
-    render(<ConnectAiSetupPanel api={connectApi()} habitsApi={habitsApi()} routinesApi={routinesApi()} summary={queue} onChange={vi.fn()} />);
+    render(<ConnectAiSetupPanel api={connectApi()} habitsApi={habitsApi()} routinesApi={routinesApi()} summary={queue} onChange={vi.fn()} webApi={webApi()} />);
     const description = await screen.findByTestId("access-description");
     expect(description).toHaveTextContent("Can look and prepare setups for me to approve.");
     // Wrapping text: nothing here may clip or hide the end of the sentence.
@@ -101,7 +105,7 @@ describe("What this AI can do", () => {
 describe("What StagePilot has learned", () => {
   it("lists habits in plain words, forgets one, and forgets everything only after a confirmation", async () => {
     const api = habitsApi([habit, { ...habit, id: "def456", step: "choose the service plan", status: "stopped", confirmed: 3 }]);
-    render(<ConnectAiSetupPanel api={connectApi()} habitsApi={api} routinesApi={routinesApi()} summary={queue} onChange={vi.fn()} />);
+    render(<ConnectAiSetupPanel api={connectApi()} habitsApi={api} routinesApi={routinesApi()} summary={queue} onChange={vi.fn()} webApi={webApi()} />);
     const rows = await screen.findAllByTestId("learned-habit");
     expect(rows[0]).toHaveTextContent("Sundays, evening: add the songs after Worship");
     expect(rows[0]).toHaveTextContent("Done as shown on 6 of the last 7 Sundays");
@@ -121,7 +125,7 @@ describe("What StagePilot has learned", () => {
 
   it("explains what will appear when nothing is learned yet, and what the switch does", async () => {
     const api = habitsApi([], true, []);
-    render(<ConnectAiSetupPanel api={connectApi()} habitsApi={api} routinesApi={routinesApi()} summary={queue} onChange={vi.fn()} />);
+    render(<ConnectAiSetupPanel api={connectApi()} habitsApi={api} routinesApi={routinesApi()} summary={queue} onChange={vi.fn()} webApi={webApi()} />);
     expect(await screen.findByTestId("learned-empty")).toHaveTextContent("After a few Sundays of setting up the same way");
     expect(screen.queryByRole("button", { name: "Forget everything" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("switch", { name: "Learn from how I set things up" }));
@@ -129,7 +133,7 @@ describe("What StagePilot has learned", () => {
   });
 
   it("says so when learning is off, and keeps what was learned listed", async () => {
-    render(<ConnectAiSetupPanel api={connectApi()} habitsApi={habitsApi([habit], false)} routinesApi={routinesApi()} summary={queue} onChange={vi.fn()} />);
+    render(<ConnectAiSetupPanel api={connectApi()} habitsApi={habitsApi([habit], false)} routinesApi={routinesApi()} summary={queue} onChange={vi.fn()} webApi={webApi()} />);
     expect(await screen.findByRole("switch", { name: "Learn from how I set things up" })).not.toBeChecked();
     expect(screen.getByText(/Learning is off: nothing new is remembered/)).toBeInTheDocument();
     expect(screen.getByTestId("learned-habit")).toBeInTheDocument();
@@ -137,7 +141,7 @@ describe("What StagePilot has learned", () => {
 
   it("shows a preference with who wrote it, renders hostile text inertly and bounded, and edits and deletes", async () => {
     const api = habitsApi();
-    const { container } = render(<ConnectAiSetupPanel api={connectApi()} habitsApi={api} routinesApi={routinesApi()} summary={queue} onChange={vi.fn()} />);
+    const { container } = render(<ConnectAiSetupPanel api={connectApi()} habitsApi={api} routinesApi={routinesApi()} summary={queue} onChange={vi.fn()} webApi={webApi()} />);
     const rows = await screen.findAllByTestId("preference");
     expect(rows[0]).toHaveTextContent("Worship");
     expect(screen.getAllByTestId("preference-source")[0]).toHaveTextContent("You");
@@ -161,7 +165,7 @@ describe("What StagePilot has learned", () => {
   it("adds a preference of a kind not set yet, and shows the reason when StagePilot refuses a value", async () => {
     const api = habitsApi([], true, [prefs[0]!]);
     api.savePreference.mockRejectedValueOnce(new ApiError("ProPresenter has no playlist with that id.", 422));
-    render(<ConnectAiSetupPanel api={connectApi()} habitsApi={api} routinesApi={routinesApi()} summary={queue} onChange={vi.fn()} />);
+    render(<ConnectAiSetupPanel api={connectApi()} habitsApi={api} routinesApi={routinesApi()} summary={queue} onChange={vi.fn()} webApi={webApi()} />);
     const choose = await screen.findByLabelText("Add a preference");
     expect(within(choose).queryByRole("option", { name: "Add songs after this header" })).not.toBeInTheDocument();
     fireEvent.change(choose, { target: { value: "songs.playlist" } });

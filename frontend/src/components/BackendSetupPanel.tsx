@@ -456,7 +456,7 @@ export function BackendSetupPanel({
           )}
           {access !== "internet" && remote.panelOpen && <div className="mt-4"><RemoteAccessPanel control={remote} /></div>}
           {agentAccess && remote.local && remote.canManage && <OptionalSection title="Connect an AI" variant="activity" open={connectAiOpen} onOpenChange={setConnectAiOpen}>
-            {connectAiOpen && <ConnectAiSetupPanel summary={agentAccess.summary} onChange={agentAccess.refresh} />}
+            {connectAiOpen && <ConnectAiSetupPanel remote={{ on: remote.enabled, url: remote.status?.url ?? null, temporary: remote.status?.temporary_url }} summary={agentAccess.summary} onChange={agentAccess.refresh} />}
           </OptionalSection>}
         </div>
       )}
