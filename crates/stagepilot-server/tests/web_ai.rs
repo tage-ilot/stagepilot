@@ -82,6 +82,7 @@ enum Body {
 }
 
 struct Env {
+    rt: Arc<Runtime>,
     lan: Router,
     access: Arc<RemoteAccess>,
     manager: Arc<FakeManager>,
@@ -171,6 +172,7 @@ impl Env {
             rt.sessions.create()
         );
         Self {
+            rt,
             lan: app,
             access,
             manager,
@@ -555,6 +557,11 @@ async fn the_switch_turns_on_only_with_remote_access_on_and_only_from_the_lan_si
         .await;
     assert_eq!(code, 200);
     assert!(env.access.web_ai_on() && env.db.web_ai().unwrap());
+    // Remembered across a restart: a new Remote Access wiring starts with the saved switch.
+    let restarted = RemoteAccess::new(RemoteStore::new(env._dir.path().join("restart.db")));
+    env.rt.set_remote_access(Some(restarted.clone()));
+    assert!(restarted.web_ai_on(), "saved on, so on after a restart");
+    env.rt.set_remote_access(Some(env.access.clone()));
     assert_eq!(
         env.call("POST", "/mcp", &[("origin", ORIGIN)], Body::None)
             .await
@@ -2343,4 +2350,147 @@ async fn paused_and_scope_filtering_match_the_lan_and_nothing_secret_is_ever_in_
         assert!(!bytes.windows(secret.len()).any(|w| w == secret.as_bytes()));
     }
     let _ = oauth::MAX_CLIENTS;
+}
+
+// ---- the guard on its own (defence in depth: no ingress in front) ----------------------------------------
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_guard_itself_refuses_a_viewer_a_bearer_and_every_other_path_without_the_ingress() {
+    use axum::{body::Body, extract::ConnectInfo, http::Request};
+    use stagepilot_core::auth::RemoteSession;
+    use stagepilot_server::RemoteContext;
+    let env = Env::on().await;
+    let conn = env.connect("read").await;
+    let off = RemoteAccess::new(RemoteStore::new(env._dir.path().join("off.db")));
+    let context = |access: &Arc<RemoteAccess>, role: Option<RemoteRole>| RemoteContext {
+        access: access.clone(),
+        token: None,
+        session: role.map(|role| RemoteSession {
+            user_id: "u1".into(),
+            email: "x@example.test".into(),
+            role,
+            expires_at: 0.0,
+        }),
+    };
+    let send =
+        |ctx: RemoteContext, method: &'static str, path: &'static str, bearer: Option<String>| {
+            let app = env.lan.clone();
+            async move {
+                let mut request = Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .header("content-type", "application/json")
+                    .extension(ConnectInfo(
+                        "127.0.0.1:50000".parse::<std::net::SocketAddr>().unwrap(),
+                    ))
+                    .extension(ctx);
+                if let Some(bearer) = bearer {
+                    request = request.header("authorization", format!("Bearer {bearer}"));
+                }
+                let body = if method == "POST" {
+                    r#"{"paused": false}"#
+                } else {
+                    ""
+                };
+                tower::ServiceExt::oneshot(app, request.body(Body::from(body)).unwrap())
+                    .await
+                    .unwrap()
+                    .status()
+                    .as_u16()
+            }
+        };
+    let ops = Some(RemoteRole::Operator);
+    let on = env.access.clone();
+    assert_eq!(
+        send(
+            context(&on, ops),
+            "GET",
+            "/api/v1/agent-admin/proposals",
+            None
+        )
+        .await,
+        200
+    );
+    assert_eq!(
+        send(context(&on, ops), "POST", "/api/v1/agent-admin/pause", None).await,
+        200
+    );
+    // A Viewer, nobody, the switch off, another path, an agent bearer, the agent namespace, `/mcp` without the door.
+    assert_eq!(
+        send(
+            context(&on, Some(RemoteRole::Viewer)),
+            "GET",
+            "/api/v1/agent-admin/proposals",
+            None
+        )
+        .await,
+        404
+    );
+    assert_eq!(
+        send(
+            context(&on, None),
+            "GET",
+            "/api/v1/agent-admin/proposals",
+            None
+        )
+        .await,
+        404
+    );
+    assert_eq!(
+        send(
+            context(&off, ops),
+            "GET",
+            "/api/v1/agent-admin/proposals",
+            None
+        )
+        .await,
+        404
+    );
+    for (method, path) in [
+        ("POST", "/api/v1/agent-admin/tokens"),
+        ("GET", "/api/v1/agent-admin/audit"),
+        ("GET", "/api/v1/agent-admin/routines"),
+        ("PUT", "/api/v1/agent-admin/oauth/switch"),
+        ("GET", "/api/v1/agent-admin/bridge.mjs"),
+    ] {
+        assert_eq!(
+            send(context(&on, ops), method, path, None).await,
+            404,
+            "{method} {path}"
+        );
+    }
+    assert_eq!(
+        send(
+            context(&on, ops),
+            "GET",
+            "/api/v1/agent-admin/proposals",
+            Some(conn.access.clone())
+        )
+        .await,
+        401
+    );
+    assert_eq!(
+        send(
+            context(&on, ops),
+            "GET",
+            "/api/v1/agent/tools",
+            Some(conn.access.clone())
+        )
+        .await,
+        404
+    );
+    assert_eq!(
+        send(context(&on, ops), "POST", "/mcp", Some(conn.access.clone())).await,
+        404,
+        "not admitted as a door"
+    );
+    // The doors themselves are absent without the mark.
+    assert_eq!(
+        send(context(&on, ops), "POST", "/oauth/token", None).await,
+        404
+    );
+    assert_eq!(
+        send(context(&on, ops), "POST", "/oauth/register", None).await,
+        404
+    );
 }
