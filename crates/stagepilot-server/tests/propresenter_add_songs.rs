@@ -1888,3 +1888,70 @@ async fn agent_get_proposal_shows_job_progress_and_the_actual_final_refusal() {
     assert_eq!(result["songs"][0]["status"], "failed");
     assert_eq!(w.api.stored(&w.playlist), before);
 }
+
+/// The proof that add-songs, the one step that writes to ProPresenter, can go ahead without asking
+/// under the rules: its check always carries the same standing notices (and no others).
+#[tokio::test]
+async fn a_saved_add_songs_routine_runs_by_itself_after_three_approved_runs_and_adds_that_weeks_songs() {
+    let w = world(Loading::AfterReads(1)).await;
+    let (cookie, bearer) = agent::token(&w.app, &w.rt, "propose").await;
+    load_service(&w);
+    // Six more songs ProPresenter can import: one for the approved run and one for each run after it.
+    let mut songs = vec![
+        lib_song(11, Some(1001), 1, "Alpha", &["Intro", "Verse 1", "Chorus"]),
+        lib_song(12, Some(2002), 2, "Delta", &["Intro", "Chorus"]),
+    ];
+    for n in 0..5u64 {
+        w.host.set_import_song(2100 + n, &song_file(&format!("Week {n}"), 2100 + n, 0xC0000000 + n as u32));
+        songs.push(lib_song(21 + n as i64, Some(2100 + n), 3 + n as u32, &format!("Week {n}"), &["Intro", "Chorus"]));
+    }
+    w.rt.propresenter_add_songs.set_plan_for_test(Some(lib_plan(songs)));
+    let admin = |method: &'static str, path: String, body: Value| {
+        let (app, cookie) = (w.app.clone(), cookie.clone());
+        async move { agent::request(&app, method, &path, Some(&cookie), None, body).await }
+    };
+    // A person approves one run, then saves it as a routine where the AI picks the songs.
+    let (code, made) = agent::propose(&w.app, &bearer, AGENT_ADD, ask(&w, &[21], worship())).await;
+    assert_eq!(code, StatusCode::OK, "{made}");
+    let id = agent::approve(&w.app, &cookie, &made).await;
+    assert_eq!(agent::finish(&w.app, &cookie, &id).await["status"], "done");
+    let (code, routine) = admin("POST", format!("{}/routines", agent::ADMIN), json!({"proposal_id": id, "name": "Sunday songs", "variable": ["songs"]})).await;
+    assert_eq!(code, StatusCode::CREATED, "{routine}");
+    let rid = routine["id"].as_str().unwrap().to_string();
+    assert!(routine["steps"][0].as_str().unwrap().contains("after \"Worship\""));
+    let run = |n: i64| {
+        let (app, bearer, rid) = (w.app.clone(), bearer.clone(), rid.clone());
+        async move {
+            agent::tool(&app, &bearer, "run_routine", json!({"routine_id": rid, "values": {"setlist_song_ids": [n]}})).await
+        }
+    };
+    // Auto-run on from the start: the first three runs still wait, and a person approves each as shown.
+    let digest = routine["confirm"]["digest"].as_str().unwrap().to_string();
+    let (code, _) = admin("PUT", format!("{}/routines/{rid}/auto-run", agent::ADMIN), json!({"enabled": true, "confirm_digest": digest})).await;
+    assert_eq!(code, StatusCode::NO_CONTENT);
+    for n in 22..25 {
+        let (code, made) = run(n).await;
+        assert_eq!(code, StatusCode::OK, "{made}");
+        assert_eq!((made["status"].as_str(), made["ran_automatically"].as_bool()), (Some("pending"), Some(false)), "{made}");
+        let id = agent::approve(&w.app, &cookie, &made).await;
+        assert_eq!(agent::finish(&w.app, &cookie, &id).await["status"], "done", "week {n}");
+    }
+    // The next week's songs are added without anyone approving.
+    let (code, made) = run(25).await;
+    assert_eq!(code, StatusCode::OK, "{made}");
+    assert_eq!(made["ran_automatically"], true, "{made}");
+    let id = made["proposal_id"].as_str().unwrap();
+    let view = agent::finish(&w.app, &cookie, id).await;
+    assert_eq!(view["status"], "done", "{view}");
+    assert_eq!(view["routine"]["auto"], true);
+    let names: Vec<String> = w.api.stored(&w.playlist).iter().map(|i| i["id"]["name"].as_str().unwrap().to_string()).collect();
+    assert!(names.iter().any(|n| n.starts_with("Week 4")), "{names:?}");
+    // The journal counts it as approved as shown (decision: auto).
+    assert!(w.rt.agent_journal_auto_for_test() > 0);
+    // Only the notices every add-songs check carries were on it: nothing else was waved through.
+    let warnings = view["steps"][0]["preview"]["warnings"].as_array().unwrap();
+    assert!(warnings.iter().all(|t| {
+        let t = t.as_str().unwrap();
+        t.contains("cannot undo") || t.contains("45 seconds")
+    }), "{warnings:?}");
+}

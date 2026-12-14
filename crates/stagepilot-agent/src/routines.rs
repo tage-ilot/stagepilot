@@ -936,6 +936,39 @@ impl Store {
         Ok(())
     }
 
+    /// Tests only: every row of every table that could hold text about a routine or a request.
+    #[doc(hidden)]
+    pub fn dump_for_test(&self) -> String {
+        let db = self.db();
+        let mut out = String::new();
+        for table in [
+            "routines",
+            "routine_runs",
+            "proposals",
+            "proposal_steps",
+            "proposal_events",
+            "audit",
+            "habit_journal",
+            "preferences",
+        ] {
+            let Ok(mut stmt) = db.prepare(&format!("SELECT * FROM {table}")) else {
+                continue;
+            };
+            let columns = stmt.column_count();
+            let Ok(rows) = stmt.query_map([], |r| {
+                (0..columns)
+                    .map(|i| r.get::<_, rusqlite::types::Value>(i).map(|v| format!("{v:?}")))
+                    .collect::<rusqlite::Result<Vec<_>>>()
+            }) else {
+                continue;
+            };
+            for row in rows.flatten() {
+                out.push_str(&format!("{table}: {}\n", row.join(" | ")));
+            }
+        }
+        out
+    }
+
     /// Tests only: change a routine's switch behind the store's back, as a crash or a bug might.
     #[doc(hidden)]
     pub fn routines_sql_for_test(&self, sql: &str) {

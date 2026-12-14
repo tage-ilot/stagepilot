@@ -466,6 +466,23 @@ impl Runtime {
             .unwrap_or_default()
     }
 
+    /// Tests only: how many journal rows a routine's automatic approval wrote.
+    #[doc(hidden)]
+    pub fn agent_journal_auto_for_test(&self) -> i64 {
+        self.agent
+            .store_if_present()
+            .map_or(0, |store| store.journal_auto_count_for_test())
+    }
+
+    /// Tests only: everything the routines, requests, events, audit and journal hold, as text.
+    #[doc(hidden)]
+    pub fn agent_dump_for_test(&self) -> String {
+        self.agent
+            .store_if_present()
+            .map(|store| store.dump_for_test())
+            .unwrap_or_default()
+    }
+
     /// Tests only: make every journal write fail.
     #[doc(hidden)]
     pub fn agent_break_journal_for_test(&self) {
