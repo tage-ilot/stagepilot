@@ -267,6 +267,30 @@ fn rule1_only_a_finished_request_a_person_approved_becomes_a_routine() {
         w.s.create_routine(&failing.id, "x", &vars, T0),
         Err(RoutineError::Conflict(_))
     ));
+    // One that ran only part of the way (first step done, second failed) is not finished either.
+    let half = make(&w, steps("P3b", &["A"]), None, T0);
+    w.s.approve(&half.id, Some(&half.digest), &[], T0).unwrap();
+    let run = w.s.claim_next(T0).unwrap().unwrap();
+    w.s.step_begin(&run.id, 0, T0).unwrap();
+    w.s.step_end(&run.id, 0, StepStatus::Done, &json!({"message": "ok"}), T0)
+        .unwrap();
+    w.s.step_begin(&run.id, 1, T0).unwrap();
+    w.s.step_end(
+        &run.id,
+        1,
+        StepStatus::Failed,
+        &json!({"message": "no"}),
+        T0,
+    )
+    .unwrap();
+    w.s.skip_rest(&run.id).unwrap();
+    w.s.finish(&run.id, ProposalStatus::Partial, "x", T0)
+        .unwrap();
+    assert_eq!(status(&w, &half.id, T0), "partial");
+    assert!(matches!(
+        w.s.create_routine(&half.id, "x", &vars, T0),
+        Err(RoutineError::Conflict(_))
+    ));
     // A finished one copies exactly what ran: a step the person removed is not copied.
     let made = make(&w, steps("P4", &["A", "B"]), None, T0);
     w.s.approve(&made.id, Some(&made.digest), &[2], T0).unwrap();
@@ -680,7 +704,22 @@ fn rule4b_every_step_and_every_fixed_value_must_be_as_approved() {
     for (name, st) in cases {
         let made = raw(&w, &rid, st, t);
         let answer = auto(&w, &made.id, t);
-        assert!(matches!(answer, Auto::Waiting(_)), "{name}: {answer:?}");
+        let Auto::Waiting(reason) = &answer else {
+            panic!("{name}: {answer:?}");
+        };
+        if [
+            "added step",
+            "removed step",
+            "reordered steps",
+            "different tool",
+        ]
+        .contains(&name)
+        {
+            assert!(
+                reason.contains("not the same as the ones you approved"),
+                "{name}: {reason}"
+            );
+        }
         assert_eq!(status(&w, &made.id, t), "pending", "{name}");
         w.s.cancel(&made.id, w.token, t).unwrap();
     }
@@ -817,15 +856,15 @@ fn rule4e_three_runs_approved_as_shown_in_a_row_are_needed() {
     assert_eq!(auto(&w, &made.id, T0 + WEEK * 4), Auto::Approved);
 }
 
-/// What breaks a streak, and switches running without asking off with a notice.
-#[test]
-fn rule4e_a_run_that_was_edited_rejected_expired_undone_or_failed_breaks_the_streak() {
-    let breakers: Vec<(&str, Spoil)> = vec![
+/// Everything that is not "approved as shown".
+fn breakers() -> Vec<(&'static str, Spoil)> {
+    vec![
         (
             "edited",
             Box::new(|w, rid, t| {
                 let made = ask(w, rid, "E1", &["A"], t);
                 w.s.approve(&made.id, Some(&made.digest), &[2], t).unwrap();
+                execute(&w.s, t, true);
             }),
         ),
         (
@@ -859,7 +898,13 @@ fn rule4e_a_run_that_was_edited_rejected_expired_undone_or_failed_breaks_the_str
                 w.s.interrupt_running(t).unwrap();
             }),
         ),
-    ];
+    ]
+}
+
+/// What breaks a streak, and switches running without asking off with a notice.
+#[test]
+fn rule4e_a_run_that_was_edited_rejected_expired_undone_or_failed_breaks_the_streak() {
+    let breakers = breakers();
     for (name, breaker) in breakers {
         let (w, rid, t) = ready();
         assert!(on(&w, &rid));
@@ -880,6 +925,27 @@ fn rule4e_a_run_that_was_edited_rejected_expired_undone_or_failed_breaks_the_str
             matches!(auto(&w, &next.id, t + 2), Auto::Waiting(_)),
             "{name}"
         );
+    }
+}
+
+/// Switching it back on does not wipe the slate: the run that broke it is still one of the last three.
+#[test]
+fn rule4e_switching_it_back_on_does_not_forgive_the_run_that_broke_it() {
+    for (name, breaker) in breakers() {
+        let (w, rid, t) = ready();
+        breaker(&w, &rid, t);
+        assert!(!on(&w, &rid), "{name}: still on");
+        turn_on(&w, &rid, t + 1);
+        assert!(on(&w, &rid), "{name}");
+        let next = ask(&w, &rid, "E2", &["A"], t + 2);
+        waits(auto(&w, &next.id, t + 2), "last 3 runs");
+        // Three runs a person approved as shown after it, and it goes again.
+        w.s.cancel(&next.id, w.token, t + 2).unwrap();
+        for n in 1..=3 {
+            human_run(&w, &rid, &format!("H{n}"), t + 3 + n);
+        }
+        let again = ask(&w, &rid, "E3", &["A"], t + WEEK * 2);
+        assert_eq!(auto(&w, &again.id, t + WEEK * 2), Auto::Approved, "{name}");
     }
 }
 
