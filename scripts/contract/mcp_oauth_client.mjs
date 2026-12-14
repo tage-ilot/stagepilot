@@ -162,7 +162,8 @@ try {
   eq(refreshed.status, 400);
   eq((await refreshed.json()).error, 'invalid_grant');
 
-  // Second connection, read only: an old refresh token coming back ends the whole family.
+  // Second connection, read only. An old refresh token coming back: right after a lost answer (within 10 seconds, the new
+  // one not used yet) it is refused but the connection stays; once the new one was used it ends the whole family.
   const two = await connectApp('two', 'read');
   const names = (await two.client.listTools()).tools.map((tool) => tool.name);
   ok(!names.includes('propose_setup') && names.includes('get_overview'), 'a read connection never lists a propose tool');
@@ -171,12 +172,19 @@ try {
   eq((await two.client.callTool({ name: 'get_overview', arguments: {} })).isError, false);
   const rotated = two.provider.tokens();
   const clientId = two.provider.clientInformation().client_id;
+  const listTools = (access, id) => fetch(toIngress(MCP), { method: 'POST', headers: { ...json, authorization: `Bearer ${access}` }, body: `{"jsonrpc":"2.0","id":${id},"method":"tools/list"}` });
+  const retry = await fetch(toIngress(`${ORIGIN}/oauth/token`), form({ grant_type: 'refresh_token', client_id: clientId, refresh_token: firstTokens.refresh_token }));
+  eq(retry.status, 400);
+  eq((await retry.json()).error, 'invalid_grant');
+  eq((await listTools(rotated.access_token, 3)).status, 200);
+  const next = await fetch(toIngress(`${ORIGIN}/oauth/token`), form({ grant_type: 'refresh_token', client_id: clientId, refresh_token: rotated.refresh_token }));
+  eq(next.status, 200);
+  const newest = await next.json();
   const replay = await fetch(toIngress(`${ORIGIN}/oauth/token`), form({ grant_type: 'refresh_token', client_id: clientId, refresh_token: firstTokens.refresh_token }));
   eq(replay.status, 400);
   eq((await replay.json()).error, 'invalid_grant');
-  const family = await fetch(toIngress(MCP), { method: 'POST', headers: { ...json, authorization: `Bearer ${rotated.access_token}` }, body: '{"jsonrpc":"2.0","id":3,"method":"tools/list"}' });
-  eq(family.status, 401);
-  eq((await (await fetch(toIngress(`${ORIGIN}/oauth/token`), form({ grant_type: 'refresh_token', client_id: clientId, refresh_token: rotated.refresh_token }))).json()).error, 'invalid_grant');
+  eq((await listTools(newest.access_token, 4)).status, 401);
+  eq((await (await fetch(toIngress(`${ORIGIN}/oauth/token`), form({ grant_type: 'refresh_token', client_id: clientId, refresh_token: newest.refresh_token }))).json()).error, 'invalid_grant');
   console.log(`mcp oauth: ${checks} checks passed (official SDK 1.30.0 against the remote listener)`);
 } finally {
   await lanCall('PUT', '/api/v1/agent-admin/oauth/switch', { enabled: false }).catch(() => undefined);
