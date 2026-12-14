@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { installMadeUpApi } from "../../gallery/madeUpApi";
 import { backendPages, lightingPages, playbackPages, presentationPages, servicesPages } from "../../gallery/PageStates";
-import { aiRequestPages, connectAiPages } from "../../gallery/AgentStates";
+import { aiRequestPages, connectAiPages, consentPages } from "../../gallery/AgentStates";
 import { remotePages } from "../../gallery/RemoteStates";
 import { BODY_SLOTS, PANEL_ORDER, bodyOrder, type BodySlot } from "./panelOrder";
 
@@ -98,12 +98,37 @@ describe("every configuration page follows PanelLayout's order", () => {
     const body = access.container.querySelector("[data-panel-body]")!;
     expect(body.firstElementChild).toHaveAttribute("data-section", "summary");
     expect([...body.querySelectorAll("[data-section=settings]")].map((node) => node.getAttribute("data-testid")))
-      .toEqual(["create-ai-access", "connected-ais", "ai-actions", "ai-activity", "ai-learned", "ai-preferences", "ai-routines"]);
+      .toEqual(["create-ai-access", "web-ai", "connected-ais", "ai-actions", "ai-activity", "ai-learned", "ai-preferences", "ai-routines"]);
     access.unmount();
     const inbox = draw(aiRequestPages, "waiting");
     const panel = inbox.container.querySelector<HTMLElement>("#ai-requests")!;
     expect(partsOf(panel)).toEqual(["other", "settings", "settings"]);
     expect(before(panel.querySelector('[data-testid="waiting-ai-requests"]')!, panel.querySelector('[data-testid="recent-ai-requests"]')!)).toBe(true);
+  });
+
+  it("Connect an AI: the web section sits before Connected AIs, and the phone's inbox ends with AI access", async () => {
+    const web = draw(connectAiPages, "web-on");
+    const body = web.container.querySelector("[data-panel-body]")!;
+    const ids = [...body.querySelectorAll("[data-section=settings]")].map((node) => node.getAttribute("data-testid"));
+    expect(ids.indexOf("web-ai")).toBeGreaterThan(-1);
+    expect(ids.indexOf("web-ai")).toBeLessThan(ids.indexOf("connected-ais"));
+    web.unmount();
+    const phone = draw(aiRequestPages, "phone");
+    const panel = phone.container.querySelector<HTMLElement>("#ai-requests")!;
+    expect(partsOf(panel)).toEqual(["other", "settings", "settings", "settings"]);
+    const testIds = [...panel.querySelectorAll("[data-section=settings]")].map((node) => node.getAttribute("data-testid"));
+    expect(testIds).toEqual(["waiting-ai-requests", "recent-ai-requests", "phone-ai-access"]);
+  });
+
+  it("the Allow screen: facts, then what it can do, then the two buttons with the safe one first", async () => {
+    const view = draw(consentPages, "known");
+    await waitFor(() => expect(view.container.querySelector("[data-testid=consent-host]")).not.toBeNull());
+    const screen = view.container.querySelector("[data-testid=connect-consent]")!;
+    const order = ["h1", "[data-section=summary]", "[data-section=settings]", "[data-section=actions]"].map((selector) => screen.querySelector(selector)!);
+    order.forEach((node, i) => { if (i > 0) expect(before(order[i - 1]!, node)).toBe(true); });
+    const buttons = [...order[3]!.querySelectorAll("button")].map((button) => button.textContent);
+    expect(buttons).toEqual(["Don't allow", "Allow"]);
+    view.unmount();
   });
 
   it("Playback / MIDI (both views)", async () => {

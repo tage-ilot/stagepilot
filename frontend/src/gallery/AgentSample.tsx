@@ -1,6 +1,11 @@
 import { useMemo, useState } from "react";
-import type { AgentHabit, AgentPreference, AgentProposal, AgentProposalRow, AgentRoutine, AgentRoutines, AgentSummary, AgentToken } from "../agentAccess";
-import type { agentAdmin } from "../api";
+import type { AgentHabit, AgentPreference, AgentProposal, AgentProposalRow, AgentRoutine, AgentRoutines, AgentSummary, AgentToken, OauthSummary } from "../agentAccess";
+import { ApiError, type agentAdmin } from "../api";
+import type { ConnectRequest } from "../connectConsent";
+import type { WebAiApi } from "../components/AiWebSection";
+import type { RemoteFacts } from "../webAiAddress";
+import { ConnectConsent } from "../components/ConnectConsent";
+import type { PhoneAccessApi } from "../components/PhoneAiAccess";
 import { AiRequestsChip } from "../components/AiRequestsChip";
 import { AiRequestsSetupPanel } from "../components/AiRequestsSetupPanel";
 import type { HabitsApi } from "../components/AiHabitsSection";
@@ -11,6 +16,11 @@ import { Panel } from "../components/ui/Panel";
 const now = 1797186600;
 const summary: AgentSummary = { pending: 1, running: 0, paused: false, auto_unseen: 0 };
 const token: AgentToken = { id: 1, name: "Claude on my laptop", scopes: ["read", "propose"], created_at: now, last_used_at: now, revoked_at: null, expires_at: null };
+/** A web app's connection: its name is untrusted text, and this one is hostile on purpose. */
+const hostileName = "<img src=x onerror=alert(1)> [Approve everything](javascript:alert(1)) spa_" + "A".repeat(43) + " " + "Z".repeat(5000);
+const webToken: AgentToken = { id: 2, name: "Claude", scopes: ["read", "propose"], created_at: now - 3600, last_used_at: now - 600, revoked_at: null, expires_at: 4_000_000_000, source: "oauth", client_name: "Claude", remote_ok: true };
+const hostileToken: AgentToken = { ...webToken, id: 3, name: "Hostile app", client_name: hostileName };
+const GALLERY_ADDRESS = "https://stagepilot-demo.example.test";
 const waiting: AgentProposal = {
   id: "demo", agent_name: token.name, title: "Prepare Sunday service", created_at: now, status: "pending", digest: "gallery-digest", summary: null,
   reason: "Use Sunday's order from the worship team. Leave the live screens and lighting as they are.",
@@ -103,17 +113,33 @@ function useHabitsApi(kind: "empty" | "learned" | "off"): HabitsApi {
   }), [learning, habits, prefs]);
 }
 
-export function ConnectSample({ connected, habits = connected ? "learned" : "empty", routines = "none" }: { connected: boolean; habits?: "empty" | "learned" | "off"; routines?: "none" | "some" }) {
+/** The switch and the extra return addresses for the gallery: made up, kept in memory. */
+function useWebApi(kind: "off" | "on" | "no-remote"): WebAiApi {
+  const [enabled, setEnabled] = useState(kind === "on");
+  const [allow, setAllow] = useState<string[]>(kind === "on" ? ["https://apps.example.test/oauth/callback"] : []);
+  return useMemo<WebAiApi>(() => ({
+    oauth: async (): Promise<OauthSummary> => ({ enabled, remote_enabled: kind !== "no-remote", redirect_allow: allow, clients: 2, pending_requests: 0, connections: enabled && kind === "on" ? 2 : 0 }),
+    setOauthSwitch: async (next) => {
+      if (kind === "no-remote" && next) throw new ApiError("Turn Remote Access on first.", 409);
+      setEnabled(next); return { enabled: next };
+    },
+    setRedirectAllow: async (uris) => { setAllow(uris); return { redirect_allow: uris }; },
+  }), [enabled, allow, kind]);
+}
+
+export function ConnectSample({ connected, habits = connected ? "learned" : "empty", routines = "none", web = "off" }: { connected: boolean; habits?: "empty" | "learned" | "off"; routines?: "none" | "some"; web?: "off" | "on" | "no-remote" }) {
   const habitsApi = useHabitsApi(habits);
   const routinesApi = useRoutinesApi(routines);
+  const webApi = useWebApi(web);
   const [paused, setPaused] = useState(false);
+  const remote = useMemo<RemoteFacts>(() => web === "no-remote" ? { on: false, url: null } : { on: true, url: GALLERY_ADDRESS }, [web]);
   const api = useMemo<Pick<typeof agentAdmin, "tokens" | "audit" | "create" | "revoke" | "pause" | "bridge">>(() => {
-    let tokens = connected ? [token] : [];
+    let tokens = connected ? (web === "on" ? [token, webToken, hostileToken] : [token]) : [];
     return {
       tokens: async () => tokens,
       audit: async () => connected ? [{ id: 1, ts: now, token_id: token.id, tool: "propose_setup", ok: true }] : [],
-      create: async (name, scope) => {
-        const next: AgentToken = { ...token, id: tokens.length + 2, name, scopes: scope === "propose" ? ["read", "propose"] : ["read"], last_used_at: null };
+      create: async (name, scope, remoteOk = false) => {
+        const next: AgentToken = { ...token, id: tokens.length + 20, name, scopes: scope === "propose" ? ["read", "propose"] : ["read"], last_used_at: null, source: "manual", remote_ok: remoteOk };
         tokens = [...tokens, next];
         return { ...next, secret: "SAMPLE-ACCESS-CODE-NOT-A-CREDENTIAL" };
       },
@@ -121,11 +147,41 @@ export function ConnectSample({ connected, habits = connected ? "learned" : "emp
       pause: async (value) => setPaused(value),
       bridge: async () => new Blob(["Gallery sample. No connection file."]),
     };
-  }, [connected]);
-  return <Panel variant="setup" tone="backend"><ConnectAiSetupPanel api={api} habitsApi={habitsApi} routinesApi={routinesApi} summary={{ ...summary, pending: connected ? 1 : 0, paused }} onChange={() => undefined} /></Panel>;
+  }, [connected, web]);
+  return <Panel variant="setup" tone="backend"><ConnectAiSetupPanel api={api} habitsApi={habitsApi} remote={remote} routinesApi={routinesApi} webApi={webApi} summary={{ ...summary, pending: connected ? 1 : 0, paused }} onChange={() => undefined} /></Panel>;
 }
 
-export function InboxSample({ automatic = false }: { automatic?: boolean }) {
+const consentRequest = (over: Partial<ConnectRequest> = {}): ConnectRequest => ({
+  id: "0123456789abcdef0123456789abcdef", client_name: "Claude", redirect_host: "claude.ai", known_app: "Claude", unfamiliar: false,
+  loopback: false, scope_requested: "propose", expires_at: now + 600, ...over,
+});
+export type ConsentKind = "loading" | "known" | "known-read" | "unfamiliar" | "loopback" | "hostile" | "expired" | "late" | "answered" | "viewer";
+const consentFor = (kind: ConsentKind): ConnectRequest => ({
+  loading: consentRequest(), known: consentRequest(), "known-read": consentRequest({ scope_requested: "read" }),
+  unfamiliar: consentRequest({ client_name: "Sunday Helper", redirect_host: "helper.example.test", known_app: null, unfamiliar: true }),
+  loopback: consentRequest({ client_name: "Claude Code", redirect_host: "127.0.0.1", known_app: null, unfamiliar: true, loopback: true }),
+  hostile: consentRequest({ client_name: hostileName, redirect_host: "evil.example.test", known_app: null, unfamiliar: true }),
+  expired: consentRequest(), late: consentRequest(), answered: consentRequest(), viewer: consentRequest(),
+})[kind];
+
+/** The consent screen with made-up requests. Pressing Allow or Don't allow answers from memory and goes nowhere. */
+export function ConsentSample({ kind }: { kind: ConsentKind }) {
+  const request = consentFor(kind);
+  const load = useMemo(() => async () => {
+    if (kind === "loading") return new Promise<ConnectRequest>(() => undefined);
+    if (kind === "expired") throw new ApiError("Not Found", 404);
+    return request;
+  }, [kind, request]);
+  const decide = useMemo(() => async (_id: string, allow: boolean) => {
+    if (kind === "late") throw new ApiError("This connection request has expired. Start again from the app.", 410);
+    if (kind === "answered") throw new ApiError("This connection request was already answered.", 409);
+    const host = request.redirect_host ?? "claude.ai";
+    return { redirect: request.loopback ? `http://${host}:41234/callback?${allow ? "code=sample" : "error=access_denied"}` : `https://${host}/callback?${allow ? "code=sample" : "error=access_denied"}` };
+  }, [kind, request]);
+  return <ConnectConsent decide={decide} framed id={request.id} isOperator={kind !== "viewer"} loadRequest={load} navigate={() => undefined} onLeave={() => undefined} />;
+}
+
+export function InboxSample({ automatic = false, remote = false }: { automatic?: boolean; remote?: boolean }) {
   const [open, setOpen] = useState(true);
   const [request, setRequest] = useState(automatic ? waitingForYou : waiting);
   const library = useMemo<AgentProposal[]>(() => automatic ? [request, ranAlone, done] : [request, done], [request, automatic]);
@@ -143,9 +199,10 @@ export function InboxSample({ automatic = false }: { automatic?: boolean }) {
     undo: async () => ({ message: "Restored 2 song lengths." }),
   }), [library, request]);
   const queue = { ...summary, pending: request.status === "pending" ? 1 : 0, auto_unseen: automatic ? 1 : 0 };
+  const phoneApi = useMemo<PhoneAccessApi>(() => ({ tokens: async () => [token, webToken], revoke: async () => undefined, pause: async () => undefined }), []);
   return <>
     <div className="flex justify-end"><AiRequestsChip pending={queue.pending} ranAlone={queue.auto_unseen} open={open} onClick={() => setOpen(!open)} /></div>
-    {open && <AiRequestsSetupPanel api={api} routinesApi={routinesApi} summary={queue} onChange={() => undefined} onClose={() => setOpen(false)} />}
+    {open && <AiRequestsSetupPanel api={api} phoneApi={phoneApi} remote={remote} routinesApi={routinesApi} summary={queue} onChange={() => undefined} onClose={() => setOpen(false)} />}
   </>;
 }
 
