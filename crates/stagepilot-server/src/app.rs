@@ -1,6 +1,7 @@
 //! The axum application: the `/api/v1/*` routes, the `/ws` state stream and static dashboard
 //! serving. Response bodies and status codes follow the Python backend.
 
+use crate::agent_habits::Source;
 use crate::demo::today;
 use crate::remote_types::RemoteContext;
 use crate::runtime::Runtime;
@@ -465,12 +466,34 @@ async fn put_settings(State(rt): State<Rt>, body: Bytes) -> Json {
         .and_then(|v| v.get("propresenter"))
         .and_then(|p| p.get("presenter_follow"))
         .is_some();
-    apply_settings(&rt, requested, sent_link, sent_follow).await
+    apply_settings(&rt, requested, sent_link, sent_follow, Source::Dashboard).await
 }
 
 /// Everything `PUT /api/v1/settings` does once the body is parsed: the caller holds `rt.reconcile`. Shared with the
 /// approved Auto-Presenter step, which changes only that one setting through exactly this path.
 pub(crate) async fn apply_settings(
+    rt: &Rt,
+    requested: PersistentSettings,
+    sent_link: bool,
+    sent_follow: bool,
+    source: Source,
+) -> Json {
+    let before = rt
+        .settings_service
+        .snapshot()
+        .propresenter
+        .presenter_follow
+        .enabled;
+    let enabled = requested.propresenter.presenter_follow.enabled;
+    let answer = apply_settings_now(rt, requested, sent_link, sent_follow).await;
+    // A person switching Auto-Presenter on or off is noticed; an approved request doing it is not.
+    if source == Source::Dashboard && sent_follow && answer.0.is_success() && enabled != before {
+        crate::agent_habits::manual_auto_presenter(rt, enabled);
+    }
+    answer
+}
+
+async fn apply_settings_now(
     rt: &Rt,
     mut requested: PersistentSettings,
     sent_link: bool,

@@ -1548,6 +1548,81 @@ async fn a_song_that_needs_a_choice_is_continued_through_a_second_preview_and_ap
 
 const AGENT_ADD: &str = "add_songs_to_propresenter_playlist";
 
+fn load_service(w: &World) {
+    w.rt.store.mutate(|s| {
+        s.plan = Some(stagepilot_core::state::ServicePlan {
+            id: "plan-1".into(),
+            title: "Sunday Worship".into(),
+            date: chrono::NaiveDate::from_ymd_opt(2026, 12, 20).unwrap(),
+            service_type: "Weekend".into(),
+            service_type_id: Some("T1".into()),
+            service_times: vec!["10:00".into()],
+            duration_source: "Scheduled item length".into(),
+            songs: vec![],
+        });
+    });
+}
+
+async fn journal_settles(w: &World, n: usize) -> Vec<(String, String, String)> {
+    for _ in 0..150 {
+        if w.rt.agent_journal_for_test().len() >= n {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let rows = w.rt.agent_journal_for_test();
+    assert_eq!(rows.len(), n, "{rows:?}");
+    rows
+}
+
+#[tokio::test]
+async fn a_dashboard_add_is_journaled_once_when_it_finishes_well() {
+    let w = world(Loading::AfterReads(1)).await;
+    let _ = agent::token(&w.app, &w.rt, "read").await;
+    load_service(&w);
+    let (status, plan) = call(&w.app, "POST", PREVIEW, Some(ask(&w, &[11], worship()))).await;
+    assert_eq!(status, StatusCode::OK, "{plan}");
+    let (status, started) = call(
+        &w.app,
+        "POST",
+        APPLY,
+        Some(json!({"plan_id": plan["plan_id"], "skip": []})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{started}");
+    let job = finished(&w.app, started["job_id"].as_str().unwrap()).await;
+    assert_eq!(job["report"]["outcome"], "done", "{job}");
+    assert_eq!(
+        journal_settles(&w, 1).await,
+        [(
+            "dashboard".to_string(),
+            "add_songs_to_propresenter_playlist".to_string(),
+            "manual".to_string()
+        )]
+    );
+}
+
+#[tokio::test]
+async fn an_approved_add_is_journaled_as_a_decision_and_never_as_the_persons_own_add() {
+    let w = world(Loading::AfterReads(1)).await;
+    let (cookie, bearer) = agent::token(&w.app, &w.rt, "propose").await;
+    load_service(&w);
+    let (code, made) = agent::propose(&w.app, &bearer, AGENT_ADD, ask(&w, &[11], worship())).await;
+    assert_eq!(code, StatusCode::OK, "{made}");
+    let id = agent::approve(&w.app, &cookie, &made).await;
+    let view = agent::finish(&w.app, &cookie, &id).await;
+    assert_eq!(view["status"], "done", "{view}");
+    assert_eq!(
+        journal_settles(&w, 1).await,
+        [(
+            "agent_proposal".to_string(),
+            "add_songs_to_propresenter_playlist".to_string(),
+            "approved".to_string()
+        )]
+    );
+}
+
 #[tokio::test]
 async fn agent_add_songs_approves_the_worship_section_and_reports_each_song() {
     let w = world(Loading::AfterReads(1)).await;

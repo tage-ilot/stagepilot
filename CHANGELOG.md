@@ -10,6 +10,12 @@
 
 - An AI can now propose adding songs to the right ProPresenter playlist section, or updating Planning Center's saved song lengths. You still approve the changes. StagePilot shows progress and the result for each song, and you can undo the Planning Center changes from that request once. Adding songs has no automatic undo.
 - Open **Connect an AI** in StagePilot configuration to create or remove access, pause AI actions, and see recent activity. **AI requests** in the dashboard header shows what is waiting, what StagePilot will change, and how each approved step turned out.
+- StagePilot now notices how you set up a service and tells your AI. It counts, on this computer only (no AI, nothing sent anywhere): which plan you choose, which setlist, whether Auto-Presenter is on, where you add the songs, whether you update the lengths, and whether you approved, trimmed or rejected your AI's requests. After a few Sundays done the same way, your AI can ask "what does this person usually do?" and get a ready-made request with the evidence ("done as shown on 6 of the last 7 Sundays"), which it still needs you to approve. A step you leave out twice in eight weeks is not suggested again. It never keeps song titles, emails, access codes or anything your AI wrote, only the kind of step and a few settings such as the header name. Your AI can also save a preference you told it (a header, a playlist, a usual service type, Auto-Presenter on or off, a short note); you see it tagged "from your AI" and can change or delete it, and it can never overwrite one you wrote.
+- **Connect an AI** has a new section, **What StagePilot has learned**: a switch to stop learning, each habit in plain words with **Forget this**, **Forget everything**, and your preferences.
+
+### Fixed
+
+- In **Connect an AI**, the "What this AI can do" choice no longer loses the end of its words ("...for me to approve") on a narrow screen: the full choice is written out under it.
 
 ## [2.47.1] - 2026-12-13
 

@@ -3,6 +3,7 @@
 //! no HTTP loopback and no second copy of the logic. A step can only be reached through a proposal.
 
 use crate::{
+    agent_habits::Source,
     agent_lengths,
     agent_tools::{library_configured, pp_configured, NO_LIBRARY, NO_PCO, NO_PP},
     app::{apply_settings, run_action},
@@ -446,6 +447,13 @@ impl SetupSteps for RuntimeSteps {
         Ok(value.as_object().cloned().unwrap_or_default())
     }
 
+    fn context<'a>(
+        &'a self,
+        planned: &'a [Planned],
+    ) -> BoxFuture<'a, Option<stagepilot_agent::journal::Context>> {
+        Box::pin(crate::agent_habits::proposal_context(self, planned))
+    }
+
     fn dry_run<'a>(
         &'a self,
         tool: &'a str,
@@ -484,7 +492,7 @@ impl SetupSteps for RuntimeSteps {
                     // Resolve again so a date means the plan the person was shown.
                     let (_, plan_id) = self.select_preview(args).await?;
                     let _serialised = rt.pco.lock.lock().await;
-                    let answer = change_selection(rt, Some(plan_id)).await;
+                    let answer = change_selection(rt, Some(plan_id), Source::AgentProposal).await;
                     let loaded = self.loaded_plan();
                     outcome(
                         &answer,
@@ -506,7 +514,8 @@ impl SetupSteps for RuntimeSteps {
                     let _serialised = rt.reconcile.lock().await;
                     let mut requested = rt.settings_service.snapshot();
                     requested.propresenter.presenter_follow.enabled = a.enabled;
-                    let answer = apply_settings(rt, requested, true, true).await;
+                    let answer =
+                        apply_settings(rt, requested, true, true, Source::AgentProposal).await;
                     if !answer.0.is_success() {
                         return Err(StepError(words(&answer)));
                     }
@@ -526,7 +535,7 @@ impl SetupSteps for RuntimeSteps {
                             )));
                         }
                     }
-                    let answer = choose_setlist_for(rt, a.setlist_id).await;
+                    let answer = choose_setlist_for(rt, a.setlist_id, Source::AgentProposal).await;
                     if !answer.0.is_success() {
                         return Err(StepError(words(&answer)));
                     }

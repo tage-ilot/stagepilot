@@ -257,6 +257,7 @@ or images. The only upload of logs is flow 6, by button.
 | Logs | `stagepilot-backend.log` + two older copies, 5 MB each (`lib.rs` line 47) | Local; sent only by flow 6 |
 | VerseVision files, own Bible keys | `versevision/` folder, keys owner-only | Local |
 | Recordings of loudness | with the song's light settings | Numbers only |
+| Habit journal and preferences (the AI features) | `agent.sqlite` next to the settings file | What: one row per step you did on the dashboard or decided on in AI requests (the kind of step, the service type id, weekday, time of day, up to six words of the plan's title, and a few allow-listed settings: playlist id, header name, setlist id, Auto-Presenter on or off, length category id), plus preferences you or an AI saved. Never song titles, emails, access codes, files, or anything an AI wrote in a request. Why: so an AI can ask what you usually do. How long: 400 days, at most 20,000 rows. Stays here: never sent anywhere, left out of "Send logs to developer", of exports and of the saved settings. Delete: Connect an AI, What StagePilot has learned, Forget this or Forget everything; switch learning off there; delete the file with the other settings. Learning is on once any AI access exists and off before. |
 
 Uninstalling does not remove these (`docs/versevision.md`). A person deletes the settings folder to
 remove them.

@@ -2,7 +2,7 @@
 //! settings objects, wire payloads, or diagnostic messages is an agent response type.
 
 use crate::{
-    agent_lengths, agent_proposals, agent_setup,
+    agent_habits, agent_lengths, agent_proposals, agent_setup,
     app::backend_healthy,
     pco_routes::picker_plugin,
     propresenter_add_songs::{find_titles, read_playlists},
@@ -45,6 +45,7 @@ macro_rules! tools {
                 find.input_schema = json!({"type":"object","additionalProperties":false,"required":["titles"],"properties":{"titles":{"type":"array","minItems":1,"maxItems":25,"items":{"type":"string","maxLength":120}}}});
                 tools.push(find);
                 tools.extend(agent_proposals::specs());
+                tools.extend(agent_habits::specs());
                 Registry::new(tools)
             })
         }
@@ -71,6 +72,8 @@ macro_rules! tools {
                         }
                         Ok(stagepilot_agent::engine::result_value(&response.1))
                     })
+                } else if agent_habits::NAMES.contains(&name) {
+                    Box::pin(agent_habits::act(&self.0, caller, name, args))
                 } else {
                     Box::pin(agent_proposals::act(&self.0, caller, name, args))
                 }
@@ -280,10 +283,19 @@ const AGENT_CANNOT_DO: [&str; 8] = [
     "Change anything that is not listed under agent_can_propose.",
 ];
 
+/// What StagePilot has noticed about how this person sets up a service: only whether it is learning
+/// and which tools read it. The habits themselves come from `suggest_setup`.
+#[derive(Serialize)]
+struct Habits {
+    learning: &'static str,
+    tools: Vec<&'static str>,
+}
+
 #[derive(Serialize)]
 struct Capabilities<'a> {
     mode: ServiceSource,
     connections: &'a [Capability],
+    habits: Habits,
     agent_cannot_do: [&'static str; 8],
 }
 
@@ -324,7 +336,19 @@ async fn list_capabilities(rt: &Runtime, b: &mut Bounds) -> Answer {
         && rt.playback_library.status(&library, false).await.state == LibraryState::Ready;
     let lightkey_online =
         lightkey && rt.outputs.lights.lightkey_status().await.link == LightkeyLink::Connected;
+    let learning = rt
+        .agent
+        .store_if_present()
+        .map_or("off", |store| agent_habits::learning_word(&store));
+    let mut habit_tools = vec![agent_habits::SUGGEST, agent_habits::LIST_PREFS];
+    if scope.allows(Scope::Propose) {
+        habit_tools.push(agent_habits::REMEMBER);
+    }
     value(Capabilities {
+        habits: Habits {
+            learning,
+            tools: habit_tools,
+        },
         mode: rt.live_service_source(),
         connections: &[
             Capability::new("service_plan", plan_loaded, plan_loaded, NO_PLAN)

@@ -11,6 +11,9 @@ use std::{
 
 pub struct Store(Mutex<Connection>);
 
+/// What every store call returns, so callers need no SQLite crate of their own.
+pub type Result<T> = rusqlite::Result<T>;
+
 pub const AUDIT_RETENTION_SECONDS: i64 = 30 * 24 * 60 * 60;
 pub const MAX_AUDIT_ROWS: usize = 100;
 
@@ -70,7 +73,7 @@ impl Store {
             [],
             |r| r.get(0),
         )?;
-        if version > 3 {
+        if version > 4 {
             return Err(rusqlite::Error::InvalidQuery);
         }
         if version < 1 {
@@ -90,6 +93,9 @@ impl Store {
         }
         if version < 3 {
             crate::proposals::migrate_v3(&tx)?;
+        }
+        if version < 4 {
+            crate::journal::migrate_v4(&tx)?;
         }
         // A restart never silently re-runs anything that was approved or running.
         crate::proposals::recover_and_trim(&tx, now())?;

@@ -102,6 +102,15 @@ pub trait SetupSteps: Send + Sync {
         (POLL_INTERVAL, JOB_TIME_LIMIT)
     }
 
+    /// Which service this request is about (service type, day, time, plan title), for the habit
+    /// journal. Built from the plan and never from anything the AI wrote; `None` when unknown.
+    fn context<'a>(
+        &'a self,
+        _planned: &'a [Planned],
+    ) -> BoxFuture<'a, Option<crate::journal::Context>> {
+        Box::pin(async { None })
+    }
+
     /// Read the job once. The engine bounds polling and spaces the reads.
     fn poll<'a>(&'a self, tool: &'a str, job: &'a Job) -> BoxFuture<'a, JobPoll>;
 }
@@ -292,6 +301,9 @@ pub async fn propose(
             CreateError::TooMany => Refusal::TooMany,
             CreateError::Store => Refusal::Unavailable,
         })?;
+    if let Some(context) = steps.context(&planned).await {
+        store.set_proposal_context(&created.id, &context);
+    }
     let view = store
         .proposal(&created.id, Some(token_id), at)
         .map_err(|_| Refusal::Unavailable)?

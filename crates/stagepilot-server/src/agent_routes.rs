@@ -1,7 +1,7 @@
 //! Local Agent Access REST transport. Agent auth and human admin auth are disjoint.
 
 use crate::{
-    agent_lengths,
+    agent_habits, agent_lengths,
     agent_setup::{RuntimeSteps, UPDATE_LENGTHS},
     agent_tools::{self, Ctx},
     app::{cookie_value, loopback, peer_of, COOKIE_NAME},
@@ -16,7 +16,7 @@ use axum::{
     http::{header, HeaderMap, HeaderValue, StatusCode},
     middleware::Next,
     response::{IntoResponse, Response},
-    routing::{any, delete, get, post},
+    routing::{any, delete, get, post, put},
     Extension, Json, Router,
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -58,6 +58,8 @@ pub(crate) struct AgentAccess {
     throttle: Throttle,
     in_flight: Semaphore,
     db_tasks: Arc<Semaphore>,
+    /// The bounded queue of habit-journal writes: when it is full, a new write is dropped.
+    pub(crate) journal_slots: Arc<Semaphore>,
     /// True while the one executor task is alive: approved proposals run one at a time.
     executing: AtomicBool,
 }
@@ -78,6 +80,7 @@ impl AgentAccess {
             throttle: Throttle::default(),
             in_flight: Semaphore::new(16),
             db_tasks: Arc::new(Semaphore::new(16)),
+            journal_slots: Arc::new(Semaphore::new(16)),
             executing: AtomicBool::new(false),
         }
     }
@@ -126,6 +129,17 @@ pub(crate) fn routes() -> Router<Rt> {
         .route("/api/v1/agent-admin/proposals/{id}/reject", post(reject))
         .route("/api/v1/agent-admin/proposals/{id}/undo", post(undo))
         .route("/api/v1/agent-admin/pause", post(pause))
+        .route(
+            "/api/v1/agent-admin/habits",
+            get(list_habits).delete(forget_all_habits),
+        )
+        .route("/api/v1/agent-admin/habits/learning", put(set_learning))
+        .route("/api/v1/agent-admin/habits/{id}", delete(forget_habit))
+        .route("/api/v1/agent-admin/preferences", get(list_preferences))
+        .route(
+            "/api/v1/agent-admin/preferences/{key}",
+            put(put_preference).delete(delete_preference),
+        )
         .route("/api/v1/agent-admin/bridge.mjs", get(bridge))
 }
 
@@ -771,4 +785,119 @@ async fn pause(State(rt): State<Rt>, request: Request) -> Result<Response, Failu
         kick(&rt);
     }
     Ok(Json(serde_json::json!({"paused": body.paused})).into_response())
+}
+
+// ---- habits and preferences: what StagePilot has learned, and the person's control over it --------------
+
+async fn list_habits(State(rt): State<Rt>) -> Result<Response, Failure> {
+    Ok(Json(
+        on_store(&rt, |db| {
+            agent_habits::habits_view(db, now()).map_err(|_| UNAVAILABLE)
+        })
+        .await?,
+    )
+    .into_response())
+}
+
+fn habit_id(id: &str) -> Option<&str> {
+    (id.len() == 24 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))).then_some(id)
+}
+
+async fn forget_habit(
+    State(rt): State<Rt>,
+    path: Result<Path<String>, PathRejection>,
+) -> Result<StatusCode, Failure> {
+    let Path(id) = path.map_err(|_| INVALID)?;
+    let id = habit_id(&id).ok_or(NOT_FOUND)?.to_string();
+    let found = on_store(&rt, move |db| {
+        agent_habits::forget(db, &id, now()).map_err(|_| UNAVAILABLE)
+    })
+    .await?;
+    if found {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(NOT_FOUND)
+    }
+}
+
+async fn forget_all_habits(State(rt): State<Rt>) -> Result<StatusCode, Failure> {
+    on_store(&rt, |db| db.forget_all().map_err(|_| UNAVAILABLE)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn set_learning(State(rt): State<Rt>, request: Request) -> Result<Response, Failure> {
+    let body: agent_habits::LearningBody = payload(request).await?;
+    on_store(&rt, move |db| {
+        db.set_learning(body.enabled).map_err(|_| UNAVAILABLE)
+    })
+    .await?;
+    Ok(Json(serde_json::json!({"learning": body.enabled})).into_response())
+}
+
+async fn list_preferences(State(rt): State<Rt>) -> Result<Response, Failure> {
+    let list = on_store(&rt, |db| db.preferences().map_err(|_| UNAVAILABLE)).await?;
+    Ok(Json(serde_json::json!({
+        "preferences": list.iter().map(agent_habits::preference_json).collect::<Vec<_>>(),
+        "allowed_keys": stagepilot_agent::journal::PREFERENCE_KEYS,
+    }))
+    .into_response())
+}
+
+fn preference_key(key: &str) -> Option<&str> {
+    stagepilot_agent::journal::PREFERENCE_KEYS
+        .contains(&key)
+        .then_some(key)
+}
+
+async fn put_preference(
+    State(rt): State<Rt>,
+    path: Result<Path<String>, PathRejection>,
+    request: Request,
+) -> Result<Response, Failure> {
+    let Path(key) = path.map_err(|_| INVALID)?;
+    let key = preference_key(&key).ok_or(NOT_FOUND)?.to_string();
+    let body: agent_habits::PreferenceBody = payload(request).await?;
+    let value = match agent_habits::check_value(&rt, &key, &body.value).await {
+        Ok(value) => value,
+        Err(reason) => return Ok(http_error(422, &reason).into_response()),
+    };
+    let saved = {
+        let (key, value) = (key.clone(), value.clone());
+        on_store(&rt, move |db| {
+            Ok(db.put_preference(&key, &value, stagepilot_agent::journal::HUMAN, now()))
+        })
+        .await?
+    };
+    match saved {
+        Ok(()) => Ok(Json(serde_json::json!({
+            "key": key, "value": value, "source": stagepilot_agent::journal::HUMAN
+        }))
+        .into_response()),
+        Err(stagepilot_agent::journal::PrefError::Full) => Ok(http_error(
+            409,
+            "StagePilot already holds 40 preferences; delete one first.",
+        )
+        .into_response()),
+        Err(stagepilot_agent::journal::PrefError::Invalid(reason)) => {
+            Ok(http_error(422, &reason).into_response())
+        }
+        Err(_) => Err(UNAVAILABLE),
+    }
+}
+
+async fn delete_preference(
+    State(rt): State<Rt>,
+    path: Result<Path<String>, PathRejection>,
+) -> Result<StatusCode, Failure> {
+    let Path(key) = path.map_err(|_| INVALID)?;
+    let key = preference_key(&key).ok_or(NOT_FOUND)?.to_string();
+    if on_store(&rt, move |db| {
+        db.delete_preference(&key).map_err(|_| UNAVAILABLE)
+    })
+    .await?
+    {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(NOT_FOUND)
+    }
 }

@@ -1094,6 +1094,11 @@ async fn apply_for(
     let task_rt = rt.clone();
     let task_id = job_id.clone();
     let playlist_id = stored.playlist_id.clone();
+    let header = match &stored.place {
+        Place::AfterHeader(name) => Some(name.clone()),
+        Place::End => None,
+    };
+    let dashboard = approved.is_none();
     tokio::spawn(async move {
         let mut ending = Ending {
             rt: task_rt.clone(),
@@ -1126,6 +1131,15 @@ async fn apply_for(
                 .await;
         }
         ending.done = true;
+        // A person's own add that finished well is noticed; one an approved request ran is not.
+        if dashboard
+            && matches!(
+                report.outcome,
+                stagepilot_propresenter::link::add_songs::ApplyOutcome::Done
+            )
+        {
+            crate::agent_habits::manual_add_songs(&task_rt, &playlist_id, header.as_deref());
+        }
         task_rt
             .propresenter_add_songs
             .finish(&task_id, Some(report), None);

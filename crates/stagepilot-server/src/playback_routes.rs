@@ -1198,7 +1198,10 @@ async fn confirm_lengths(State(rt): State<Rt>, body: Bytes) -> Json {
             .await
     };
     match outcome {
-        Ok(()) => ok(status_json(&rt)),
+        Ok(()) => {
+            crate::agent_habits::manual_lengths(&rt);
+            ok(status_json(&rt))
+        }
         Err(error) => length_failure(error),
     }
 }

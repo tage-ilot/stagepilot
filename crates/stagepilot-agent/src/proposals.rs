@@ -512,6 +512,7 @@ fn expire(db: &Connection, now: i64) -> rusqlite::Result<usize> {
             [id],
         )?;
         event(db, now, id, "expired", "Nobody decided in time.")?;
+        crate::journal::proposal_decided(db, id, crate::journal::Decision::Expired, now);
     }
     Ok(ids.len())
 }
@@ -601,6 +602,7 @@ fn retention(db: &Connection, now: i64) -> rusqlite::Result<()> {
         "DELETE FROM proposal_events WHERE ts<=?1",
         [now - EVENT_RETENTION_SECONDS],
     )?;
+    crate::journal::retention(db, now);
     Ok(())
 }
 
@@ -845,6 +847,7 @@ impl Store {
             params![id, now],
         )?;
         event(&tx, now, id, "rejected", "The person said no.")?;
+        crate::journal::proposal_decided(&tx, id, crate::journal::Decision::Rejected, now);
         tx.commit()?;
         Ok(Decided {
             status: "rejected".into(),
@@ -931,6 +934,12 @@ impl Store {
             format!("Approved with {} step(s) removed.", remove.len())
         };
         event(&tx, now, id, "approved", &detail)?;
+        crate::journal::proposal_decided(
+            &tx,
+            id,
+            crate::journal::Decision::Approved { removed: &remove },
+            now,
+        );
         tx.commit()?;
         Ok(Decided {
             status: "approved".into(),
@@ -1079,6 +1088,7 @@ impl Store {
             "undo_requested",
             "A person requested undo for the Planning Center lengths.",
         )?;
+        crate::journal::step_undone(&tx, id, tool);
         tx.commit()?;
         Ok(Some(receipt))
     }

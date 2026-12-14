@@ -788,6 +788,25 @@ async fn agent_lengths_preview_writes_only_its_items_and_undo_restores_exactly_o
     .1;
     let all = json!([preview, made, view, restored, refused, final_view, audit]).to_string();
     assert!(!all.contains(PCO_CANARY) && !all.contains(bearer.trim_start_matches("Bearer ")));
+    // The approved request is journaled as the person's decision (then as changed afterwards, as
+    // they undid it) and never as something they did by hand.
+    let mut journal = r.runtime.agent_journal_for_test();
+    for _ in 0..100 {
+        if !journal.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        journal = r.runtime.agent_journal_for_test();
+    }
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(
+        r.runtime.agent_journal_for_test(),
+        [(
+            "agent_proposal".to_string(),
+            "update_planning_center_song_lengths".to_string(),
+            "undone".to_string()
+        )]
+    );
 }
 
 #[tokio::test]
@@ -840,4 +859,20 @@ async fn agent_length_reads_do_not_invalidate_the_dashboards_preview_token() {
         .await;
     assert_eq!(code, StatusCode::OK, "{dashboard}");
     assert_eq!(r.patches(), 3);
+    // A person confirming the lengths on the dashboard is one journal row.
+    for _ in 0..100 {
+        if !r.runtime.agent_journal_for_test().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(
+        r.runtime.agent_journal_for_test(),
+        [(
+            "dashboard".to_string(),
+            "update_planning_center_song_lengths".to_string(),
+            "manual".to_string()
+        )]
+    );
 }

@@ -3,6 +3,7 @@
 //! pending selection and plan selection), plus the live Services-source switch
 //! (`services/service_source.py`). Status codes and JSON bodies follow the Python backend.
 
+use crate::agent_habits::Source;
 use crate::demo::DemoPlugin;
 use crate::runtime::Runtime;
 use crate::validation::{http_error, invalid_body, ok, unprocessable, Json};
@@ -798,19 +799,29 @@ pub async fn pin_plan(State(rt): State<Rt>, body: Bytes) -> Response {
         Err(response) => return respond(response),
     };
     let _serialised = rt.pco.lock.lock().await;
-    respond(change_selection(&rt, Some(plan_id)).await)
+    respond(change_selection(&rt, Some(plan_id), Source::Dashboard).await)
 }
 
 /// `DELETE /planning-center/plans/pin`: back to the upcoming service.
 pub async fn unpin_plan(State(rt): State<Rt>) -> Response {
     let _serialised = rt.pco.lock.lock().await;
-    respond(change_selection(&rt, None).await)
+    respond(change_selection(&rt, None, Source::Dashboard).await)
 }
 
 /// Pin `wanted` (or clear the pin) and load what the pin now says, through the same
 /// `ServicePlanSelectionRequested` event `select_plan` uses. A change that cannot be loaded
 /// leaves the pin and the loaded plan as they were.
-pub(crate) async fn change_selection(rt: &Rt, wanted: Option<String>) -> Json {
+pub(crate) async fn change_selection(rt: &Rt, wanted: Option<String>, source: Source) -> Json {
+    let chose = wanted.is_some();
+    let answer = change_selection_now(rt, wanted).await;
+    // A person's own choice is noticed (a plan chosen by an approved request is not, again).
+    if chose && source == Source::Dashboard && answer.0.is_success() {
+        crate::agent_habits::manual_select_plan(rt);
+    }
+    answer
+}
+
+async fn change_selection_now(rt: &Rt, wanted: Option<String>) -> Json {
     let Some(plugin) = picker_plugin(rt) else {
         return http_error(503, NO_SOURCE_MESSAGE);
     };

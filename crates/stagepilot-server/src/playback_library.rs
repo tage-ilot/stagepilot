@@ -43,6 +43,7 @@
 //! * Every failure is one short plain sentence.
 //! * Library data is held in memory only.
 
+use crate::agent_habits::Source;
 use crate::playback_key_watch::KeyWatchStore;
 use crate::playback_pairs::{PairStore, StoredPair};
 use crate::runtime::Runtime;
@@ -2161,11 +2162,19 @@ async fn choose_setlist(State(rt): State<Rt>, body: Bytes) -> Json {
             )
         }
     };
-    choose_setlist_for(&rt, setlist_id).await
+    choose_setlist_for(&rt, setlist_id, Source::Dashboard).await
 }
 
 /// The choosing itself, for the route above and for the approved "choose a Playback setlist" step.
-pub(crate) async fn choose_setlist_for(rt: &Runtime, setlist_id: Option<i64>) -> Json {
+pub(crate) async fn choose_setlist_for(rt: &Rt, setlist_id: Option<i64>, source: Source) -> Json {
+    let answer = choose_setlist_now(rt, setlist_id).await;
+    if source == Source::Dashboard && answer.0.is_success() {
+        crate::agent_habits::manual_setlist(rt, setlist_id);
+    }
+    answer
+}
+
+async fn choose_setlist_now(rt: &Runtime, setlist_id: Option<i64>) -> Json {
     let loaded = rt.store.snapshot().plan;
     let Some(plan) = loaded.as_ref() else {
         return http_error(409, "No service plan is loaded.");
