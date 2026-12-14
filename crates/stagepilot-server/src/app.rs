@@ -147,8 +147,13 @@ pub fn build_app(runtime: Rt, options: AppOptions) -> Router {
             dashboard_guard,
         ))
         .layer(middleware::from_fn_with_state(
-            runtime,
+            runtime.clone(),
             crate::agent_routes::guard,
+        ))
+        // Web AI apps' doors (OAuth, metadata): only for a request the remote ingress admitted; otherwise absent.
+        .layer(middleware::from_fn_with_state(
+            runtime,
+            crate::oauth_routes::open_doors,
         ))
         // m15: a browser on another origin cannot make the dashboard change anything, and every
         // response (including CORS preflights) carries the security headers.

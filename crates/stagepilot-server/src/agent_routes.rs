@@ -26,9 +26,12 @@ use stagepilot_agent::{
     proposals::{DecideError, ProposalStatus},
     registry::{Caller, ToolError},
     store::{now, Store, MAX_AUDIT_ROWS},
-    throttle::Throttle,
+    throttle::{OauthLimits, Throttle},
     tokens::{CreateError, LaunchSecret, Scope, Token},
 };
+use crate::remote_types::{RemoteContext, RemoteOpen};
+use axum::http::Method;
+use stagepilot_core::auth::RemoteRole;
 use stagepilot_core::settings::SettingsService;
 use std::{
     path::PathBuf,
@@ -56,6 +59,8 @@ pub(crate) struct AgentAccess {
     store: Mutex<Option<Arc<Store>>>,
     desktop: Option<LaunchSecret>,
     throttle: Throttle,
+    /// The unauthenticated doors of web AI apps (global budgets).
+    pub(crate) oauth: OauthLimits,
     in_flight: Semaphore,
     db_tasks: Arc<Semaphore>,
     /// The bounded queue of habit-journal writes: when it is full, a new write is dropped.
@@ -78,6 +83,7 @@ impl AgentAccess {
                     .and_then(|s| LaunchSecret::parse(s))
             }),
             throttle: Throttle::default(),
+            oauth: OauthLimits::default(),
             in_flight: Semaphore::new(16),
             db_tasks: Arc::new(Semaphore::new(16)),
             journal_slots: Arc::new(Semaphore::new(16)),
@@ -165,6 +171,7 @@ pub(crate) fn routes() -> Router<Rt> {
             put(agent_routines::set_auto_run),
         )
         .route("/api/v1/agent-admin/bridge.mjs", get(bridge))
+        .merge(crate::oauth_routes::admin_routes())
 }
 
 pub(crate) fn is_agent_namespace(path: &str) -> bool {
@@ -258,6 +265,12 @@ pub(crate) fn human_via(rt: &Runtime, request: &Request) -> Option<&'static str>
     if bearer(request.headers()).is_some() {
         return None;
     }
+    if let Some(remote) = request.extensions().get::<RemoteContext>() {
+        // Through Remote Access only a signed-in Operator, only on the fixed phone-approval paths, only
+        // while web AI apps are switched on. Never the PIN cookie or the desktop credential from here.
+        return remote_operator(remote, request.method(), request.uri().path())
+            .then_some("remote Operator");
+    }
     if rt
         .settings_service
         .with_persistent(|p| p.web_dashboard_pin_enabled)
@@ -273,6 +286,41 @@ pub(crate) fn human_via(rt: &Runtime, request: &Request) -> Option<&'static str>
         matches!((values.next(), values.next()), (Some(value), None) if expected.matches(value.as_bytes()))
     }))
     .then_some("desktop app")
+}
+
+/// A signed-in Operator (never a Viewer) on the phone-approval allow-list, with the switch on.
+fn remote_operator(remote: &RemoteContext, method: &Method, path: &str) -> bool {
+    remote.access.web_ai_on()
+        && remote
+            .session
+            .as_ref()
+            .is_some_and(|session| session.role == RemoteRole::Operator)
+        && remote_admin_allowed(method, path)
+}
+
+/// The FIXED list of agent-admin requests a remote Operator may make from the phone: look at and decide
+/// requests, pause, see the connections and cut one off. Not token creation, routines, habits, preferences,
+/// the audit, the bridge file, the switch or the redirect allow-list: those stay on the LAN or the desktop.
+pub(crate) fn remote_admin_allowed(method: &Method, path: &str) -> bool {
+    let Some(rest) = path.strip_prefix(ADMIN) else {
+        return false;
+    };
+    let parts: Vec<&str> = rest.split('/').collect();
+    let hex_id = |id: &&str| proposal_id(id).is_some();
+    match (method, parts.as_slice()) {
+        (&Method::GET, ["proposals"] | ["proposals", "summary"] | ["tokens"]) => true,
+        (&Method::GET, ["proposals", id]) => hex_id(id),
+        (&Method::POST, ["proposals", id, "approve" | "reject" | "undo"]) => hex_id(id),
+        (&Method::POST, ["pause"]) => true,
+        (&Method::DELETE, ["tokens", id]) => {
+            !id.is_empty() && id.len() <= 18 && id.bytes().all(|b| b.is_ascii_digit())
+        }
+        (&Method::GET, ["oauth", "requests", id]) => stagepilot_agent::oauth::request_id_ok(id),
+        (&Method::POST, ["oauth", "requests", id, "decision"]) => {
+            stagepilot_agent::oauth::request_id_ok(id)
+        }
+        _ => false,
+    }
 }
 
 pub(crate) async fn on_store<T: Send + 'static>(
@@ -345,17 +393,39 @@ pub(crate) fn allow_calls(rt: &Runtime, id: i64, count: u32) -> bool {
     rt.agent.throttle.allow_calls(id, count)
 }
 
+/// 401 for `/mcp` through Remote Access: the same body whatever was wrong with the token (no oracle),
+/// plus the pointer a web AI app needs to find the authorization server (RFC 9728 / MCP authorization).
+fn challenged(origin: &str, sent_a_token: bool) -> Response {
+    let mut response = AUTH.into_response();
+    let value = if sent_a_token {
+        format!("Bearer error=\"invalid_token\", resource_metadata=\"{origin}/.well-known/oauth-protected-resource\"")
+    } else {
+        format!("Bearer resource_metadata=\"{origin}/.well-known/oauth-protected-resource\"")
+    };
+    if let Ok(value) = HeaderValue::from_str(&value) {
+        response.headers_mut().insert(header::WWW_AUTHENTICATE, value);
+    }
+    response
+}
+
 pub(crate) async fn guard(State(rt): State<Rt>, mut request: Request, next: Next) -> Response {
-    let path = request.uri().path();
+    let path = request.uri().path().to_string();
+    let path = path.as_str();
     if !is_agent_namespace(path) {
         return next.run(request).await;
     }
-    if request
-        .extensions()
-        .get::<crate::remote_types::RemoteContext>()
-        .is_some()
-    {
-        return NOT_FOUND.into_response();
+    // Through Remote Access the agent namespace is closed (404), except `/mcp` for a request the ingress
+    // admitted as an open door (switch on), and the phone-approval paths for a signed-in Operator.
+    let mut challenge: Option<Arc<str>> = None;
+    if let Some(remote) = request.extensions().get::<RemoteContext>() {
+        if path == mcp_route::PATH {
+            match request.extensions().get::<RemoteOpen>() {
+                Some(open) => challenge = Some(open.public_origin.clone()),
+                None => return NOT_FOUND.into_response(),
+            }
+        } else if !(path.starts_with(ADMIN) && remote_operator(remote, request.method(), path)) {
+            return NOT_FOUND.into_response();
+        }
     }
     if path.starts_with(ADMIN) {
         if !human(&rt, &request) {
@@ -372,8 +442,12 @@ pub(crate) async fn guard(State(rt): State<Rt>, mut request: Request, next: Next
 
     let mcp = path == mcp_route::PATH;
     let tag = label(path);
+    let unauthorized = |sent_a_token: bool| match &challenge {
+        Some(origin) => challenged(origin, sent_a_token),
+        None => AUTH.into_response(),
+    };
     let Some(credential) = bearer(request.headers()) else {
-        return AUTH.into_response();
+        return unauthorized(false);
     };
     let address = peer_of(&request).map(|peer| peer.ip());
     if !rt.agent.throttle.check_bearer(address) {
@@ -396,9 +470,18 @@ pub(crate) async fn guard(State(rt): State<Rt>, mut request: Request, next: Next
         }
         _ => None,
     };
+    // A web AI app's connection stops working when the switch is off (it stays listed). A token made by a
+    // person works through Remote Access only when they allowed that. Both look like any other bad token.
+    let token = token.filter(|token| {
+        let switched_on = rt
+            .remote_wiring()
+            .access
+            .is_some_and(|access| access.web_ai_on());
+        (token.source != "oauth" || switched_on) && (challenge.is_none() || token.remote_ok)
+    });
     let Some(token) = token else {
         return if rt.agent.throttle.failure(address) {
-            record(&rt, None, tag, AUTH.into_response()).await
+            record(&rt, None, tag, unauthorized(true)).await
         } else {
             limited()
         };
@@ -522,12 +605,21 @@ struct Create {
     name: String,
     scope: Scope,
     expires_at: Option<i64>,
+    /// "Also allow from the internet": only matters while web AI apps are switched on. Off unless ticked.
+    #[serde(default)]
+    remote_ok: bool,
 }
 
 async fn create_token(State(rt): State<Rt>, request: Request) -> Result<Response, Failure> {
     let fields: Create = payload(request).await?;
     let created = on_store(&rt, move |db| {
-        db.create(&fields.name, fields.scope, fields.expires_at, now())
+        db.create_with(
+            &fields.name,
+            fields.scope,
+            fields.expires_at,
+            fields.remote_ok,
+            now(),
+        )
             .map_err(|err| match err {
                 CreateError::Invalid => INVALID,
                 CreateError::Full => Failure(409, "Too many active agent tokens."),

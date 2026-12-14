@@ -589,6 +589,14 @@ impl Runtime {
     }
 
     pub fn set_remote_access(&self, access: Option<Arc<RemoteAccess>>) {
+        // The switch for web AI apps is remembered across restarts (off when nothing was ever saved).
+        if let Some(access) = &access {
+            let on = self
+                .agent
+                .store_if_present()
+                .is_some_and(|db| db.web_ai().unwrap_or(false));
+            access.set_web_ai(on);
+        }
         self.update_remote(|w| w.access = access);
     }
 

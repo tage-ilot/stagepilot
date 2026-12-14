@@ -1,15 +1,15 @@
 //! Agent credentials. Fixed-size digests are compared without prefix-dependent timing.
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use rusqlite::{params, Row, TransactionBehavior};
+use rusqlite::{params, OptionalExtension, Row, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 use crate::{registry::safe_text, store::Store};
 
-const PREFIX: &str = "spa_";
-const FIELDS: &str = "id,name,scopes,created_at,expires_at,revoked_at,last_used_at";
+pub(crate) const PREFIX: &str = "spa_";
+pub(crate) const FIELDS: &str = "id,name,scopes,created_at,expires_at,revoked_at,last_used_at,source,client_name,remote_ok";
 const MAX_ACTIVE: i64 = 128;
 const MAX_LISTED: i64 = 256;
 
@@ -51,6 +51,12 @@ pub struct Token {
     #[serde(skip)]
     pub scope: Scope,
     pub scopes: &'static [Scope],
+    /// `manual` (made by a person in StagePilot) or `oauth` (a web AI app's connection).
+    pub source: &'static str,
+    /// The app's own name for itself, as untrusted text (OAuth connections only).
+    pub client_name: Option<String>,
+    /// May this token be used through Remote Access? Always true for a web AI app's connection.
+    pub remote_ok: bool,
 }
 
 #[derive(Serialize)]
@@ -87,6 +93,13 @@ fn view(row: &Row<'_>) -> rusqlite::Result<Token> {
         expires_at: row.get(4)?,
         revoked_at: row.get(5)?,
         last_used_at: row.get(6)?,
+        source: match row.get::<_, String>(7)?.as_str() {
+            "manual" => "manual",
+            "oauth" => "oauth",
+            _ => return Err(rusqlite::Error::InvalidQuery),
+        },
+        client_name: row.get(8)?,
+        remote_ok: row.get::<_, i64>(9)? != 0,
     })
 }
 
@@ -125,6 +138,18 @@ impl Store {
         expires_at: Option<i64>,
         now: i64,
     ) -> Result<Created, CreateError> {
+        self.create_with(name, scope, expires_at, false, now)
+    }
+
+    /// `remote_ok`: a person ticked "also allow from the internet" (only matters while web AI apps are switched on).
+    pub fn create_with(
+        &self,
+        name: &str,
+        scope: Scope,
+        expires_at: Option<i64>,
+        remote_ok: bool,
+        now: i64,
+    ) -> Result<Created, CreateError> {
         let name = name.trim();
         if name.is_empty()
             || name.len() > 120
@@ -141,13 +166,13 @@ impl Store {
         let hash: [u8; 32] = Sha256::digest(secret.as_bytes()).into();
         let mut db = self.db();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let active: i64 = tx.query_row("SELECT COUNT(*) FROM tokens WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?1)", [now], |r| r.get(0))?;
+        let active: i64 = tx.query_row("SELECT COUNT(*) FROM tokens WHERE source='manual' AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?1)", [now], |r| r.get(0))?;
         if active >= MAX_ACTIVE {
             return Err(CreateError::Full);
         }
         tx.execute(
-            "INSERT INTO tokens(name,hash,scopes,created_at,expires_at) VALUES (?1,?2,?3,?4,?5)",
-            params![name, hash.as_slice(), scope.db_value(), now, expires_at],
+            "INSERT INTO tokens(name,hash,scopes,created_at,expires_at,remote_ok) VALUES (?1,?2,?3,?4,?5,?6)",
+            params![name, hash.as_slice(), scope.db_value(), now, expires_at, remote_ok],
         )?;
         let id = tx.last_insert_rowid();
         tx.commit()?;
@@ -161,6 +186,9 @@ impl Store {
                 expires_at,
                 revoked_at: None,
                 last_used_at: None,
+                source: "manual",
+                client_name: None,
+                remote_ok,
             },
             secret,
         })
@@ -176,7 +204,7 @@ impl Store {
         let mut rows = stmt.query([now])?;
         let mut matched = None;
         while let Some(row) = rows.next()? {
-            let stored: [u8; 32] = row.get(7)?;
+            let stored: [u8; 32] = row.get("hash")?;
             if bool::from(stored.ct_eq(&hash)) {
                 matched = Some(view(row)?);
             }
@@ -200,11 +228,23 @@ impl Store {
         rows.collect()
     }
 
+    /// Revoking an OAuth connection's token also ends the connection: its refresh token dies with it.
     pub fn revoke(&self, id: i64, now: i64) -> rusqlite::Result<bool> {
-        Ok(self.db().execute(
+        let mut db = self.db();
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let changed = tx.execute(
             "UPDATE tokens SET revoked_at=?1 WHERE id=?2 AND revoked_at IS NULL",
             params![now, id],
-        )? == 1)
+        )? == 1;
+        let grant: Option<i64> = tx
+            .query_row("SELECT grant_id FROM tokens WHERE id=?1", [id], |r| r.get(0))
+            .optional()?
+            .flatten();
+        if let Some(grant) = grant {
+            crate::oauth::revoke_grant(&tx, grant, now)?;
+        }
+        tx.commit()?;
+        Ok(changed)
     }
 }
 

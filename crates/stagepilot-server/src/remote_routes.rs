@@ -486,6 +486,13 @@ async fn current_status(
     Ok(value)
 }
 
+/// Is Remote Access switched on (the product status says `enabled`)? Used by the switch for web AI apps.
+pub(crate) async fn remote_enabled(access: &Arc<RemoteAccess>, wiring: &RemoteWiring) -> bool {
+    current_status(access, wiring)
+        .await
+        .is_ok_and(|status| status.get("enabled") == Some(&Value::Bool(true)))
+}
+
 async fn status(State(rt): State<Rt>, request: Request) -> Response {
     let access = match admin(&rt, &request) {
         Ok(access) => access,
@@ -591,6 +598,8 @@ async fn reset(State(rt): State<Rt>, request: Request) -> Response {
     if let Err(response) = mutation(&request) {
         return response;
     }
+    // The doors for web AI apps close with the identity they were opened for; a person opens them again.
+    crate::oauth_routes::switch_off(&rt).await;
     let wiring = rt.remote_wiring();
     let Some(manager) = wiring.manager.clone().filter(|m| m.supports_reset()) else {
         return http_fail(
@@ -636,6 +645,8 @@ async fn disable(State(rt): State<Rt>, request: Request) -> Response {
     if let Err(response) = mutation(&request) {
         return response;
     }
+    // Turning Remote Access off closes the doors for web AI apps and leaves them closed (connections stay listed).
+    crate::oauth_routes::switch_off(&rt).await;
     let wiring = rt.remote_wiring();
     if let Some(manager) = &wiring.manager {
         match manager.disable().await {

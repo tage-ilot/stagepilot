@@ -20,6 +20,7 @@ pub mod helper_install;
 pub mod helper_update;
 pub mod launch;
 mod mcp_route;
+mod oauth_routes;
 pub mod outputs;
 pub mod pco_routes;
 pub mod playback_helper_install;

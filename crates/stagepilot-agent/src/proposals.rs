@@ -1152,6 +1152,7 @@ impl Store {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let expired = expire(&tx, now)?;
         retention(&tx, now)?;
+        crate::oauth::purge(&tx, now)?;
         tx.commit()?;
         Ok(expired)
     }

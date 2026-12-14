@@ -87,9 +87,89 @@ impl Throttle {
     }
 }
 
+/// The limits of the web AI apps' unauthenticated doors. Global, not per address: the tunnel hides addresses.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Limit {
+    Metadata,
+    Register,
+    Authorize,
+    Token,
+    TokenFailure,
+}
+
+impl Limit {
+    const fn cap(self) -> u32 {
+        match self {
+            Self::Metadata => 120,
+            Self::Register => 10,
+            Self::Authorize => 30,
+            Self::Token => 60,
+            Self::TokenFailure => 10,
+        }
+    }
+
+    const fn slot(self) -> usize {
+        self as usize
+    }
+}
+
+pub struct OauthLimits(Mutex<(Instant, [u32; 5])>);
+
+impl Default for OauthLimits {
+    fn default() -> Self {
+        Self(Mutex::new((Instant::now(), [0; 5])))
+    }
+}
+
+impl OauthLimits {
+    fn with<T>(&self, f: impl FnOnce(&mut [u32; 5]) -> T) -> T {
+        let mut state = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let now = Instant::now();
+        if now.duration_since(state.0) >= WINDOW {
+            *state = (now, [0; 5]);
+        }
+        f(&mut state.1)
+    }
+
+    /// Count one use. False when this minute's budget is already spent (the use is not counted).
+    pub fn allow(&self, limit: Limit) -> bool {
+        self.with(|counts| {
+            let count = &mut counts[limit.slot()];
+            if *count >= limit.cap() {
+                return false;
+            }
+            *count += 1;
+            true
+        })
+    }
+
+    /// Is this minute's budget spent? (No count.)
+    pub fn spent(&self, limit: Limit) -> bool {
+        self.with(|counts| counts[limit.slot()] >= limit.cap())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oauth_limits_are_global_and_per_door() {
+        let limits = OauthLimits::default();
+        for _ in 0..Limit::Register.cap() {
+            assert!(limits.allow(Limit::Register));
+        }
+        assert!(!limits.allow(Limit::Register));
+        assert!(limits.spent(Limit::Register));
+        assert!(limits.allow(Limit::Token), "another door has its own budget");
+        for _ in 0..Limit::TokenFailure.cap() {
+            assert!(!limits.spent(Limit::TokenFailure));
+            assert!(limits.allow(Limit::TokenFailure));
+        }
+        assert!(limits.spent(Limit::TokenFailure));
+        limits.0.lock().unwrap().0 -= WINDOW;
+        assert!(limits.allow(Limit::Register));
+    }
 
     #[test]
     fn failures_limit_each_address_and_the_global_budget() {

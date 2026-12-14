@@ -1327,7 +1327,8 @@ fn the_migration_is_additive_and_keeps_every_earlier_row() {
     // Back to how a database looked before this stage: no routine tables, no journal column.
     {
         let db = rusqlite::Connection::open(&path).unwrap();
-        db.execute_batch("DROP TABLE routines; DROP TABLE routine_runs; ALTER TABLE habit_journal DROP COLUMN auto; DELETE FROM schema_version WHERE version=5;").unwrap();
+        db.execute_batch("DROP TABLE routines; DROP TABLE routine_runs; ALTER TABLE habit_journal DROP COLUMN auto; DELETE FROM schema_version WHERE version>=5;").unwrap();
+        db.execute_batch(crate::oauth::OLDER_THAN_OAUTH).unwrap();
     }
     let s = Store::open(Some(&path)).unwrap();
     assert_eq!(s.proposals(None, None, 10, t0).unwrap().len(), 1);

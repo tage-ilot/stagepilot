@@ -304,6 +304,8 @@ struct Routines {
 #[derive(Serialize)]
 struct Capabilities<'a> {
     mode: ServiceSource,
+    /// Can web AI apps (claude.ai, ChatGPT) reach StagePilot through Remote Access right now?
+    remote: bool,
     connections: &'a [Capability],
     habits: Habits,
     routines: Routines,
@@ -374,6 +376,10 @@ async fn list_capabilities(rt: &Runtime, b: &mut Bounds) -> Answer {
             tools: habit_tools,
         },
         mode: rt.live_service_source(),
+        remote: rt
+            .remote_wiring()
+            .access
+            .is_some_and(|access| access.web_ai_on()),
         connections: &[
             Capability::new("service_plan", plan_loaded, plan_loaded, NO_PLAN)
                 .proposes(scope, &service_steps(rt)),
