@@ -61,6 +61,9 @@ fn decay(now: i64, ts: i64) -> f64 {
     0.5_f64.powf(age_days / HALF_LIFE_DAYS)
 }
 
+/// The shape and values of one step template, as the last row of it recorded them.
+type Form<'a> = (&'a Vec<String>, &'a Map<String, Value>);
+
 /// One thing a person tends to do in one kind of service.
 #[derive(Clone, Debug)]
 pub struct Habit {
@@ -195,7 +198,7 @@ pub fn analyze(rows: &[Row], blocks: &[(String, i64)], now: i64) -> Analysis {
             .or_default()
             .push(row);
     }
-    let forms: BTreeMap<(&CtxKey, &str, &str), (&Vec<String>, &Map<String, Value>)> = groups
+    let forms: BTreeMap<(&CtxKey, &str, &str), Form<'_>> = groups
         .iter()
         .map(|(key, rows)| {
             let last = rows.iter().max_by_key(|r| (r.ts, r.id)).expect("non-empty");
@@ -579,16 +582,14 @@ fn step_args(
             }
             args.insert("titles".into(), fill("titles_from_plan"));
         }
-        UPDATE_LENGTHS => {
-            if has("category_id") {
-                args.insert(
-                    "category_id".into(),
-                    values
-                        .get("category_id")
-                        .cloned()
-                        .unwrap_or_else(|| fill("category_id")),
-                );
-            }
+        UPDATE_LENGTHS if has("category_id") => {
+            args.insert(
+                "category_id".into(),
+                values
+                    .get("category_id")
+                    .cloned()
+                    .unwrap_or_else(|| fill("category_id")),
+            );
         }
         _ => {}
     }
