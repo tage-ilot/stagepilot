@@ -13,8 +13,8 @@
    "AgentTokenMetadata": {"allOf": [{"$ref": "#/components/schemas/AgentIdentity"},{"type": "object","required": ["id","created_at","expires_at","revoked_at","last_used_at"],"properties": {"id": {"type": "integer"},"created_at": {"type": "integer"},"expires_at": {"type": ["integer","null"]},"revoked_at": {"type": ["integer","null"]},"last_used_at": {"type": ["integer","null"]}}}]},
    "AgentTool": {"type": "object","required": ["name","title","description","scope","risk","input_schema"],"properties": {"name": {"type": "string"},"title": {"type": "string"},"description": {"type": "string"},"scope": {"enum": ["read","propose"]},"risk": {"enum": ["read","setup"]},"input_schema": {"type": "object"}}},
    "AgentAuditEntry": {"type": "object","required": ["id","ts","token_id","tool","ok","status","bytes"],"properties": {"id": {"type": "integer"},"ts": {"type": "integer"},"token_id": {"type": ["integer","null"]},"tool": {"type": "string"},"ok": {"type": "boolean"},"status": {"type": "integer"},"bytes": {"type": "integer","minimum": 0}}},
-   "AgentProposalRow": {"type": "object","required": ["id","agent_name","title","status","created_at","expires_at","decided_at","finished_at","summary","steps"],"properties": {"id": {"type": "string"},"agent_name": {"type": "string"},"title": {"type": "string"},"status": {"type": "string"},"created_at": {"type": "integer"},"expires_at": {"type": "integer"},"decided_at": {"type": ["integer","null"]},"finished_at": {"type": ["integer","null"]},"summary": {"type": ["string","null"]},"steps": {"type": "integer"}}},
-   "AgentProposal": {"type": "object","required": ["id","token_id","agent_name","title","reason","sources","created_at","expires_at","status","digest","decided_at","finished_at","summary","steps"],"properties": {"id": {"type": "string"},"token_id": {"type": "integer"},"agent_name": {"type": "string"},"title": {"type": "string","maxLength": 120},"reason": {"type": "string","maxLength": 1000},"sources": {"type": "array","maxItems": 10,"items": {"type": "object","required": ["label","kind"],"properties": {"label": {"type": "string"},"kind": {"type": "string","enum": ["email","document","chat","other"]},"when": {"type": "string"},"excerpt": {"type": "string","maxLength": 300}}}},"created_at": {"type": "integer"},"expires_at": {"type": "integer"},"status": {"type": "string"},"digest": {"type": "string","pattern": "^[0-9a-f]{64}$"},"decided_at": {"type": ["integer","null"]},"finished_at": {"type": ["integer","null"]},"summary": {"type": ["string","null"]},"steps": {"type": "array","items": {"type": "object","required": ["idx","tool","args","why","preview","status","result","started_at","finished_at"],"properties": {"idx": {"type": "integer"},"tool": {"type": "string","enum": ["select_planning_center_plan","reload_service_plan","set_auto_presenter","choose_playback_setlist"]},"args": {"type": "object"},"why": {"type": "string"},"preview": {"type": "object","required": ["summary","changes","warnings","writes_external"],"properties": {"summary": {"type": "string"},"changes": {"type": "array","items": {"type": "string"}},"warnings": {"type": "array","items": {"type": "string"}},"writes_external": {"type": "boolean"}}},"status": {"type": "string","enum": ["pending","removed","running","done","failed","stale","not_run"]},"result": {"type": ["object","null"]},"started_at": {"type": ["integer","null"]},"finished_at": {"type": ["integer","null"]}}}},"events": {"type": "array","items": {"type": "object","required": ["ts","kind","detail"],"properties": {"ts": {"type": "integer"},"kind": {"type": "string"},"detail": {"type": "string"}}}}}},
+   "AgentProposalRow": {"type": "object","required": ["id","agent_name","title","status","created_at","expires_at","decided_at","finished_at","summary","steps","routine","auto"],"properties": {"id": {"type": "string"},"agent_name": {"type": "string"},"title": {"type": "string"},"status": {"type": "string"},"created_at": {"type": "integer"},"expires_at": {"type": "integer"},"decided_at": {"type": ["integer","null"]},"finished_at": {"type": ["integer","null"]},"summary": {"type": ["string","null"]},"steps": {"type": "integer"},"routine": {"type": ["string","null"],"description": "The routine this request came from, when it came from one."},"auto": {"type": "boolean","description": "True when a routine approved it by itself."}}},
+   "AgentProposal": {"type": "object","required": ["id","token_id","agent_name","title","reason","sources","created_at","expires_at","status","digest","decided_at","finished_at","summary","steps"],"properties": {"id": {"type": "string"},"token_id": {"type": "integer"},"agent_name": {"type": "string"},"title": {"type": "string","maxLength": 120},"reason": {"type": "string","maxLength": 1000},"sources": {"type": "array","maxItems": 10,"items": {"type": "object","required": ["label","kind"],"properties": {"label": {"type": "string"},"kind": {"type": "string","enum": ["email","document","chat","other"]},"when": {"type": "string"},"excerpt": {"type": "string","maxLength": 300}}}},"created_at": {"type": "integer"},"expires_at": {"type": "integer"},"status": {"type": "string"},"digest": {"type": "string","pattern": "^[0-9a-f]{64}$"},"decided_at": {"type": ["integer","null"]},"finished_at": {"type": ["integer","null"]},"summary": {"type": ["string","null"]},"steps": {"type": "array","items": {"type": "object","required": ["idx","tool","args","why","preview","status","result","started_at","finished_at"],"properties": {"idx": {"type": "integer"},"tool": {"type": "string","enum": ["select_planning_center_plan","reload_service_plan","set_auto_presenter","choose_playback_setlist"]},"args": {"type": "object"},"why": {"type": "string"},"preview": {"type": "object","required": ["summary","changes","warnings","writes_external"],"properties": {"summary": {"type": "string"},"changes": {"type": "array","items": {"type": "string"}},"warnings": {"type": "array","items": {"type": "string"}},"writes_external": {"type": "boolean"}}},"status": {"type": "string","enum": ["pending","removed","running","done","failed","stale","not_run"]},"result": {"type": ["object","null"]},"started_at": {"type": ["integer","null"]},"finished_at": {"type": ["integer","null"]}}}},"routine": {"type": "object","required": ["id","name","version","auto"],"properties": {"id": {"type": "string"},"name": {"type": "string"},"version": {"type": "integer"},"auto": {"type": "boolean"},"waiting": {"type": "string","description": "Why it waits for a person although it came from a routine."}}},"events": {"type": "array","items": {"type": "object","required": ["ts","kind","detail"],"properties": {"ts": {"type": "integer"},"kind": {"type": "string"},"detail": {"type": "string"}}}}}},
    "ActionName": {
     "enum": [
      "start_next",
@@ -5753,7 +5753,8 @@
          "required": [
           "pending",
           "running",
-          "paused"
+          "paused",
+          "auto_unseen"
          ],
          "properties": {
           "pending": {
@@ -5764,6 +5765,9 @@
           },
           "paused": {
            "type": "boolean"
+          },
+          "auto_unseen": {
+           "type": "integer"
           }
          }
         }
@@ -6473,6 +6477,733 @@
     "responses": {
      "204": {
       "description": "Deleted."
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/routines": {
+   "get": {
+    "operationId": "listAgentRoutines",
+    "summary": "Saved routines, what runs without asking, and the run history (human only)",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Every routine (at most 20), the parts a person may let an AI fill in, and the global switch.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "global",
+          "groups",
+          "routines"
+         ],
+         "properties": {
+          "global": {
+           "type": "boolean"
+          },
+          "groups": {
+           "type": "array",
+           "items": {
+            "type": "object",
+            "required": [
+             "name",
+             "tool",
+             "words"
+            ],
+            "properties": {
+             "name": {
+              "type": "string"
+             },
+             "tool": {
+              "type": "string"
+             },
+             "words": {
+              "type": "string"
+             }
+            }
+           }
+          },
+          "routines": {
+           "type": "array",
+           "items": {
+            "type": "object",
+            "required": [
+             "id",
+             "name",
+             "version",
+             "enabled",
+             "auto_run",
+             "auto_by",
+             "auto_at",
+             "notice",
+             "summary",
+             "steps",
+             "variable",
+             "runs",
+             "confirm",
+             "created_at",
+             "updated_at"
+            ],
+            "properties": {
+             "id": {
+              "type": "string"
+             },
+             "name": {
+              "type": "string"
+             },
+             "version": {
+              "type": "integer"
+             },
+             "enabled": {
+              "type": "boolean"
+             },
+             "auto_run": {
+              "type": "boolean"
+             },
+             "auto_by": {
+              "type": [
+               "string",
+               "null"
+              ]
+             },
+             "auto_at": {
+              "type": [
+               "integer",
+               "null"
+              ]
+             },
+             "notice": {
+              "type": [
+               "string",
+               "null"
+              ]
+             },
+             "summary": {
+              "type": "string"
+             },
+             "steps": {
+              "type": "array",
+              "items": {
+               "type": "string"
+              }
+             },
+             "variable": {
+              "type": "array",
+              "items": {
+               "type": "object",
+               "required": [
+                "name",
+                "tool",
+                "words"
+               ],
+               "properties": {
+                "name": {
+                 "type": "string",
+                 "enum": [
+                  "plan",
+                  "songs",
+                  "setlist"
+                 ]
+                },
+                "tool": {
+                 "type": "string"
+                },
+                "words": {
+                 "type": "string"
+                }
+               }
+              }
+             },
+             "runs": {
+              "type": "array",
+              "maxItems": 8,
+              "items": {
+               "type": "object",
+               "required": [
+                "proposal_id",
+                "at",
+                "auto",
+                "result"
+               ],
+               "properties": {
+                "proposal_id": {
+                 "type": "string"
+                },
+                "at": {
+                 "type": "integer"
+                },
+                "auto": {
+                 "type": "boolean"
+                },
+                "result": {
+                 "type": "string",
+                 "enum": [
+                  "as_shown",
+                  "changed",
+                  "not_now",
+                  "failed",
+                  "waiting",
+                  "withdrawn"
+                 ]
+                }
+               }
+              }
+             },
+             "confirm": {
+              "type": "object",
+              "required": [
+               "digest",
+               "runs_without_asking",
+               "still_waits"
+              ],
+              "properties": {
+               "digest": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+               },
+               "runs_without_asking": {
+                "type": "array",
+                "items": {
+                 "type": "string"
+                }
+               },
+               "still_waits": {
+                "type": "array",
+                "items": {
+                 "type": "string"
+                }
+               }
+              }
+             },
+             "created_at": {
+              "type": "integer"
+             },
+             "updated_at": {
+              "type": "integer"
+             }
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   },
+   "post": {
+    "operationId": "createAgentRoutine",
+    "summary": "Save a finished request you approved as a routine (human only)",
+    "description": "Copies the steps exactly as approved. Only a request that finished (done) can be saved. `variable` names the parts an AI may fill in: plan, songs, setlist.",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "proposal_id",
+         "name"
+        ],
+        "additionalProperties": false,
+        "properties": {
+         "proposal_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$"
+         },
+         "name": {
+          "type": "string",
+          "maxLength": 60
+         },
+         "variable": {
+          "type": "array",
+          "maxItems": 3,
+          "items": {
+           "type": "string",
+           "enum": [
+            "plan",
+            "songs",
+            "setlist"
+           ]
+          }
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "The saved routine. Running it without asking is off.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "id",
+          "name",
+          "version",
+          "enabled",
+          "auto_run",
+          "auto_by",
+          "auto_at",
+          "notice",
+          "summary",
+          "steps",
+          "variable",
+          "runs",
+          "confirm",
+          "created_at",
+          "updated_at"
+         ],
+         "properties": {
+          "id": {
+           "type": "string"
+          },
+          "name": {
+           "type": "string"
+          },
+          "version": {
+           "type": "integer"
+          },
+          "enabled": {
+           "type": "boolean"
+          },
+          "auto_run": {
+           "type": "boolean"
+          },
+          "auto_by": {
+           "type": [
+            "string",
+            "null"
+           ]
+          },
+          "auto_at": {
+           "type": [
+            "integer",
+            "null"
+           ]
+          },
+          "notice": {
+           "type": [
+            "string",
+            "null"
+           ]
+          },
+          "summary": {
+           "type": "string"
+          },
+          "steps": {
+           "type": "array",
+           "items": {
+            "type": "string"
+           }
+          },
+          "variable": {
+           "type": "array",
+           "items": {
+            "type": "object",
+            "required": [
+             "name",
+             "tool",
+             "words"
+            ],
+            "properties": {
+             "name": {
+              "type": "string",
+              "enum": [
+               "plan",
+               "songs",
+               "setlist"
+              ]
+             },
+             "tool": {
+              "type": "string"
+             },
+             "words": {
+              "type": "string"
+             }
+            }
+           }
+          },
+          "runs": {
+           "type": "array",
+           "maxItems": 8,
+           "items": {
+            "type": "object",
+            "required": [
+             "proposal_id",
+             "at",
+             "auto",
+             "result"
+            ],
+            "properties": {
+             "proposal_id": {
+              "type": "string"
+             },
+             "at": {
+              "type": "integer"
+             },
+             "auto": {
+              "type": "boolean"
+             },
+             "result": {
+              "type": "string",
+              "enum": [
+               "as_shown",
+               "changed",
+               "not_now",
+               "failed",
+               "waiting",
+               "withdrawn"
+              ]
+             }
+            }
+           }
+          },
+          "confirm": {
+           "type": "object",
+           "required": [
+            "digest",
+            "runs_without_asking",
+            "still_waits"
+           ],
+           "properties": {
+            "digest": {
+             "type": "string",
+             "pattern": "^[0-9a-f]{64}$"
+            },
+            "runs_without_asking": {
+             "type": "array",
+             "items": {
+              "type": "string"
+             }
+            },
+            "still_waits": {
+             "type": "array",
+             "items": {
+              "type": "string"
+             }
+            }
+           }
+          },
+          "created_at": {
+           "type": "integer"
+          },
+          "updated_at": {
+           "type": "integer"
+          }
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/routines/global": {
+   "put": {
+    "operationId": "setAgentRoutinesGlobal",
+    "summary": "Allow routines to run without asking, for all routines at once (human only)",
+    "description": "Off: every routine waits for a person, including a run already queued.",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "enabled"
+        ],
+        "additionalProperties": false,
+        "properties": {
+         "enabled": {
+          "type": "boolean"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "The new state.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "global"
+         ],
+         "properties": {
+          "global": {
+           "type": "boolean"
+          }
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/routines/seen": {
+   "post": {
+    "operationId": "markAgentAutoRunsSeen",
+    "summary": "Say that the automatic runs so far were seen (human only)",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "responses": {
+     "204": {
+      "description": "Noted."
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/routines/{id}": {
+   "patch": {
+    "operationId": "updateAgentRoutine",
+    "summary": "Rename a routine, or turn it off or on (human only)",
+    "description": "Turning a routine off also stops running it without asking.",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{32}$"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [],
+        "additionalProperties": false,
+        "properties": {
+         "name": {
+          "type": "string",
+          "maxLength": 60
+         },
+         "enabled": {
+          "type": "boolean"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "204": {
+      "description": "Done."
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   },
+   "delete": {
+    "operationId": "deleteAgentRoutine",
+    "summary": "Delete a routine (human only)",
+    "description": "A run it approved that has not started goes back to waiting.",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{32}$"
+      }
+     }
+    ],
+    "responses": {
+     "204": {
+      "description": "Deleted."
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/routines/{id}/variable": {
+   "put": {
+    "operationId": "setAgentRoutineVariable",
+    "summary": "Choose which parts an AI may fill in (human only)",
+    "description": "A new version: running without asking goes back to off and earlier runs no longer count.",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{32}$"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "variable"
+        ],
+        "additionalProperties": false,
+        "properties": {
+         "variable": {
+          "type": "array",
+          "maxItems": 3,
+          "items": {
+           "type": "string",
+           "enum": [
+            "plan",
+            "songs",
+            "setlist"
+           ]
+          }
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "204": {
+      "description": "Saved."
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/routines/{id}/auto-run": {
+   "put": {
+    "operationId": "setAgentRoutineAutoRun",
+    "summary": "Let a routine run without asking, or stop that (human only)",
+    "description": "Turning it on needs the `confirm.digest` of the list the person was shown; the server records who and when. Turning it off is immediate.",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{32}$"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "enabled"
+        ],
+        "additionalProperties": false,
+        "properties": {
+         "enabled": {
+          "type": "boolean"
+         },
+         "confirm_digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "204": {
+      "description": "Saved."
      },
      "default": {
       "$ref": "#/components/responses/AgentError"

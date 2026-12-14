@@ -47,7 +47,7 @@ try {
   assert.equal(transport.sessionId, undefined);
   await client.ping();
   const { tools } = await client.listTools();
-  assert.equal(tools.length, 17);
+  assert.equal(tools.length, 18);
   for (const tool of tools) {
     assert.equal(tool.annotations.readOnlyHint, true);
     assert.equal(tool.annotations.destructiveHint, false);
@@ -78,7 +78,7 @@ try {
     checks += 1;
   }
   const prompts = (await client.listPrompts()).prompts.map((p) => p.name).sort();
-  assert.deepEqual(prompts, ['check_my_setup', 'prepare_this_sunday', 'weekly_review']);
+  assert.deepEqual(prompts, ['check_my_setup', 'prepare_this_sunday', 'run_sunday_routine', 'weekly_review']);
   for (const name of prompts) {
     const prompt = await client.getPrompt({ name, arguments: { context: 'Sunday service' } });
     assert.equal(prompt.messages[0].role, 'user');
@@ -97,7 +97,7 @@ try {
     env: { STAGEPILOT_TOKEN: secret, STAGEPILOT_URL: base.origin },
     stderr: 'pipe',
   }));
-  assert.equal((await stdio.listTools()).tools.length, 17);
+  assert.equal((await stdio.listTools()).tools.length, 18);
   const stdioPlan = await stdio.callTool({ name: 'get_service_plan', arguments: {} });
   assert.deepEqual(stdioPlan.structuredContent.songs[0].title, 'Battle Belongs');
   assert.ok(!JSON.stringify(stdioPlan).includes(secret));

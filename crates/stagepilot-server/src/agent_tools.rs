@@ -2,7 +2,7 @@
 //! settings objects, wire payloads, or diagnostic messages is an agent response type.
 
 use crate::{
-    agent_habits, agent_lengths, agent_proposals, agent_setup,
+    agent_habits, agent_lengths, agent_proposals, agent_routines, agent_setup,
     app::backend_healthy,
     pco_routes::picker_plugin,
     propresenter_add_songs::{find_titles, read_playlists},
@@ -46,6 +46,7 @@ macro_rules! tools {
                 tools.push(find);
                 tools.extend(agent_proposals::specs());
                 tools.extend(agent_habits::specs());
+                tools.extend(agent_routines::specs());
                 Registry::new(tools)
             })
         }
@@ -74,6 +75,8 @@ macro_rules! tools {
                     })
                 } else if agent_habits::NAMES.contains(&name) {
                     Box::pin(agent_habits::act(&self.0, caller, name, args))
+                } else if agent_routines::NAMES.contains(&name) {
+                    Box::pin(agent_routines::act(&self.0, caller, name, args))
                 } else {
                     Box::pin(agent_proposals::act(&self.0, caller, name, args))
                 }
@@ -291,11 +294,19 @@ struct Habits {
     tools: Vec<&'static str>,
 }
 
+/// Saved setups the AI can ask to run again: how many exist and which tools to use.
+#[derive(Serialize)]
+struct Routines {
+    count: usize,
+    tools: Vec<&'static str>,
+}
+
 #[derive(Serialize)]
 struct Capabilities<'a> {
     mode: ServiceSource,
     connections: &'a [Capability],
     habits: Habits,
+    routines: Routines,
     agent_cannot_do: [&'static str; 8],
 }
 
@@ -344,7 +355,20 @@ async fn list_capabilities(rt: &Runtime, b: &mut Bounds) -> Answer {
     if scope.allows(Scope::Propose) {
         habit_tools.push(agent_habits::REMEMBER);
     }
+    let routine_count = rt
+        .agent
+        .store_if_present()
+        .and_then(|store| store.agent_routines(stagepilot_agent::store::now()).ok())
+        .map_or(0, |list| list.len());
+    let mut routine_tools = vec![agent_routines::LIST];
+    if scope.allows(Scope::Propose) {
+        routine_tools.push(agent_routines::RUN);
+    }
     value(Capabilities {
+        routines: Routines {
+            count: routine_count,
+            tools: routine_tools,
+        },
         habits: Habits {
             learning,
             tools: habit_tools,

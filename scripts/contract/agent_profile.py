@@ -67,7 +67,7 @@ def proposals(cookie):
     created, _ = call("POST", f"{ADMIN}/tokens", 201, body={"name": "Proposer", "scope": "propose"}, cookie=cookie)
     secret = created["secret"]
     names = {t["name"] for t in call("GET", f"{AGENT}/tools", 200, auth=secret)[0]}
-    assert {"propose_setup", "get_proposal", "list_proposals", "cancel_proposal", "find_propresenter_songs", "get_planning_center_lengths_status"} <= names and len(names) == 22
+    assert {"propose_setup", "get_proposal", "list_proposals", "cancel_proposal", "find_propresenter_songs", "get_planning_center_lengths_status"} <= names and len(names) == 24
     reader, _ = call("POST", f"{ADMIN}/tokens", 201, body={"name": "Reader", "scope": "read"}, cookie=cookie)
     call("POST", f"{AGENT}/tools/propose_setup", 403, auth=reader["secret"], body={"arguments": {}})
     call("DELETE", f"{ADMIN}/tokens/{reader['id']}", 204, cookie=cookie)
@@ -87,7 +87,7 @@ def proposals(cookie):
     call("POST", f"{ADMIN}/pause", 401, auth=secret, cookie=cookie, body={"paused": True})
     call("POST", f"{ADMIN}/proposals/{pid}/approve", 409, cookie=cookie, body={"remove_steps": []})
     call("POST", f"{ADMIN}/proposals/{pid}/approve", 409, cookie=cookie, body={"digest": "0" * 64})
-    assert call("GET", f"{ADMIN}/proposals/summary", 200, cookie=cookie)[0] == {"pending": 1, "running": 0, "paused": False}
+    assert call("GET", f"{ADMIN}/proposals/summary", 200, cookie=cookie)[0] == {"pending": 1, "running": 0, "paused": False, "auto_unseen": 0}
     shown, _ = call("GET", f"{ADMIN}/proposals/{pid}", 200, cookie=cookie)
     assert shown["digest"] == digest and shown["steps"][0]["status"] == "pending" and shown["sources"][0]["kind"] == "email"
     approved, _ = call("POST", f"{ADMIN}/proposals/{pid}/approve", 200, cookie=cookie, body={"digest": digest})
@@ -105,7 +105,36 @@ def proposals(cookie):
     listed, _ = call("GET", f"{ADMIN}/proposals?status=done&limit=5", 200, cookie=cookie)
     assert [row["id"] for row in listed] == [pid]
     assert secret not in json.dumps((made, shown, mine, listed))
+    routines(cookie, secret, pid, loaded)
     call("DELETE", f"{ADMIN}/tokens/{created['id']}", 204, cookie=cookie)
+
+
+def routines(cookie, secret, pid, loaded):
+    """A routine is saved by a person from a finished request; an AI can only look and ask for one run."""
+    zero = "0" * 32
+    for method, path, body in [
+        ("GET", "/routines", None), ("POST", "/routines", {}), ("PUT", "/routines/global", {}), ("POST", "/routines/seen", None),
+        ("PATCH", f"/routines/{zero}", {}), ("DELETE", f"/routines/{zero}", None),
+        ("PUT", f"/routines/{zero}/variable", {}), ("PUT", f"/routines/{zero}/auto-run", {}),
+    ]:
+        call(method, ADMIN + path, 401, auth=secret, cookie=cookie, body=body)
+        call(method, ADMIN + path, 401, auth=secret, body=body)
+    empty, _ = call("GET", f"{ADMIN}/routines", 200, cookie=cookie)
+    assert empty["global"] is True and empty["routines"] == [] and [g["name"] for g in empty["groups"]] == ["plan", "songs", "setlist"]
+    none, _ = call("POST", f"{AGENT}/tools/list_routines", 200, auth=secret, body={"arguments": {}})
+    assert none["routines"] == []
+    made, _ = call("POST", f"{ADMIN}/routines", 201, cookie=cookie, body={"proposal_id": pid, "name": "Sunday service", "variable": ["plan"]})
+    assert made["auto_run"] is False and made["variable"][0]["name"] == "plan" and len(made["confirm"]["digest"]) == 64
+    call("PUT", f"{ADMIN}/routines/{made['id']}/auto-run", 409, cookie=cookie, body={"enabled": True})
+    seen, _ = call("POST", f"{AGENT}/tools/list_routines", 200, auth=secret, body={"arguments": {}})
+    assert seen["routines"][0]["needs"][0]["name"] == "plan" and seen["routines"][0]["auto_run"] is False
+    call("POST", f"{AGENT}/tools/run_routine", 422, auth=secret, body={"arguments": {"routine_id": made["id"], "values": {"playlist_id": "x"}}})
+    unknown, _ = call("POST", f"{AGENT}/tools/run_routine", 200, auth=secret, body={"arguments": {"routine_id": zero, "values": {}}})
+    assert unknown["started"] is False
+    ran, _ = call("POST", f"{AGENT}/tools/run_routine", 200, auth=secret, body={"arguments": {"routine_id": made["id"], "values": {"plan_id": loaded}}})
+    assert ran["status"] == "pending" and ran["ran_automatically"] is False
+    call("POST", f"{AGENT}/tools/cancel_proposal", 200, auth=secret, body={"arguments": {"id": ran["proposal_id"]}})
+    call("DELETE", f"{ADMIN}/routines/{made['id']}", 204, cookie=cookie)
 
 
 def main():
@@ -120,6 +149,9 @@ def main():
         f"{ADMIN}/proposals/{{id}}/undo": {"post"}, f"{ADMIN}/pause": {"post"},
         f"{ADMIN}/habits": {"get", "delete"}, f"{ADMIN}/habits/learning": {"put"}, f"{ADMIN}/habits/{{id}}": {"delete"},
         f"{ADMIN}/preferences": {"get"}, f"{ADMIN}/preferences/{{key}}": {"put", "delete"},
+        f"{ADMIN}/routines": {"get", "post"}, f"{ADMIN}/routines/global": {"put"}, f"{ADMIN}/routines/seen": {"post"},
+        f"{ADMIN}/routines/{{id}}": {"patch", "delete"}, f"{ADMIN}/routines/{{id}}/variable": {"put"},
+        f"{ADMIN}/routines/{{id}}/auto-run": {"put"},
     }
     assert set(spec["paths"]["/mcp"]) == {"post", "get", "delete"}
     call("GET", f"{AGENT}/tools", 401)
@@ -129,7 +161,7 @@ def main():
     secret = created["secret"]
     assert secret.startswith("spa_") and len(secret) == 47
     tools, _ = call("GET", f"{AGENT}/tools", 200, auth=secret)
-    assert len(tools) == 17 and len({t["name"] for t in tools}) == len(tools)
+    assert len(tools) == 18 and len({t["name"] for t in tools}) == len(tools)
     assert all(t["risk"] == "read" and t["input_schema"]["type"] == "object" for t in tools)
     identity, _ = call("GET", f"{AGENT}/whoami", 200, auth=secret)
     assert identity == {"name": "Contract", "scopes": ["read"]}

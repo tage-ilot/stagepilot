@@ -1193,7 +1193,8 @@ fn job_for(rt: &Rt, id: &str) -> Json {
 }
 
 pub(crate) const AGENT_PLAN_CHANGED: &str = "The ProPresenter playlist, placement, or songs changed. Check them and ask the AI to propose again.";
-const NO_AGENT_UNDO: &str =
+pub(crate) const SCREEN_STEPS_NOTE: &str = "Screen steps can take about 45 seconds per song. Keep the ProPresenter screen clear until the job finishes.";
+pub(crate) const NO_AGENT_UNDO: &str =
     "StagePilot cannot undo an add-songs job. Check or edit the playlist in ProPresenter.";
 
 fn agent_error(response: Json) -> StepError {
@@ -1305,7 +1306,7 @@ pub(crate) async fn agent_add_preview(
     let (plan, _) = agent_preview_for(rt, args).await?;
     let mut warnings = vec![NO_AGENT_UNDO.to_string()];
     if plan.preflight.is_some() {
-        warnings.push("Screen steps can take about 45 seconds per song. Keep the ProPresenter screen clear until the job finishes.".to_string());
+        warnings.push(SCREEN_STEPS_NOTE.to_string());
     }
     let changes = plan
         .songs

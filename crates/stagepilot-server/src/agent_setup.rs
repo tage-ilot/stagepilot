@@ -41,6 +41,13 @@ pub const TOOLS: &[&str] = &[
     UPDATE_LENGTHS,
 ];
 
+/// Warnings a step's check always carries and that are no news (the second only when the screen
+/// steps are needed). A routine may run without asking with these and no others.
+pub(crate) const STANDING: &[(&str, &str)] = &[
+    (ADD_SONGS, propresenter_add_songs::NO_AGENT_UNDO),
+    (ADD_SONGS, propresenter_add_songs::SCREEN_STEPS_NOTE),
+];
+
 const TIMER_RUNNING: &str = "Stop the timer first; setup changes are not made while it is running.";
 const NO_PLAN: &str = "No service plan is loaded.";
 

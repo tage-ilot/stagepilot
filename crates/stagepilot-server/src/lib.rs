@@ -9,6 +9,7 @@ mod agent_habits;
 mod agent_lengths;
 mod agent_proposals;
 mod agent_routes;
+mod agent_routines;
 mod agent_setup;
 mod agent_tools;
 pub mod app;

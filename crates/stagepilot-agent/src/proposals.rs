@@ -84,6 +84,8 @@ pub struct NewProposal {
     pub reason: String,
     pub sources: Vec<Source>,
     pub steps: Vec<NewStep>,
+    /// Set only by `run_routine`: the routine (and its version) this request was made from.
+    pub routine: Option<crate::routines::RoutineRef>,
 }
 
 fn sort(value: &Value) -> Value {
@@ -283,6 +285,9 @@ pub struct ProposalView {
     pub steps: Vec<StepView>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<EventView>,
+    /// "From your routine: ...": which routine made this request, and whether it ran by itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub routine: Option<crate::routines::RoutineNote>,
 }
 
 #[derive(Serialize)]
@@ -297,6 +302,8 @@ pub struct ProposalRow {
     pub finished_at: Option<i64>,
     pub summary: Option<String>,
     pub steps: i64,
+    pub routine: Option<String>,
+    pub auto: bool,
 }
 
 #[derive(Serialize)]
@@ -362,6 +369,8 @@ pub struct QueueSummary {
     pub pending: i64,
     pub running: i64,
     pub paused: bool,
+    /// Routine runs that started by themselves since a person last looked.
+    pub auto_unseen: i64,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -432,7 +441,13 @@ pub struct Run {
 
 const SELECT: &str = "SELECT id,token_id,agent_name,title,reason,sources_json,created_at,expires_at,status,digest,decided_at,finished_at,summary FROM proposals";
 
-fn event(db: &Connection, ts: i64, id: &str, kind: &str, detail: &str) -> rusqlite::Result<()> {
+pub(crate) fn event(
+    db: &Connection,
+    ts: i64,
+    id: &str,
+    kind: &str,
+    detail: &str,
+) -> rusqlite::Result<()> {
     db.execute(
         "INSERT INTO proposal_events(ts,proposal_id,kind,detail) VALUES (?1,?2,?3,?4)",
         params![ts, id, kind, detail],
@@ -467,7 +482,7 @@ fn load_steps(db: &Connection, id: &str) -> rusqlite::Result<Vec<StepView>> {
     rows.collect()
 }
 
-fn load(db: &Connection, id: &str) -> rusqlite::Result<Option<ProposalView>> {
+pub(crate) fn load(db: &Connection, id: &str) -> rusqlite::Result<Option<ProposalView>> {
     let head = db
         .query_row(&format!("{SELECT} WHERE id=?1"), [id], |r| {
             Ok(ProposalView {
@@ -486,6 +501,7 @@ fn load(db: &Connection, id: &str) -> rusqlite::Result<Option<ProposalView>> {
                 summary: r.get(12)?,
                 steps: vec![],
                 events: vec![],
+                routine: None,
             })
         })
         .optional()?;
@@ -493,10 +509,11 @@ fn load(db: &Connection, id: &str) -> rusqlite::Result<Option<ProposalView>> {
         return Ok(None);
     };
     view.steps = load_steps(db, id)?;
+    view.routine = crate::routines::note(db, id)?;
     Ok(Some(view))
 }
 
-fn expire(db: &Connection, now: i64) -> rusqlite::Result<usize> {
+pub(crate) fn expire(db: &Connection, now: i64) -> rusqlite::Result<usize> {
     let mut stmt =
         db.prepare("SELECT id FROM proposals WHERE status='pending' AND expires_at<=?1")?;
     let ids: Vec<String> = stmt
@@ -513,6 +530,12 @@ fn expire(db: &Connection, now: i64) -> rusqlite::Result<usize> {
         )?;
         event(db, now, id, "expired", "Nobody decided in time.")?;
         crate::journal::proposal_decided(db, id, crate::journal::Decision::Expired, now);
+        crate::routines::run_broken(
+            db,
+            id,
+            "a request from this routine expired with nobody deciding",
+            now,
+        )?;
     }
     Ok(ids.len())
 }
@@ -575,6 +598,12 @@ fn interrupt(tx: &Connection, now: i64, statuses: &str) -> rusqlite::Result<()> 
             params![id, now, INTERRUPTED_MESSAGE],
         )?;
         event(tx, now, id, "interrupted", "StagePilot restarted.")?;
+        crate::routines::run_broken(
+            tx,
+            id,
+            "StagePilot restarted during one of this routine's runs",
+            now,
+        )?;
     }
     Ok(())
 }
@@ -696,6 +725,9 @@ impl Store {
             )?;
         }
         event(&tx, now, &id, "created", "An AI proposed this.")?;
+        if let Some(routine) = &proposal.routine {
+            crate::routines::link(&tx, &id, routine, now)?;
+        }
         tx.commit()?;
         Ok(Created {
             id,
@@ -748,7 +780,9 @@ impl Store {
         expire(&db, now)?;
         let mut stmt = db.prepare_cached(
             "SELECT id,agent_name,title,status,created_at,expires_at,decided_at,finished_at,summary,
-               (SELECT COUNT(*) FROM proposal_steps s WHERE s.proposal_id=proposals.id)
+               (SELECT COUNT(*) FROM proposal_steps s WHERE s.proposal_id=proposals.id),
+               (SELECT routine_name FROM routine_runs r WHERE r.proposal_id=proposals.id),
+               COALESCE((SELECT auto FROM routine_runs r WHERE r.proposal_id=proposals.id),0)
              FROM proposals WHERE (?1 IS NULL OR token_id=?1) AND (?2 IS NULL OR status=?2)
              ORDER BY created_at DESC, rowid DESC LIMIT ?3",
         )?;
@@ -770,6 +804,8 @@ impl Store {
                     finished_at: r.get(7)?,
                     summary: r.get(8)?,
                     steps: r.get(9)?,
+                    routine: r.get(10)?,
+                    auto: r.get::<_, i64>(11)? != 0,
                 })
             },
         )?;
@@ -790,6 +826,7 @@ impl Store {
             pending: count("pending")?,
             running: count("running")? + count("approved")?,
             paused: paused(&db)?,
+            auto_unseen: crate::routines::auto_unseen(&db)?,
         })
     }
 
@@ -848,6 +885,12 @@ impl Store {
         )?;
         event(&tx, now, id, "rejected", "The person said no.")?;
         crate::journal::proposal_decided(&tx, id, crate::journal::Decision::Rejected, now);
+        crate::routines::run_broken(
+            &tx,
+            id,
+            "you said no to one of this routine's requests",
+            now,
+        )?;
         tx.commit()?;
         Ok(Decided {
             status: "rejected".into(),
@@ -865,98 +908,25 @@ impl Store {
     ) -> Result<Decided, DecideError> {
         let mut db = self.db();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        expire(&tx, now)?;
-        let Some(view) = load(&tx, id)? else {
-            return Err(DecideError::NotFound);
-        };
-        // The stored text must still hash to the digest the human saw.
-        let parts: Vec<_> = view
-            .steps
-            .iter()
-            .map(|s| {
-                let args = s.args.as_object().cloned().unwrap_or_default();
-                let digest = step_digest(&s.tool, &args, &s.preview);
-                (s.tool.clone(), args, s.why.clone(), digest)
-            })
-            .collect();
-        let recomputed = proposal_digest(&view.title, &view.reason, &view.sources, &parts);
-        let supplied = digest.unwrap_or("");
-        if !same_digest(supplied, &view.digest) || !same_digest(&recomputed, &view.digest) {
-            return Err(DecideError::Digest);
-        }
-        match view.status.as_str() {
-            "pending" => {}
-            "approved" | "running" | "done" | "partial" | "failed" => {
-                return Ok(Decided {
-                    status: view.status,
-                    repeated: true,
-                })
-            }
-            "expired" => return Err(DecideError::Expired),
-            other => return Err(DecideError::NotPending(other.to_string())),
-        }
-        if paused(&tx)? {
-            return Err(DecideError::Paused);
-        }
-        let active: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM tokens WHERE id=?1 AND revoked_at IS NULL",
-            [view.token_id],
-            |r| r.get(0),
-        )?;
-        if active == 0 {
-            return Err(DecideError::TokenRevoked);
-        }
-        let mut remove = remove.to_vec();
-        remove.sort_unstable();
-        let before = remove.len();
-        remove.dedup();
-        if before != remove.len()
-            || remove
-                .iter()
-                .any(|idx| !view.steps.iter().any(|s| s.idx == *idx))
-            || remove.len() >= view.steps.len()
-        {
-            return Err(DecideError::Steps);
-        }
-        for idx in &remove {
-            tx.execute(
-                "UPDATE proposal_steps SET status='removed' WHERE proposal_id=?1 AND idx=?2",
-                params![id, idx],
-            )?;
-        }
-        tx.execute(
-            "UPDATE proposals SET status='approved', decided_at=?2 WHERE id=?1 AND status='pending'",
-            params![id, now],
-        )?;
-        let detail = if remove.is_empty() {
-            "Approved as proposed.".to_string()
-        } else {
-            format!("Approved with {} step(s) removed.", remove.len())
-        };
-        event(&tx, now, id, "approved", &detail)?;
-        crate::journal::proposal_decided(
-            &tx,
-            id,
-            crate::journal::Decision::Approved { removed: &remove },
-            now,
-        );
+        let decided = approve_in(&tx, id, digest, remove, now, Actor::Person)?;
         tx.commit()?;
-        Ok(Decided {
-            status: "approved".into(),
-            repeated: false,
-        })
+        Ok(decided)
     }
 
     /// Take the oldest approved proposal, unless one is already running.
     pub fn claim_next(&self, now: i64) -> rusqlite::Result<Option<Run>> {
         let mut db = self.db();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // A run a routine approved by itself is checked again at the last moment: if auto-run was
+        // switched off, paused or the routine changed since, it goes back to waiting for a person.
+        crate::routines::return_unallowed(&tx, None, now)?;
         let busy: i64 = tx.query_row(
             "SELECT COUNT(*) FROM proposals WHERE status='running'",
             [],
             |r| r.get(0),
         )?;
         if busy > 0 {
+            tx.commit()?;
             return Ok(None);
         }
         let id: Option<String> = tx
@@ -967,6 +937,7 @@ impl Store {
             )
             .optional()?;
         let Some(id) = id else {
+            tx.commit()?;
             return Ok(None);
         };
         tx.execute(
@@ -1089,6 +1060,7 @@ impl Store {
             "A person requested undo for the Planning Center lengths.",
         )?;
         crate::journal::step_undone(&tx, id, tool);
+        crate::routines::run_undone(&tx, id, now)?;
         tx.commit()?;
         Ok(Some(receipt))
     }
@@ -1109,12 +1081,22 @@ impl Store {
         summary: &str,
         now: i64,
     ) -> rusqlite::Result<()> {
-        let db = self.db();
-        db.execute(
+        let mut db = self.db();
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
             "UPDATE proposals SET status=?2, finished_at=?3, summary=?4 WHERE id=?1 AND status='running'",
             params![id, status.as_str(), now, clean_text(summary, RESULT_CHARS, false)],
         )?;
-        event(&db, now, id, "finished", status.as_str())
+        event(&tx, now, id, "finished", status.as_str())?;
+        if matches!(status, ProposalStatus::Failed | ProposalStatus::Partial) {
+            crate::routines::run_broken(
+                &tx,
+                id,
+                "this routine's last run did not finish cleanly",
+                now,
+            )?;
+        }
+        tx.commit()
     }
 
     /// Something a person approved that has not started yet.
@@ -1139,7 +1121,8 @@ impl Store {
     }
 
     pub fn set_paused(&self, value: bool, now: i64) -> rusqlite::Result<()> {
-        let db = self.db();
+        let mut db = self.db();
+        let db = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         db.execute(
             "INSERT INTO agent_state(key,value) VALUES ('paused',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             [if value { "1" } else { "0" }],
@@ -1156,7 +1139,11 @@ impl Store {
                 }
             ],
         )?;
-        Ok(())
+        if value {
+            // A run a routine approved that has not started waits for a person instead.
+            crate::routines::return_unallowed(&db, None, now)?;
+        }
+        db.commit()
     }
 
     /// Lazy expiry on a timer, plus retention.
@@ -1185,7 +1172,7 @@ impl Store {
     }
 }
 
-fn paused(db: &Connection) -> rusqlite::Result<bool> {
+pub(crate) fn paused(db: &Connection) -> rusqlite::Result<bool> {
     Ok(db
         .query_row(
             "SELECT value FROM agent_state WHERE key='paused'",
@@ -1194,6 +1181,131 @@ fn paused(db: &Connection) -> rusqlite::Result<bool> {
         )
         .optional()?
         .is_some_and(|v| v == "1"))
+}
+
+/// Who approves. A routine is never a person and never an AI token: it is recorded as such.
+#[derive(Clone, Copy)]
+pub(crate) enum Actor<'a> {
+    Person,
+    Routine(&'a str),
+}
+
+/// The one approval path, for a person and for a routine's guarded auto-run alike: the stored
+/// text must still hash to the digest, the token must still be valid, and nothing is paused.
+pub(crate) fn approve_in(
+    tx: &Connection,
+    id: &str,
+    digest: Option<&str>,
+    remove: &[i64],
+    now: i64,
+    actor: Actor<'_>,
+) -> Result<Decided, DecideError> {
+    expire(tx, now)?;
+    let Some(view) = load(tx, id)? else {
+        return Err(DecideError::NotFound);
+    };
+    // The stored text must still hash to the digest the human saw.
+    let parts: Vec<_> = view
+        .steps
+        .iter()
+        .map(|s| {
+            let args = s.args.as_object().cloned().unwrap_or_default();
+            let digest = step_digest(&s.tool, &args, &s.preview);
+            (s.tool.clone(), args, s.why.clone(), digest)
+        })
+        .collect();
+    let recomputed = proposal_digest(&view.title, &view.reason, &view.sources, &parts);
+    let supplied = digest.unwrap_or("");
+    if !same_digest(supplied, &view.digest) || !same_digest(&recomputed, &view.digest) {
+        return Err(DecideError::Digest);
+    }
+    match view.status.as_str() {
+        "pending" => {}
+        "approved" | "running" | "done" | "partial" | "failed" => {
+            return Ok(Decided {
+                status: view.status,
+                repeated: true,
+            })
+        }
+        "expired" => return Err(DecideError::Expired),
+        other => return Err(DecideError::NotPending(other.to_string())),
+    }
+    if paused(tx)? {
+        return Err(DecideError::Paused);
+    }
+    let active: i64 = tx.query_row(
+        "SELECT COUNT(*) FROM tokens WHERE id=?1 AND revoked_at IS NULL",
+        [view.token_id],
+        |r| r.get(0),
+    )?;
+    if active == 0 {
+        return Err(DecideError::TokenRevoked);
+    }
+    let mut remove = remove.to_vec();
+    remove.sort_unstable();
+    let before = remove.len();
+    remove.dedup();
+    if before != remove.len()
+        || remove
+            .iter()
+            .any(|idx| !view.steps.iter().any(|s| s.idx == *idx))
+        || remove.len() >= view.steps.len()
+    {
+        return Err(DecideError::Steps);
+    }
+    for idx in &remove {
+        tx.execute(
+            "UPDATE proposal_steps SET status='removed' WHERE proposal_id=?1 AND idx=?2",
+            params![id, idx],
+        )?;
+    }
+    tx.execute(
+        "UPDATE proposals SET status='approved', decided_at=?2 WHERE id=?1 AND status='pending'",
+        params![id, now],
+    )?;
+    let detail = match actor {
+        Actor::Routine(routine) => {
+            format!(
+                "Approved automatically by your routine ({}).",
+                routine_label(tx, routine)
+            )
+        }
+        Actor::Person if remove.is_empty() => "Approved as proposed.".to_string(),
+        Actor::Person => format!("Approved with {} step(s) removed.", remove.len()),
+    };
+    event(tx, now, id, "approved", &detail)?;
+    match actor {
+        Actor::Person => {
+            crate::journal::proposal_decided(
+                tx,
+                id,
+                crate::journal::Decision::Approved { removed: &remove },
+                now,
+            );
+            if !remove.is_empty() {
+                crate::routines::run_broken(
+                    tx,
+                    id,
+                    "you removed a step from one of this routine's requests",
+                    now,
+                )?;
+            }
+        }
+        Actor::Routine(_) => {
+            crate::journal::proposal_decided(tx, id, crate::journal::Decision::Auto, now);
+        }
+    }
+    Ok(Decided {
+        status: "approved".into(),
+        repeated: false,
+    })
+}
+
+fn routine_label(db: &Connection, id: &str) -> String {
+    db.query_row("SELECT name FROM routines WHERE id=?1", [id], |r| {
+        r.get::<_, String>(0)
+    })
+    .unwrap_or_else(|_| "removed".into())
 }
 
 fn finish_unrun(

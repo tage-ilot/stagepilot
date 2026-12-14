@@ -479,13 +479,15 @@ struct NewRow<'a> {
     template: &'a Template,
     outcome: Outcome,
     edited: bool,
+    /// A routine approved it by itself (counted as approved as shown).
+    auto: bool,
     context: &'a Context,
 }
 
 fn insert(db: &Connection, row: &NewRow<'_>, cap: usize) -> rusqlite::Result<()> {
     db.execute(
-        "INSERT INTO habit_journal(ts,day,source,proposal_id,tool,shape,vals,tpl,outcome,edited,svc,weekday,bucket,tokens)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
+        "INSERT INTO habit_journal(ts,day,source,proposal_id,tool,shape,vals,tpl,outcome,edited,svc,weekday,bucket,tokens,auto)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
         params![
             row.ts,
             row.context.day,
@@ -501,6 +503,7 @@ fn insert(db: &Connection, row: &NewRow<'_>, cap: usize) -> rusqlite::Result<()>
             row.context.weekday,
             row.context.bucket.as_str(),
             json!(row.context.tokens).to_string(),
+            row.auto,
         ],
     )?;
     trim(db, row.ts, cap)
@@ -521,7 +524,11 @@ fn trim(db: &Connection, now: i64, cap: usize) -> rusqlite::Result<()> {
 
 #[derive(Clone, Copy)]
 pub(crate) enum Decision<'a> {
-    Approved { removed: &'a [i64] },
+    Approved {
+        removed: &'a [i64],
+    },
+    /// A routine approved it by itself under the rules a person switched on.
+    Auto,
     Rejected,
     Expired,
 }
@@ -573,7 +580,7 @@ pub(crate) fn proposal_decided(db: &Connection, id: &str, decision: Decision<'_>
                 Decision::Approved { removed } if removed.contains(&idx) => {
                     (Outcome::Removed, true)
                 }
-                Decision::Approved { .. } => (Outcome::Approved, false),
+                Decision::Approved { .. } | Decision::Auto => (Outcome::Approved, false),
                 Decision::Rejected => (Outcome::Rejected, false),
                 Decision::Expired => (Outcome::Expired, false),
             };
@@ -586,12 +593,24 @@ pub(crate) fn proposal_decided(db: &Connection, id: &str, decision: Decision<'_>
                     template: &template,
                     outcome,
                     edited,
+                    auto: matches!(decision, Decision::Auto),
                     context: &context,
                 },
                 MAX_ROWS,
             )?;
         }
         Ok(())
+    });
+}
+
+/// A routine's approval was taken back before anything ran: it was never a decision about the habit.
+pub(crate) fn proposal_unapproved(db: &Connection, id: &str) {
+    best_effort(db, |db| {
+        db.execute(
+            "DELETE FROM habit_journal WHERE proposal_id=?1 AND auto=1",
+            [id],
+        )
+        .map(|_| ())
     });
 }
 
@@ -687,6 +706,7 @@ impl Store {
                 template: &template,
                 outcome: Outcome::Manual,
                 edited: false,
+                auto: false,
                 context: action.context,
             },
             cap,
@@ -739,6 +759,16 @@ impl Store {
             "{:?}",
             self.journal_rows(now_for_test()).unwrap_or_default()
         )
+    }
+
+    /// Tests only: how many journal rows were written for a routine's automatic approval.
+    #[doc(hidden)]
+    pub fn journal_auto_count_for_test(&self) -> i64 {
+        self.db()
+            .query_row("SELECT COUNT(*) FROM habit_journal WHERE auto=1", [], |r| {
+                r.get(0)
+            })
+            .unwrap_or(-1)
     }
 
     pub fn journal_count(&self) -> rusqlite::Result<i64> {
@@ -1116,6 +1146,7 @@ mod tests {
             let created = store
                 .create_proposal(
                     NewProposal {
+                        routine: None,
                         token_id: 1,
                         agent_name: "AI".into(),
                         title: format!("Title {EMAIL}"),
@@ -1283,6 +1314,7 @@ mod tests {
             let created = store
                 .create_proposal(
                     NewProposal {
+                        routine: None,
                         token_id: 1,
                         agent_name: "AI".into(),
                         title: "t".into(),

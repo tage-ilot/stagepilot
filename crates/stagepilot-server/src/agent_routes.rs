@@ -1,7 +1,7 @@
 //! Local Agent Access REST transport. Agent auth and human admin auth are disjoint.
 
 use crate::{
-    agent_habits, agent_lengths,
+    agent_habits, agent_lengths, agent_routines,
     agent_setup::{RuntimeSteps, UPDATE_LENGTHS},
     agent_tools::{self, Ctx},
     app::{cookie_value, loopback, peer_of, COOKIE_NAME},
@@ -16,7 +16,7 @@ use axum::{
     http::{header, HeaderMap, HeaderValue, StatusCode},
     middleware::Next,
     response::{IntoResponse, Response},
-    routing::{any, delete, get, post, put},
+    routing::{any, delete, get, patch, post, put},
     Extension, Json, Router,
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -140,6 +140,30 @@ pub(crate) fn routes() -> Router<Rt> {
             "/api/v1/agent-admin/preferences/{key}",
             put(put_preference).delete(delete_preference),
         )
+        .route(
+            "/api/v1/agent-admin/routines",
+            get(agent_routines::list).post(agent_routines::create),
+        )
+        .route(
+            "/api/v1/agent-admin/routines/global",
+            put(agent_routines::set_global),
+        )
+        .route(
+            "/api/v1/agent-admin/routines/seen",
+            post(agent_routines::seen),
+        )
+        .route(
+            "/api/v1/agent-admin/routines/{id}",
+            patch(agent_routines::update).delete(agent_routines::remove),
+        )
+        .route(
+            "/api/v1/agent-admin/routines/{id}/variable",
+            put(agent_routines::set_variable),
+        )
+        .route(
+            "/api/v1/agent-admin/routines/{id}/auto-run",
+            put(agent_routines::set_auto_run),
+        )
         .route("/api/v1/agent-admin/bridge.mjs", get(bridge))
 }
 
@@ -182,7 +206,7 @@ fn bearer(headers: &HeaderMap) -> Option<Option<&str>> {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct Failure(u16, &'static str);
+pub(crate) struct Failure(pub(crate) u16, pub(crate) &'static str);
 
 impl IntoResponse for Failure {
     fn into_response(self) -> Response {
@@ -195,9 +219,9 @@ const ADMIN_AUTH: Failure = Failure(
     401,
     "Dashboard PIN session or local desktop credential required.",
 );
-const UNAVAILABLE: Failure = Failure(503, "Agent Access is unavailable.");
-const INVALID: Failure = Failure(400, "Invalid Agent Access input.");
-const NOT_FOUND: Failure = Failure(404, "Not Found");
+pub(crate) const UNAVAILABLE: Failure = Failure(503, "Agent Access is unavailable.");
+pub(crate) const INVALID: Failure = Failure(400, "Invalid Agent Access input.");
+pub(crate) const NOT_FOUND: Failure = Failure(404, "Not Found");
 
 pub(crate) fn limited() -> Response {
     let mut response = Failure(429, "Too many Agent Access requests.").into_response();
@@ -225,8 +249,14 @@ pub(crate) async fn reject_misplaced_bearer(request: Request, next: Next) -> Res
 }
 
 fn human(rt: &Runtime, request: &Request) -> bool {
+    human_via(rt, request).is_some()
+}
+
+/// How a person proved who they are: a dashboard sign-in, or the desktop app. `None` for anyone
+/// else, and always `None` when the request carries an agent bearer.
+pub(crate) fn human_via(rt: &Runtime, request: &Request) -> Option<&'static str> {
     if bearer(request.headers()).is_some() {
-        return false;
+        return None;
     }
     if rt
         .settings_service
@@ -235,13 +265,14 @@ fn human(rt: &Runtime, request: &Request) -> bool {
             .sessions
             .valid(cookie_value(request.headers(), COOKIE_NAME).as_deref())
     {
-        return true;
+        return Some("dashboard");
     }
-    loopback(peer_of(request)) && rt.agent.desktop.as_ref().is_some_and(|expected| {
+    (loopback(peer_of(request)) && rt.agent.desktop.as_ref().is_some_and(|expected| {
         let values = request.headers().get_all(DESKTOP_HEADER);
         let mut values = values.iter();
         matches!((values.next(), values.next()), (Some(value), None) if expected.matches(value.as_bytes()))
-    })
+    }))
+    .then_some("desktop app")
 }
 
 pub(crate) async fn on_store<T: Send + 'static>(
@@ -404,7 +435,7 @@ pub(crate) async fn read_json_body(request: Request, cap: usize) -> Result<Bytes
         .map_err(|_| Failure(413, "Agent Access request body is too large or unreadable."))
 }
 
-async fn payload<T: DeserializeOwned>(request: Request) -> Result<T, Failure> {
+pub(crate) async fn payload<T: DeserializeOwned>(request: Request) -> Result<T, Failure> {
     serde_json::from_slice(&read_json_body(request, MAX_BODY).await?).map_err(|_| INVALID)
 }
 

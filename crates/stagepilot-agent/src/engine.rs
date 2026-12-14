@@ -206,6 +206,20 @@ pub async fn propose(
     args: Map<String, Value>,
     at: i64,
 ) -> Result<Proposed, Refusal> {
+    propose_with(store, steps, token_id, agent_name, args, at, None).await
+}
+
+/// The same path as [`propose`], for a request made from a routine: the routine and its version
+/// are recorded with the request when it is created. Nothing here approves it.
+pub async fn propose_with(
+    store: &Store,
+    steps: &dyn SetupSteps,
+    token_id: i64,
+    agent_name: &str,
+    args: Map<String, Value>,
+    at: i64,
+    routine: Option<crate::routines::RoutineRef>,
+) -> Result<Proposed, Refusal> {
     let invalid = |text: &str| Refusal::Invalid(text.to_string());
     let input: ProposeIn = serde_json::from_value(Value::Object(args)).map_err(|_| {
         invalid("Send {title, reason, sources: [{label, kind, when?, excerpt?}], steps: [{tool, args, why}]} and nothing else.")
@@ -294,6 +308,7 @@ pub async fn propose(
                 reason: reason_text,
                 sources,
                 steps: prepared,
+                routine,
             },
             at,
         )
@@ -1284,6 +1299,7 @@ mod tests {
             store
                 .create_proposal(
                     NewProposal {
+                        routine: None,
                         token_id: 1,
                         agent_name: "A".into(),
                         title: format!("t{n}"),
