@@ -845,7 +845,7 @@ pub(crate) async fn decide(
                 409,
                 "Too many apps are connected. Remove one before adding another.",
             ),
-            DecisionError::Store => http_error(503, "Agent Access is unavailable."),
+            DecisionError::Store => return Err(UNAVAILABLE),
         }
         .into_response()),
     }
