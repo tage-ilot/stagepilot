@@ -223,6 +223,9 @@ async fn raw(
     )
 }
 
+#[path = "support/agent.rs"]
+mod agent;
+
 const PREVIEW: &str = "/api/v1/propresenter-link/add-songs/preview";
 const APPLY: &str = "/api/v1/propresenter-link/add-songs/apply";
 
@@ -1327,7 +1330,15 @@ async fn the_title_inputs_are_checked_too() {
     bad(TITLES, json!({"titles": [5]})).await;
     bad(TITLES, json!({"titles": ["bell\u{7}"]})).await;
     bad(TITLES, json!({"titles": ["x".repeat(121)]})).await;
-    bad(TITLES, json!({"titles": vec!["x"; 61]})).await;
+    let (code, too_many) = call(
+        &w.app,
+        "POST",
+        TITLES,
+        Some(json!({"titles": vec!["x"; 61]})),
+    )
+    .await;
+    assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(too_many["detail"], "titles must have 1 to 60 song titles.");
     bad(TITLES, json!({"titles": ["A"], "path": "/etc"})).await;
     bad(
         PREVIEW,
@@ -1533,4 +1544,272 @@ async fn a_song_that_needs_a_choice_is_continued_through_a_second_preview_and_ap
         files.contains(&"Songs / Alpha.pro") && files.iter().all(|f| f.starts_with("Songs / ")),
         "{files:?}"
     );
+}
+
+const AGENT_ADD: &str = "add_songs_to_propresenter_playlist";
+
+#[tokio::test]
+async fn agent_add_songs_approves_the_worship_section_and_reports_each_song() {
+    let w = world(Loading::AfterReads(1)).await;
+    let (cookie, bearer) = agent::token(&w.app, &w.rt, "propose").await;
+    let helper_canary = "CANARY_AGENT_ADD_HELPER_KEY";
+    w.rt.playback_library.set_key_for_test(helper_canary);
+    let mut args = ask(&w, &[11, 12, 13], worship());
+    // Unknown source picks never affect the job; even their human view must redact credentials.
+    args["sources"] = json!({"unused": format!("Bearer {helper_canary}")});
+    let (code, made) = agent::propose(&w.app, &bearer, AGENT_ADD, args).await;
+    assert_eq!(code, StatusCode::OK, "{made}");
+    assert!(made["steps"][0]["summary"]
+        .as_str()
+        .unwrap()
+        .contains("Worship"));
+    assert_eq!(made["steps"][0]["changes"].as_array().unwrap().len(), 3);
+    assert!(made["steps"][0]["warnings"]
+        .to_string()
+        .contains("45 seconds"));
+    assert!(w.api.puts().is_empty() && w.host.imports().is_empty());
+    let id = agent::approve(&w.app, &cookie, &made).await;
+    let human = agent::finish(&w.app, &cookie, &id).await;
+    let (code, seen) = agent::tool(&w.app, &bearer, "get_proposal", json!({"id": id})).await;
+    assert_eq!(code, StatusCode::OK, "{seen}");
+    assert_eq!(seen["status"], "done", "{seen}");
+    assert_eq!(seen["steps"][0]["result"], human["steps"][0]["result"]);
+    let report = &seen["steps"][0]["result"];
+    assert!(report["undo"].as_str().unwrap().contains("cannot undo"));
+    assert_eq!(
+        report["songs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["status"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["added", "added", "added"]
+    );
+    let stored = w.api.stored(&w.playlist);
+    let names: Vec<_> = stored
+        .iter()
+        .map(|i| i["id"]["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "Welcome",
+            "Alpha",
+            "Worship",
+            "Alpha (1)",
+            "Delta (1)",
+            "Beta (1)",
+            "Message"
+        ]
+    );
+    let (undo, _) = agent::request(
+        &w.app,
+        "POST",
+        &format!("{}/proposals/{id}/undo", agent::ADMIN),
+        Some(&cookie),
+        None,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(undo, StatusCode::CONFLICT);
+    assert!(!json!([made, human, seen])
+        .to_string()
+        .contains(helper_canary));
+}
+
+#[tokio::test]
+async fn agent_add_songs_refuses_a_missing_header_or_blocked_song_before_approval() {
+    let w = world(Loading::Immediately).await;
+    let (cookie, bearer) = agent::token(&w.app, &w.rt, "propose").await;
+    for (args, why) in [
+        (
+            ask(&w, &[11], json!({"after_header":"Missing Header"})),
+            "Missing Header",
+        ),
+        (
+            json!({"playlist_id":w.playlist, "titles":["Beta", "Missing Song"], "place":"end"}),
+            "Missing Song",
+        ),
+    ] {
+        let (code, result) = agent::propose(&w.app, &bearer, AGENT_ADD, args).await;
+        assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY, "{result}");
+        assert!(result["detail"].as_str().unwrap().contains(why), "{result}");
+    }
+    let (_, summary) = agent::request(
+        &w.app,
+        "GET",
+        &format!("{}/proposals/summary", agent::ADMIN),
+        Some(&cookie),
+        None,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(summary["pending"], 0);
+    assert!(w.api.puts().is_empty() && w.host.imports().is_empty());
+}
+
+#[tokio::test]
+async fn agent_add_songs_stales_on_removed_song_renamed_playlist_and_live_layer() {
+    for change in ["song", "rename", "layer"] {
+        let w = world(Loading::Immediately).await;
+        let (cookie, bearer) = agent::token(&w.app, &w.rt, "propose").await;
+        let (code, made) =
+            agent::propose(&w.app, &bearer, AGENT_ADD, ask(&w, &[11], worship())).await;
+        assert_eq!(code, StatusCode::OK, "{made}");
+        let renamed_api = Arc::new(FakeApi::new(w.host.clone(), Loading::Immediately));
+        let reason = match change {
+            "song" => {
+                w.rt.propresenter_add_songs
+                    .set_plan_for_test(Some(lib_plan(vec![lib_song(
+                        12,
+                        Some(2002),
+                        1,
+                        "Delta",
+                        &["Intro", "Chorus"],
+                    )])));
+                "not in Playback"
+            }
+            "rename" => {
+                let id =
+                    renamed_api.add_playlist("Sunday renamed", None, w.api.stored(&w.playlist));
+                assert_eq!(id, w.playlist);
+                w.rt.propresenter_add_songs
+                    .set_api_for_test(Some(renamed_api.clone()));
+                "changed"
+            }
+            _ => {
+                w.api.set_layers(Layers {
+                    slide: true,
+                    ..Layers::default()
+                });
+                "showing slides"
+            }
+        };
+        let id = agent::approve(&w.app, &cookie, &made).await;
+        let view = agent::finish(&w.app, &cookie, &id).await;
+        assert_eq!(view["steps"][0]["status"], "stale", "{change}: {view}");
+        assert!(
+            view["steps"][0]["result"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(reason),
+            "{change}: {view}"
+        );
+        assert!(
+            w.api.puts().is_empty() && renamed_api.puts().is_empty() && w.host.imports().is_empty()
+        );
+        assert!(w.host.file("Playback", "Alpha (1).pro").is_none());
+    }
+}
+
+#[tokio::test]
+async fn agent_finds_titles_with_a_read_token_but_cannot_see_or_propose_either_write_step() {
+    let w = world(Loading::Immediately).await;
+    let host = FakeHost::new()
+        .with_file("Songs", "Alpha.pro", &song_file("Alpha", 1001, 0xA1000000))
+        .with_file("Songs", "Beta.pro", &song_file("Beta", 1002, 0xB2000000))
+        .with_file("Songs", "B.eta.pro", &song_file("Beta", 2222, 0xB6000000));
+    w.rt.propresenter_link
+        .set_local_host_for_test(Arc::new(host));
+    let (_, reader) = agent::token(&w.app, &w.rt, "read").await;
+    let (code, titles) = agent::tool(
+        &w.app,
+        &reader,
+        "find_propresenter_songs",
+        json!({"titles":["Beta","Alpha","Nowhere"]}),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{titles}");
+    assert_eq!(
+        titles["titles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["state"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["several", "found", "missing"]
+    );
+    let (code, _) = agent::tool(
+        &w.app,
+        &reader,
+        "find_propresenter_songs",
+        json!({"titles": vec!["A"; 26]}),
+    )
+    .await;
+    assert!(code.is_client_error());
+    let (_, tools) = agent::request(
+        &w.app,
+        "GET",
+        agent::TOOLS,
+        None,
+        Some(&reader),
+        Value::Null,
+    )
+    .await;
+    let (_, capabilities) = agent::tool(&w.app, &reader, "list_capabilities", json!({})).await;
+    for step in [AGENT_ADD, "update_planning_center_song_lengths"] {
+        assert!(!tools.to_string().contains(step) && !capabilities.to_string().contains(step));
+        assert_eq!(
+            agent::propose(&w.app, &reader, step, json!({})).await.0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            agent::tool(&w.app, &reader, step, json!({})).await.0,
+            StatusCode::NOT_FOUND
+        );
+    }
+    assert!(!tools.to_string().contains("propose_setup"));
+    assert!(w.api.puts().is_empty());
+}
+
+#[tokio::test]
+async fn agent_get_proposal_shows_job_progress_and_the_actual_final_refusal() {
+    let w = world(Loading::AfterReads(12)).await;
+    w.rt.propresenter_add_songs.set_timing_for_test(Timing {
+        poll: Duration::from_millis(750),
+        select_after: Duration::from_secs(15),
+        give_up: Duration::from_secs(25),
+        ..Timing::quick()
+    });
+    w.api.fail_put(Some(ApiError::NotFound));
+    let before = w.api.stored(&w.playlist);
+    let (cookie, bearer) = agent::token(&w.app, &w.rt, "propose").await;
+    let (code, made) = agent::propose(&w.app, &bearer, AGENT_ADD, ask(&w, &[11], worship())).await;
+    assert_eq!(code, StatusCode::OK, "{made}");
+    let id = agent::approve(&w.app, &cookie, &made).await;
+    let progress = tokio::time::timeout(Duration::from_secs(9), async {
+        loop {
+            let (code, seen) = agent::tool(&w.app, &bearer, "get_proposal", json!({"id":id})).await;
+            assert_eq!(code, StatusCode::OK, "{seen}");
+            let message = seen["steps"][0]["result"]["message"]
+                .as_str()
+                .unwrap_or_default();
+            if seen["status"] == "running" && !message.is_empty() && message != "Still running." {
+                break message.to_owned();
+            }
+            assert!(
+                matches!(seen["status"].as_str(), Some("approved" | "running")),
+                "{seen}"
+            );
+            tokio::time::sleep(Duration::from_millis(125)).await;
+        }
+    })
+    .await
+    .expect("the proposal did not receive progress from the ProPresenter job");
+    assert!(
+        progress.to_lowercase().contains("read") || progress.to_lowercase().contains("load"),
+        "{progress}"
+    );
+    let view = agent::finish(&w.app, &cookie, &id).await;
+    assert_eq!(view["status"], "failed", "{view}");
+    let result = &view["steps"][0]["result"];
+    assert!(
+        result["message"]
+            .as_str()
+            .unwrap()
+            .contains("ProPresenter refused the new playlist (404)"),
+        "{result}"
+    );
+    assert_eq!(result["songs"][0]["status"], "failed");
+    assert_eq!(w.api.stored(&w.playlist), before);
 }

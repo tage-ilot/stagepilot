@@ -61,7 +61,7 @@ pub(crate) fn specs() -> Vec<ToolSpec> {
         ToolSpec::setup(
             PROPOSE,
             "Propose setup",
-            "Prepare setup for the user to approve. Nothing changes until they approve it in StagePilot (Open StagePilot > AI requests). Steps: select_planning_center_plan {plan_id | date, service_type_id?}, reload_service_plan {}, set_auto_presenter {enabled}, choose_playback_setlist {setlist_id | null}. Every step is checked now; if one cannot work the whole proposal is refused with the reason, so correct it and propose again. Say where each idea came from in sources. Text you pass is shown to the user as plain text.",
+            "Prepare setup for the user to approve. Nothing changes until they approve it in StagePilot (Open StagePilot > AI requests). Steps: select_planning_center_plan {plan_id | date, service_type_id?}, reload_service_plan {}, set_auto_presenter {enabled}, choose_playback_setlist {setlist_id | null}, add_songs_to_propresenter_playlist {playlist_id, one of titles, setlist_song_ids or content_ids, after_header or place: end, sources?, fallbacks?}, update_planning_center_song_lengths {category_id?}. Every step is checked now; if one cannot work the whole proposal is refused with the reason, so correct it and propose again. Say where each idea came from in sources. Text you pass is shown to the user as plain text.",
             propose_schema,
             |ctx, caller, args| ctx.act(caller, PROPOSE, args),
         ),
@@ -134,9 +134,11 @@ pub(crate) async fn act(
                     let mut body = json!({
                         "proposal_id": made.view.id,
                         "status": made.view.status,
-                        "steps": made.view.steps.iter().map(|s| json!({
-                            "idx": s.idx, "summary": s.summary, "warnings": s.warnings,
-                        })).collect::<Vec<_>>(),
+                        "steps": made.view.steps.iter().map(|s| {
+                            let mut view = json!({"idx": s.idx, "summary": s.summary, "warnings": s.warnings});
+                            if !s.changes.is_empty() { view["changes"] = json!(s.changes); }
+                            view
+                        }).collect::<Vec<_>>(),
                         "digest": made.digest,
                         "expires_at": made.view.expires_at,
                         "how_to_approve": HOW_TO_APPROVE,

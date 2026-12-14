@@ -1100,7 +1100,10 @@ fn plan_lengths(rt: &Runtime, config: &PlaybackApiSettings) -> Vec<Option<f64>> 
 /// `scan_signature`: what the preview was computed from. A confirm only applies when nothing the
 /// preview depended on has changed since.
 fn scan_signature(rt: &Runtime) -> String {
-    let c = rt.playback.config();
+    scan_signature_for(&rt.playback.config())
+}
+
+fn scan_signature_for(c: &PlaybackApiSettings) -> String {
     let mut parts = vec![
         json!(c.song_order),
         json!(c.song_lengths),
@@ -1121,24 +1124,10 @@ fn scan_signature(rt: &Runtime) -> String {
 }
 
 async fn preview_lengths(State(rt): State<Rt>) -> Json {
-    if let Some(reason) = update_reason(&rt) {
-        return http_error(409, &reason);
-    }
-    let config = rt.playback.config();
-    let category = config
-        .planning_center_update_service_type_id
-        .clone()
-        .or_else(|| {
-            rt.settings_service
-                .snapshot()
-                .planning_center
-                .service_type_id
-        })
-        .filter(|c| !c.is_empty());
-    let Some(category) = category else {
-        return http_error(409, "Choose a Planning Center category first.");
+    let (category, lengths, _) = match length_input(&rt, None) {
+        Ok(input) => input,
+        Err(error) => return length_failure(error),
     };
-    let lengths = plan_lengths(&rt, &config);
     match rt
         .lengths
         .preview(&category, &lengths, &scan_signature(&rt))
@@ -1149,12 +1138,38 @@ async fn preview_lengths(State(rt): State<Rt>) -> Json {
     }
 }
 
+pub(crate) fn length_input(
+    rt: &Runtime,
+    category_id: Option<String>,
+) -> Result<(String, Vec<Option<f64>>, String), LengthError> {
+    if let Some(reason) = update_reason(rt) {
+        return Err(LengthError::Value(reason));
+    }
+    let config = rt.playback.config();
+    let category = category_id
+        .or_else(|| config.planning_center_update_service_type_id.clone())
+        .or_else(|| {
+            rt.settings_service
+                .snapshot()
+                .planning_center
+                .service_type_id
+        })
+        .filter(|c| !c.is_empty());
+    let category = category
+        .ok_or_else(|| LengthError::Value("Choose a Planning Center category first.".into()))?;
+    Ok((
+        category,
+        plan_lengths(rt, &config),
+        scan_signature_for(&config),
+    ))
+}
+
 /// Marks Playback as "Planning Center is being changed" (blocks a rescan and settings edits)
 /// for as long as a write or restore runs, even if the request is dropped half-way.
-struct LengthsRunning<'a>(&'a Runtime);
+pub(crate) struct LengthsRunning<'a>(&'a Runtime);
 
 impl<'a> LengthsRunning<'a> {
-    fn start(rt: &'a Runtime) -> Self {
+    pub(crate) fn start(rt: &'a Runtime) -> Self {
         rt.playback.set_lengths_running(true);
         Self(rt)
     }
@@ -1175,32 +1190,46 @@ async fn confirm_lengths(State(rt): State<Rt>, body: Bytes) -> Json {
         return http_error(409, &reason);
     }
     let signature = scan_signature(&rt);
-    // The write is only allowed while the scan, the arrangement and the category are still the
-    // ones the preview used, and while Playback is not playing.
-    let allowed = {
-        let rt = Arc::downgrade(&rt);
-        let signature = signature.clone();
-        Arc::new(move || {
-            rt.upgrade().is_some_and(|rt| {
-                !rt.playback.mapper_stale()
-                    && !matches!(
-                        rt.playback.discovery_snapshot().state.as_str(),
-                        "running" | "failed"
-                    )
-                    && scan_signature(&rt) == signature
-                    && !rt.playback.status().heartbeat.is_some_and(|h| h.playing)
-            })
-        })
-    };
-    rt.lengths.set_write_allowed(allowed);
+    let allowed = length_write_guard(&rt, signature.clone());
     let outcome = {
         let _running = LengthsRunning::start(&rt);
-        rt.lengths.confirm(&token, &signature).await
+        rt.lengths
+            .confirm_with_guard(&token, &signature, allowed)
+            .await
     };
     match outcome {
         Ok(()) => ok(status_json(&rt)),
         Err(error) => length_failure(error),
     }
+}
+
+/// The write is only allowed while the scan, arrangement and category match the preview.
+pub(crate) fn length_write_guard(
+    rt: &Rt,
+    signature: String,
+) -> Arc<dyn Fn() -> bool + Send + Sync> {
+    let rt = Arc::downgrade(rt);
+    Arc::new(move || {
+        rt.upgrade().is_some_and(|rt| {
+            !rt.playback.mapper_stale()
+                && !matches!(
+                    rt.playback.discovery_snapshot().state.as_str(),
+                    "running" | "failed"
+                )
+                && scan_signature(&rt) == signature
+                && !rt.playback.status().heartbeat.is_some_and(|h| h.playing)
+        })
+    })
+}
+
+pub(crate) fn restore_allowed(rt: &Runtime) -> Result<(), &'static str> {
+    if busy(rt) {
+        return Err("Wait for the scan or Planning Center changes to finish.");
+    }
+    if rt.playback.status().heartbeat.is_some_and(|h| h.playing) {
+        return Err("Stop Playback before restoring Planning Center times.");
+    }
+    Ok(())
 }
 
 async fn restore_lengths(State(rt): State<Rt>, body: Bytes) -> Json {
@@ -1214,14 +1243,8 @@ async fn restore_lengths(State(rt): State<Rt>, body: Bytes) -> Json {
             "Confirm restoring Planning Center times with {confirm: true}.",
         );
     }
-    if busy(&rt) {
-        return http_error(
-            409,
-            "Wait for the scan or Planning Center changes to finish.",
-        );
-    }
-    if rt.playback.status().heartbeat.is_some_and(|h| h.playing) {
-        return http_error(409, "Stop Playback before restoring Planning Center times.");
+    if let Err(reason) = restore_allowed(&rt) {
+        return http_error(409, reason);
     }
     {
         let _running = LengthsRunning::start(&rt);

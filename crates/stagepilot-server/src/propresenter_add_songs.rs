@@ -20,12 +20,18 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::Router;
+use serde::Serialize;
 use serde_json::{json, Map, Value};
+use stagepilot_agent::{
+    engine::{Job as AgentJob, JobPoll, StepError, StepOutcome},
+    proposals::{clean_text, sha, Preview},
+};
 use stagepilot_core::state::TimerStatus;
 use stagepilot_playback::library::{LibraryPlan, LibrarySong, LibraryState, MatchConfidence};
 use stagepilot_propresenter::link::add_songs::{
-    AddSongs, ApplyRefusal, ApplyReport, Event, Fallback, Guard, Place, PlanError, PlanRequest,
-    Prepared, Progress, Step, StepState, Timing, TitleFound, WantedSong, MAX_SONGS,
+    AddSongs, ApplyRefusal, ApplyReport, Event, Fallback, Guard, Place, Plan, PlanError,
+    PlanRequest, Prepared, Progress, SongAction, Step, StepState, Timing, TitleFound, WantedSong,
+    MAX_SONGS,
 };
 use stagepilot_propresenter::link::api::{ApiError, HttpApi, ProPresenterApi};
 use stagepilot_propresenter::link::status::LinkState;
@@ -902,12 +908,23 @@ async fn titles(State(rt): State<Rt>, body: Bytes) -> Json {
         Ok(map) => map,
         Err(error) => return error,
     };
-    let list = match map.get("titles").map(title_list) {
+    find_titles(&rt, map.get("titles"), MAX_SONGS).await
+}
+
+pub(crate) async fn find_titles(rt: &Rt, titles: Option<&Value>, max: usize) -> Json {
+    if max < MAX_SONGS
+        && titles
+            .and_then(Value::as_array)
+            .is_some_and(|list| list.len() > max)
+    {
+        return invalid(&format!("Send at most {max} titles."));
+    }
+    let list = match titles.map(title_list) {
         Some(Ok(list)) => list,
         Some(Err(error)) => return error,
         None => return invalid("Send titles."),
     };
-    let engine = match engine(&rt).await {
+    let engine = match engine(rt).await {
         Ok(engine) => engine,
         Err(error) => return error,
     };
@@ -945,14 +962,18 @@ async fn preview(State(rt): State<Rt>, body: Bytes) -> Json {
         Ok(asked) => asked,
         Err(error) => return error,
     };
-    let engine = match engine(&rt).await {
-        Ok(engine) => engine,
-        Err(error) => return error,
-    };
-    let songs = match songs_for(&rt, &asked.selection).await {
-        Ok(songs) => songs,
-        Err(error) => return error,
-    };
+    match preview_for(&rt, asked).await {
+        Ok((plan, stored)) => {
+            rt.propresenter_add_songs.remember(&plan.plan_id, stored);
+            ok(serde_json::to_value(&plan).unwrap_or(Value::Null))
+        }
+        Err(error) => error,
+    }
+}
+
+async fn preview_for(rt: &Rt, asked: PreviewBody) -> Result<(Plan, Stored), Json> {
+    let engine = engine(rt).await?;
+    let songs = songs_for(rt, &asked.selection).await?;
     let request = PlanRequest {
         songs,
         playlist_id: asked.playlist_id.clone(),
@@ -960,23 +981,21 @@ async fn preview(State(rt): State<Rt>, body: Bytes) -> Json {
         sources: asked.sources.clone(),
         fallbacks: asked.fallbacks.clone(),
     };
-    match engine.preview(&request).await {
-        Ok(made) => {
-            rt.propresenter_add_songs.remember(
-                &made.plan_id,
-                Stored {
-                    selection: asked.selection,
-                    playlist_id: asked.playlist_id,
-                    place: asked.place,
-                    sources: asked.sources,
-                    fallbacks: asked.fallbacks,
-                    at: Instant::now(),
-                },
-            );
-            ok(serde_json::to_value(&made).unwrap_or(Value::Null))
-        }
-        Err(error) => plan_error(&error),
-    }
+    let made = engine
+        .preview(&request)
+        .await
+        .map_err(|error| plan_error(&error))?;
+    Ok((
+        made,
+        Stored {
+            selection: asked.selection,
+            playlist_id: asked.playlist_id,
+            place: asked.place,
+            sources: asked.sources,
+            fallbacks: asked.fallbacks,
+            at: Instant::now(),
+        },
+    ))
 }
 
 /// `POST /api/v1/propresenter-link/add-songs/apply` `{plan_id, skip: [...]}`.
@@ -1019,6 +1038,17 @@ async fn apply(State(rt): State<Rt>, body: Bytes) -> Json {
             "That preview is too old or not known. Look at the preview again.",
         );
     };
+    apply_for(&rt, stored, plan_id, &skip, None).await
+}
+
+async fn apply_for(
+    rt: &Rt,
+    stored: Stored,
+    plan_id: String,
+    skip: &[String],
+    approved: Option<&str>,
+) -> Json {
+    let service = &rt.propresenter_add_songs;
     let job_id = uuid::Uuid::new_v4().simple().to_string();
     if !service.begin_job(&job_id) {
         return coded(
@@ -1028,7 +1058,17 @@ async fn apply(State(rt): State<Rt>, body: Bytes) -> Json {
         );
     }
     // From here every way out must give the place back.
-    let started = prepare(&rt, &stored, &plan_id, &skip).await;
+    let started = async {
+        let (engine, prepared) = prepare(rt, &stored, &plan_id, skip).await?;
+        if let Some(approved) = approved {
+            check_agent_plan(rt, &prepared.plan).await?;
+            if agent_plan_digest(&prepared.plan) != approved {
+                return Err(coded(409, "plan_changed", AGENT_PLAN_CHANGED));
+            }
+        }
+        Ok((engine, prepared))
+    }
+    .await;
     let (engine, prepared) = match started {
         Ok(started) => started,
         Err(error) => {
@@ -1125,12 +1165,254 @@ async fn prepare(
 
 /// `GET /api/v1/propresenter-link/add-songs/jobs/{id}`.
 async fn job(State(rt): State<Rt>, Path(id): Path<String>) -> Json {
+    job_for(&rt, &id)
+}
+
+fn job_for(rt: &Rt, id: &str) -> Json {
     if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
         return coded(404, "unknown_job", "No such job.");
     }
-    match rt.propresenter_add_songs.job_json(&id) {
+    match rt.propresenter_add_songs.job_json(id) {
         Some(job) => ok(job),
         None => coded(404, "unknown_job", "No such job."),
+    }
+}
+
+pub(crate) const AGENT_PLAN_CHANGED: &str = "The ProPresenter playlist, placement, or songs changed. Check them and ask the AI to propose again.";
+const NO_AGENT_UNDO: &str =
+    "StagePilot cannot undo an add-songs job. Check or edit the playlist in ProPresenter.";
+
+fn agent_error(response: Json) -> StepError {
+    StepError(
+        response.1["detail"]
+            .as_str()
+            .unwrap_or("ProPresenter could not prepare these songs.")
+            .to_owned(),
+    )
+}
+
+fn agent_request(args: &Map<String, Value>) -> Result<PreviewBody, StepError> {
+    parse_preview(&Bytes::from(
+        serde_json::to_vec(args).expect("JSON serializes"),
+    ))
+    .map_err(agent_error)
+}
+
+pub(crate) fn validate_agent_add(args: &Map<String, Value>) -> Result<(), StepError> {
+    agent_request(args).map(|_| ())
+}
+
+fn agent_plan_digest(plan: &Plan) -> String {
+    let songs: Vec<_> = plan.songs.iter().map(|s| json!({
+        "identity": [json!(s.ref_id), json!(s.title), json!(s.position), json!(s.content_id), json!(s.content_type_id)],
+        "action": s.action, "already": s.already_in_playlist, "file": s.file,
+        "source": s.source_file, "template": s.template_file, "import_as": s.import_as,
+        "via": s.via, "key": s.key, "mapping": s.mapping,
+    })).collect();
+    // No plan_id, preflight timing, external version or advice in the content identity.
+    sha(&json!({"playlist": plan.playlist, "songs": songs}).to_string())
+}
+
+async fn check_agent_plan(rt: &Rt, plan: &Plan) -> Result<(), Json> {
+    if let Some(why) = &plan.playlist.blocked {
+        return Err(coded(409, "place_blocked", why));
+    }
+    if let Some(song) = plan
+        .songs
+        .iter()
+        .find(|s| s.action.is_stuck() || s.action == SongAction::NeedsFallback)
+    {
+        return Err(coded(
+            409,
+            "songs_blocked",
+            &format!(
+                "{}: {}",
+                clean_text(&song.title, 120, false),
+                song.reason
+                    .as_deref()
+                    .unwrap_or("Choose a usable ProPresenter file for this song.")
+            ),
+        ));
+    }
+    if !plan.can_apply {
+        return Err(coded(
+            409,
+            "nothing_to_add",
+            "No songs need adding to this playlist.",
+        ));
+    }
+    if song_is_playing(rt) {
+        return Err(coded(409, "song_playing", PLAYING_WORDS));
+    }
+    // An AI proposal does not operate on an active screen. Keep the existing per-screen
+    // write guards in the add engine too: layers can change while the job runs.
+    let api = rt.propresenter_add_songs.api_for(rt);
+    match api.layers().await {
+        Ok(layers) if !layers.on_screen().is_empty() => {
+            return Err(coded(
+                409,
+                "live_on_screen",
+                &format!(
+                    "ProPresenter is showing {}. Wait until the screen is clear.",
+                    layers.on_screen().join(", ")
+                ),
+            ))
+        }
+        Err(_) => {
+            return Err(coded(
+                409,
+                "live_on_screen",
+                "StagePilot could not tell whether the ProPresenter screen is clear.",
+            ))
+        }
+        _ => {}
+    }
+    if let Some(problem) = plan.preflight.as_ref().and_then(|p| p.first_problem()) {
+        return Err(coded(409, "screen_not_ready", &problem.text));
+    }
+    Ok(())
+}
+
+async fn agent_preview_for(
+    rt: &Rt,
+    args: &Map<String, Value>,
+) -> Result<(Plan, Stored), StepError> {
+    let (plan, stored) = preview_for(rt, agent_request(args)?)
+        .await
+        .map_err(agent_error)?;
+    check_agent_plan(rt, &plan).await.map_err(agent_error)?;
+    Ok((plan, stored))
+}
+
+pub(crate) async fn agent_add_preview(
+    rt: &Rt,
+    args: &Map<String, Value>,
+) -> Result<Preview, StepError> {
+    let (plan, _) = agent_preview_for(rt, args).await?;
+    let mut warnings = vec![NO_AGENT_UNDO.to_string()];
+    if plan.preflight.is_some() {
+        warnings.push("Screen steps can take about 45 seconds per song. Keep the ProPresenter screen clear until the job finishes.".to_string());
+    }
+    let changes = plan
+        .songs
+        .iter()
+        .map(|song| {
+            let action = if song.already_in_playlist {
+                "already on the playlist; leave it there"
+            } else {
+                match song.action {
+                    SongAction::Reuse => "reuse the existing Playback copy",
+                    SongAction::Copy => "make a Playback copy",
+                    SongAction::ImportThenCopy => "import the song, then make a Playback copy",
+                    SongAction::AsIs => "add the existing Songs library file as it is",
+                    SongAction::NotASong => "not a song; nothing to add",
+                    _ => "cannot add this song",
+                }
+            };
+            format!("{}: {action}.", clean_text(&song.title, 120, false))
+        })
+        .collect();
+    Ok(Preview {
+        summary: format!(
+            "Add {} song(s) to playlist '{}' {}.",
+            plan.to_add,
+            clean_text(&plan.playlist.name, 75, false),
+            plan.playlist.place
+        ),
+        changes,
+        warnings,
+        writes_external: true,
+        content_digest: Some(agent_plan_digest(&plan)),
+    })
+}
+
+pub(crate) async fn agent_add_start(
+    rt: &Rt,
+    args: &Map<String, Value>,
+    approved: &Preview,
+) -> Result<StepOutcome, StepError> {
+    let (plan, stored) = agent_preview_for(rt, args).await?;
+    let fingerprint = agent_plan_digest(&plan);
+    if approved.content_digest.as_deref() != Some(&fingerprint) {
+        return Err(StepError(AGENT_PLAN_CHANGED.into()));
+    }
+    let response = apply_for(rt, stored, plan.plan_id, &[], Some(&fingerprint)).await;
+    if !response.0.is_success() {
+        return Err(agent_error(response));
+    }
+    let id = response.1["job_id"]
+        .as_str()
+        .ok_or_else(|| StepError("Could not read the ProPresenter job id.".into()))?;
+    Ok(StepOutcome::Running(AgentJob { id: id.into() }))
+}
+
+#[derive(Serialize)]
+struct AgentSongResult<'a> {
+    title: &'a str,
+    status: &'static str,
+    reason: &'a str,
+}
+
+#[derive(Serialize)]
+struct AgentAddReport<'a> {
+    message: &'a str,
+    songs: Vec<AgentSongResult<'a>>,
+    undo: &'static str,
+}
+
+pub(crate) fn agent_add_poll(rt: &Rt, id: &str) -> JobPoll {
+    let job = job_for(rt, id).1;
+    let rows = job["songs"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    if job["state"] == "running" {
+        let last = job["events"].as_array().and_then(|events| events.last());
+        let song = last.and_then(|e| e["song"].as_str());
+        let message = last
+            .and_then(|e| e["text"].as_str())
+            .unwrap_or("Waiting for ProPresenter.");
+        return JobPoll::Running(
+            match rows.iter().position(|s| s["ref_id"].as_str() == song) {
+                Some(i) if song.is_some() => {
+                    format!("Adding song {} of {}: {message}", i + 1, rows.len())
+                }
+                _ => message.to_owned(),
+            },
+        );
+    }
+    let report = &job["report"];
+    let done = matches!(report["outcome"].as_str(), Some("done" | "nothing_to_do"));
+    let value = serde_json::to_value(AgentAddReport {
+        message: report["message"]
+            .as_str()
+            .or_else(|| job["error"].as_str())
+            .or_else(|| job["detail"].as_str())
+            .unwrap_or("Check the playlist in ProPresenter."),
+        songs: rows
+            .iter()
+            .map(|row| {
+                let result = &row["result"];
+                AgentSongResult {
+                    title: row["title"].as_str().unwrap_or_default(),
+                    status: match result["status"].as_str() {
+                        Some("added") if report["playlist_changed"] == true => "added",
+                        Some("skipped" | "already_there") => "skipped",
+                        _ => "failed",
+                    },
+                    reason: result["text"]
+                        .as_str()
+                        .unwrap_or("The job did not finish this song."),
+                }
+            })
+            .collect(),
+        undo: NO_AGENT_UNDO,
+    })
+    .expect("report serializes");
+    if done {
+        JobPoll::Done(value)
+    } else {
+        JobPoll::Failed(value)
     }
 }
 

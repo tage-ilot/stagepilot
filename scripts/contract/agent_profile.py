@@ -67,7 +67,7 @@ def proposals(cookie):
     created, _ = call("POST", f"{ADMIN}/tokens", 201, body={"name": "Proposer", "scope": "propose"}, cookie=cookie)
     secret = created["secret"]
     names = {t["name"] for t in call("GET", f"{AGENT}/tools", 200, auth=secret)[0]}
-    assert {"propose_setup", "get_proposal", "list_proposals", "cancel_proposal"} <= names and len(names) == 17
+    assert {"propose_setup", "get_proposal", "list_proposals", "cancel_proposal", "find_propresenter_songs", "get_planning_center_lengths_status"} <= names and len(names) == 19
     reader, _ = call("POST", f"{ADMIN}/tokens", 201, body={"name": "Reader", "scope": "read"}, cookie=cookie)
     call("POST", f"{AGENT}/tools/propose_setup", 403, auth=reader["secret"], body={"arguments": {}})
     call("DELETE", f"{ADMIN}/tokens/{reader['id']}", 204, cookie=cookie)
@@ -100,6 +100,8 @@ def proposals(cookie):
     assert shown["status"] == "done" and shown["steps"][0]["status"] == "done", shown
     mine, _ = call("POST", f"{AGENT}/tools/get_proposal", 200, auth=secret, body={"arguments": {"id": pid}})
     assert mine["status"] == "done" and "args" not in mine["steps"][0]
+    call("POST", f"{ADMIN}/proposals/{pid}/undo", 401, cookie=cookie, auth=secret)
+    call("POST", f"{ADMIN}/proposals/{pid}/undo", 409, cookie=cookie)
     listed, _ = call("GET", f"{ADMIN}/proposals?status=done&limit=5", 200, cookie=cookie)
     assert [row["id"] for row in listed] == [pid]
     assert secret not in json.dumps((made, shown, mine, listed))
@@ -115,7 +117,7 @@ def main():
         f"{ADMIN}/bridge.mjs": {"get"},
         f"{ADMIN}/proposals": {"get"}, f"{ADMIN}/proposals/summary": {"get"}, f"{ADMIN}/proposals/{{id}}": {"get"},
         f"{ADMIN}/proposals/{{id}}/approve": {"post"}, f"{ADMIN}/proposals/{{id}}/reject": {"post"},
-        f"{ADMIN}/pause": {"post"},
+        f"{ADMIN}/proposals/{{id}}/undo": {"post"}, f"{ADMIN}/pause": {"post"},
     }
     assert set(spec["paths"]["/mcp"]) == {"post", "get", "delete"}
     call("GET", f"{AGENT}/tools", 401)
@@ -125,7 +127,7 @@ def main():
     secret = created["secret"]
     assert secret.startswith("spa_") and len(secret) == 47
     tools, _ = call("GET", f"{AGENT}/tools", 200, auth=secret)
-    assert len(tools) == 13 and len({t["name"] for t in tools}) == len(tools)
+    assert len(tools) == 15 and len({t["name"] for t in tools}) == len(tools)
     assert all(t["risk"] == "read" and t["input_schema"]["type"] == "object" for t in tools)
     identity, _ = call("GET", f"{AGENT}/whoami", 200, auth=secret)
     assert identity == {"name": "Contract", "scopes": ["read"]}
@@ -139,6 +141,10 @@ def main():
     audit, _ = call("GET", f"{ADMIN}/audit?limit=1", 200, cookie=cookie)
     assert len(audit) == 1 and audit[0]["tool"] == "get_service_plan" and audit[0]["ok"]
     assert secret not in json.dumps((answer, tokens, audit))
+    found, _ = call("POST", f"{AGENT}/tools/find_propresenter_songs", 200, auth=secret, body={"arguments": {"titles": ["Battle Belongs"]}})
+    assert found["available"] is False and found["titles"] == []
+    lengths, _ = call("POST", f"{AGENT}/tools/get_planning_center_lengths_status", 200, auth=secret, body={"arguments": {}})
+    assert lengths["available"] is False and lengths["change_count"] == 0
     hello = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
         "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "contract", "version": "1"}}}
     call("POST", "/mcp", 401, body=hello)

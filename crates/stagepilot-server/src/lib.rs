@@ -5,6 +5,7 @@
 pub use stagepilot_core::logging;
 pub use stagepilot_core::settings::APP_VERSION;
 
+mod agent_lengths;
 mod agent_proposals;
 mod agent_routes;
 mod agent_setup;

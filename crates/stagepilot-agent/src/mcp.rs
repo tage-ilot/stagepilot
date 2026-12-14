@@ -15,13 +15,15 @@ If this connection may propose (propose_setup is in your tool list), you can als
 but you only propose and never apply: nothing changes until the user approves it in StagePilot \
 (Open StagePilot > AI requests, on the computer or on a phone). Say in plain words what you \
 proposed and why, put where each idea came from in sources, and tell the user where to approve. \
-Use get_proposal later to see what happened. If a step is refused, correct it and propose again. \
+You can propose adding songs to a ProPresenter playlist and updating saved Planning Center song lengths. \
+Add-songs can take minutes and needs ProPresenter's screen clear. Use get_proposal to watch progress; \
+do not propose the same work again while it is running. If a step is refused, correct it and propose again. \
 You cannot: start, stop, or move the timer; fire triggers or change what is live on the screens, \
 layers, or lights; read or change passwords, keys, tokens, or PINs; change Remote Access; install \
-or update anything; or approve, reject, or pause your own requests. If propose_setup is not in \
+or update anything; or approve, reject, pause, or undo your own requests. If propose_setup is not in \
 your tool list, this connection is read-only. Say in plain words what is not set up and what the \
 user needs to do in the StagePilot app.";
-const INSTRUCTIONS_VERSION: &str = "2";
+const INSTRUCTIONS_VERSION: &str = "3";
 
 #[derive(Clone, Copy)]
 pub struct RpcError(pub i32, pub &'static str);

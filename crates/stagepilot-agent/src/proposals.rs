@@ -29,7 +29,7 @@ pub const RESULT_CHARS: usize = 400;
 /// The plain sentence a human and an AI read when a step no longer matches what was approved.
 pub const STALE_MESSAGE: &str = "It changed since your AI proposed it; ask it to propose again.";
 pub const INTERRUPTED_MESSAGE: &str =
-    "StagePilot restarted while this was running. Check the result by hand; nothing was run again.";
+    "StagePilot restarted while this was running. Check the result (including the ProPresenter playlist if adding songs) before retrying; nothing was run again.";
 
 /// Cap and neutralise untrusted text. Credential-shaped text is redacted first so a boundary
 /// cannot hide a match; control characters never survive (a line break only when `multiline`).
@@ -55,6 +55,9 @@ pub struct Preview {
     pub changes: Vec<String>,
     pub warnings: Vec<String>,
     pub writes_external: bool,
+    /// Hash of the complete, stable target, including details not suitable for display.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_digest: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -108,7 +111,7 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn sha(text: &str) -> String {
+pub fn sha(text: &str) -> String {
     hex(&Sha256::digest(text.as_bytes()))
 }
 
@@ -223,6 +226,7 @@ impl StepStatus {
 pub struct StepView {
     pub idx: i64,
     pub tool: String,
+    #[serde(serialize_with = "display_args")]
     pub args: Value,
     pub why: String,
     pub preview: Preview,
@@ -230,6 +234,27 @@ pub struct StepView {
     pub result: Option<Value>,
     pub started_at: Option<i64>,
     pub finished_at: Option<i64>,
+}
+
+fn display_args<S: serde::Serializer>(args: &Value, serializer: S) -> Result<S::Ok, S::Error> {
+    fn clean_keys(value: &mut Value) {
+        match value {
+            Value::Object(map) => {
+                *map = std::mem::take(map)
+                    .into_iter()
+                    .map(|(key, mut child)| {
+                        clean_keys(&mut child);
+                        (clean_text(&key, 240, false), child)
+                    })
+                    .collect();
+            }
+            Value::Array(items) => items.iter_mut().for_each(clean_keys),
+            _ => {}
+        }
+    }
+    let mut display = crate::engine::result_value(args);
+    clean_keys(&mut display);
+    display.serialize(serializer)
 }
 
 #[derive(Serialize)]
@@ -279,6 +304,8 @@ pub struct AgentStepView {
     pub idx: i64,
     pub tool: String,
     pub summary: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<String>,
     pub warnings: Vec<String>,
     pub status: String,
     pub result: Option<Value>,
@@ -316,6 +343,11 @@ impl ProposalView {
                     idx: s.idx,
                     tool: s.tool,
                     summary: s.preview.summary,
+                    changes: if s.preview.writes_external {
+                        s.preview.changes
+                    } else {
+                        vec![]
+                    },
                     warnings: s.preview.warnings,
                     status: s.status,
                     result: s.result,
@@ -508,6 +540,11 @@ pub(crate) fn migrate_v2(tx: &Connection) -> rusqlite::Result<()> {
     )
 }
 
+pub(crate) fn migrate_v3(tx: &Connection) -> rusqlite::Result<()> {
+    tx.execute_batch("CREATE TABLE proposal_undo (proposal_id TEXT PRIMARY KEY, idx INTEGER NOT NULL, receipt TEXT NOT NULL);
+                      INSERT INTO schema_version VALUES (3);")
+}
+
 /// Runs inside the opening transaction. Nothing that was approved or running before a restart is
 /// ever run again: a person must look and ask again.
 pub(crate) fn recover_and_trim(tx: &Connection, now: i64) -> rusqlite::Result<()> {
@@ -545,6 +582,10 @@ fn retention(db: &Connection, now: i64) -> rusqlite::Result<()> {
     let cutoff = now - PROPOSAL_RETENTION_SECONDS;
     let finished = "status NOT IN ('pending','approved','running')";
     db.execute(
+        &format!("DELETE FROM proposal_undo WHERE proposal_id IN (SELECT id FROM proposals WHERE created_at<=?1 AND {finished})"),
+        [cutoff],
+    )?;
+    db.execute(
         &format!("DELETE FROM proposal_steps WHERE proposal_id IN (SELECT id FROM proposals WHERE created_at<=?1 AND {finished})"),
         [cutoff],
     )?;
@@ -566,7 +607,13 @@ fn retention(db: &Connection, now: i64) -> rusqlite::Result<()> {
 fn dedupe_key(token_id: i64, steps: &[NewStep]) -> String {
     let steps: Vec<_> = steps
         .iter()
-        .map(|s| json!({"tool": s.tool, "args": s.args}))
+        .map(|s| {
+            let mut key = json!({"tool": s.tool, "args": s.args});
+            if let Some(digest) = &s.preview.content_digest {
+                key["content_digest"] = json!(digest);
+            }
+            key
+        })
         .collect();
     sha(&canonical(&json!({"token": token_id, "steps": steps})))
 }
@@ -973,8 +1020,21 @@ impl Store {
         result: &Value,
         now: i64,
     ) -> rusqlite::Result<()> {
-        let db = self.db();
-        db.execute(
+        self.end_step(id, idx, status, result, now, None)
+    }
+
+    pub(crate) fn end_step(
+        &self,
+        id: &str,
+        idx: i64,
+        status: StepStatus,
+        result: &Value,
+        now: i64,
+        undo: Option<&Value>,
+    ) -> rusqlite::Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        tx.execute(
             "UPDATE proposal_steps SET status=?3, result_json=?4, finished_at=?5 WHERE proposal_id=?1 AND idx=?2",
             params![id, idx, status.as_str(), result.to_string(), now],
         )?;
@@ -983,7 +1043,44 @@ impl Store {
             StepStatus::Stale => "step_stale",
             _ => "step_failed",
         };
-        event(&db, now, id, kind, &format!("Step {}.", idx + 1))
+        event(&tx, now, id, kind, &format!("Step {}.", idx + 1))?;
+        if let Some(receipt) = undo {
+            tx.execute(
+                "INSERT INTO proposal_undo VALUES (?1,?2,?3)",
+                params![id, idx, receipt.to_string()],
+            )?;
+        }
+        tx.commit()
+    }
+
+    /// Claim the private receipt exactly once, only for a finished proposal. Never serialize it in views.
+    pub fn claim_undo(&self, id: &str, tool: &str, now: i64) -> rusqlite::Result<Option<Value>> {
+        let mut db = self.db();
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let row: Option<(i64, String)> = tx
+            .query_row(
+                "SELECT u.idx,u.receipt FROM proposal_undo u JOIN proposals p ON p.id=u.proposal_id
+             JOIN proposal_steps s ON s.proposal_id=p.id AND s.idx=u.idx
+             WHERE p.id=?1 AND p.status IN ('done','partial','failed','interrupted') AND s.tool=?2",
+                params![id, tool],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((idx, receipt)) = row else {
+            return Ok(None);
+        };
+        let receipt = serde_json::from_str(&receipt).map_err(|_| rusqlite::Error::InvalidQuery)?;
+        tx.execute("DELETE FROM proposal_undo WHERE proposal_id=?1", [id])?;
+        tx.execute("UPDATE proposal_steps SET result_json=json_set(result_json, '$.undo_available', json('false')) WHERE proposal_id=?1 AND idx=?2", params![id,idx])?;
+        event(
+            &tx,
+            now,
+            id,
+            "undo_requested",
+            "A person requested undo for the Planning Center lengths.",
+        )?;
+        tx.commit()?;
+        Ok(Some(receipt))
     }
 
     /// Everything not yet started and not removed will not run.

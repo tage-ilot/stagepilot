@@ -569,7 +569,9 @@ async fn an_unfinished_request_body_expires_with_a_json_error() {
     assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
 }
 
-const READS: [&str; 13] = [
+const READS: [&str; 15] = [
+    "find_propresenter_songs",
+    "get_planning_center_lengths_status",
     "list_capabilities",
     "get_overview",
     "get_service_plan",
@@ -600,7 +602,19 @@ async fn read_every_tool(
         assert!(READS.contains(&name));
         assert_eq!(spec["risk"], "read");
         assert_eq!(spec["input_schema"]["type"], "object");
-        let out = call(app, bearer, name).await;
+        let out = if name == "find_propresenter_songs" {
+            send(
+                app,
+                "POST",
+                &format!("{TOOLS}/{name}"),
+                Some(json!({"arguments":{"titles":["Battle Belongs"]}})),
+                LOCAL,
+                &[("authorization", bearer)],
+            )
+            .await
+        } else {
+            call(app, bearer, name).await
+        };
         assert_eq!(out.status, 200, "{name}");
         assert!(out.raw.len() <= MAX_OUTPUT_BYTES);
         assert!(!out.headers.contains_key(header::SET_COOKIE));
@@ -631,10 +645,25 @@ async fn fresh_connections_report_not_configured_and_demo_serves_plan_data() {
     let router = app(&fresh);
     let (_, bearer) = mint(&router, &cookie(&fresh), "Fresh").await;
     let reads = read_every_tool(&router, &bearer, &[]).await;
-    for name in &READS[2..11] {
-        assert_eq!(reads[*name]["configured"], false, "{name}");
+    assert_eq!(reads["find_propresenter_songs"]["available"], false);
+    assert_eq!(
+        reads["get_planning_center_lengths_status"]["available"],
+        false
+    );
+    for name in [
+        "get_service_plan",
+        "list_planning_center_service_types_and_plans",
+        "get_playback_status",
+        "get_playback_library_plan",
+        "get_propresenter_status",
+        "list_propresenter_playlists",
+        "get_auto_presenter_status",
+        "get_lights_status",
+        "get_midi_status",
+    ] {
+        assert_eq!(reads[name]["configured"], false, "{name}");
         assert!(
-            reads[*name]["reason"]
+            reads[name]["reason"]
                 .as_str()
                 .unwrap()
                 .starts_with("Not set up:"),
@@ -943,6 +972,8 @@ async fn mcp_session(
         "untrusted data",
         "passwords, keys, or tokens",
         "read-only",
+        "ProPresenter's screen clear",
+        "Use get_proposal to watch progress",
         "StagePilot app",
     ] {
         assert!(instructions.contains(phrase));
@@ -971,16 +1002,25 @@ async fn mcp_session(
     for spec in specs {
         let name = spec["name"].as_str().unwrap();
         assert!(READS.contains(&name));
-        assert_eq!(
-            spec["inputSchema"],
-            json!({"type":"object", "properties":{}, "additionalProperties":false})
-        );
+        if name == "find_propresenter_songs" {
+            assert_eq!(spec["inputSchema"]["properties"]["titles"]["maxItems"], 25);
+        } else {
+            assert_eq!(
+                spec["inputSchema"],
+                json!({"type":"object", "properties":{}, "additionalProperties":false})
+            );
+        }
         let hints = &spec["annotations"];
         assert!(hints["title"].is_string());
         assert_eq!(hints["readOnlyHint"], true);
         assert_eq!(hints["destructiveHint"], false);
         assert_eq!(hints["openWorldHint"], false);
-        let output = client.call("tools/call", json!({"name":name})).await;
+        let params = if name == "find_propresenter_songs" {
+            json!({"name":name,"arguments":{"titles":["Battle Belongs"]}})
+        } else {
+            json!({"name":name})
+        };
+        let output = client.call("tools/call", params).await;
         let items = output["content"].as_array().unwrap();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0]["type"], "text");
@@ -1017,7 +1057,7 @@ async fn mcp_session(
         assert_eq!(content["mimeType"], mime);
         let text = content["text"].as_str().unwrap();
         if tool.is_empty() {
-            assert!(text.contains(instructions) && text.contains("instructions v2"));
+            assert!(text.contains(instructions) && text.contains("instructions v3"));
         } else if tool == "get_overview" {
             let data: Value = serde_json::from_str(text).unwrap();
             assert_eq!(

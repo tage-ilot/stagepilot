@@ -1,12 +1,14 @@
-//! The four setup steps an approved proposal can run. Each one calls the same code the dashboard
+//! The setup steps an approved proposal can run. Each one calls the same code the dashboard
 //! route calls (`change_selection`, `run_action`, `apply_settings`, `choose_setlist_for`): there is
 //! no HTTP loopback and no second copy of the logic. A step can only be reached through a proposal.
 
 use crate::{
+    agent_lengths,
     agent_tools::{library_configured, pp_configured, NO_LIBRARY, NO_PCO, NO_PP},
     app::{apply_settings, run_action},
     pco_routes::{change_selection, picker_plugin},
     playback_library::{choose_setlist_for, effective_settings},
+    propresenter_add_songs,
     validation::Json,
     Runtime,
 };
@@ -27,7 +29,16 @@ pub const SELECT_PLAN: &str = "select_planning_center_plan";
 pub const RELOAD_PLAN: &str = "reload_service_plan";
 pub const AUTO_PRESENTER: &str = "set_auto_presenter";
 pub const CHOOSE_SETLIST: &str = "choose_playback_setlist";
-pub const TOOLS: &[&str] = &[SELECT_PLAN, RELOAD_PLAN, AUTO_PRESENTER, CHOOSE_SETLIST];
+pub const ADD_SONGS: &str = "add_songs_to_propresenter_playlist";
+pub const UPDATE_LENGTHS: &str = "update_planning_center_song_lengths";
+pub const TOOLS: &[&str] = &[
+    SELECT_PLAN,
+    RELOAD_PLAN,
+    AUTO_PRESENTER,
+    CHOOSE_SETLIST,
+    ADD_SONGS,
+    UPDATE_LENGTHS,
+];
 
 const TIMER_RUNNING: &str = "Stop the timer first; setup changes are not made while it is running.";
 const NO_PLAN: &str = "No service plan is loaded.";
@@ -38,7 +49,7 @@ fn err<T>(text: &str) -> Result<T, StepError> {
     Err(StepError(text.to_string()))
 }
 
-fn id_ok(id: &str) -> bool {
+pub(crate) fn id_ok(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128
         && id
@@ -182,6 +193,7 @@ impl RuntimeSteps {
                 ],
                 warnings,
                 writes_external: false,
+                content_digest: None,
             },
             plan.id.clone(),
         ))
@@ -206,6 +218,7 @@ impl RuntimeSteps {
                 changes: vec![],
                 warnings: vec![],
                 writes_external: false,
+                content_digest: None,
             });
         }
         let Some((_, title, date)) = self.loaded_plan() else {
@@ -216,6 +229,7 @@ impl RuntimeSteps {
             changes: vec![format!("Loaded now: \"{title}\" ({date})")],
             warnings: vec![],
             writes_external: false,
+            content_digest: None,
         })
     }
 
@@ -240,6 +254,7 @@ impl RuntimeSteps {
                 vec![]
             },
             writes_external: false,
+            content_digest: None,
         })
     }
 
@@ -302,6 +317,7 @@ impl RuntimeSteps {
                 changes: vec![],
                 warnings: vec!["It is checked again once that plan is loaded.".into()],
                 writes_external: false,
+                content_digest: None,
             });
         }
         let (plan_title, found, chosen, current) = self.setlist_candidates().await?;
@@ -325,6 +341,7 @@ impl RuntimeSteps {
                     vec!["No setlist was chosen by hand; nothing will change.".into()]
                 },
                 writes_external: false,
+                content_digest: None,
             });
         };
         let Some(setlist) = found.iter().find(|s| s.id == Some(id)) else {
@@ -350,6 +367,7 @@ impl RuntimeSteps {
                 vec![]
             },
             writes_external: false,
+            content_digest: None,
         })
     }
 }
@@ -414,6 +432,15 @@ impl SetupSteps for RuntimeSteps {
                 }
                 json!({"setlist_id": a.setlist_id})
             }
+            ADD_SONGS => {
+                propresenter_add_songs::validate_agent_add(&args)?;
+                return Ok(args);
+            }
+            UPDATE_LENGTHS => {
+                return Ok(agent_lengths::category(&args)?.map_or_else(Map::new, |id| {
+                    Map::from_iter([("category_id".into(), json!(id))])
+                }));
+            }
             _ => return err("That is not a setup step."),
         };
         Ok(value.as_object().cloned().unwrap_or_default())
@@ -437,6 +464,8 @@ impl SetupSteps for RuntimeSteps {
                     let a: SetlistArgs = strict(args.clone())?;
                     self.setlist_preview(a.setlist_id, earlier).await
                 }
+                ADD_SONGS => propresenter_add_songs::agent_add_preview(&self.0, args).await,
+                UPDATE_LENGTHS => agent_lengths::preview(&self.0, args).await,
                 _ => err("That is not a setup step."),
             }
         })
@@ -446,7 +475,7 @@ impl SetupSteps for RuntimeSteps {
         &'a self,
         tool: &'a str,
         args: &'a Map<String, Value>,
-        _preview: &'a Preview,
+        preview: &'a Preview,
     ) -> BoxFuture<'a, Result<StepOutcome, StepError>> {
         Box::pin(async move {
             let rt = &self.0;
@@ -509,13 +538,28 @@ impl SetupSteps for RuntimeSteps {
                         "setlist_id": a.setlist_id,
                     })))
                 }
+                ADD_SONGS => propresenter_add_songs::agent_add_start(rt, args, preview).await,
+                UPDATE_LENGTHS => agent_lengths::execute(rt, args, preview).await,
                 _ => err("That is not a setup step."),
             }
         })
     }
 
-    fn poll<'a>(&'a self, _tool: &'a str, _job: &'a Job) -> BoxFuture<'a, JobPoll> {
-        // None of these four steps starts a background job.
-        Box::pin(async { JobPoll::Failed("This step has no background job.".into()) })
+    fn changed(&self, tool: &str) -> &'static str {
+        match tool {
+            ADD_SONGS => propresenter_add_songs::AGENT_PLAN_CHANGED,
+            UPDATE_LENGTHS => agent_lengths::CHANGED,
+            _ => stagepilot_agent::proposals::STALE_MESSAGE,
+        }
+    }
+
+    fn poll<'a>(&'a self, tool: &'a str, job: &'a Job) -> BoxFuture<'a, JobPoll> {
+        Box::pin(async move {
+            if tool == ADD_SONGS {
+                propresenter_add_songs::agent_add_poll(&self.0, &job.id)
+            } else {
+                JobPoll::Failed(json!({"message": "This step has no background job."}))
+            }
+        })
     }
 }

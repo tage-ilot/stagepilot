@@ -6,7 +6,8 @@
 
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
-use std::{future::Future, pin::Pin};
+use std::{future::Future, pin::Pin, time::Duration};
+use tokio::time::{sleep, timeout_at, Instant};
 
 use crate::{
     proposals::{
@@ -24,8 +25,12 @@ pub const MAX_STEPS: usize = 12;
 pub const MAX_SOURCES: usize = 10;
 pub const HOW_TO_APPROVE: &str = "Open StagePilot > AI requests";
 const MAX_LIST_CHARS: usize = 200;
-const MAX_LIST_ITEMS: usize = 10;
-const MAX_RESULT_BYTES: usize = 4096;
+const MAX_LIST_ITEMS: usize = 60;
+const MAX_RESULT_BYTES: usize = 128 * 1024;
+const PROGRESS_INTERVAL: Duration = Duration::from_secs(5);
+const POLL_INTERVAL: Duration = Duration::from_secs(2);
+const JOB_TIME_LIMIT: Duration = Duration::from_secs(20 * 60);
+const JOB_TIMED_OUT: &str = "The job was still running at the time limit; check ProPresenter. StagePilot did not cancel the job. Check the playlist before retrying.";
 
 /// A plain-words reason. Never a debug dump, never a credential.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,15 +44,23 @@ pub struct Job {
 #[derive(Debug, PartialEq)]
 pub enum StepOutcome {
     Done(Value),
+    /// A completed attempt with an issue (for example a vendor conflict), with report intact.
+    Failed(Value),
+    /// The dashboard may restore the exact vendor writes once, using this private receipt.
+    WithUndo {
+        success: bool,
+        result: Value,
+        receipt: Value,
+    },
     /// The step started something that outlives this call; the engine polls it to the end.
     Running(Job),
 }
 
 #[derive(Debug, PartialEq)]
 pub enum JobPoll {
-    Running,
+    Running(String),
     Done(Value),
-    Failed(String),
+    Failed(Value),
 }
 
 /// A step that comes before the one being checked (only steps that will run).
@@ -81,7 +94,15 @@ pub trait SetupSteps: Send + Sync {
         preview: &'a Preview,
     ) -> BoxFuture<'a, Result<StepOutcome, StepError>>;
 
-    /// Wait a moment (the implementation bounds the wait) and report a running job.
+    fn changed(&self, _tool: &str) -> &'static str {
+        STALE_MESSAGE
+    }
+
+    fn job_timing(&self, _tool: &str) -> (Duration, Duration) {
+        (POLL_INTERVAL, JOB_TIME_LIMIT)
+    }
+
+    /// Read the job once. The engine bounds polling and spaces the reads.
     fn poll<'a>(&'a self, tool: &'a str, job: &'a Job) -> BoxFuture<'a, JobPoll>;
 }
 
@@ -133,6 +154,7 @@ pub fn sanitize_preview(preview: Preview) -> Preview {
         changes: list(preview.changes),
         warnings: list(preview.warnings),
         writes_external: preview.writes_external,
+        content_digest: preview.content_digest,
     }
 }
 
@@ -146,7 +168,7 @@ fn clean_strings(value: &mut Value) {
 }
 
 /// A step's result is stored and shown as redacted, capped plain text, whatever the system said.
-fn result_value(value: &Value) -> Value {
+pub fn result_value(value: &Value) -> Value {
     let mut safe = sanitize(value);
     clean_strings(&mut safe);
     if safe.to_string().len() > MAX_RESULT_BYTES {
@@ -281,6 +303,50 @@ pub async fn propose(
     })
 }
 
+async fn poll_job(
+    store: &Store,
+    steps: &dyn SetupSteps,
+    id: &str,
+    idx: i64,
+    tool: &str,
+    job: &Job,
+) -> rusqlite::Result<(bool, Value)> {
+    store.step_progress(
+        id,
+        idx,
+        &json!({"message": "Still running.", "job": clean_text(&job.id, 64, false)}),
+    )?;
+    let (interval, time_limit) = steps.job_timing(tool);
+    let deadline = Instant::now() + time_limit;
+    let mut next_progress = Instant::now() + PROGRESS_INTERVAL;
+    let mut last_message = String::from("Still running.");
+    loop {
+        let poll = timeout_at(deadline, async {
+            sleep(interval).await;
+            steps.poll(tool, job).await
+        })
+        .await;
+        match poll {
+            Err(_) => return Ok((false, json!({"message": JOB_TIMED_OUT}))),
+            Ok(JobPoll::Running(message)) => {
+                if Instant::now() >= next_progress && last_message != message {
+                    store.step_progress(
+                        id,
+                        idx,
+                        &result_value(&json!({
+                            "message": message, "job": job.id,
+                        })),
+                    )?;
+                    last_message = message;
+                    next_progress = Instant::now() + PROGRESS_INTERVAL;
+                }
+            }
+            Ok(JobPoll::Done(value)) => return Ok((true, value)),
+            Ok(JobPoll::Failed(value)) => return Ok((false, value)),
+        }
+    }
+}
+
 /// Run the oldest approved proposal, steps in order. Returns whether one was run.
 pub async fn run_next(store: &Store, steps: &dyn SetupSteps) -> rusqlite::Result<bool> {
     let Some(run) = store.claim_next(now())? else {
@@ -297,74 +363,69 @@ pub async fn run_next(store: &Store, steps: &dyn SetupSteps) -> rusqlite::Result
         store.step_begin(&run.id, step.idx, now())?;
         let preview = match steps.dry_run(&step.tool, &step.args, &earlier).await {
             Ok(preview) => sanitize_preview(preview),
-            Err(_) => {
+            Err(error) => {
+                let message = format!("{STALE_MESSAGE} {}", reason(&error));
                 store.step_end(
                     &run.id,
                     step.idx,
                     StepStatus::Stale,
-                    &json!({"message": STALE_MESSAGE}),
-                    now(),
-                )?;
-                problem = Some(STALE_MESSAGE.into());
-                break;
-            }
-        };
-        if step_digest(&step.tool, &step.args, &preview) != step.step_digest {
-            store.step_end(
-                &run.id,
-                step.idx,
-                StepStatus::Stale,
-                &json!({"message": STALE_MESSAGE}),
-                now(),
-            )?;
-            problem = Some(STALE_MESSAGE.into());
-            break;
-        }
-        let outcome = match steps.execute(&step.tool, &step.args, &preview).await {
-            Ok(StepOutcome::Running(job)) => {
-                store.step_progress(
-                    &run.id,
-                    step.idx,
-                    &json!({"message": "Still running.", "job": clean_text(&job.id, 64, false)}),
-                )?;
-                loop {
-                    match steps.poll(&step.tool, &job).await {
-                        JobPoll::Running => {}
-                        JobPoll::Done(value) => break Ok(value),
-                        JobPoll::Failed(why) => break Err(StepError(why)),
-                    }
-                }
-            }
-            Ok(StepOutcome::Done(value)) => Ok(value),
-            Err(error) => Err(error),
-        };
-        match outcome {
-            Ok(value) => {
-                store.step_end(
-                    &run.id,
-                    step.idx,
-                    StepStatus::Done,
-                    &result_value(&value),
-                    now(),
-                )?;
-                done += 1;
-                earlier.push(Planned {
-                    tool: step.tool.clone(),
-                    args: step.args.clone(),
-                });
-            }
-            Err(error) => {
-                let message = reason(&error);
-                store.step_end(
-                    &run.id,
-                    step.idx,
-                    StepStatus::Failed,
                     &json!({"message": message}),
                     now(),
                 )?;
                 problem = Some(message);
                 break;
             }
+        };
+        if step_digest(&step.tool, &step.args, &preview) != step.step_digest {
+            let message = steps.changed(&step.tool);
+            store.step_end(
+                &run.id,
+                step.idx,
+                StepStatus::Stale,
+                &json!({"message": message}),
+                now(),
+            )?;
+            problem = Some(message.into());
+            break;
+        }
+        let mut undo = None;
+        let outcome = match steps.execute(&step.tool, &step.args, &preview).await {
+            Ok(StepOutcome::Running(job)) => {
+                poll_job(store, steps, &run.id, step.idx, &step.tool, &job).await?
+            }
+            Ok(StepOutcome::Done(value)) => (true, value),
+            Ok(StepOutcome::Failed(value)) => (false, value),
+            Ok(StepOutcome::WithUndo {
+                success,
+                result,
+                receipt,
+            }) => {
+                undo = Some(receipt);
+                (success, result)
+            }
+            Err(error) => (false, json!({"message": reason(&error)})),
+        };
+        let (success, value) = outcome;
+        let value = result_value(&value);
+        let status = if success {
+            StepStatus::Done
+        } else {
+            StepStatus::Failed
+        };
+        store.end_step(&run.id, step.idx, status, &value, now(), undo.as_ref())?;
+        if success {
+            done += 1;
+            earlier.push(Planned {
+                tool: step.tool.clone(),
+                args: step.args.clone(),
+            });
+        } else {
+            let message = value["message"]
+                .as_str()
+                .unwrap_or("The step failed.")
+                .to_string();
+            problem = Some(message);
+            break;
         }
     }
     store.skip_rest(&run.id)?;
@@ -395,11 +456,34 @@ mod tests {
         concurrent: AtomicUsize,
         peak: AtomicUsize,
         polls: AtomicUsize,
+        long_job: bool,
+        timing: Option<(Duration, Duration)>,
         gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
         entered: Mutex<Option<Arc<tokio::sync::Notify>>>,
     }
 
     const TOOLS: &[&str] = &["alpha", "beta", "job"];
+
+    #[tokio::test]
+    async fn running_jobs_are_not_polled_in_a_tight_loop() {
+        let store = Store::open(None).unwrap();
+        let fake = Fake::default();
+        token(&store);
+        let made = make(&store, &fake, &["job"]).await;
+        store
+            .approve(&made.view.id, Some(&made.digest), &[], now())
+            .unwrap();
+        let early = tokio::time::timeout(
+            std::time::Duration::from_millis(20),
+            run_next(&store, &fake),
+        )
+        .await;
+        assert!(
+            early.is_err(),
+            "the job finished before its first scheduled poll"
+        );
+        assert_eq!(fake.polls.load(Ordering::SeqCst), 0);
+    }
 
     impl SetupSteps for Fake {
         fn tools(&self) -> &'static [&'static str] {
@@ -439,6 +523,7 @@ mod tests {
                     changes: vec![],
                     warnings: vec![],
                     writes_external: false,
+                    content_digest: None,
                 })
             })
         }
@@ -472,10 +557,15 @@ mod tests {
                 ))
             })
         }
+        fn job_timing(&self, _tool: &str) -> (Duration, Duration) {
+            self.timing.unwrap_or((POLL_INTERVAL, JOB_TIME_LIMIT))
+        }
+
         fn poll<'a>(&'a self, _: &'a str, _: &'a Job) -> BoxFuture<'a, JobPoll> {
             Box::pin(async move {
-                if self.polls.fetch_add(1, Ordering::SeqCst) < 2 {
-                    JobPoll::Running
+                let n = self.polls.fetch_add(1, Ordering::SeqCst) + 1;
+                if self.long_job || n <= 2 {
+                    JobPoll::Running(format!("Adding song {n} of 9."))
                 } else {
                     JobPoll::Done(json!({"message": "job finished"}))
                 }
@@ -1037,7 +1127,62 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
+    async fn job_progress_is_throttled_in_the_agent_view_and_timeout_does_not_cancel() {
+        let store = Store::open(None).unwrap();
+        let fake = Fake {
+            long_job: true,
+            timing: Some((POLL_INTERVAL, Duration::from_secs(11))),
+            ..Fake::default()
+        };
+        let tid = token(&store);
+        let made = make(&store, &fake, &["job", "alpha"]).await;
+        let id = &made.view.id;
+        store.approve(id, Some(&made.digest), &[], now()).unwrap();
+        let seen = || {
+            store
+                .proposal(id, Some(tid), now())
+                .unwrap()
+                .unwrap()
+                .for_agent()
+        };
+        let run = tokio::time::timeout(Duration::from_secs(12), run_next(&store, &fake));
+        let inspect = async {
+            sleep(Duration::from_millis(4500)).await;
+            assert_eq!(fake.polls.load(Ordering::SeqCst), 2);
+            assert_eq!(
+                seen().steps[0].result.as_ref().unwrap()["message"],
+                "Still running."
+            );
+            sleep(Duration::from_secs(2)).await;
+            let view = seen();
+            assert_eq!(view.status, "running");
+            assert_eq!(
+                view.steps[0].result.as_ref().unwrap()["message"],
+                "Adding song 3 of 9."
+            );
+            sleep(Duration::from_secs(2)).await;
+            assert_eq!(fake.polls.load(Ordering::SeqCst), 4);
+            assert_eq!(
+                seen().steps[0].result.as_ref().unwrap()["message"],
+                "Adding song 3 of 9."
+            );
+        };
+        let (ran, ()) = tokio::join!(run, inspect);
+        assert!(ran
+            .expect("the engine did not enforce its job time limit")
+            .unwrap());
+        let view = seen();
+        assert_eq!(view.status, "failed");
+        assert_eq!(
+            view.steps[0].result.as_ref().unwrap()["message"],
+            JOB_TIMED_OUT
+        );
+        assert_eq!(view.steps[1].status, "not_run");
+        assert_eq!(*fake.ran.lock().unwrap(), ["job"]);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn restart_marks_running_and_approved_interrupted_and_never_reruns() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("agent.sqlite");
@@ -1050,7 +1195,7 @@ mod tests {
                 &fake,
                 id,
                 "A",
-                input(json!([step("alpha"), step("beta")])),
+                input(json!([step("job"), step("beta")])),
                 now(),
             )
             .await
@@ -1066,8 +1211,13 @@ mod tests {
             store
                 .approve(&b.view.id, Some(&b.digest), &[], now())
                 .unwrap();
-            let run = store.claim_next(now()).unwrap().unwrap();
-            store.step_begin(&run.id, 0, now()).unwrap();
+            assert!(
+                tokio::time::timeout(Duration::from_millis(100), run_next(&store, &fake))
+                    .await
+                    .is_err()
+            );
+            let view = store.proposal(&a.view.id, None, now()).unwrap().unwrap();
+            assert_eq!(view.steps[0].result.as_ref().unwrap()["job"], "j1");
             (a.view.id, b.view.id)
             // The process "dies" here: the store is dropped mid-step.
         };
@@ -1081,9 +1231,14 @@ mod tests {
                 .all(|s| s.status != "pending" && s.status != "running"));
         }
         assert!(!run_next(&store, &fake).await.unwrap());
-        assert!(fake.ran.lock().unwrap().is_empty());
+        assert_eq!(*fake.ran.lock().unwrap(), ["job"]);
         let first = store.proposal(&running, None, now()).unwrap().unwrap();
         assert_eq!(first.steps[0].status, "failed");
+        assert!(first
+            .summary
+            .as_deref()
+            .unwrap()
+            .contains("ProPresenter playlist"));
         assert_eq!(first.steps[1].status, "not_run");
     }
 
@@ -1111,6 +1266,7 @@ mod tests {
             changes: vec![],
             warnings: vec![],
             writes_external: false,
+            content_digest: None,
         };
         let make = |at: i64, n: i64| {
             store

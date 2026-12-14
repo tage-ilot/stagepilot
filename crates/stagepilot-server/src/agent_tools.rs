@@ -2,12 +2,15 @@
 //! settings objects, wire payloads, or diagnostic messages is an agent response type.
 
 use crate::{
-    agent_proposals, agent_setup, app::backend_healthy, pco_routes::picker_plugin,
-    propresenter_add_songs::read_playlists, Runtime,
+    agent_lengths, agent_proposals, agent_setup,
+    app::backend_healthy,
+    pco_routes::picker_plugin,
+    propresenter_add_songs::{find_titles, read_playlists},
+    Runtime,
 };
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{json, Value};
 use stagepilot_agent::{
     registry::{safe_text, Caller, Registry, ToolContext, ToolError, ToolFuture, ToolSpec},
     tokens::Scope,
@@ -38,6 +41,9 @@ macro_rules! tools {
                         else { Box::pin(async { Err(ToolError::InvalidArguments) }) }
                     }),
                 )+];
+                let mut find = ToolSpec::read(FIND_SONGS, "Find ProPresenter songs", "Look up up to 25 titles: found, missing or several copies. Does not change ProPresenter.", |ctx, caller, args| ctx.act(caller, FIND_SONGS, args));
+                find.input_schema = json!({"type":"object","additionalProperties":false,"required":["titles"],"properties":{"titles":{"type":"array","minItems":1,"maxItems":25,"items":{"type":"string","maxLength":120}}}});
+                tools.push(find);
                 tools.extend(agent_proposals::specs());
                 Registry::new(tools)
             })
@@ -50,7 +56,24 @@ macro_rules! tools {
                 name: &'static str,
                 args: serde_json::Map<String, Value>,
             ) -> ToolFuture<'a> {
-                Box::pin(agent_proposals::act(&self.0, caller, name, args))
+                if name == FIND_SONGS {
+                    Box::pin(async move {
+                        if args.len() != 1 || !args.contains_key("titles") {
+                            return Err(ToolError::InvalidArguments);
+                        }
+                        let response = find_titles(&self.0, args.get("titles"), 25).await;
+                        if !response.0.is_success() {
+                            let reason = stagepilot_agent::proposals::clean_text(response.1["detail"].as_str().unwrap_or("Could not look up songs in ProPresenter."), 300, false);
+                            if response.1["code"] == "invalid" {
+                                return Err(ToolError::Rejected(reason));
+                            }
+                            return Ok(json!({"available": false, "reason": reason, "titles": []}));
+                        }
+                        Ok(stagepilot_agent::engine::result_value(&response.1))
+                    })
+                } else {
+                    Box::pin(agent_proposals::act(&self.0, caller, name, args))
+                }
             }
 
             fn read(&self, caller: &Caller, name: &'static str) -> ToolFuture<'_> {
@@ -78,6 +101,7 @@ tools! {
     list_planning_center_service_types_and_plans: "Services", "List service types and the plans in the dashboard picker, including demo plans in demo mode.";
     get_playback_status: "Playback status", "Read the live Playback input and its current song position.";
     get_playback_library_plan: "Playback library plan", "Read the Playback Library Link's setlist and song matches for the loaded plan.";
+    get_planning_center_lengths_status: "Planning Center lengths", "Preview which saved lengths would change, or see why the update is not available. Never writes.";
     get_propresenter_status: "ProPresenter status", "Read the connection, available timers and looks.";
     list_propresenter_playlists: "ProPresenter playlists", "Read playlists and headers on the configured ProPresenter computer.";
     get_auto_presenter_status: "Auto-Presenter status", "Read whether Auto-Presenter is following a song, and its position.";
@@ -85,6 +109,12 @@ tools! {
     get_midi_status: "MIDI status", "Read the MIDI input selection and recent notes.";
     get_settings_summary: "Settings summary", "Read a limited set of StagePilot settings and credential-presence flags.";
     get_recent_events: "Recent events", "Read recent event types and times, without raw payloads or diagnostics.";
+}
+
+const FIND_SONGS: &str = "find_propresenter_songs";
+
+async fn get_planning_center_lengths_status(rt: &Runtime, _: &mut Bounds) -> Answer {
+    Ok(agent_lengths::status(rt).await)
 }
 
 type Answer = Result<Value, ToolError>;
@@ -246,7 +276,7 @@ const AGENT_CANNOT_DO: [&str; 8] = [
     "Change Remote Access.",
     "Install or update helpers or StagePilot itself.",
     "Send diagnostics, or read or write files or run commands on the computer.",
-    "Approve, reject, or pause its own requests: only a person does that, in StagePilot.",
+    "Approve, reject, pause, or undo its own requests: only a person does that, in StagePilot.",
     "Change anything that is not listed under agent_can_propose.",
 ];
 
@@ -304,6 +334,14 @@ async fn list_capabilities(rt: &Runtime, b: &mut Bounds) -> Answer {
                 pco.is_configured(),
                 pco_connected && !rt.settings.uses_demo_service(),
                 NO_PCO,
+            )
+            .proposes(
+                scope,
+                if pco.is_configured() {
+                    &[agent_setup::UPDATE_LENGTHS]
+                } else {
+                    &[]
+                },
             ),
             Capability::new(
                 "playback",
@@ -319,7 +357,14 @@ async fn list_capabilities(rt: &Runtime, b: &mut Bounds) -> Answer {
                     &[]
                 },
             ),
-            Capability::new("propresenter", pp_configured(rt), pp_connected, NO_PP),
+            Capability::new("propresenter", pp_configured(rt), pp_connected, NO_PP).proposes(
+                scope,
+                if pp_configured(rt) {
+                    &[agent_setup::ADD_SONGS]
+                } else {
+                    &[]
+                },
+            ),
             Capability::new(
                 "auto_presenter",
                 pp_configured(rt) && pp.presenter_follow.enabled,

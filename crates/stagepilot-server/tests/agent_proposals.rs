@@ -1412,7 +1412,8 @@ async fn mcp_instructions_and_the_prepare_prompt_describe_proposing_not_applying
         "never apply",
         "AI requests",
         "timer",
-        "approve, reject, or pause your own",
+        "approve, reject, pause, or undo your own",
+        "Use get_proposal to watch progress",
     ] {
         assert!(text.contains(needed), "{needed}");
     }

@@ -1,10 +1,12 @@
 //! Local Agent Access REST transport. Agent auth and human admin auth are disjoint.
 
 use crate::{
-    agent_setup::RuntimeSteps,
+    agent_lengths,
+    agent_setup::{RuntimeSteps, UPDATE_LENGTHS},
     agent_tools::{self, Ctx},
     app::{cookie_value, loopback, peer_of, COOKIE_NAME},
     mcp_route,
+    playback_routes::restore_allowed,
     validation::http_error,
     Runtime,
 };
@@ -120,6 +122,7 @@ pub(crate) fn routes() -> Router<Rt> {
         .route("/api/v1/agent-admin/proposals/{id}", get(read_proposal))
         .route("/api/v1/agent-admin/proposals/{id}/approve", post(approve))
         .route("/api/v1/agent-admin/proposals/{id}/reject", post(reject))
+        .route("/api/v1/agent-admin/proposals/{id}/undo", post(undo))
         .route("/api/v1/agent-admin/pause", post(pause))
         .route("/api/v1/agent-admin/bridge.mjs", get(bridge))
 }
@@ -690,6 +693,31 @@ async fn approve(
         }
         Err(error) => Ok(decide_failure(error)),
     }
+}
+
+async fn undo(
+    State(rt): State<Rt>,
+    path: Result<Path<String>, PathRejection>,
+) -> Result<Response, Failure> {
+    let Path(id) = path.map_err(|_| INVALID)?;
+    let id = proposal_id(&id).ok_or(NOT_FOUND)?.to_string();
+    if let Err(reason) = restore_allowed(&rt) {
+        return Ok(http_error(409, reason).into_response());
+    }
+    // Keep running if the dashboard disconnects after the one-use receipt is claimed.
+    tokio::spawn(async move {
+        if let Err(reason) = restore_allowed(&rt) {
+            return Ok(http_error(409, reason).into_response());
+        }
+        let receipt = on_store(&rt, move |db| db.claim_undo(&id, UPDATE_LENGTHS, now()).map_err(|_| UNAVAILABLE)).await?;
+        let Some(receipt) = receipt else {
+            return Ok(http_error(409, "This finished proposal has no Planning Center lengths to undo, or undo was already used.").into_response());
+        };
+        match agent_lengths::restore(&rt, receipt).await {
+            Ok(report) => Ok(Json(report).into_response()),
+            Err(error) => Ok(http_error(409, &stagepilot_agent::proposals::clean_text(&error.0, 300, false)).into_response()),
+        }
+    }).await.map_err(|_| UNAVAILABLE)?
 }
 
 #[derive(Deserialize)]
