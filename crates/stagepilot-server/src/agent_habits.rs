@@ -474,3 +474,52 @@ impl Runtime {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use stagepilot_agent::tokens::Scope;
+    use stagepilot_core::settings::{RuntimeSettings, SettingsService};
+    use std::time::Duration;
+
+    async fn rows(rt: &Runtime, n: usize) -> usize {
+        for _ in 0..100 {
+            if rt.agent_journal_for_test().len() >= n {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        rt.agent_journal_for_test().len()
+    }
+
+    #[tokio::test]
+    async fn the_journal_queue_is_bounded_and_drops_a_write_instead_of_waiting() {
+        let rt = Runtime::new(
+            Arc::new(SettingsService::ephemeral(RuntimeSettings::demo())),
+            true,
+        );
+        rt.start().await;
+        let Ok(store) = rt.agent.store() else {
+            panic!("store")
+        };
+        assert!(store.create("AI", Scope::Propose, None, now()).is_ok());
+        // Every place in the queue taken: the write is dropped, and the caller is never held up.
+        let all = rt.agent.journal_slots.available_permits() as u32;
+        let held = rt
+            .agent
+            .journal_slots
+            .clone()
+            .acquire_many_owned(all)
+            .await
+            .unwrap();
+        let started = std::time::Instant::now();
+        manual_lengths(&rt);
+        assert!(started.elapsed() < Duration::from_millis(50));
+        assert_eq!(rows(&rt, 1).await, 0, "dropped, not queued");
+        drop(held);
+        manual_lengths(&rt);
+        assert_eq!(rows(&rt, 1).await, 1, "written once there is room");
+        rt.stop().await;
+    }
+}

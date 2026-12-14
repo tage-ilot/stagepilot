@@ -983,14 +983,10 @@ mod tests {
     }
 
     #[test]
-    fn a_broken_journal_never_fails_the_decision_or_the_caller() {
+    fn a_broken_journal_makes_manual_writes_fail_quietly_for_the_caller_to_ignore() {
         let store = Store::open(None).unwrap();
         with_token(&store);
-        store
-            .db()
-            .execute_batch("DROP TABLE habit_journal")
-            .unwrap();
-        // The manual hook reports the failure to its (fire and forget) caller...
+        store.break_journal_for_test();
         assert!(store
             .journal_manual(
                 5,
@@ -1001,14 +997,6 @@ mod tests {
                 }
             )
             .is_err());
-        // ...and the decision path swallows it inside its own transaction.
-        store.set_proposal_context("p", &context(20_800));
-        {
-            let mut db = store.db();
-            let tx = db.transaction().unwrap();
-            proposal_decided(&tx, "p", Decision::Rejected, 9);
-            tx.commit().unwrap();
-        }
     }
 
     #[test]
@@ -1247,6 +1235,40 @@ mod tests {
                 outcomes(&store),
                 [(UPDATE_LENGTHS.to_string(), "undone".to_string(), true)]
             );
+        }
+
+        #[test]
+        fn a_broken_journal_never_fails_or_undoes_a_persons_decision() {
+            for decide in ["approve", "reject", "expire"] {
+                let store = store();
+                let (id, digest) = made(&store, usual());
+                store.break_journal_for_test();
+                match decide {
+                    "approve" => assert_eq!(
+                        store.approve(&id, Some(&digest), &[1], 20).unwrap().status,
+                        "approved"
+                    ),
+                    "reject" => assert_eq!(store.reject(&id, None, 20).unwrap().status, "rejected"),
+                    _ => assert_eq!(
+                        store
+                            .maintain(10 + crate::proposals::PROPOSAL_TTL_SECONDS + 1)
+                            .unwrap(),
+                        1
+                    ),
+                }
+                let status = store.proposal(&id, None, 30).unwrap().unwrap().status;
+                assert_eq!(
+                    status,
+                    if decide == "approve" {
+                        "approved"
+                    } else if decide == "reject" {
+                        "rejected"
+                    } else {
+                        "expired"
+                    },
+                    "{decide}"
+                );
+            }
         }
 
         #[test]
