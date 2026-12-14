@@ -98,7 +98,7 @@ describe("every configuration page follows PanelLayout's order", () => {
     const body = access.container.querySelector("[data-panel-body]")!;
     expect(body.firstElementChild).toHaveAttribute("data-section", "summary");
     expect([...body.querySelectorAll("[data-section=settings]")].map((node) => node.getAttribute("data-testid")))
-      .toEqual(["create-ai-access", "connected-ais", "ai-actions", "ai-activity"]);
+      .toEqual(["create-ai-access", "connected-ais", "ai-actions", "ai-activity", "ai-learned", "ai-preferences"]);
     access.unmount();
     const inbox = draw(aiRequestPages, "waiting");
     const panel = inbox.container.querySelector<HTMLElement>("#ai-requests")!;

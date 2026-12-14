@@ -42,6 +42,24 @@ export interface AgentProposal extends AgentProposalRow {
   steps: AgentStep[];
 }
 
+export interface AgentHabit {
+  id: string;
+  step: string;
+  context: string;
+  service_type_id: string;
+  evidence: string;
+  confirmed: number;
+  opportunities: number;
+  edited: number;
+  rejected: number;
+  last_done: string | null;
+  status: "suggested" | "learning" | "stopped";
+}
+export interface AgentHabits { learning: boolean; setups: number; habits: AgentHabit[] }
+export type AgentPreferenceValue = string | boolean | null;
+export interface AgentPreference { key: string; value: AgentPreferenceValue; source: string; updated_at: number; tag?: string }
+export interface AgentPreferences { preferences: AgentPreference[]; allowed_keys: string[] }
+
 export const activeAgentTokens = (tokens: AgentToken[], now = Date.now() / 1000) =>
   tokens.filter((t) => t.revoked_at === null && (t.expires_at === null || t.expires_at > now));
 
@@ -87,3 +105,18 @@ export const AI_LIMITS = [
   "It cannot read or change passwords, PINs, people or Remote access, install or update anything, send logs, access files or run commands.",
   "Only a person can approve, reject, pause or undo requests.",
 ];
+
+export const PREFERENCE_WORDS: Record<string, { label: string; hint: string }> = {
+  "songs.after_header": { label: "Add songs after this header", hint: "The ProPresenter header the songs go under, for example Worship." },
+  "songs.playlist": { label: "ProPresenter playlist", hint: "The playlist's id from ProPresenter." },
+  "service.default_type": { label: "Usual service type", hint: "The service type's id from Planning Center." },
+  "auto_presenter.default": { label: "Auto-Presenter", hint: "Whether you usually want it on or off." },
+  notes: { label: "Notes for your AI", hint: "Anything your AI should know. Up to 200 characters." },
+};
+
+/** `you`, or `ai:<name>`: how the person is told who wrote a preference. */
+export const preferenceSource = (source: string): string =>
+  source === "you" ? "You" : source.startsWith("ai:") ? `From your AI (${agentText(source.slice(3), 60)})` : "From your AI";
+
+export const preferenceText = (value: AgentPreferenceValue): string =>
+  typeof value === "boolean" ? (value ? "On" : "Off") : agentText(value, 200);

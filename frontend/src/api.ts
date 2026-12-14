@@ -65,7 +65,7 @@ import type {
 } from "./propresenterLink";
 import type { ProPresenterScan } from "./propresenterScan";
 import type { FollowStatus } from "./presenterFollow";
-import type { AgentToken, AgentScope, AgentSummary, AgentAudit, AgentProposalRow, AgentProposal, AgentResult } from "./agentAccess";
+import type { AgentToken, AgentScope, AgentSummary, AgentAudit, AgentProposalRow, AgentProposal, AgentResult, AgentHabits, AgentPreference, AgentPreferences } from "./agentAccess";
 
 const SERVER_PORT_KEY = "stagepilot.server-port";
 const configuredOrigin = import.meta.env.VITE_STAGEPILOT_API_URL as string | undefined;
@@ -180,6 +180,9 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
 const agentPost = <T>(path: string, body: object) => requestJson<T>(AGENT_ADMIN + path, {
   method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
 });
+const agentPut = <T>(path: string, body: object) => requestJson<T>(AGENT_ADMIN + path, {
+  method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+});
 const proposalPath = (id: string) => `proposals/${encodeURIComponent(id)}`;
 
 export const agentAdmin = {
@@ -201,6 +204,13 @@ export const agentAdmin = {
   pause: (paused: boolean) => agentPost<void>("pause", { paused }),
   undo: (id: string) => agentPost<AgentResult>(`${proposalPath(id)}/undo`, {}),
   bridge: async () => (await request(AGENT_ADMIN + "bridge.mjs")).blob(),
+  habits: (signal?: AbortSignal) => requestJson<AgentHabits>(AGENT_ADMIN + "habits", { signal }),
+  forgetHabit: (id: string) => requestJson<void>(AGENT_ADMIN + `habits/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  forgetAllHabits: () => requestJson<void>(AGENT_ADMIN + "habits", { method: "DELETE" }),
+  setLearning: (enabled: boolean) => agentPut<{ learning: boolean }>("habits/learning", { enabled }),
+  preferences: (signal?: AbortSignal) => requestJson<AgentPreferences>(AGENT_ADMIN + "preferences", { signal }),
+  savePreference: (key: string, value: string | boolean) => agentPut<AgentPreference>(`preferences/${encodeURIComponent(key)}`, { value }),
+  deletePreference: (key: string) => requestJson<void>(AGENT_ADMIN + `preferences/${encodeURIComponent(key)}`, { method: "DELETE" }),
 };
 
 export const getAccess = () => requestJson<DashboardAccess>("/api/v1/access", { cache: "no-store" });

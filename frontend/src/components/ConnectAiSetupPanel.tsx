@@ -8,6 +8,7 @@ import { Field } from "./ui/Field";
 import { Input } from "./ui/Input";
 import { Select } from "./ui/Select";
 import { Switch } from "./ui/Switch";
+import { AiHabitsSection, type HabitsApi } from "./AiHabitsSection";
 
 const accessWords = { read: "Can look at StagePilot", propose: "Can look and prepare setups for me to approve" };
 const origin = new URL(apiOrigin, window.location.href).origin;
@@ -33,10 +34,11 @@ function Recipes({ secret, copy, download }: { secret: string; copy: (text: stri
   </div>;
 }
 
-export function ConnectAiSetupPanel({ summary, onChange, api = agentAdmin }: {
+export function ConnectAiSetupPanel({ summary, onChange, api = agentAdmin, habitsApi = agentAdmin }: {
   summary: AgentSummary | null;
   onChange: () => void;
   api?: Pick<typeof agentAdmin, "tokens" | "audit" | "create" | "revoke" | "pause" | "bridge">;
+  habitsApi?: HabitsApi;
 }) {
   const id = useId();
   const [tokens, setTokens] = useState<AgentToken[]>([]);
@@ -104,7 +106,7 @@ export function ConnectAiSetupPanel({ summary, onChange, api = agentAdmin }: {
       settings={<form onSubmit={create} className="space-y-3">
         <SettingsSection busy={busy || secret !== null} columns="pair" title="Create access" testId="create-ai-access">
           <Field label="Name"><Input autoComplete="off" maxLength={60} placeholder="Claude on my laptop" required value={name} onChange={(e) => setName(e.target.value)} /></Field>
-          <Field label="What this AI can do" hint="Preparing setups is recommended. You still approve every request."><Select value={scope} onChange={(e) => setScope(e.target.value === "read" ? "read" : "propose")}>
+          <Field label="What this AI can do" hint={<><span className="font-semibold text-ink" data-testid="access-description">{accessWords[scope]}.</span> Preparing setups is recommended. You still approve every request.</>}><Select value={scope} onChange={(e) => setScope(e.target.value === "read" ? "read" : "propose")}>
             <option value="propose">{accessWords.propose}</option><option value="read">{accessWords.read}</option>
           </Select></Field>
         </SettingsSection>
@@ -150,6 +152,7 @@ export function ConnectAiSetupPanel({ summary, onChange, api = agentAdmin }: {
             {agentWhen(event.ts)} · {agentText(tokens.find((t) => t.id === event.token_id)?.name ?? "Unknown AI", 120)} · {agentAction(event.tool)} · <span className={event.ok ? "text-success-text" : "text-danger-text"}>{event.ok ? "OK" : "Failed"}</span>
           </li>)}</ul>
         </SettingsSection>
+        <AiHabitsSection api={habitsApi} />
       </>}
       notices={<>
         {notice && <SectionNotice tone="success" role="status" variant="line">{notice}</SectionNotice>}
