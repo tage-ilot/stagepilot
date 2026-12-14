@@ -6550,6 +6550,7 @@
              "summary",
              "steps",
              "variable",
+             "fillable",
              "runs",
              "confirm",
              "created_at",
@@ -6621,6 +6622,33 @@
                 },
                 "words": {
                  "type": "string"
+                }
+               }
+              }
+             },
+             "fillable": {
+              "type": "array",
+              "items": {
+               "type": "object",
+               "required": [
+                "name",
+                "words",
+                "chosen"
+               ],
+               "properties": {
+                "name": {
+                 "type": "string",
+                 "enum": [
+                  "plan",
+                  "songs",
+                  "setlist"
+                 ]
+                },
+                "words": {
+                 "type": "string"
+                },
+                "chosen": {
+                 "type": "boolean"
                 }
                }
               }
@@ -6773,6 +6801,7 @@
           "summary",
           "steps",
           "variable",
+          "fillable",
           "runs",
           "confirm",
           "created_at",
@@ -6844,6 +6873,33 @@
              },
              "words": {
               "type": "string"
+             }
+            }
+           }
+          },
+          "fillable": {
+           "type": "array",
+           "items": {
+            "type": "object",
+            "required": [
+             "name",
+             "words",
+             "chosen"
+            ],
+            "properties": {
+             "name": {
+              "type": "string",
+              "enum": [
+               "plan",
+               "songs",
+               "setlist"
+              ]
+             },
+             "words": {
+              "type": "string"
+             },
+             "chosen": {
+              "type": "boolean"
              }
             }
            }

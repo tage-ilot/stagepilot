@@ -67,4 +67,23 @@ describe("desktop agent admin credential", () => {
     expect(fetch.mock.calls[3]?.[1].body).toBe(JSON.stringify({ enabled: false }));
     expect(fetch.mock.calls[5]?.[1].body).toBe(JSON.stringify({ value: "Worship" }));
   });
+
+  it("keeps routines on the admin routes with the right methods and bodies, and turning on carries the shown digest", async () => {
+    const { agentAdmin, fetch } = await setup(false);
+    await agentAdmin.routines(); await agentAdmin.createRoutine("p1", "Sunday service", ["plan", "songs"]);
+    await agentAdmin.updateRoutine("r/1", { enabled: false }); await agentAdmin.setRoutineVariable("r1", ["plan"]);
+    await agentAdmin.setRoutineAutoRun("r1", true, "shown-digest"); await agentAdmin.setRoutineAutoRun("r1", false);
+    await agentAdmin.deleteRoutine("r1"); await agentAdmin.setRoutinesGlobal(false); await agentAdmin.markAutoSeen();
+    const seen = fetch.mock.calls.map(([url, init]) => `${init.method ?? "GET"} ${new URL(url).pathname}`);
+    expect(seen).toEqual([
+      "GET /api/v1/agent-admin/routines", "POST /api/v1/agent-admin/routines", "PATCH /api/v1/agent-admin/routines/r%2F1",
+      "PUT /api/v1/agent-admin/routines/r1/variable", "PUT /api/v1/agent-admin/routines/r1/auto-run", "PUT /api/v1/agent-admin/routines/r1/auto-run",
+      "DELETE /api/v1/agent-admin/routines/r1", "PUT /api/v1/agent-admin/routines/global", "POST /api/v1/agent-admin/routines/seen",
+    ]);
+    expect(fetch.mock.calls[1]?.[1].body).toBe(JSON.stringify({ proposal_id: "p1", name: "Sunday service", variable: ["plan", "songs"] }));
+    expect(fetch.mock.calls[4]?.[1].body).toBe(JSON.stringify({ enabled: true, confirm_digest: "shown-digest" }));
+    expect(fetch.mock.calls[5]?.[1].body).toBe(JSON.stringify({ enabled: false }));
+    // Never through the agent bearer routes: every one is under agent-admin.
+    for (const [url] of fetch.mock.calls) expect(new URL(url).pathname).toMatch(/^\/api\/v1\/agent-admin\/routines/);
+  });
 });

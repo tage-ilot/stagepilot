@@ -1,14 +1,15 @@
 import { useMemo, useState } from "react";
-import type { AgentHabit, AgentPreference, AgentProposal, AgentSummary, AgentToken } from "../agentAccess";
+import type { AgentHabit, AgentPreference, AgentProposal, AgentProposalRow, AgentRoutine, AgentRoutines, AgentSummary, AgentToken } from "../agentAccess";
 import type { agentAdmin } from "../api";
 import { AiRequestsChip } from "../components/AiRequestsChip";
 import { AiRequestsSetupPanel } from "../components/AiRequestsSetupPanel";
 import type { HabitsApi } from "../components/AiHabitsSection";
+import type { RoutinesApi } from "../components/AiRoutinesSection";
 import { ConnectAiSetupPanel } from "../components/ConnectAiSetupPanel";
 import { Panel } from "../components/ui/Panel";
 
 const now = 1797186600;
-const summary: AgentSummary = { pending: 1, running: 0, paused: false };
+const summary: AgentSummary = { pending: 1, running: 0, paused: false, auto_unseen: 0 };
 const token: AgentToken = { id: 1, name: "Claude on my laptop", scopes: ["read", "propose"], created_at: now, last_used_at: now, revoked_at: null, expires_at: null };
 const waiting: AgentProposal = {
   id: "demo", agent_name: token.name, title: "Prepare Sunday service", created_at: now, status: "pending", digest: "gallery-digest", summary: null,
@@ -20,6 +21,54 @@ const waiting: AgentProposal = {
   ],
 };
 const done: AgentProposal = { ...waiting, id: "done", title: "Update Saturday service", created_at: now - 86400, status: "done", reason: "Use the Playback lengths.", sources: [], steps: [{ ...waiting.steps[1]!, status: "done", result: { message: "Updated 2 song lengths.", undo_available: true } }] };
+
+const routineRow = (p: AgentProposal): AgentProposalRow => ({
+  id: p.id, agent_name: p.agent_name, title: p.title, status: p.status, created_at: p.created_at, summary: p.summary,
+  routine: p.routine?.name ?? null, auto: p.routine?.auto ?? false,
+});
+const ranAlone: AgentProposal = {
+  ...done, id: "auto", title: "Sunday service", created_at: now - 3600, reason: "From your routine: Sunday service.", sources: [],
+  routine: { id: "r1", name: "Sunday service", version: 2, auto: true },
+  steps: [{ idx: 0, status: "done", result: { message: "Plan chosen." }, tool: "select_planning_center_plan", why: "", preview: { summary: "Switch the service to Sunday, Dec 20", changes: [], warnings: [], writes_external: false } }],
+};
+const waitingForYou: AgentProposal = {
+  ...waiting, id: "routine-wait", title: "Sunday service", reason: "From your routine: Sunday service.", sources: [],
+  routine: { id: "r1", name: "Sunday service", version: 2, auto: false, waiting: "its last 3 runs were not all approved as shown" },
+};
+const dots = (...results: AgentRoutine["runs"][number]["result"][]) => results.map((result, i) => ({ proposal_id: `run${i}`, at: now - i * 604800, auto: result === "as_shown" && i === 0, result }));
+const sampleRoutines: AgentRoutine[] = [
+  { id: "r1", name: "Sunday service", version: 2, enabled: true, auto_run: true, auto_by: "dashboard", auto_at: now - 86400, notice: null,
+    summary: "Choose the plan (your AI picks it each time), Add the songs after \"Worship\" (your AI picks them each time), Turn Auto-Presenter on",
+    steps: ["Choose the plan (your AI picks it each time)", "Add the songs after \"Worship\" (your AI picks them each time)", "Turn Auto-Presenter on"],
+    variable: [], fillable: [{ name: "plan", words: "the plan", chosen: true }, { name: "songs", words: "the songs", chosen: true }],
+    runs: dots("as_shown", "as_shown", "as_shown", "changed", "as_shown"),
+    confirm: { digest: "a".repeat(64), runs_without_asking: ["Choose the plan (your AI picks it each time)", "Add the songs after \"Worship\" (your AI picks them each time)", "Turn Auto-Presenter on"], still_waits: ["Anything that differs from what you approved, or that shows a new warning.", "The first 3 runs, until you have approved 3 in a row exactly as shown.", "A second run within 6 hours, or a fourth run of any routine in a day.", "Anything while AI actions are paused."] } },
+  { id: "r2", name: "Saturday lengths", version: 1, enabled: true, auto_run: false, auto_by: null, auto_at: null,
+    notice: "Stopped running without asking because you said no to one of this routine's requests.",
+    summary: "Choose the plan (your AI picks it each time), Update the song lengths in Planning Center",
+    steps: ["Choose the plan (your AI picks it each time)", "Update the song lengths in Planning Center"],
+    variable: [], fillable: [{ name: "plan", words: "the plan", chosen: true }],
+    runs: dots("not_now", "as_shown", "as_shown"),
+    confirm: { digest: "b".repeat(64), runs_without_asking: [], still_waits: ["Every run: it updates Planning Center song lengths, which always waits for you.", "Anything that differs from what you approved, or that shows a new warning."] } },
+];
+const routineGroups: AgentRoutines["groups"] = [
+  { name: "plan", tool: "select_planning_center_plan", words: "the plan" },
+  { name: "songs", tool: "add_songs_to_propresenter_playlist", words: "the songs" },
+  { name: "setlist", tool: "choose_playback_setlist", words: "the setlist" },
+];
+
+/** The Routines section in the gallery: made up, kept in memory. */
+function useRoutinesApi(kind: "none" | "some"): RoutinesApi {
+  const [global, setGlobal] = useState(true);
+  const [routines, setRoutines] = useState<AgentRoutine[]>(kind === "some" ? sampleRoutines : []);
+  return useMemo<RoutinesApi>(() => ({
+    routines: async () => ({ global, groups: routineGroups, routines }),
+    setRoutinesGlobal: async (enabled) => { setGlobal(enabled); return { global: enabled }; },
+    setRoutineAutoRun: async (id, enabled) => setRoutines(routines.map((r) => r.id === id ? { ...r, auto_run: enabled, notice: null, auto_by: enabled ? "dashboard" : null, auto_at: enabled ? now : null } : r)),
+    setRoutineVariable: async (id) => setRoutines(routines.map((r) => r.id === id ? { ...r, version: r.version + 1, auto_run: false } : r)),
+    deleteRoutine: async (id) => setRoutines(routines.filter((r) => r.id !== id)),
+  }), [global, routines]);
+}
 
 const habit = (id: string, step: string, confirmed: number, status: AgentHabit["status"], evidence: string): AgentHabit =>
   ({ id, step, context: "Sundays, evening", service_type_id: "made-up", evidence, confirmed, opportunities: 7, edited: 0, rejected: status === "stopped" ? 2 : 0, last_done: "2026-12-13", status });
@@ -54,8 +103,9 @@ function useHabitsApi(kind: "empty" | "learned" | "off"): HabitsApi {
   }), [learning, habits, prefs]);
 }
 
-export function ConnectSample({ connected, habits = connected ? "learned" : "empty" }: { connected: boolean; habits?: "empty" | "learned" | "off" }) {
+export function ConnectSample({ connected, habits = connected ? "learned" : "empty", routines = "none" }: { connected: boolean; habits?: "empty" | "learned" | "off"; routines?: "none" | "some" }) {
   const habitsApi = useHabitsApi(habits);
+  const routinesApi = useRoutinesApi(routines);
   const [paused, setPaused] = useState(false);
   const api = useMemo<Pick<typeof agentAdmin, "tokens" | "audit" | "create" | "revoke" | "pause" | "bridge">>(() => {
     let tokens = connected ? [token] : [];
@@ -72,23 +122,30 @@ export function ConnectSample({ connected, habits = connected ? "learned" : "emp
       bridge: async () => new Blob(["Gallery sample. No connection file."]),
     };
   }, [connected]);
-  return <Panel variant="setup" tone="backend"><ConnectAiSetupPanel api={api} habitsApi={habitsApi} summary={{ ...summary, pending: connected ? 1 : 0, paused }} onChange={() => undefined} /></Panel>;
+  return <Panel variant="setup" tone="backend"><ConnectAiSetupPanel api={api} habitsApi={habitsApi} routinesApi={routinesApi} summary={{ ...summary, pending: connected ? 1 : 0, paused }} onChange={() => undefined} /></Panel>;
 }
 
-export function InboxSample() {
+export function InboxSample({ automatic = false }: { automatic?: boolean }) {
   const [open, setOpen] = useState(true);
-  const [request, setRequest] = useState(waiting);
+  const [request, setRequest] = useState(automatic ? waitingForYou : waiting);
+  const library = useMemo<AgentProposal[]>(() => automatic ? [request, ranAlone, done] : [request, done], [request, automatic]);
+  const routinesApi = useMemo<Pick<typeof agentAdmin, "routines" | "createRoutine" | "setRoutineAutoRun" | "markAutoSeen">>(() => ({
+    routines: async () => ({ global: true, groups: routineGroups, routines: sampleRoutines }),
+    createRoutine: async () => sampleRoutines[0]!,
+    setRoutineAutoRun: async () => undefined,
+    markAutoSeen: async () => undefined,
+  }), []);
   const api: Pick<typeof agentAdmin, "proposals" | "proposal" | "approve" | "reject" | "undo"> = useMemo(() => ({
-    proposals: async () => [request, done],
-    proposal: async (id) => id === done.id ? done : request,
+    proposals: async () => library.map(routineRow),
+    proposal: async (id) => library.find((item) => item.id === id) ?? request,
     approve: async () => setRequest({ ...request, status: "running", steps: [{ ...request.steps[0]!, status: "running", result: { message: "Adding song 2 of 3" } }, request.steps[1]!] }),
     reject: async () => setRequest({ ...request, status: "rejected" }),
     undo: async () => ({ message: "Restored 2 song lengths." }),
-  }), [request]);
-  const queue = { ...summary, pending: request.status === "pending" ? 1 : 0 };
+  }), [library, request]);
+  const queue = { ...summary, pending: request.status === "pending" ? 1 : 0, auto_unseen: automatic ? 1 : 0 };
   return <>
-    <div className="flex justify-end"><AiRequestsChip pending={queue.pending} open={open} onClick={() => setOpen(!open)} /></div>
-    {open && <AiRequestsSetupPanel api={api} summary={queue} onChange={() => undefined} onClose={() => setOpen(false)} />}
+    <div className="flex justify-end"><AiRequestsChip pending={queue.pending} ranAlone={queue.auto_unseen} open={open} onClick={() => setOpen(!open)} /></div>
+    {open && <AiRequestsSetupPanel api={api} routinesApi={routinesApi} summary={queue} onChange={() => undefined} onClose={() => setOpen(false)} />}
   </>;
 }
 

@@ -10,7 +10,7 @@ export interface AgentToken {
   revoked_at: number | null;
   last_used_at: number | null;
 }
-export interface AgentSummary { pending: number; running: number; paused: boolean }
+export interface AgentSummary { pending: number; running: number; paused: boolean; auto_unseen: number }
 export interface AgentAudit { id: number; ts: number; token_id: number | null; tool: string; ok: boolean }
 export interface AgentProposalRow {
   id: string;
@@ -19,6 +19,9 @@ export interface AgentProposalRow {
   status: string;
   created_at: number;
   summary: string | null;
+  /** The routine this request came from, and whether that routine approved it by itself. */
+  routine?: string | null;
+  auto?: boolean;
 }
 export interface AgentItem { title?: string; status?: string; reason?: string }
 export interface AgentResult {
@@ -35,12 +38,33 @@ export interface AgentStep {
   preview: { summary: string; changes: string[]; warnings: string[]; writes_external: boolean };
   result: AgentResult | null;
 }
-export interface AgentProposal extends AgentProposalRow {
+export interface AgentRoutineNote { id: string; name: string; version: number; auto: boolean; waiting?: string }
+export interface AgentProposal extends Omit<AgentProposalRow, "routine"> {
+  routine?: AgentRoutineNote;
   digest: string;
   reason: string;
   sources: { label: string; kind: string; when?: string; excerpt?: string }[];
   steps: AgentStep[];
 }
+
+export type AgentRunResult = "as_shown" | "changed" | "not_now" | "failed" | "waiting" | "withdrawn";
+export interface AgentRoutine {
+  id: string;
+  name: string;
+  version: number;
+  enabled: boolean;
+  auto_run: boolean;
+  auto_by: string | null;
+  auto_at: number | null;
+  notice: string | null;
+  summary: string;
+  steps: string[];
+  variable: { name: string; tool: string; words: string }[];
+  fillable: { name: string; words: string; chosen: boolean }[];
+  runs: { proposal_id: string; at: number; auto: boolean; result: AgentRunResult }[];
+  confirm: { digest: string; runs_without_asking: string[]; still_waits: string[] };
+}
+export interface AgentRoutines { global: boolean; groups: { name: string; tool: string; words: string }[]; routines: AgentRoutine[] }
 
 export interface AgentHabit {
   id: string;
@@ -87,7 +111,7 @@ export const agentStatus = (status: string) => Object.hasOwn(words, status) ? wo
 
 const actions: Record<string, string> = {
   propose_setup: "Prepared a setup", get_proposal: "Checked a request", list_proposals: "Read requests",
-  cancel_proposal: "Withdrew a request", "initialize": "Connected an app", "whoami": "Checked access",
+  cancel_proposal: "Withdrew a request", run_routine: "Asked to run a routine", routine_auto_run: "Ran a routine without asking", "initialize": "Connected an app", "whoami": "Checked access",
 };
 export function agentAction(tool: string): string {
   const key = tool.replace(/^mcp:/, "");
@@ -103,7 +127,7 @@ export const AI_LIMITS = [
   "With your approval it can choose or reload a service plan, choose a Playback setlist, set Auto-Presenter, add songs to ProPresenter or update lengths in Planning Center.",
   "It cannot move the timer, fire cues or change what is live on screens or lights.",
   "It cannot read or change passwords, PINs, people or Remote access, install or update anything, send logs, access files or run commands.",
-  "Only a person can approve, reject, pause or undo requests.",
+  "Only a person can approve, reject, pause or undo requests, save or change a routine, or let one run without asking.",
 ];
 
 export const PREFERENCE_WORDS: Record<string, { label: string; hint: string }> = {
@@ -120,3 +144,14 @@ export const preferenceSource = (source: string): string =>
 
 export const preferenceText = (value: AgentPreferenceValue): string =>
   typeof value === "boolean" ? (value ? "On" : "Off") : agentText(value, 200);
+
+/** How a routine's last runs went, in the words a person reads (never colour alone: each has its own mark). */
+export const RUN_WORDS: Record<AgentRunResult, { mark: string; words: string }> = {
+  as_shown: { mark: "●", words: "Approved as shown" },
+  changed: { mark: "◐", words: "Changed" },
+  not_now: { mark: "○", words: "Not now" },
+  failed: { mark: "✕", words: "Could not finish" },
+  waiting: { mark: "…", words: "Waiting" },
+  withdrawn: { mark: "–", words: "Withdrawn" },
+};
+export const runWords = (result: string) => Object.hasOwn(RUN_WORDS, result) ? RUN_WORDS[result as AgentRunResult] : RUN_WORDS.waiting;

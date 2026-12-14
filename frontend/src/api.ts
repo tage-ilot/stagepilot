@@ -65,7 +65,7 @@ import type {
 } from "./propresenterLink";
 import type { ProPresenterScan } from "./propresenterScan";
 import type { FollowStatus } from "./presenterFollow";
-import type { AgentToken, AgentScope, AgentSummary, AgentAudit, AgentProposalRow, AgentProposal, AgentResult, AgentHabits, AgentPreference, AgentPreferences } from "./agentAccess";
+import type { AgentToken, AgentScope, AgentSummary, AgentAudit, AgentProposalRow, AgentProposal, AgentResult, AgentHabits, AgentPreference, AgentPreferences, AgentRoutine, AgentRoutines } from "./agentAccess";
 
 const SERVER_PORT_KEY = "stagepilot.server-port";
 const configuredOrigin = import.meta.env.VITE_STAGEPILOT_API_URL as string | undefined;
@@ -183,6 +183,10 @@ const agentPost = <T>(path: string, body: object) => requestJson<T>(AGENT_ADMIN 
 const agentPut = <T>(path: string, body: object) => requestJson<T>(AGENT_ADMIN + path, {
   method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
 });
+const agentPatch = <T>(path: string, body: object) => requestJson<T>(AGENT_ADMIN + path, {
+  method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+});
+const routinePath = (id: string) => `routines/${encodeURIComponent(id)}`;
 const proposalPath = (id: string) => `proposals/${encodeURIComponent(id)}`;
 
 export const agentAdmin = {
@@ -211,6 +215,16 @@ export const agentAdmin = {
   preferences: (signal?: AbortSignal) => requestJson<AgentPreferences>(AGENT_ADMIN + "preferences", { signal }),
   savePreference: (key: string, value: string | boolean) => agentPut<AgentPreference>(`preferences/${encodeURIComponent(key)}`, { value }),
   deletePreference: (key: string) => requestJson<void>(AGENT_ADMIN + `preferences/${encodeURIComponent(key)}`, { method: "DELETE" }),
+  routines: (signal?: AbortSignal) => requestJson<AgentRoutines>(AGENT_ADMIN + "routines", { signal }),
+  createRoutine: (proposal_id: string, name: string, variable: string[]) => agentPost<AgentRoutine>("routines", { proposal_id, name, variable }),
+  updateRoutine: (id: string, changes: { name?: string; enabled?: boolean }) => agentPatch<void>(routinePath(id), changes),
+  setRoutineVariable: (id: string, variable: string[]) => agentPut<void>(`${routinePath(id)}/variable`, { variable }),
+  /** Turning it on sends the digest of the list the person was shown; turning it off needs nothing. */
+  setRoutineAutoRun: (id: string, enabled: boolean, confirm_digest?: string) =>
+    agentPut<void>(`${routinePath(id)}/auto-run`, confirm_digest === undefined ? { enabled } : { enabled, confirm_digest }),
+  deleteRoutine: (id: string) => requestJson<void>(AGENT_ADMIN + routinePath(id), { method: "DELETE" }),
+  setRoutinesGlobal: (enabled: boolean) => agentPut<{ global: boolean }>("routines/global", { enabled }),
+  markAutoSeen: () => agentPost<void>("routines/seen", {}),
 };
 
 export const getAccess = () => requestJson<DashboardAccess>("/api/v1/access", { cache: "no-store" });

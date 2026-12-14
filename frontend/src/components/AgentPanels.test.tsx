@@ -2,12 +2,14 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../api";
 import type { AgentHabit, AgentPreference, AgentProposal, AgentToken } from "../agentAccess";
+import type { AgentRoutine } from "../agentAccess";
 import { AiRequestsSetupPanel } from "./AiRequestsSetupPanel";
+import { AiRoutinesSection } from "./AiRoutinesSection";
 import { ConnectAiSetupPanel } from "./ConnectAiSetupPanel";
 
 const now = Math.floor(Date.now() / 1000);
 const token: AgentToken = { id: 1, name: "Claude on my laptop", scopes: ["read", "propose"], created_at: now, last_used_at: null, revoked_at: null, expires_at: null };
-const queue = { pending: 1, running: 0, paused: false };
+const queue = { pending: 1, running: 0, paused: false, auto_unseen: 0 };
 const fakeToken = "spa_" + "C".repeat(43);
 const proposal: AgentProposal = {
   id: "preview", digest: "shown-digest", agent_name: token.name, title: "Sunday setup", created_at: now, status: "pending", summary: null,
@@ -19,7 +21,7 @@ const proposal: AgentProposal = {
   ],
 };
 const inboxApi = (initial = proposal) => ({
-  proposals: vi.fn().mockResolvedValue([initial]), proposal: vi.fn().mockResolvedValue(initial),
+  proposals: vi.fn().mockResolvedValue([{ ...initial, routine: initial.routine?.name ?? null, auto: initial.routine?.auto ?? false }]), proposal: vi.fn().mockResolvedValue(initial),
   approve: vi.fn().mockResolvedValue(undefined), reject: vi.fn().mockResolvedValue(undefined), undo: vi.fn().mockResolvedValue({ message: "Restored two lengths." }),
 });
 const habit: AgentHabit = { id: "abc123", step: "add the songs after Worship", context: "Sundays, evening", service_type_id: "t1", evidence: "done as shown on 6 of the last 7 Sundays", confirmed: 6, opportunities: 7, edited: 0, rejected: 0, last_done: "2026-12-13", status: "suggested" };
@@ -46,7 +48,7 @@ describe("Connect an AI", () => {
       tokens: vi.fn().mockResolvedValue([token]), audit: vi.fn().mockResolvedValue([]),
       create: vi.fn().mockResolvedValue({ ...token, secret }), revoke: vi.fn(), pause: vi.fn(), bridge: vi.fn(),
     };
-    const { container, unmount } = render(<ConnectAiSetupPanel api={api} habitsApi={habitsApi()} summary={queue} onChange={vi.fn()} />);
+    const { container, unmount } = render(<ConnectAiSetupPanel api={api} habitsApi={habitsApi()} routinesApi={routinesApi()} summary={queue} onChange={vi.fn()} />);
     expect(container.textContent).not.toContain(secret);
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: token.name } });
     fireEvent.click(screen.getByRole("button", { name: "Create access" }));
@@ -67,7 +69,7 @@ describe("Connect an AI", () => {
       tokens: vi.fn().mockResolvedValue([token]), audit: vi.fn().mockResolvedValue([]),
       create: vi.fn(), revoke: vi.fn().mockResolvedValue(undefined), pause: vi.fn().mockResolvedValue(undefined), bridge: vi.fn(),
     };
-    render(<ConnectAiSetupPanel api={api} habitsApi={habitsApi()} summary={queue} onChange={vi.fn()} />);
+    render(<ConnectAiSetupPanel api={api} habitsApi={habitsApi()} routinesApi={routinesApi()} summary={queue} onChange={vi.fn()} />);
     fireEvent.click(await screen.findByRole("button", { name: /Remove access for/ }));
     expect(api.revoke).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Confirm remove access" }));
@@ -82,7 +84,7 @@ const connectApi = () => ({ tokens: vi.fn().mockResolvedValue([token]), audit: v
 
 describe("What this AI can do", () => {
   it("says the whole selected permission in words under the control, so a narrow screen never cuts it", async () => {
-    render(<ConnectAiSetupPanel api={connectApi()} habitsApi={habitsApi()} summary={queue} onChange={vi.fn()} />);
+    render(<ConnectAiSetupPanel api={connectApi()} habitsApi={habitsApi()} routinesApi={routinesApi()} summary={queue} onChange={vi.fn()} />);
     const description = await screen.findByTestId("access-description");
     expect(description).toHaveTextContent("Can look and prepare setups for me to approve.");
     // Wrapping text: nothing here may clip or hide the end of the sentence.
@@ -99,7 +101,7 @@ describe("What this AI can do", () => {
 describe("What StagePilot has learned", () => {
   it("lists habits in plain words, forgets one, and forgets everything only after a confirmation", async () => {
     const api = habitsApi([habit, { ...habit, id: "def456", step: "choose the service plan", status: "stopped", confirmed: 3 }]);
-    render(<ConnectAiSetupPanel api={connectApi()} habitsApi={api} summary={queue} onChange={vi.fn()} />);
+    render(<ConnectAiSetupPanel api={connectApi()} habitsApi={api} routinesApi={routinesApi()} summary={queue} onChange={vi.fn()} />);
     const rows = await screen.findAllByTestId("learned-habit");
     expect(rows[0]).toHaveTextContent("Sundays, evening: add the songs after Worship");
     expect(rows[0]).toHaveTextContent("Done as shown on 6 of the last 7 Sundays");
@@ -119,7 +121,7 @@ describe("What StagePilot has learned", () => {
 
   it("explains what will appear when nothing is learned yet, and what the switch does", async () => {
     const api = habitsApi([], true, []);
-    render(<ConnectAiSetupPanel api={connectApi()} habitsApi={api} summary={queue} onChange={vi.fn()} />);
+    render(<ConnectAiSetupPanel api={connectApi()} habitsApi={api} routinesApi={routinesApi()} summary={queue} onChange={vi.fn()} />);
     expect(await screen.findByTestId("learned-empty")).toHaveTextContent("After a few Sundays of setting up the same way");
     expect(screen.queryByRole("button", { name: "Forget everything" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("switch", { name: "Learn from how I set things up" }));
@@ -127,7 +129,7 @@ describe("What StagePilot has learned", () => {
   });
 
   it("says so when learning is off, and keeps what was learned listed", async () => {
-    render(<ConnectAiSetupPanel api={connectApi()} habitsApi={habitsApi([habit], false)} summary={queue} onChange={vi.fn()} />);
+    render(<ConnectAiSetupPanel api={connectApi()} habitsApi={habitsApi([habit], false)} routinesApi={routinesApi()} summary={queue} onChange={vi.fn()} />);
     expect(await screen.findByRole("switch", { name: "Learn from how I set things up" })).not.toBeChecked();
     expect(screen.getByText(/Learning is off: nothing new is remembered/)).toBeInTheDocument();
     expect(screen.getByTestId("learned-habit")).toBeInTheDocument();
@@ -135,7 +137,7 @@ describe("What StagePilot has learned", () => {
 
   it("shows a preference with who wrote it, renders hostile text inertly and bounded, and edits and deletes", async () => {
     const api = habitsApi();
-    const { container } = render(<ConnectAiSetupPanel api={connectApi()} habitsApi={api} summary={queue} onChange={vi.fn()} />);
+    const { container } = render(<ConnectAiSetupPanel api={connectApi()} habitsApi={api} routinesApi={routinesApi()} summary={queue} onChange={vi.fn()} />);
     const rows = await screen.findAllByTestId("preference");
     expect(rows[0]).toHaveTextContent("Worship");
     expect(screen.getAllByTestId("preference-source")[0]).toHaveTextContent("You");
@@ -159,7 +161,7 @@ describe("What StagePilot has learned", () => {
   it("adds a preference of a kind not set yet, and shows the reason when StagePilot refuses a value", async () => {
     const api = habitsApi([], true, [prefs[0]!]);
     api.savePreference.mockRejectedValueOnce(new ApiError("ProPresenter has no playlist with that id.", 422));
-    render(<ConnectAiSetupPanel api={connectApi()} habitsApi={api} summary={queue} onChange={vi.fn()} />);
+    render(<ConnectAiSetupPanel api={connectApi()} habitsApi={api} routinesApi={routinesApi()} summary={queue} onChange={vi.fn()} />);
     const choose = await screen.findByLabelText("Add a preference");
     expect(within(choose).queryByRole("option", { name: "Add songs after this header" })).not.toBeInTheDocument();
     fireEvent.change(choose, { target: { value: "songs.playlist" } });
@@ -236,5 +238,142 @@ describe("AI requests", () => {
     hidden.mockReturnValue(false);
     await act(async () => document.dispatchEvent(new Event("visibilitychange")));
     expect(api.proposal).toHaveBeenCalledTimes(calls + 2);
+  });
+});
+
+const routine = (changes: Partial<AgentRoutine> = {}): AgentRoutine => ({
+  id: "r1", name: "Sunday service", version: 1, enabled: true, auto_run: false, auto_by: null, auto_at: null, notice: null,
+  summary: "Choose the plan (your AI picks it each time), Add the songs after \"Worship\" (your AI picks them each time)", steps: ["Choose the plan (your AI picks it each time)", "Add the songs after \"Worship\" (your AI picks them each time)"],
+  variable: [], fillable: [{ name: "plan", words: "the plan", chosen: true }, { name: "songs", words: "the songs", chosen: false }],
+  runs: [{ proposal_id: "a", at: now, auto: false, result: "as_shown" }, { proposal_id: "b", at: now - 1, auto: false, result: "changed" }, { proposal_id: "c", at: now - 2, auto: false, result: "not_now" }],
+  confirm: { digest: "d".repeat(64), runs_without_asking: ["Choose the plan (your AI picks it each time)"], still_waits: ["Anything that differs from what you approved."] },
+  ...changes,
+});
+const routinesApi = (list: AgentRoutine[] = [routine()], global = true) => ({
+  routines: vi.fn().mockResolvedValue({ global, groups: [{ name: "plan", tool: "select_planning_center_plan", words: "the plan" }], routines: list }),
+  setRoutinesGlobal: vi.fn().mockResolvedValue({ global: !global }), setRoutineAutoRun: vi.fn().mockResolvedValue(undefined),
+  setRoutineVariable: vi.fn().mockResolvedValue(undefined), deleteRoutine: vi.fn().mockResolvedValue(undefined),
+});
+
+describe("Routines", () => {
+  it("lists a routine in words with its history marks, and starts with nothing running without asking", async () => {
+    render(<AiRoutinesSection api={routinesApi()} />);
+    expect(await screen.findByTestId("routine")).toHaveTextContent("Sunday service: choose the plan (your AI picks it each time), add the songs after \"Worship\"");
+    expect(within(screen.getByTestId("routine-runs")).getAllByRole("img").map((node) => node.getAttribute("aria-label"))).toEqual([
+      expect.stringContaining("Approved as shown"), expect.stringContaining("Changed"), expect.stringContaining("Not now"),
+    ]);
+    expect(screen.getByRole("switch", { name: "Run without asking" })).not.toBeChecked();
+    expect(screen.getByText("Off. Every run waits for you.")).toBeInTheDocument();
+  });
+
+  it("shows exactly what runs and what waits before it switches on, and sends the digest it showed", async () => {
+    const api = routinesApi();
+    render(<AiRoutinesSection api={api} />);
+    fireEvent.click(await screen.findByRole("switch", { name: "Run without asking" }));
+    expect(api.setRoutineAutoRun).not.toHaveBeenCalled();
+    expect(screen.getByTestId("will-run")).toHaveTextContent("Choose the plan (your AI picks it each time)");
+    expect(screen.getByTestId("will-wait")).toHaveTextContent("Anything that differs from what you approved.");
+    fireEvent.click(screen.getByRole("button", { name: "Keep asking me" }));
+    expect(api.setRoutineAutoRun).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("switch", { name: "Run without asking" }));
+    fireEvent.click(screen.getByRole("button", { name: "Run without asking" }));
+    await waitFor(() => expect(api.setRoutineAutoRun).toHaveBeenCalledWith("r1", true, "d".repeat(64)));
+  });
+
+  it("says plainly when a routine with Planning Center lengths never runs without asking", async () => {
+    const api = routinesApi([routine({ confirm: { digest: "e".repeat(64), runs_without_asking: [], still_waits: ["Every run: it updates Planning Center song lengths, which always waits for you."] } })]);
+    render(<AiRoutinesSection api={api} />);
+    fireEvent.click(await screen.findByRole("switch", { name: "Run without asking" }));
+    expect(screen.getByTestId("will-run")).toHaveTextContent("Nothing. This routine always waits for you.");
+    expect(screen.getByTestId("will-wait")).toHaveTextContent("Every run");
+    expect(screen.queryByRole("button", { name: "Run without asking" })).not.toBeInTheDocument();
+  });
+
+  it("switches off at once with no question, shows why the system turned it off, and treats routine text as plain text", async () => {
+    const hostile = routine({ auto_run: true, auto_by: "dashboard", auto_at: now, name: "<img src=x onerror=alert(1)> " + fakeToken, notice: "Stopped running without asking because you said no. <b>x</b>" });
+    const api = routinesApi([hostile]);
+    const { container } = render(<AiRoutinesSection api={api} />);
+    expect(await screen.findByTestId("routine-notice")).toHaveTextContent("Stopped running without asking because you said no. <b>x</b>");
+    expect(container.querySelector("img")).toBeNull();
+    expect(container.textContent).not.toContain(fakeToken);
+    fireEvent.click(screen.getByRole("switch", { name: "Run without asking" }));
+    await waitFor(() => expect(api.setRoutineAutoRun).toHaveBeenCalledWith("r1", false));
+  });
+
+  it("confirms a delete, saves what the AI fills in as a new version, and stops every routine with the global switch", async () => {
+    const api = routinesApi();
+    render(<AiRoutinesSection api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Delete Sunday service" }));
+    expect(api.deleteRoutine).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm delete" }));
+    await waitFor(() => expect(api.deleteRoutine).toHaveBeenCalledWith("r1"));
+    fireEvent.click(await screen.findByRole("button", { name: "Change what your AI fills in for Sunday service" }));
+    fireEvent.click(screen.getByRole("switch", { name: "Your AI fills in the songs" }));
+    expect(screen.getByText(/new version: running without asking goes back to off/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Save what your AI fills in" }));
+    await waitFor(() => expect(api.setRoutineVariable).toHaveBeenCalledWith("r1", ["plan", "songs"]));
+    fireEvent.click(screen.getByRole("switch", { name: "Allow routines to run without asking" }));
+    await waitFor(() => expect(api.setRoutinesGlobal).toHaveBeenCalledWith(false));
+  });
+});
+
+describe("AI requests and routines", () => {
+  const finished: AgentProposal = { ...proposal, status: "done", steps: proposal.steps.map((step) => ({ ...step, status: "done" })) };
+  const routineApi = () => ({
+    routines: vi.fn().mockResolvedValue({ global: true, groups: [
+      { name: "plan", tool: "select_planning_center_plan", words: "the plan" }, { name: "songs", tool: "add_songs_to_propresenter_playlist", words: "the songs" },
+    ], routines: [] }),
+    createRoutine: vi.fn().mockResolvedValue(routine()), setRoutineAutoRun: vi.fn().mockResolvedValue(undefined), markAutoSeen: vi.fn().mockResolvedValue(undefined),
+  });
+
+  it("offers Save as routine only on a finished request, with the parts the AI may fill in in plain words", async () => {
+    const waitingApi = inboxApi();
+    const first = render(<AiRequestsSetupPanel api={waitingApi} routinesApi={routineApi()} summary={queue} onChange={vi.fn()} onClose={vi.fn()} />);
+    await open();
+    expect(screen.queryByRole("button", { name: "Save as routine" })).not.toBeInTheDocument();
+    first.unmount();
+    const api = routineApi();
+    render(<AiRequestsSetupPanel api={inboxApi(finished)} routinesApi={api} summary={queue} onChange={vi.fn()} onClose={vi.fn()} />);
+    await open();
+    fireEvent.click(await screen.findByRole("button", { name: "Save as routine" }));
+    // Only parts of steps that ran; the setlist has no step here.
+    expect(await screen.findByRole("switch", { name: "Your AI fills in the songs" })).toBeInTheDocument();
+    expect(screen.queryByRole("switch", { name: "Your AI fills in the setlist" })).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Routine name"), { target: { value: "Sunday service" } });
+    fireEvent.click(screen.getByRole("switch", { name: "Your AI fills in the songs" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save routine" }));
+    await waitFor(() => expect(api.createRoutine).toHaveBeenCalledWith("preview", "Sunday service", ["songs"]));
+    expect(await screen.findByText(/will not run without asking until you switch that on/)).toBeInTheDocument();
+  });
+
+  it("shows what ran by itself apart from the waiting count, says so on the request, and stops it with one button", async () => {
+    const ran: AgentProposal = { ...finished, id: "ran", title: "Sunday service", routine: { id: "r1", name: "Sunday service", version: 2, auto: true } };
+    const api = {
+      proposals: vi.fn().mockResolvedValue([
+        { id: "ran", agent_name: token.name, title: "Sunday service", status: "done", created_at: now, summary: null, routine: "Sunday service", auto: true },
+      ]),
+      proposal: vi.fn().mockResolvedValue(ran), approve: vi.fn(), reject: vi.fn(), undo: vi.fn(),
+    };
+    const routines = routineApi();
+    const onChange = vi.fn();
+    render(<AiRequestsSetupPanel api={api} routinesApi={routines} summary={{ ...queue, pending: 0, auto_unseen: 1 }} onChange={onChange} onClose={vi.fn()} />);
+    const section = await screen.findByTestId("auto-ai-requests");
+    expect(section).toHaveTextContent("From your routine: Sunday service");
+    expect(within(screen.getByTestId("waiting-ai-requests")).queryByText("Sunday service")).not.toBeInTheDocument();
+    await waitFor(() => expect(routines.markAutoSeen).toHaveBeenCalledTimes(1));
+    fireEvent.click(within(section).getByRole("button", { name: "Review Sunday service" }));
+    expect(await screen.findByTestId("ran-automatically")).toHaveTextContent("Ran automatically");
+    expect(screen.queryByRole("button", { name: "Save as routine" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Stop running these without asking" }));
+    await waitFor(() => expect(routines.setRoutineAutoRun).toHaveBeenCalledWith("r1", false));
+  });
+
+  it("says why a routine's request still waits, and never offers to approve it any other way", async () => {
+    const waitingFor: AgentProposal = { ...proposal, routine: { id: "r1", name: "Sunday service", version: 2, auto: false, waiting: "its last 3 runs were not all approved as shown" } };
+    render(<AiRequestsSetupPanel api={inboxApi(waitingFor)} routinesApi={routineApi()} summary={queue} onChange={vi.fn()} onClose={vi.fn()} />);
+    await open();
+    expect(await screen.findByTestId("waiting-because")).toHaveTextContent("Waiting for you because: its last 3 runs were not all approved as shown.");
+    expect(screen.getByTestId("from-routine")).toHaveTextContent("From your routine: Sunday service");
+    expect(screen.getByRole("button", { name: "Approve" })).toBeInTheDocument();
   });
 });

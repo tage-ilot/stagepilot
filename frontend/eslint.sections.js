@@ -19,6 +19,7 @@ export const PAGE_FILES = [
   "src/components/AddSongsParts.tsx",
   // The "What StagePilot has learned" part of the Connect an AI page: settings sections, notices and buttons only.
   "src/components/AiHabitsSection.tsx",
+  "src/components/AiRoutinesSection.tsx",
 ];
 
 const USE = "Use the section templates (import from components/sections, see DESIGN.md 6.6)";

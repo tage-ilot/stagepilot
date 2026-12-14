@@ -584,7 +584,7 @@ export function Dashboard({
   const [inboxOpen, setInboxOpen] = useState(false);
   const aiRequestsChip = useRef<HTMLButtonElement>(null);
   const waitingAI = agentOverview.summary?.pending ?? 0;
-  const showInboxChip = agentAccessEnabled && (agentOverview.active > 0 || waitingAI > 0);
+  const showInboxChip = agentAccessEnabled && (agentOverview.active > 0 || waitingAI > 0 || (agentOverview.summary?.auto_unseen ?? 0) > 0);
   const closeInbox = () => { setInboxOpen(false); aiRequestsChip.current?.focus(); };
   const [activeConnection, setActiveConnection] = useState<ConnectionPanel | null>(null);
   const [clockNow, setClockNow] = useState(Date.now());
@@ -980,7 +980,7 @@ export function Dashboard({
           wrapRef={readinessHover.containerRef}
         />
         {showInboxChip && <div className="app-ai-requests flex justify-end">
-          <AiRequestsChip ref={aiRequestsChip} pending={waitingAI} open={inboxOpen} onClick={() => setInboxOpen(!inboxOpen)} />
+          <AiRequestsChip ref={aiRequestsChip} pending={waitingAI} ranAlone={agentOverview.summary?.auto_unseen ?? 0} open={inboxOpen} onClick={() => setInboxOpen(!inboxOpen)} />
         </div>}
       </header>
       {agentAccessEnabled && inboxOpen && <AiRequestsSetupPanel summary={agentOverview.summary} onChange={agentOverview.refresh} onClose={closeInbox} />}

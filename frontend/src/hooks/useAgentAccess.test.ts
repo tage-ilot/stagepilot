@@ -8,7 +8,7 @@ afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 it("polls the dashboard count at 15 seconds only while visible and never for Remote access", async () => {
   vi.useFakeTimers();
   const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
-  const summary = vi.spyOn(agentAdmin, "summary").mockResolvedValue({ pending: 2, running: 0, paused: false });
+  const summary = vi.spyOn(agentAdmin, "summary").mockResolvedValue({ pending: 2, running: 0, paused: false, auto_unseen: 0 });
   vi.spyOn(agentAdmin, "tokens").mockResolvedValue([]);
   const { result, rerender } = renderHook((enabled) => useAgentOverview(enabled), { initialProps: false });
   expect(summary).not.toHaveBeenCalled();

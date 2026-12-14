@@ -1285,6 +1285,13 @@ pub struct VariableView {
 }
 
 #[derive(Serialize)]
+pub struct FillableView {
+    pub name: &'static str,
+    pub words: &'static str,
+    pub chosen: bool,
+}
+
+#[derive(Serialize)]
 pub struct RoutineView {
     pub id: String,
     pub name: String,
@@ -1297,6 +1304,8 @@ pub struct RoutineView {
     pub summary: String,
     pub steps: Vec<String>,
     pub variable: Vec<VariableView>,
+    /// Every part of this routine a person may let an AI fill in, and whether they have.
+    pub fillable: Vec<FillableView>,
     pub runs: Vec<RunDot>,
     pub confirm: Confirm,
     pub created_at: i64,
@@ -1335,6 +1344,15 @@ fn view_of(routine: &Routine, history: &[RunRow]) -> RoutineView {
                 name: g.name,
                 tool: g.tool,
                 words: g.words,
+            })
+            .collect(),
+        fillable: GROUPS
+            .iter()
+            .filter(|g| routine.steps.iter().any(|s| s.tool == g.tool))
+            .map(|g| FillableView {
+                name: g.name,
+                words: g.words,
+                chosen: routine.variable.iter().any(|v| v == g.name),
             })
             .collect(),
         runs: history

@@ -24,8 +24,8 @@ describe("the section gallery: configuration pages", () => {
     expect(ids("page-backend")).toEqual(["clean", "advanced-open", "error", "disconnected", "failure"]);
     expect(ids("page-playback")).toEqual(["api-open", "api-closed", "midi", "midi-held"]);
     expect(ids("page-lighting")).toEqual(["osc", "midi", "midi-held", "midi-busy", "clean-button", "clean-ask", "clean-done", "timeline-closed"]);
-    expect(ids("page-connect-ai")).toEqual(["empty", "connected", "nothing-learned", "learning-off"]);
-    expect(ids("page-ai-requests")).toEqual(["waiting"]);
+    expect(ids("page-connect-ai")).toEqual(["empty", "connected", "nothing-learned", "routines", "learning-off"]);
+    expect(ids("page-ai-requests")).toEqual(["waiting", "ran-automatically"]);
     expect(ids("page-remote")).toEqual(["connected", "persisted-open", "persisted-closed", "bootstrap", "confirm-disable", "confirm-regenerate", "error", "read-only"]);
     expect(ids("template-settings")).toEqual(["clean", "title", "held", "error", "busy", "columns-standard", "columns-inset", "columns-pair", "columns-triple", "columns-lead", "columns-single", "boxed"]);
     expect(ids("template-actions")).toEqual(["idle", "busy", "disabled", "primary"]);

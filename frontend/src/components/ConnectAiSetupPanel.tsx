@@ -9,6 +9,7 @@ import { Input } from "./ui/Input";
 import { Select } from "./ui/Select";
 import { Switch } from "./ui/Switch";
 import { AiHabitsSection, type HabitsApi } from "./AiHabitsSection";
+import { AiRoutinesSection, type RoutinesApi } from "./AiRoutinesSection";
 
 const accessWords = { read: "Can look at StagePilot", propose: "Can look and prepare setups for me to approve" };
 const origin = new URL(apiOrigin, window.location.href).origin;
@@ -34,11 +35,12 @@ function Recipes({ secret, copy, download }: { secret: string; copy: (text: stri
   </div>;
 }
 
-export function ConnectAiSetupPanel({ summary, onChange, api = agentAdmin, habitsApi = agentAdmin }: {
+export function ConnectAiSetupPanel({ summary, onChange, api = agentAdmin, habitsApi = agentAdmin, routinesApi = agentAdmin }: {
   summary: AgentSummary | null;
   onChange: () => void;
   api?: Pick<typeof agentAdmin, "tokens" | "audit" | "create" | "revoke" | "pause" | "bridge">;
   habitsApi?: HabitsApi;
+  routinesApi?: RoutinesApi;
 }) {
   const id = useId();
   const [tokens, setTokens] = useState<AgentToken[]>([]);
@@ -153,6 +155,7 @@ export function ConnectAiSetupPanel({ summary, onChange, api = agentAdmin, habit
           </li>)}</ul>
         </SettingsSection>
         <AiHabitsSection api={habitsApi} />
+        <AiRoutinesSection api={routinesApi} onChange={onChange} />
       </>}
       notices={<>
         {notice && <SectionNotice tone="success" role="status" variant="line">{notice}</SectionNotice>}
