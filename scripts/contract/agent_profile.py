@@ -37,14 +37,28 @@ def call(method, path, expected, *, body=None, auth=None, cookie=None):
     with result:
         assert result.code == expected, f"{method} {path}: {result.code}, expected {expected}"
         data = result.read(256 * 1024 + 1)
-        if path.startswith(AGENT):
+        if path.startswith(AGENT) or path == "/mcp":
             assert len(data) <= 256 * 1024
             assert result.headers.get("Set-Cookie") is None
             assert result.headers.get("Cache-Control") == "no-store"
-        if expected >= 400:
+        if expected >= 400 and expected != 405:
             assert isinstance(json.loads(data)["detail"], str)
         COUNT += 1
         return (json.loads(data) if data else None), result.headers
+
+
+def call_text(method, path, expected, *, cookie):
+    global COUNT
+    req = urllib.request.Request(BASE + path, headers={"Cookie": cookie}, method=method)
+    try:
+        result = OPENER.open(req, timeout=7)
+    except urllib.error.HTTPError as error:
+        result = error
+    with result:
+        assert result.code == expected, f"{method} {path}: {result.code}, expected {expected}"
+        assert result.headers.get("Cache-Control") == "no-store"
+        COUNT += 1
+        return result.read(256 * 1024).decode(), result.headers
 
 
 def main():
@@ -53,7 +67,9 @@ def main():
     assert documented == {
         f"{AGENT}/tools": {"get"}, f"{AGENT}/tools/{{name}}": {"post"}, f"{AGENT}/whoami": {"get"},
         f"{ADMIN}/tokens": {"get", "post"}, f"{ADMIN}/tokens/{{id}}": {"delete"}, f"{ADMIN}/audit": {"get"},
+        f"{ADMIN}/bridge.mjs": {"get"},
     }
+    assert set(spec["paths"]["/mcp"]) == {"post", "get", "delete"}
     call("GET", f"{AGENT}/tools", 401)
     _, headers = call("POST", "/api/v1/dashboard-auth/login", 200, body={"pin": "1234"})
     cookie = headers["Set-Cookie"].split(";", 1)[0]
@@ -75,6 +91,16 @@ def main():
     audit, _ = call("GET", f"{ADMIN}/audit?limit=1", 200, cookie=cookie)
     assert len(audit) == 1 and audit[0]["tool"] == "get_service_plan" and audit[0]["ok"]
     assert secret not in json.dumps((answer, tokens, audit))
+    hello = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "contract", "version": "1"}}}
+    call("POST", "/mcp", 401, body=hello)
+    call("POST", "/mcp", 401, body=hello, cookie=cookie)
+    call("GET", "/mcp", 405, auth=secret)
+    answer, _ = call("POST", "/mcp", 200, body=hello, auth=secret)
+    assert answer["result"]["serverInfo"]["name"] == "stagepilot" and secret not in json.dumps(answer)
+    bridge, headers = call_text("GET", f"{ADMIN}/bridge.mjs", 200, cookie=cookie)
+    assert bridge.startswith("#!/usr/bin/env node") and secret not in bridge
+    assert headers["Content-Disposition"] == 'attachment; filename="stagepilot-mcp.mjs"'
     call("DELETE", f"{ADMIN}/tokens/{created['id']}", 204, cookie=cookie)
     call("GET", f"{AGENT}/whoami", 401, auth=secret)
     print(f"agent: {COUNT} HTTP checks passed")

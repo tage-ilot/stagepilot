@@ -3,16 +3,17 @@
 use crate::{
     agent_tools,
     app::{cookie_value, loopback, peer_of, COOKIE_NAME},
+    mcp_route,
     validation::http_error,
     Runtime,
 };
 use axum::{
-    body::{to_bytes, HttpBody},
+    body::{to_bytes, Bytes, HttpBody},
     extract::{rejection::PathRejection, Path, Request, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
     middleware::Next,
     response::{IntoResponse, Response},
-    routing::{delete, get, post},
+    routing::{any, delete, get, post},
     Extension, Json, Router,
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -39,7 +40,7 @@ const CALL: &str = "/api/v1/agent/tools/";
 const WHOAMI: &str = "/api/v1/agent/whoami";
 const MAX_BODY: usize = 8 * 1024;
 const BODY_TIMEOUT: Duration = Duration::from_secs(5);
-const TOOL_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const TOOL_TIMEOUT: Duration = Duration::from_secs(5);
 const DESKTOP_HEADER: &str = "x-stagepilot-agent-admin";
 
 pub(crate) struct AgentAccess {
@@ -81,6 +82,7 @@ impl AgentAccess {
 
 pub(crate) fn routes() -> Router<Rt> {
     Router::new()
+        .route(mcp_route::PATH, any(mcp_route::handle))
         .route(TOOLS, get(list_tools))
         .route("/api/v1/agent/tools/{name}", post(call_tool))
         .route(WHOAMI, get(whoami))
@@ -90,10 +92,11 @@ pub(crate) fn routes() -> Router<Rt> {
         )
         .route("/api/v1/agent-admin/tokens/{id}", delete(revoke_token))
         .route("/api/v1/agent-admin/audit", get(audit))
+        .route("/api/v1/agent-admin/bridge.mjs", get(bridge))
 }
 
 pub(crate) fn is_agent_namespace(path: &str) -> bool {
-    path.starts_with(PREFIX)
+    path == mcp_route::PATH || path.starts_with(PREFIX)
 }
 
 fn segment(path: &str) -> bool {
@@ -101,7 +104,7 @@ fn segment(path: &str) -> bool {
 }
 
 fn agent_path(path: &str) -> bool {
-    matches!(path, TOOLS | WHOAMI) || path.strip_prefix(CALL).is_some_and(segment)
+    matches!(path, TOOLS | WHOAMI | mcp_route::PATH) || path.strip_prefix(CALL).is_some_and(segment)
 }
 
 fn bearer(headers: &HeaderMap) -> Option<Option<&str>> {
@@ -131,7 +134,7 @@ fn bearer(headers: &HeaderMap) -> Option<Option<&str>> {
 }
 
 #[derive(Clone, Copy)]
-struct Failure(u16, &'static str);
+pub(crate) struct Failure(u16, &'static str);
 
 impl IntoResponse for Failure {
     fn into_response(self) -> Response {
@@ -148,7 +151,7 @@ const UNAVAILABLE: Failure = Failure(503, "Agent Access is unavailable.");
 const INVALID: Failure = Failure(400, "Invalid Agent Access input.");
 const NOT_FOUND: Failure = Failure(404, "Not Found");
 
-fn limited() -> Response {
+pub(crate) fn limited() -> Response {
     let mut response = Failure(429, "Too many Agent Access requests.").into_response();
     response
         .headers_mut()
@@ -218,6 +221,7 @@ fn label(path: &str) -> &'static str {
     match path {
         TOOLS => "list_tools",
         WHOAMI => "whoami",
+        mcp_route::PATH => "mcp",
         _ => path
             .strip_prefix(CALL)
             .and_then(|name| {
@@ -233,15 +237,32 @@ fn label(path: &str) -> &'static str {
 async fn record(rt: &Rt, id: Option<i64>, label: &'static str, response: Response) -> Response {
     let status = response.status().as_u16();
     let size = response.body().size_hint().exact().unwrap_or_default() as u32;
-    match on_store(rt, move |db| {
-        db.record(now(), id, label, status, size)
-            .map_err(|_| UNAVAILABLE)
-    })
-    .await
-    {
+    match record_calls(rt, id, vec![(label, status, size)]).await {
         Ok(()) => response,
         Err(error) => error.into_response(),
     }
+}
+
+pub(crate) async fn record_calls(
+    rt: &Rt,
+    id: Option<i64>,
+    rows: Vec<(&'static str, u16, u32)>,
+) -> Result<(), Failure> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    on_store(rt, move |db| {
+        for (label, status, size) in rows {
+            db.record(now(), id, label, status, size)
+                .map_err(|_| UNAVAILABLE)?;
+        }
+        Ok(())
+    })
+    .await
+}
+
+pub(crate) fn allow_calls(rt: &Runtime, id: i64, count: u32) -> bool {
+    rt.agent.throttle.allow_calls(id, count)
 }
 
 pub(crate) async fn guard(State(rt): State<Rt>, mut request: Request, next: Next) -> Response {
@@ -269,6 +290,7 @@ pub(crate) async fn guard(State(rt): State<Rt>, mut request: Request, next: Next
         return NOT_FOUND.into_response();
     }
 
+    let mcp = path == mcp_route::PATH;
     let tag = label(path);
     let Some(credential) = bearer(request.headers()) else {
         return AUTH.into_response();
@@ -307,10 +329,16 @@ pub(crate) async fn guard(State(rt): State<Rt>, mut request: Request, next: Next
     }
     let id = token.id;
     request.extensions_mut().insert(Arc::new(token));
-    record(&rt, Some(id), tag, next.run(request).await).await
+    let response = next.run(request).await;
+    if mcp {
+        // MCP audits the decoded methods within the same authenticated guard and budget.
+        response
+    } else {
+        record(&rt, Some(id), tag, response).await
+    }
 }
 
-async fn payload<T: DeserializeOwned>(request: Request) -> Result<T, Failure> {
+pub(crate) async fn read_json_body(request: Request, cap: usize) -> Result<Bytes, Failure> {
     let content_type = request
         .headers()
         .get(header::CONTENT_TYPE)
@@ -321,11 +349,28 @@ async fn payload<T: DeserializeOwned>(request: Request) -> Result<T, Failure> {
     {
         return Err(Failure(415, "Expected application/json."));
     }
-    let raw = timeout(BODY_TIMEOUT, to_bytes(request.into_body(), MAX_BODY))
+    timeout(BODY_TIMEOUT, to_bytes(request.into_body(), cap))
         .await
         .map_err(|_| Failure(408, "Agent Access request timed out."))?
-        .map_err(|_| Failure(413, "Agent Access request body is too large or unreadable."))?;
-    serde_json::from_slice(&raw).map_err(|_| INVALID)
+        .map_err(|_| Failure(413, "Agent Access request body is too large or unreadable."))
+}
+
+async fn payload<T: DeserializeOwned>(request: Request) -> Result<T, Failure> {
+    serde_json::from_slice(&read_json_body(request, MAX_BODY).await?).map_err(|_| INVALID)
+}
+
+async fn bridge() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
+            (
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=\"stagepilot-mcp.mjs\"",
+            ),
+        ],
+        include_str!("../../../bin/stagepilot-mcp.mjs"),
+    )
+        .into_response()
 }
 
 async fn list_tools(Extension(token): Extension<Arc<Token>>) -> Response {

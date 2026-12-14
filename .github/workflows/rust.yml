@@ -29,6 +29,8 @@ on:
       - "generated/**"
       - "contract/**"
       - "scripts/contract/**"
+      - "bin/stagepilot-mcp.mjs"
+      - "tools/multitracks-cues/package-lock.json"
       - "scripts/diff_generated_types.mjs"
       - "scripts/ci/**"
       - ".config/**"
@@ -43,6 +45,8 @@ on:
       - "generated/**"
       - "contract/**"
       - "scripts/contract/**"
+      - "bin/stagepilot-mcp.mjs"
+      - "tools/multitracks-cues/package-lock.json"
       - "scripts/diff_generated_types.mjs"
       - "scripts/ci/**"
       - ".config/**"
@@ -251,6 +255,10 @@ jobs:
         uses: actions/setup-node@v6
         with:
           node-version: "22"
+
+      # The MCP check uses the official SDK client already pinned for the MultiTracks tool.
+      - name: Install the pinned MCP SDK client
+        run: npm ci --prefix tools/multitracks-cues --ignore-scripts
 
       # The golden transcripts in contract/ were recorded once from the Python 2.41.1 app; the
       # Rust server must keep answering the same way.

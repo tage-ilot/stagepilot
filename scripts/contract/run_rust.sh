@@ -41,6 +41,8 @@ wait_for() {
 PIDS+=($!)
 wait_for "http://127.0.0.1:$PORT/api/v1/health/live"
 python3 scripts/contract/agent_profile.py "http://127.0.0.1:$PORT"
+# The official MCP SDK client (pinned in tools/multitracks-cues; run `npm ci --prefix tools/multitracks-cues` first).
+node scripts/contract/mcp_sdk_client.mjs "http://127.0.0.1:$PORT"
 python3 scripts/contract/contract.py replay "http://127.0.0.1:$PORT"
 
 python3 scripts/contract/mock_pco.py "$MOCK_PORT" >>"$LOG" 2>&1 &

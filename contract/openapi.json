@@ -5257,6 +5257,116 @@
  },
  "openapi": "3.1.0",
  "paths": {
+  "/mcp": {
+   "post": {
+    "operationId": "callAgentMcp",
+    "summary": "MCP Streamable HTTP endpoint (JSON response mode, read-only tools)",
+    "description": "Protocol versions 2025-06-18 and 2025-03-26. Responses are always application/json; there is no SSE stream and no session. Notifications return 202 with no body. A JSON array batch is accepted only for 2025-03-26 clients. Bearer only: cookies and the desktop exemption are refused, and the path is not available over Remote Access. Request body limit 64 KiB.",
+    "security": [
+     {
+      "AgentBearer": []
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "oneOf": [
+         {
+          "type": "object"
+         },
+         {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "items": {
+           "type": "object"
+          }
+         }
+        ]
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "A JSON-RPC response, or an array of responses for a 2025-03-26 batch. Protocol errors are JSON-RPC errors; a tool failure is a result with isError true.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "oneOf": [
+          {
+           "type": "object"
+          },
+          {
+           "type": "array",
+           "items": {
+            "type": "object"
+           }
+          }
+         ]
+        }
+       }
+      }
+     },
+     "202": {
+      "description": "The message was only notifications."
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   },
+   "get": {
+    "operationId": "rejectAgentMcpGet",
+    "summary": "Not supported (no SSE stream)",
+    "security": [
+     {
+      "AgentBearer": []
+     }
+    ],
+    "responses": {
+     "405": {
+      "description": "Method not allowed.",
+      "headers": {
+       "Allow": {
+        "schema": {
+         "type": "string",
+         "enum": [
+          "POST"
+         ]
+        }
+       }
+      }
+     }
+    }
+   },
+   "delete": {
+    "operationId": "rejectAgentMcpDelete",
+    "summary": "Not supported (no sessions)",
+    "security": [
+     {
+      "AgentBearer": []
+     }
+    ],
+    "responses": {
+     "405": {
+      "description": "Method not allowed.",
+      "headers": {
+       "Allow": {
+        "schema": {
+         "type": "string",
+         "enum": [
+          "POST"
+         ]
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/api/v1/agent/tools": {
    "get": {
     "operationId": "listAgentTools",
@@ -5546,6 +5656,35 @@
          "items": {
           "$ref": "#/components/schemas/AgentAuditEntry"
          }
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/bridge.mjs": {
+   "get": {
+    "operationId": "downloadAgentBridge",
+    "summary": "Download the Node stdio bridge for stdio-only MCP clients (human only)",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The bridge script, as an attachment named stagepilot-mcp.mjs. It contains no credential.",
+      "content": {
+       "text/javascript": {
+        "schema": {
+         "type": "string"
         }
        }
       }

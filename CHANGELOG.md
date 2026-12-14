@@ -5,6 +5,7 @@
 ### Added
 
 - StagePilot can give an AI client its own read-only access to service plans, connected systems, and recent activity. A dashboard PIN session or an authorized local desktop launch can issue or revoke access. This API cannot run the show or change settings.
+- The same read-only access now speaks MCP at `/mcp`, so Claude Code, Codex and other MCP clients on the same computer or network can connect with a StagePilot token. A small stdio bridge (`bin/stagepilot-mcp.mjs`, also offered through the signed-in admin API) lets stdio-only clients such as Claude Desktop use it too. `docs/agent-api.md` has the connect steps and says which ones were actually run. The AI still cannot change anything, and this does not work over Remote Access yet.
 
 ## [2.47.1] - 2026-12-13
 

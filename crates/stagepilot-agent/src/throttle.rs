@@ -71,12 +71,17 @@ impl Throttle {
     }
 
     pub fn allow_call(&self, id: i64) -> bool {
+        self.allow_calls(id, 1)
+    }
+
+    pub fn allow_calls(&self, id: i64, extra: u32) -> bool {
         self.in_window(|w| {
             let count = w.calls.entry(id).or_default();
-            if *count >= CALLS_PER_MINUTE {
+            let next = count.saturating_add(extra);
+            if next > CALLS_PER_MINUTE {
                 return false;
             }
-            *count += 1;
+            *count = next;
             true
         })
     }
