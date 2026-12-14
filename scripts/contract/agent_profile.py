@@ -152,6 +152,8 @@ def main():
         f"{ADMIN}/routines": {"get", "post"}, f"{ADMIN}/routines/global": {"put"}, f"{ADMIN}/routines/seen": {"post"},
         f"{ADMIN}/routines/{{id}}": {"patch", "delete"}, f"{ADMIN}/routines/{{id}}/variable": {"put"},
         f"{ADMIN}/routines/{{id}}/auto-run": {"put"},
+        f"{ADMIN}/oauth": {"get"}, f"{ADMIN}/oauth/switch": {"put"}, f"{ADMIN}/oauth/redirect-allow": {"put"},
+        f"{ADMIN}/oauth/requests/{{id}}": {"get"}, f"{ADMIN}/oauth/requests/{{id}}/decision": {"post"},
     }
     assert set(spec["paths"]["/mcp"]) == {"post", "get", "delete"}
     call("GET", f"{AGENT}/tools", 401)

@@ -4,6 +4,7 @@
 # And the same for the "outputs" profile (fake MIDI, mock ProPresenter, dead-end OSC).
 # And the same for the "remote" and "static" profiles (the trusted remote ingress is a second
 # listener) and the "diagnostics" profile (uploads go to a mock control plane).
+# And the OAuth client of the official MCP SDK against the remote listener (web AI apps).
 # And the same for the "lightkey" profile (fake lightkey-api, dead-end OSC).
 # Usage (repo root): scripts/contract/run_rust.sh [PORT]
 # Keep the base port and everything derived from it below 32768 (Linux ephemeral range).
@@ -19,6 +20,8 @@ DIAG_PORT=$((PORT + 700))
 CTRL_PORT=$((PORT + 800))
 LK_PORT=$((PORT + 900))
 LKMOCK_PORT=$((PORT + 1000))
+OAUTH_PORT=$((PORT + 1100))
+OAUTH_ING_PORT=$((PORT + 1200))
 MOCK_PORT=$((PORT + 200))
 cargo build -p stagepilot-server
 LOG="$(mktemp)"
@@ -74,6 +77,15 @@ wait_for "http://127.0.0.1:$REM_PORT/api/v1/health/live"
 python3 scripts/contract/contract.py replay "http://127.0.0.1:$REM_PORT" \
   --profile remote --ingress-url "http://127.0.0.1:$ING_PORT"
 python3 scripts/contract/contract.py replay "http://127.0.0.1:$REM_PORT" --profile static
+
+# Web AI apps over Remote Access: the official MCP SDK's OAuth client against the remote listener of a fresh
+# instance (its own identity store). Loopback only; the switch is turned on by the script, as a person would.
+mkdir -p "$SCRATCH/oauth"
+./target/debug/stagepilot-server --contract-remote --remote-dir "$SCRATCH/oauth" --web-root "$WEB" \
+  --ingress-port "$OAUTH_ING_PORT" --host 127.0.0.1 --port "$OAUTH_PORT" >>"$LOG" 2>&1 &
+PIDS+=($!)
+wait_for "http://127.0.0.1:$OAUTH_PORT/api/v1/health/live"
+node scripts/contract/mcp_oauth_client.mjs "http://127.0.0.1:$OAUTH_PORT" "http://127.0.0.1:$OAUTH_ING_PORT"
 
 python3 scripts/contract/mock_control.py "$CTRL_PORT" >>"$LOG" 2>&1 &
 PIDS+=($!)

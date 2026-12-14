@@ -10,7 +10,7 @@
   },
   "schemas": {
    "AgentIdentity": {"type": "object","required": ["name","scopes"],"properties": {"name": {"type": "string"},"scopes": {"type": "array","items": {"type": "string","enum": ["read","propose"]}}}},
-   "AgentTokenMetadata": {"allOf": [{"$ref": "#/components/schemas/AgentIdentity"},{"type": "object","required": ["id","created_at","expires_at","revoked_at","last_used_at"],"properties": {"id": {"type": "integer"},"created_at": {"type": "integer"},"expires_at": {"type": ["integer","null"]},"revoked_at": {"type": ["integer","null"]},"last_used_at": {"type": ["integer","null"]}}}]},
+   "AgentTokenMetadata": {"allOf": [{"$ref": "#/components/schemas/AgentIdentity"},{"type": "object","required": ["id","created_at","expires_at","revoked_at","last_used_at","source","client_name","remote_ok"],"properties": {"id": {"type": "integer"},"created_at": {"type": "integer"},"expires_at": {"type": ["integer","null"]},"revoked_at": {"type": ["integer","null"]},"last_used_at": {"type": ["integer","null"]},"source": {"enum": ["manual","oauth"],"description": "oauth: a web AI app (claude.ai, ChatGPT) connected through Remote Access."},"client_name": {"type": ["string","null"],"description": "The app's own name for itself: untrusted text, show it as text."},"remote_ok": {"type": "boolean","description": "May this token be used through Remote Access? Always true for source oauth; false for older tokens."}}}]},
    "AgentTool": {"type": "object","required": ["name","title","description","scope","risk","input_schema"],"properties": {"name": {"type": "string"},"title": {"type": "string"},"description": {"type": "string"},"scope": {"enum": ["read","propose"]},"risk": {"enum": ["read","setup"]},"input_schema": {"type": "object"}}},
    "AgentAuditEntry": {"type": "object","required": ["id","ts","token_id","tool","ok","status","bytes"],"properties": {"id": {"type": "integer"},"ts": {"type": "integer"},"token_id": {"type": ["integer","null"]},"tool": {"type": "string"},"ok": {"type": "boolean"},"status": {"type": "integer"},"bytes": {"type": "integer","minimum": 0}}},
    "AgentProposalRow": {"type": "object","required": ["id","agent_name","title","status","created_at","expires_at","decided_at","finished_at","summary","steps","routine","auto"],"properties": {"id": {"type": "string"},"agent_name": {"type": "string"},"title": {"type": "string"},"status": {"type": "string"},"created_at": {"type": "integer"},"expires_at": {"type": "integer"},"decided_at": {"type": ["integer","null"]},"finished_at": {"type": ["integer","null"]},"summary": {"type": ["string","null"]},"steps": {"type": "integer"},"routine": {"type": ["string","null"],"description": "The routine this request came from, when it came from one."},"auto": {"type": "boolean","description": "True when a routine approved it by itself."}}},
@@ -5263,7 +5263,7 @@
    "post": {
     "operationId": "callAgentMcp",
     "summary": "MCP Streamable HTTP endpoint (JSON response mode; read tools, and propose tools for propose tokens)",
-    "description": "Protocol versions 2025-06-18 and 2025-03-26. Responses are always application/json; there is no SSE stream and no session. Notifications return 202 with no body. A JSON array batch is accepted only for 2025-03-26 clients. Bearer only: cookies and the desktop exemption are refused, and the path is not available over Remote Access. Request body limit 64 KiB.",
+    "description": "Protocol versions 2025-06-18 and 2025-03-26. Responses are always application/json; there is no SSE stream and no session. Notifications return 202 with no body. A JSON array batch is accepted only for 2025-03-26 clients. Bearer only: cookies and the desktop exemption are refused. Through Remote Access the path is a 404 unless a person switched on web AI apps; then it answers 401 with WWW-Authenticate: Bearer resource_metadata=\"<public origin>/.well-known/oauth-protected-resource\" (error=\"invalid_token\" when a token was sent) for a missing, bad, expired, revoked or not-remote token, and accepts only tokens with remote_ok. Request body limit 64 KiB.",
     "security": [
      {
       "AgentBearer": []
@@ -5553,6 +5553,10 @@
            "null"
           ],
           "description": "Future Unix time in seconds, or null for no expiry."
+         },
+         "remote_ok": {
+          "type": "boolean",
+          "description": "Also allow this token from the internet (through Remote Access, while web AI apps are switched on). Default false."
          }
         }
        }
@@ -7317,6 +7321,886 @@
         }
        }
       }
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/.well-known/oauth-protected-resource": {
+   "get": {
+    "operationId": "oauthProtectedResource",
+    "summary": "Protected-resource metadata (RFC 9728), remote only",
+    "description": "Reachable only through the Remote Access address, only while a person switched on web AI apps (default off; otherwise the path answers as before this feature existed). No cookie is ever read. Body cap 0, query cap 4 KiB, 120 per minute.",
+    "security": [],
+    "responses": {
+     "200": {
+      "description": "Static JSON built from the configured public origin; no request value is used.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "resource",
+          "authorization_servers"
+         ],
+         "properties": {
+          "resource": {
+           "type": "string",
+           "description": "<public origin>/mcp"
+          },
+          "authorization_servers": {
+           "type": "array",
+           "items": {
+            "type": "string"
+           }
+          },
+          "scopes_supported": {
+           "type": "array",
+           "items": {
+            "type": "string"
+           }
+          },
+          "bearer_methods_supported": {
+           "type": "array",
+           "items": {
+            "type": "string"
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "405": {
+      "description": "Another method."
+     },
+     "429": {
+      "description": "More than 120 requests a minute."
+     }
+    }
+   }
+  },
+  "/.well-known/oauth-protected-resource/mcp": {
+   "get": {
+    "operationId": "oauthProtectedResourceMcp",
+    "summary": "The same document, with the /mcp suffix form",
+    "description": "The same answer as the path without the suffix.",
+    "security": [],
+    "responses": {
+     "200": {
+      "description": "Static JSON built from the configured public origin; no request value is used.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "405": {
+      "description": "Another method."
+     },
+     "429": {
+      "description": "More than 120 requests a minute."
+     }
+    }
+   }
+  },
+  "/.well-known/oauth-authorization-server": {
+   "get": {
+    "operationId": "oauthAuthorizationServer",
+    "summary": "Authorization-server metadata (RFC 8414), remote only",
+    "description": "Reachable only through the Remote Access address, only while a person switched on web AI apps (default off; otherwise the path answers as before this feature existed). No cookie is ever read. Advertises S256 only, public clients (token_endpoint_auth_methods_supported none), dynamic registration and authorization_response_iss_parameter_supported (RFC 9207).",
+    "security": [],
+    "responses": {
+     "200": {
+      "description": "Static JSON built from the configured public origin; no request value is used.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "issuer",
+          "authorization_endpoint",
+          "token_endpoint",
+          "registration_endpoint",
+          "code_challenge_methods_supported"
+         ],
+         "properties": {
+          "issuer": {
+           "type": "string"
+          },
+          "authorization_endpoint": {
+           "type": "string"
+          },
+          "token_endpoint": {
+           "type": "string"
+          },
+          "registration_endpoint": {
+           "type": "string"
+          },
+          "code_challenge_methods_supported": {
+           "type": "array",
+           "items": {
+            "enum": [
+             "S256"
+            ]
+           }
+          },
+          "token_endpoint_auth_methods_supported": {
+           "type": "array",
+           "items": {
+            "enum": [
+             "none"
+            ]
+           }
+          },
+          "authorization_response_iss_parameter_supported": {
+           "type": "boolean"
+          }
+         }
+        }
+       }
+      }
+     },
+     "405": {
+      "description": "Another method."
+     },
+     "429": {
+      "description": "More than 120 requests a minute."
+     }
+    }
+   }
+  },
+  "/oauth/register": {
+   "post": {
+    "operationId": "oauthRegisterClient",
+    "summary": "Dynamic client registration (RFC 7591), remote only",
+    "description": "Reachable only through the Remote Access address, only while a person switched on web AI apps (default off; otherwise the path answers as before this feature existed). No cookie is ever read. Public clients only. Body cap 4 KiB. At most 10 a minute and 50 clients (never-used ones older than an hour are purged first; a client with a grant is never evicted; a full table answers 503 temporarily_unavailable). Redirect addresses: 1 to 3, each exactly https://claude.ai/api/mcp/auth_callback, https://chatgpt.com/connector_platform_oauth_redirect, https://chatgpt.com/connector/oauth/{id}, a loopback http://localhost|127.0.0.1[:port]/path, or an exact https address a person added. client_name is untrusted text capped at 80.",
+    "security": [],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "redirect_uris"
+        ],
+        "properties": {
+         "redirect_uris": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 3,
+          "items": {
+           "type": "string"
+          }
+         },
+         "client_name": {
+          "type": "string"
+         },
+         "token_endpoint_auth_method": {
+          "enum": [
+           "none"
+          ]
+         },
+         "grant_types": {
+          "type": "array",
+          "items": {
+           "enum": [
+            "authorization_code",
+            "refresh_token"
+           ]
+          }
+         },
+         "response_types": {
+          "type": "array",
+          "items": {
+           "enum": [
+            "code"
+           ]
+          }
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "The new client. No secret is ever issued.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "client_id",
+          "client_id_issued_at",
+          "redirect_uris"
+         ],
+         "properties": {
+          "client_id": {
+           "type": "string"
+          },
+          "client_id_issued_at": {
+           "type": "integer"
+          },
+          "client_name": {
+           "type": "string"
+          },
+          "redirect_uris": {
+           "type": "array",
+           "items": {
+            "type": "string"
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "RFC 6749 error body; fixed text, nothing echoed. Cache-Control no-store.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "error",
+          "error_description"
+         ],
+         "properties": {
+          "error": {
+           "type": "string"
+          },
+          "error_description": {
+           "type": "string"
+          }
+         }
+        }
+       }
+      }
+     },
+     "413": {
+      "description": "Body over 4 KiB."
+     },
+     "429": {
+      "description": "RFC 6749 error body; fixed text, nothing echoed. Cache-Control no-store.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "error",
+          "error_description"
+         ],
+         "properties": {
+          "error": {
+           "type": "string"
+          },
+          "error_description": {
+           "type": "string"
+          }
+         }
+        }
+       }
+      }
+     },
+     "503": {
+      "description": "RFC 6749 error body; fixed text, nothing echoed. Cache-Control no-store.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "error",
+          "error_description"
+         ],
+         "properties": {
+          "error": {
+           "type": "string"
+          },
+          "error_description": {
+           "type": "string"
+          }
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/oauth/authorize": {
+   "get": {
+    "operationId": "oauthAuthorize",
+    "summary": "Authorization request (browser), remote only",
+    "description": "Reachable only through the Remote Access address, only while a person switched on web AI apps (default off; otherwise the path answers as before this feature existed). No cookie is ever read. Query cap 4 KiB, 30 a minute, at most 10 requests waiting (ten minutes each). An unknown client or a redirect address that is not one of the client's registered ones gets a plain error page and NEVER a redirect. Any other error is sent to the validated redirect address with error, state and iss. PKCE method S256 only; resource, if sent, must be <public origin>/mcp. A valid request answers 302 to /?connect=<id>, where a signed-in Operator decides.",
+    "security": [],
+    "parameters": [
+     {
+      "name": "response_type",
+      "in": "query",
+      "required": true,
+      "schema": {
+       "enum": [
+        "code"
+       ]
+      }
+     },
+     {
+      "name": "client_id",
+      "in": "query",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "redirect_uri",
+      "in": "query",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "code_challenge",
+      "in": "query",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "code_challenge_method",
+      "in": "query",
+      "required": true,
+      "schema": {
+       "enum": [
+        "S256"
+       ]
+      }
+     },
+     {
+      "name": "state",
+      "in": "query",
+      "schema": {
+       "type": "string",
+       "maxLength": 512
+      }
+     },
+     {
+      "name": "scope",
+      "in": "query",
+      "schema": {
+       "type": "string",
+       "description": "read, propose, or both."
+      }
+     },
+     {
+      "name": "resource",
+      "in": "query",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "302": {
+      "description": "To /?connect=<id>, or to the redirect address with an error."
+     },
+     "400": {
+      "description": "A plain HTML error page, no redirect."
+     },
+     "414": {
+      "description": "Query over 4 KiB."
+     },
+     "429": {
+      "description": "More than 30 a minute."
+     }
+    }
+   }
+  },
+  "/oauth/token": {
+   "post": {
+    "operationId": "oauthToken",
+    "summary": "Token endpoint (RFC 6749), remote only",
+    "description": "Reachable only through the Remote Access address, only while a person switched on web AI apps (default off; otherwise the path answers as before this feature existed). No cookie is ever read. application/x-www-form-urlencoded only. Body cap 8 KiB, 60 a minute, and a tighter budget of 10 failed attempts a minute (then 429). authorization_code (PKCE S256, exact redirect_uri, single use, 60 seconds; a second use ends the connection it produced) and refresh_token (rotated on every use; presenting an old one ends the whole connection). Access tokens last one hour; refresh tokens 30 days from the person's yes.",
+    "security": [],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/x-www-form-urlencoded": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "grant_type",
+         "client_id"
+        ],
+        "properties": {
+         "grant_type": {
+          "enum": [
+           "authorization_code",
+           "refresh_token"
+          ]
+         },
+         "client_id": {
+          "type": "string"
+         },
+         "code": {
+          "type": "string"
+         },
+         "redirect_uri": {
+          "type": "string"
+         },
+         "code_verifier": {
+          "type": "string"
+         },
+         "refresh_token": {
+          "type": "string"
+         },
+         "resource": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Cache-Control no-store.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "access_token",
+          "token_type",
+          "expires_in",
+          "refresh_token",
+          "scope"
+         ],
+         "properties": {
+          "access_token": {
+           "type": "string",
+           "pattern": "^spa_[A-Za-z0-9_-]{43}$"
+          },
+          "token_type": {
+           "enum": [
+            "Bearer"
+           ]
+          },
+          "expires_in": {
+           "type": "integer"
+          },
+          "refresh_token": {
+           "type": "string"
+          },
+          "scope": {
+           "type": "string"
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "RFC 6749 error body; fixed text, nothing echoed. Cache-Control no-store.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "error",
+          "error_description"
+         ],
+         "properties": {
+          "error": {
+           "type": "string"
+          },
+          "error_description": {
+           "type": "string"
+          }
+         }
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "RFC 6749 error body; fixed text, nothing echoed. Cache-Control no-store.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "error",
+          "error_description"
+         ],
+         "properties": {
+          "error": {
+           "type": "string"
+          },
+          "error_description": {
+           "type": "string"
+          }
+         }
+        }
+       }
+      }
+     },
+     "413": {
+      "description": "Body over 8 KiB."
+     },
+     "429": {
+      "description": "RFC 6749 error body; fixed text, nothing echoed. Cache-Control no-store.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "error",
+          "error_description"
+         ],
+         "properties": {
+          "error": {
+           "type": "string"
+          },
+          "error_description": {
+           "type": "string"
+          }
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/oauth": {
+   "get": {
+    "operationId": "agentOauthSummary",
+    "summary": "Web AI apps: the switch, extra redirect addresses and counts (human only, LAN or desktop)",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "enabled is the live switch; remote_enabled whether Remote Access is on.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "enabled",
+          "remote_enabled",
+          "redirect_allow",
+          "clients",
+          "pending_requests",
+          "connections"
+         ],
+         "properties": {
+          "enabled": {
+           "type": "boolean"
+          },
+          "remote_enabled": {
+           "type": "boolean"
+          },
+          "redirect_allow": {
+           "type": "array",
+           "items": {
+            "type": "string"
+           }
+          },
+          "clients": {
+           "type": "integer"
+          },
+          "pending_requests": {
+           "type": "integer"
+          },
+          "connections": {
+           "type": "integer"
+          }
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/oauth/switch": {
+   "put": {
+    "operationId": "setAgentOauthSwitch",
+    "summary": "Turn web AI apps (claude.ai, ChatGPT) on or off (human only, LAN or desktop, never remote)",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "description": "On only while Remote Access is set up and on (409 otherwise). Off at any time and at once; connections stay listed but unusable. Turning Remote Access off also turns this off.",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "enabled"
+        ],
+        "additionalProperties": false,
+        "properties": {
+         "enabled": {
+          "type": "boolean"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "The new state."
+     },
+     "409": {
+      "description": "Remote Access is not on."
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/oauth/redirect-allow": {
+   "put": {
+    "operationId": "setAgentOauthRedirectAllow",
+    "summary": "Allow up to five more exact https redirect addresses (human only, LAN or desktop, never remote)",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "uris"
+        ],
+        "additionalProperties": false,
+        "properties": {
+         "uris": {
+          "type": "array",
+          "maxItems": 5,
+          "items": {
+           "type": "string"
+          }
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "The saved list."
+     },
+     "422": {
+      "description": "An address is not allowed (not https, query, fragment, user name, wildcard, duplicate, or more than five)."
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/oauth/requests/{id}": {
+   "get": {
+    "operationId": "readAgentOauthRequest",
+    "summary": "What the consent screen shows (human only)",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "description": "Client name is untrusted text. Also available to a signed-in remote Operator. A signed-in remote Operator (never a Viewer) may also use this through Remote Access while web AI apps are switched on (same-origin, CSRF token).",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{32}$"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Request details.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "id",
+          "client_name",
+          "redirect_host",
+          "known_app",
+          "unfamiliar",
+          "scope_requested",
+          "expires_at"
+         ],
+         "properties": {
+          "id": {
+           "type": "string"
+          },
+          "client_name": {
+           "type": "string"
+          },
+          "redirect_host": {
+           "type": [
+            "string",
+            "null"
+           ]
+          },
+          "known_app": {
+           "enum": [
+            "Claude",
+            "ChatGPT",
+            null
+           ]
+          },
+          "unfamiliar": {
+           "type": "boolean"
+          },
+          "loopback": {
+           "type": "boolean"
+          },
+          "scope_requested": {
+           "enum": [
+            "read",
+            "propose"
+           ]
+          },
+          "expires_at": {
+           "type": "integer"
+          }
+         }
+        }
+       }
+      }
+     },
+     "404": {
+      "description": "Unknown, lapsed or already decided."
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/oauth/requests/{id}/decision": {
+   "post": {
+    "operationId": "decideAgentOauthRequest",
+    "summary": "Allow or refuse a web app's connection, once (human only)",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "description": "The chosen scope may be lower than asked, never higher. Allow answers a redirect address carrying a single-use code (60 seconds), state and iss; refuse answers access_denied. A signed-in remote Operator (never a Viewer) may also use this through Remote Access while web AI apps are switched on (same-origin, CSRF token).",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{32}$"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "allow"
+        ],
+        "additionalProperties": false,
+        "properties": {
+         "allow": {
+          "type": "boolean"
+         },
+         "scope": {
+          "enum": [
+           "read",
+           "propose"
+          ]
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Where to send the browser.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "redirect"
+         ],
+         "properties": {
+          "redirect": {
+           "type": "string"
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "More scope than asked."
+     },
+     "404": {
+      "description": "Unknown request."
+     },
+     "409": {
+      "description": "Already decided, or too many apps connected."
+     },
+     "410": {
+      "description": "The request lapsed (ten minutes)."
      },
      "default": {
       "$ref": "#/components/responses/AgentError"
