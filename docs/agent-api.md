@@ -1,16 +1,16 @@
 # Agent Access REST API
 
-Agent Access lets a client inspect the service plan, timer, configured connections and recent activity, and, with a `propose` token, prepare setup changes for a person to approve (see "Proposals and approval"). No tool can move the timer, fire cues, change what is live, change credentials, install anything, or approve its own proposal. There is no dashboard management screen (the AI requests inbox is a later step) or Remote Access support yet. MCP is available for local clients (see below).
+Agent Access lets a client inspect the service plan, timer, configured connections and recent activity, and, with a `propose` token, prepare setup changes for a person to approve (see "Proposals and approval"). No tool can move the timer, fire cues, change what is live, change credentials, install anything, or approve its own proposal. Manage access in **StagePilot configuration → Connect an AI** and review changes from **AI requests** in the dashboard header. These screens are local or signed-in LAN only; Remote Access does not carry Agent Access yet. MCP is available for local clients (see below).
 
 ## Issue and revoke access
 
-A human can use the local REST admin API with a valid **dashboard PIN session**. Sign in through `POST /api/v1/dashboard-auth/login` and use the returned dashboard session cookie on the admin requests. Keep PIN checks on and replace the default PIN before allowing LAN access. Admin endpoints never accept an agent bearer, even if a valid dashboard cookie is also present.
+A human can use the local REST admin API with a valid **dashboard PIN session** or the separate desktop launch credential. Sign in through `POST /api/v1/dashboard-auth/login` and use the returned dashboard session cookie on the admin requests. Keep PIN checks on and replace the default PIN before allowing LAN access. Admin endpoints never accept an agent bearer, even if a valid dashboard cookie is also present.
 
 - `POST /api/v1/agent-admin/tokens` accepts `{"name":"My assistant","scope":"read"}` and optionally `expires_at` (a future Unix timestamp in seconds). `propose` implies `read` and also lets the token prepare setup proposals. The response includes `secret` **once**. Keep it in your client's credential store. StagePilot stores a SHA-256 digest, not the secret, in `agent.sqlite` next to the settings.
 - `GET /api/v1/agent-admin/tokens` lists names, scopes, expiry, revocation and last use, without secrets or hashes. `DELETE /api/v1/agent-admin/tokens/{id}` revokes access for subsequent calls.
 - `GET /api/v1/agent-admin/audit?limit=50` shows call metadata (tool, agent ID, status, response size), not arguments or content. Entries older than 30 days are pruned when the store opens or audit activity occurs. Excess requests refused at the rate limiter are not written to disk.
 
-With the PIN off, admin access needs a trusted local launcher. The server accepts a separate 32-byte, unpadded base64url per-launch credential set as `STAGEPILOT_AGENT_ADMIN_SECRET` at boot and supplied in `X-StagePilot-Agent-Admin` over loopback. The Tauri app does not wire this up yet. A claimed desktop Origin, a proxy-supplied address, or a cookie issued while the PIN is off does not grant admin access. Do not put the launch credential in settings, frontend code, command arguments, or logs. A shell agent running as the same operating-system user already has that user's access; do not treat loopback or these tokens as isolation from same-user processes. Keep the dashboard PIN enabled and protect the local account.
+Whether the PIN is on or off, the desktop app generates 32 random bytes at launch. The embedded engine gets only the verifier in process. The local main webview reads the encoded credential through a restricted Tauri command and sends it in `X-StagePilot-Agent-Admin` only to the managed engine on loopback. The credential is never written to settings, browser storage, or the process environment. For a headless launcher or test, `STAGEPILOT_AGENT_ADMIN_SECRET` remains a fallback (32 bytes, unpadded base64url). A claimed desktop Origin, a proxy-supplied address, or a cookie issued while the PIN is off does not grant admin access. Do not put the launch credential in settings, frontend code, command arguments, or logs. A shell agent running as the same operating-system user already has that user's access; do not treat loopback or these tokens as isolation from same-user processes. Keep the dashboard PIN enabled and protect the local account.
 
 ## Call a tool
 
@@ -40,7 +40,7 @@ It uses the same bearer-only rules and limits as the REST API: cookies and the d
 
 ## Proposals and approval
 
-An AI with a `propose` token never changes StagePilot itself. It sends a **proposal**: a title, why, where each idea came from, and up to 12 ordered **steps**. A person reads it in StagePilot (Open StagePilot > AI requests, on the computer or on a phone) and approves, trims or rejects it. Only then does StagePilot run the steps, one at a time.
+An AI with a `propose` token never changes StagePilot itself. It sends a **proposal**: a title, why, where each idea came from, and up to 12 ordered **steps**. A person reads it in StagePilot (Open StagePilot > AI requests, in the desktop app or a PIN-authenticated LAN dashboard) and approves, trims or rejects it. Only then does StagePilot run the steps, one at a time.
 
 What an AI can propose (everything else stays refused; each step may appear once per proposal):
 

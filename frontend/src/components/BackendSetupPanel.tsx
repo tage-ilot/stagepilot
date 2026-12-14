@@ -11,6 +11,8 @@ import type {
   SettingsResponse,
 } from "../types";
 import { ImportDirectSettings } from "./ImportDirectSettings";
+import { ConnectAiSetupPanel } from "./ConnectAiSetupPanel";
+import type { AgentSummary } from "../agentAccess";
 import { ButtonSpinner, RemoteAccessPanel } from "./RemoteAccessPanel";
 import { SetupPanelHeader } from "./SetupPanelHeader";
 import { Button } from "./ui/Button";
@@ -156,6 +158,7 @@ export function BackendSetupPanel({
   message,
   pending,
   onSave,
+  agentAccess,
 }: {
   state: ApplicationState;
   health: HealthResponse | null;
@@ -168,12 +171,14 @@ export function BackendSetupPanel({
   message: string | null;
   pending: boolean;
   onSave: (settings: GeneralSettingsInput) => void;
+  agentAccess?: { summary: AgentSummary | null; refresh: () => void };
 }) {
   const [timezone, setTimezone] = useState("America/Los_Angeles");
   const [logLevel, setLogLevel] = useState<GeneralSettingsInput["log_level"]>("INFO");
   const [serverPort, setServerPort] = useState("8765");
   const [dashboardPin, setDashboardPin] = useState("");
   const remote = useRemoteAccess();
+  const [connectAiOpen, setConnectAiOpen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
 
   // Each draft follows its own saved value.
@@ -450,6 +455,9 @@ export function BackendSetupPanel({
             </div>
           )}
           {access !== "internet" && remote.panelOpen && <div className="mt-4"><RemoteAccessPanel control={remote} /></div>}
+          {agentAccess && remote.local && remote.canManage && <OptionalSection title="Connect an AI" variant="activity" open={connectAiOpen} onOpenChange={setConnectAiOpen}>
+            {connectAiOpen && <ConnectAiSetupPanel summary={agentAccess.summary} onChange={agentAccess.refresh} />}
+          </OptionalSection>}
         </div>
       )}
       notices={(

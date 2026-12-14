@@ -303,7 +303,7 @@ async fn bearer_and_human_cookies_never_substitute_for_each_other() {
 }
 
 #[tokio::test]
-async fn desktop_secret_is_only_a_loopback_credential_when_pin_is_off() {
+async fn desktop_secret_is_loopback_only_with_or_without_pin() {
     let secret = random_secret().unwrap();
     let settings = Arc::new(SettingsService::new(
         Box::new(MemorySettingsStore::new(Some(PersistentSettings {
@@ -353,11 +353,36 @@ async fn desktop_secret_is_only_a_loopback_credential_when_pin_is_off() {
         401
     );
     settings.update_dashboard_access(true, None).unwrap();
+    let reply = send(&app, "GET", TOKENS, None, LOCAL, &[correct, DESKTOP_ORIGIN]).await;
+    assert_eq!(reply.status, 200);
+    assert!(!reply.raw.contains(&secret));
+    let preflight = send(
+        &app,
+        "OPTIONS",
+        TOKENS,
+        None,
+        LOCAL,
+        &[
+            DESKTOP_ORIGIN,
+            ("access-control-request-method", "GET"),
+            ("access-control-request-headers", DESKTOP),
+        ],
+    )
+    .await;
     assert_eq!(
-        send(&app, "GET", TOKENS, None, LOCAL, &[correct])
+        preflight.headers[header::ACCESS_CONTROL_ALLOW_ORIGIN],
+        DESKTOP_ORIGIN.1
+    );
+    assert!(preflight.headers[header::ACCESS_CONTROL_ALLOW_HEADERS]
+        .to_str()
+        .unwrap()
+        .split(',')
+        .any(|header| header.trim() == DESKTOP));
+    assert_eq!(
+        send(&app, "GET", TOKENS, None, LOCAL, &[("cookie", &cookie)])
             .await
             .status,
-        401
+        200
     );
     let stale = rt.sessions.create_with_ttl(Duration::ZERO);
     assert_eq!(

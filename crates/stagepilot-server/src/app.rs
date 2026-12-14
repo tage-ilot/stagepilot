@@ -182,6 +182,7 @@ fn cors() -> CorsLayer {
         .allow_headers([
             header::CONTENT_TYPE,
             header::HeaderName::from_static("x-stagepilot-remote"),
+            header::HeaderName::from_static(crate::agent_routes::DESKTOP_HEADER),
             header::HeaderName::from_static("x-csrf-token"),
             header::HeaderName::from_static("idempotency-key"),
         ])

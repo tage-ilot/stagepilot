@@ -49,7 +49,7 @@ const WHOAMI: &str = "/api/v1/agent/whoami";
 const MAX_BODY: usize = 8 * 1024;
 const BODY_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) const TOOL_TIMEOUT: Duration = Duration::from_secs(5);
-const DESKTOP_HEADER: &str = "x-stagepilot-agent-admin";
+pub(crate) const DESKTOP_HEADER: &str = "x-stagepilot-agent-admin";
 
 pub(crate) struct AgentAccess {
     path: Option<PathBuf>,
@@ -63,16 +63,18 @@ pub(crate) struct AgentAccess {
 }
 
 impl AgentAccess {
-    pub(crate) fn new(settings: &SettingsService) -> Self {
+    pub(crate) fn new(settings: &SettingsService, launch_secret: Option<LaunchSecret>) -> Self {
         Self {
             path: settings
                 .settings_path()
                 .map(|p| p.with_file_name("agent.sqlite")),
             store: Mutex::new(None),
-            desktop: settings
-                .environ()
-                .get("STAGEPILOT_AGENT_ADMIN_SECRET")
-                .and_then(|s| LaunchSecret::parse(s)),
+            desktop: launch_secret.or_else(|| {
+                settings
+                    .environ()
+                    .get("STAGEPILOT_AGENT_ADMIN_SECRET")
+                    .and_then(|s| LaunchSecret::parse(s))
+            }),
             throttle: Throttle::default(),
             in_flight: Semaphore::new(16),
             db_tasks: Arc::new(Semaphore::new(16)),
@@ -215,10 +217,11 @@ fn human(rt: &Runtime, request: &Request) -> bool {
     if rt
         .settings_service
         .with_persistent(|p| p.web_dashboard_pin_enabled)
-    {
-        return rt
+        && rt
             .sessions
-            .valid(cookie_value(request.headers(), COOKIE_NAME).as_deref());
+            .valid(cookie_value(request.headers(), COOKIE_NAME).as_deref())
+    {
+        return true;
     }
     loopback(peer_of(request)) && rt.agent.desktop.as_ref().is_some_and(|expected| {
         let values = request.headers().get_all(DESKTOP_HEADER);

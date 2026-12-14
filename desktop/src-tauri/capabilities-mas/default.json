@@ -6,6 +6,7 @@
   ],
   "permissions": [
     "core:default",
+    "agent-admin:allow-agent-admin-credential",
     "core:window:allow-close",
     "core:window:allow-minimize",
     "core:window:allow-start-dragging",

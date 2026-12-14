@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { installMadeUpApi } from "../../gallery/madeUpApi";
 import { backendPages, lightingPages, playbackPages, presentationPages, servicesPages } from "../../gallery/PageStates";
+import { aiRequestPages, connectAiPages } from "../../gallery/AgentStates";
 import { remotePages } from "../../gallery/RemoteStates";
 import { BODY_SLOTS, PANEL_ORDER, bodyOrder, type BodySlot } from "./panelOrder";
 
@@ -90,6 +91,19 @@ describe("every configuration page follows PanelLayout's order", () => {
     const parts = partsOf(document.getElementById("backend-configuration")!);
     expectPanelOrder(parts, "top");
     expect(parts).toEqual(["summary", "optional", "other", "saveBar"]);
+  });
+
+  it("Connect an AI and AI requests", () => {
+    const access = draw(connectAiPages, "connected");
+    const body = access.container.querySelector("[data-panel-body]")!;
+    expect(body.firstElementChild).toHaveAttribute("data-section", "summary");
+    expect([...body.querySelectorAll("[data-section=settings]")].map((node) => node.getAttribute("data-testid")))
+      .toEqual(["create-ai-access", "connected-ais", "ai-actions", "ai-activity"]);
+    access.unmount();
+    const inbox = draw(aiRequestPages, "waiting");
+    const panel = inbox.container.querySelector<HTMLElement>("#ai-requests")!;
+    expect(partsOf(panel)).toEqual(["other", "settings", "settings"]);
+    expect(before(panel.querySelector('[data-testid="waiting-ai-requests"]')!, panel.querySelector('[data-testid="recent-ai-requests"]')!)).toBe(true);
   });
 
   it("Playback / MIDI (both views)", async () => {

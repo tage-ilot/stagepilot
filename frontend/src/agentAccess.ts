@@ -1,0 +1,89 @@
+import { whenWords } from "./lib/dateWords";
+
+export type AgentScope = "read" | "propose";
+export interface AgentToken {
+  id: number;
+  name: string;
+  scopes: AgentScope[];
+  created_at: number;
+  expires_at: number | null;
+  revoked_at: number | null;
+  last_used_at: number | null;
+}
+export interface AgentSummary { pending: number; running: number; paused: boolean }
+export interface AgentAudit { id: number; ts: number; token_id: number | null; tool: string; ok: boolean }
+export interface AgentProposalRow {
+  id: string;
+  agent_name: string;
+  title: string;
+  status: string;
+  created_at: number;
+  summary: string | null;
+}
+export interface AgentItem { title?: string; status?: string; reason?: string }
+export interface AgentResult {
+  message?: string;
+  undo_available?: boolean;
+  items?: AgentItem[];
+  songs?: AgentItem[];
+}
+export interface AgentStep {
+  idx: number;
+  tool: string;
+  status: string;
+  why: string;
+  preview: { summary: string; changes: string[]; warnings: string[]; writes_external: boolean };
+  result: AgentResult | null;
+}
+export interface AgentProposal extends AgentProposalRow {
+  digest: string;
+  reason: string;
+  sources: { label: string; kind: string; when?: string; excerpt?: string }[];
+  steps: AgentStep[];
+}
+
+export const activeAgentTokens = (tokens: AgentToken[], now = Date.now() / 1000) =>
+  tokens.filter((t) => t.revoked_at === null && (t.expires_at === null || t.expires_at > now));
+
+// The server bounds and cleans these fields. Also bound the display, strip direction overrides
+// and mask credential-shaped data before rendering. All callers use ordinary React text nodes.
+export const agentText = (text: string | null | undefined, max = 300): string => {
+  const chars = Array.from((text ?? "").replace(/spa_[A-Za-z0-9_-]+/gi, "[access code hidden]"))
+    .filter((c) => c === "\n" || c === "\t" || (c.charCodeAt(0) >= 32 && c !== "\x7f" && !/[\u202a-\u202e\u2066-\u2069]/.test(c)));
+  return chars.length > max ? chars.slice(0, max).join("") + "…" : chars.join("");
+};
+
+export const agentWhen = (ts: number | null, fallback = "Never") =>
+  whenWords(ts === null ? null : ts * 1000, new Date(), fallback);
+
+export const agentBusy = (status: string) => status === "running" || status === "approved";
+
+const words: Record<string, string> = {
+  pending: "Waiting", approved: "Approved, waiting to start", running: "Working…", done: "Finished",
+  partial: "Some steps finished", failed: "Could not finish", stale: "Changed since the request",
+  interrupted: "Stopped when StagePilot restarted", rejected: "Not approved", expired: "Expired",
+  cancelled: "Withdrawn by the AI", removed: "Left out", skipped: "Skipped", not_run: "Did not run",
+  added: "Added", updated: "Updated", restored: "Restored", changed: "Changed", succeeded: "Finished",
+};
+export const agentStatus = (status: string) => Object.hasOwn(words, status) ? words[status] : "See result";
+
+const actions: Record<string, string> = {
+  propose_setup: "Prepared a setup", get_proposal: "Checked a request", list_proposals: "Read requests",
+  cancel_proposal: "Withdrew a request", "initialize": "Connected an app", "whoami": "Checked access",
+};
+export function agentAction(tool: string): string {
+  const key = tool.replace(/^mcp:/, "");
+  if (Object.hasOwn(actions, key)) return actions[key] ?? "Checked StagePilot";
+  if (key.startsWith("get_")) return "Read " + agentText(key.slice(4).replaceAll("_", " "), 80);
+  if (key.startsWith("list_")) return "Listed " + agentText(key.slice(5).replaceAll("_", " "), 80);
+  if (key.startsWith("find_")) return "Looked for " + agentText(key.slice(5).replaceAll("_", " "), 80);
+  return "Checked StagePilot";
+}
+
+export const AI_LIMITS = [
+  "An AI can read service plans, songs, timer status and connection status.",
+  "With your approval it can choose or reload a service plan, choose a Playback setlist, set Auto-Presenter, add songs to ProPresenter or update lengths in Planning Center.",
+  "It cannot move the timer, fire cues or change what is live on screens or lights.",
+  "It cannot read or change passwords, PINs, people or Remote access, install or update anything, send logs, access files or run commands.",
+  "Only a person can approve, reject, pause or undo requests.",
+];

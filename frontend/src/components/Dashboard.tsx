@@ -9,6 +9,9 @@ import propresenterIcon from "../assets/propresenter-icon.png";
 import { songClock } from "../lib/songClock";
 import stagepilotIcon from "../assets/stagepilot-icon.png";
 import { HeaderStatusChip } from "./HeaderStatusChip";
+import { AiRequestsChip } from "./AiRequestsChip";
+import { AiRequestsSetupPanel } from "./AiRequestsSetupPanel";
+import { useAgentOverview } from "../hooks/useAgentAccess";
 import { useDelayedHover } from "../hooks/useDelayedHover";
 import type { ServicePlanChoice } from "../hooks/useServicePlanChoice";
 import { NotUpcomingPill } from "./NotUpcomingPill";
@@ -442,6 +445,7 @@ const noSettings = () => undefined;
 
 export function Dashboard({
   capabilities = LOCAL_CAPABILITIES,
+  agentAccessEnabled = false,
   state,
   health,
   live,
@@ -505,6 +509,7 @@ export function Dashboard({
   updater,
 }: {
   capabilities?: AccessCapabilities;
+  agentAccessEnabled?: boolean;
   state: ApplicationState;
   health: HealthResponse | null;
   live: boolean;
@@ -575,6 +580,12 @@ export function Dashboard({
   updater?: UpdaterController;
 }) {
   const { canOperate, canConfigure } = capabilities;
+  const agentOverview = useAgentOverview(agentAccessEnabled);
+  const [inboxOpen, setInboxOpen] = useState(false);
+  const aiRequestsChip = useRef<HTMLButtonElement>(null);
+  const waitingAI = agentOverview.summary?.pending ?? 0;
+  const showInboxChip = agentAccessEnabled && (agentOverview.active > 0 || waitingAI > 0);
+  const closeInbox = () => { setInboxOpen(false); aiRequestsChip.current?.focus(); };
   const [activeConnection, setActiveConnection] = useState<ConnectionPanel | null>(null);
   const [clockNow, setClockNow] = useState(Date.now());
   const [notificationQueue, setNotificationQueue] = useState<HeaderNotification[]>([]);
@@ -937,7 +948,7 @@ export function Dashboard({
           lives in the status slot to its right, which is the only part that gives way. The status pill turns into a message when
           one arrives (it grows out of the pill's end), or, when the logo leaves too little room beside it, the message floats just
           under the header so nothing reflows. The pill shrinks to a status dot on very narrow screens. See .app-header in index.css. */}
-      <header className="app-header relative z-20 mb-5 flex items-center gap-3">
+      <header className="app-header relative z-20 mb-5 flex items-center gap-3" data-ai-chip={showInboxChip || undefined}>
         <div className="app-header-brand flex min-w-0 flex-wrap items-center gap-y-2">
           <h1 ref={headerLogo} className="app-logo relative z-10 -translate-y-[18px] shrink-0 select-none font-brand text-[4.05rem] leading-[0.56] text-ink">StagePilot</h1>
           {canConfigure && updater?.status === "available" && updater.availableVersion && (
@@ -968,7 +979,11 @@ export function Dashboard({
           wrapProps={readinessHover.hoverProps}
           wrapRef={readinessHover.containerRef}
         />
+        {showInboxChip && <div className="app-ai-requests flex justify-end">
+          <AiRequestsChip ref={aiRequestsChip} pending={waitingAI} open={inboxOpen} onClick={() => setInboxOpen(!inboxOpen)} />
+        </div>}
       </header>
+      {agentAccessEnabled && inboxOpen && <AiRequestsSetupPanel summary={agentOverview.summary} onChange={agentOverview.refresh} onClose={closeInbox} />}
 
 
       {canConfigure && updater && (
@@ -1190,6 +1205,7 @@ export function Dashboard({
         )}
           {shown === "backend" && (
           <BackendSetupPanel
+            agentAccess={agentAccessEnabled && activeConnection === "backend" ? agentOverview : undefined}
             onDirtyChange={setPanelDirty}
             error={settingsError}
             onRetryLoad={retryLoads}

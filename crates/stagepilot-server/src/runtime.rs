@@ -223,6 +223,24 @@ impl Runtime {
         options: PcoOptions,
         backends: OutputBackends,
     ) -> Arc<Self> {
+        Self::with_agent_admin(
+            settings_service,
+            dashboard_auth_enforced,
+            playback_options,
+            options,
+            backends,
+            None,
+        )
+    }
+
+    pub(crate) fn with_agent_admin(
+        settings_service: Arc<SettingsService>,
+        dashboard_auth_enforced: bool,
+        playback_options: PluginOptions,
+        options: PcoOptions,
+        backends: OutputBackends,
+        launch_secret: Option<stagepilot_agent::tokens::LaunchSecret>,
+    ) -> Arc<Self> {
         let settings = settings_service.effective_runtime_settings();
         let settings_source = settings.integration_modes.service_source;
         let bus = EventBus::new();
@@ -397,7 +415,7 @@ impl Runtime {
             )
             .with_propresenter_link(propresenter_link.clone()),
         );
-        let agent = crate::agent_routes::AgentAccess::new(&settings_service);
+        let agent = crate::agent_routes::AgentAccess::new(&settings_service, launch_secret);
         let runtime = Arc::new(Self {
             settings,
             bus,
