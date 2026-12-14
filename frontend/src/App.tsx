@@ -216,7 +216,7 @@ function StagePilotApp() {
   return (
     <>
       <DesktopTitleBar />
-      <Dashboard {...stagePilot} agentAccessEnabled={access.mode !== "remote" && access.capabilities.canConfigure} capabilities={access.capabilities} state={stagePilot.state} updater={updater} />
+      <Dashboard {...stagePilot} agentAccessEnabled={access.mode === "remote" ? access.user?.role === "Operator" && access.capabilities.canOperate : access.capabilities.canConfigure} agentRemote={access.mode === "remote"} capabilities={access.capabilities} state={stagePilot.state} updater={updater} />
     </>
   );
 }

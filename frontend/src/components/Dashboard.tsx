@@ -446,6 +446,7 @@ const noSettings = () => undefined;
 export function Dashboard({
   capabilities = LOCAL_CAPABILITIES,
   agentAccessEnabled = false,
+  agentRemote = false,
   state,
   health,
   live,
@@ -510,6 +511,8 @@ export function Dashboard({
 }: {
   capabilities?: AccessCapabilities;
   agentAccessEnabled?: boolean;
+  /** The window is a remote session (the phone): the inbox uses only what the server allows remotely, and Connect an AI is not drawn. */
+  agentRemote?: boolean;
   state: ApplicationState;
   health: HealthResponse | null;
   live: boolean;
@@ -580,11 +583,11 @@ export function Dashboard({
   updater?: UpdaterController;
 }) {
   const { canOperate, canConfigure } = capabilities;
-  const agentOverview = useAgentOverview(agentAccessEnabled);
+  const agentOverview = useAgentOverview(agentAccessEnabled, agentRemote);
   const [inboxOpen, setInboxOpen] = useState(false);
   const aiRequestsChip = useRef<HTMLButtonElement>(null);
   const waitingAI = agentOverview.summary?.pending ?? 0;
-  const showInboxChip = agentAccessEnabled && (agentOverview.active > 0 || waitingAI > 0 || (agentOverview.summary?.auto_unseen ?? 0) > 0);
+  const showInboxChip = agentAccessEnabled && !agentOverview.off && (agentOverview.active > 0 || waitingAI > 0 || (agentOverview.summary?.auto_unseen ?? 0) > 0);
   const closeInbox = () => { setInboxOpen(false); aiRequestsChip.current?.focus(); };
   const [activeConnection, setActiveConnection] = useState<ConnectionPanel | null>(null);
   const [clockNow, setClockNow] = useState(Date.now());
@@ -983,7 +986,7 @@ export function Dashboard({
           <AiRequestsChip ref={aiRequestsChip} pending={waitingAI} ranAlone={agentOverview.summary?.auto_unseen ?? 0} open={inboxOpen} onClick={() => setInboxOpen(!inboxOpen)} />
         </div>}
       </header>
-      {agentAccessEnabled && inboxOpen && <AiRequestsSetupPanel summary={agentOverview.summary} onChange={agentOverview.refresh} onClose={closeInbox} />}
+      {agentAccessEnabled && !agentOverview.off && inboxOpen && <AiRequestsSetupPanel remote={agentRemote} summary={agentOverview.summary} onChange={agentOverview.refresh} onClose={closeInbox} />}
 
 
       {canConfigure && updater && (
@@ -1205,7 +1208,7 @@ export function Dashboard({
         )}
           {shown === "backend" && (
           <BackendSetupPanel
-            agentAccess={agentAccessEnabled && activeConnection === "backend" ? agentOverview : undefined}
+            agentAccess={agentAccessEnabled && !agentRemote && activeConnection === "backend" ? agentOverview : undefined}
             onDirtyChange={setPanelDirty}
             error={settingsError}
             onRetryLoad={retryLoads}

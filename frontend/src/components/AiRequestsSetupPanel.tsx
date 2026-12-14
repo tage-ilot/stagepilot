@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { agentBusy, agentStatus, agentText, agentWhen, type AgentProposal, type AgentProposalRow, type AgentResult, type AgentRoutines, type AgentSummary } from "../agentAccess";
 import { agentAdmin, ApiError } from "../api";
 import { agentError, useVisiblePoll } from "../hooks/useAgentAccess";
+import { PhoneAiAccess, type PhoneAccessApi } from "./PhoneAiAccess";
 import { SetupPanelHeader } from "./SetupPanelHeader";
 import { ActionRow, PanelLayout, ReasonButton, SectionNotice, SettingsSection } from "./sections";
 import { Button } from "./ui/Button";
@@ -22,8 +23,11 @@ function Result({ result }: { result: AgentResult }) {
   </div>;
 }
 
-export function AiRequestsSetupPanel({ summary, onClose, onChange, api = agentAdmin, routinesApi = agentAdmin }: {
+export function AiRequestsSetupPanel({ summary, onClose, onChange, api = agentAdmin, routinesApi = agentAdmin, remote = false, phoneApi = agentAdmin }: {
   summary: AgentSummary | null;
+  /** On the phone (a signed-in remote Operator): the same requests and the same Approve, but no routines, and a short list of what else can be done from here. */
+  remote?: boolean;
+  phoneApi?: PhoneAccessApi;
   onClose: () => void;
   onChange: () => void;
   api?: Pick<typeof agentAdmin, "proposals" | "proposal" | "approve" | "reject" | "undo">;
@@ -44,10 +48,10 @@ export function AiRequestsSetupPanel({ summary, onClose, onChange, api = agentAd
   useEffect(() => { closeRef.current?.focus(); }, []);
   // Opening the requests is "looking": the neutral note in the header about automatic runs goes.
   useEffect(() => {
-    if (seenSent.current || !rows?.some((row) => row.auto) || (summary?.auto_unseen ?? 0) === 0) return;
+    if (remote || seenSent.current || !rows?.some((row) => row.auto) || (summary?.auto_unseen ?? 0) === 0) return;
     seenSent.current = true;
     void routinesApi.markAutoSeen().then(onChange).catch(() => { seenSent.current = false; });
-  }, [rows, summary?.auto_unseen, routinesApi, onChange]);
+  }, [rows, summary?.auto_unseen, routinesApi, onChange, remote]);
   const loadList = useCallback(async (signal: AbortSignal) => {
     try {
       const next = await api.proposals(signal);
@@ -106,7 +110,7 @@ export function AiRequestsSetupPanel({ summary, onClose, onChange, api = agentAd
   // What a routine ran by itself is shown apart, and is never counted as waiting.
   const ranAlone = rows?.filter((row) => row.status !== "pending" && row.auto) ?? [];
   const recent = rows?.filter((row) => row.status !== "pending" && !row.auto) ?? [];
-  const canSave = proposal?.status === "done" && !proposal.routine?.auto;
+  const canSave = !remote && proposal?.status === "done" && !proposal.routine?.auto;
   const startSaving = async () => {
     if (!proposal || busy) return;
     setBusy(true); setError("");
@@ -157,6 +161,7 @@ export function AiRequestsSetupPanel({ summary, onClose, onChange, api = agentAd
         <SettingsSection divided columns="single" title="Recent requests" testId="recent-ai-requests">
           {recent.length > 0 ? list(recent) : <SectionNotice tone="info" variant="line" quiet>No other requests to show.</SectionNotice>}
         </SettingsSection>
+        {remote && <PhoneAiAccess api={phoneApi} summary={summary} onChange={onChange} />}
       </> : <>
         <ActionRow><ReasonButton reason={busy ? "Working…" : undefined} type="button" variant="secondary" onClick={() => select(null)}>Back to requests</ReasonButton></ActionRow>
         {!proposal ? <SectionNotice tone="info" variant="line">Opening the request…</SectionNotice> : <article className="space-y-4 break-words text-sm" aria-labelledby="ai-request-title">
@@ -165,7 +170,7 @@ export function AiRequestsSetupPanel({ summary, onClose, onChange, api = agentAd
             <p>{agentText(proposal.agent_name, 120)} · {agentWhen(proposal.created_at)} · {agentStatus(proposal.status)}</p>
             {proposal.routine && <p className="font-semibold" data-testid="from-routine">From your routine: {agentText(proposal.routine.name, 60)}</p>}
           </div>
-          {proposal.routine?.auto && <SectionNotice tone="info" variant="line" testId="ran-automatically" actions={<ActionRow>
+          {proposal.routine?.auto && <SectionNotice tone="info" variant="line" testId="ran-automatically" actions={remote ? undefined : <ActionRow>
             <Button type="button" variant="secondary" disabled={busy} onClick={() => void stopAuto()}>Stop running these without asking</Button>
           </ActionRow>}>Ran automatically: your routine started this without asking.</SectionNotice>}
           {pending && proposal.routine?.waiting && <SectionNotice tone="info" variant="line" testId="waiting-because">Waiting for you because: {agentText(proposal.routine.waiting, 240)}.</SectionNotice>}

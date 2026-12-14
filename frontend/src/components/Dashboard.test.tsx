@@ -16,7 +16,9 @@ import type { PlaybackController } from "../hooks/usePlaybackInput";
 import { playbackStatus } from "../test/playbackFixtures";
 import * as api from "../api";
 import { REMOTE_OFFLINE_GRACE_MS } from "../hooks/useRemoteOffline";
-import { LOCAL_CAPABILITIES } from "../access/accessState";
+import { LOCAL_CAPABILITIES, setApiAccess } from "../access/accessState";
+import { remoteAdminAllowed } from "../access/remoteAdmin";
+import type { DashboardAccess } from "../types";
 import type { ServicePlanChoice } from "../hooks/useServicePlanChoice";
 import { Dashboard } from "./Dashboard";
 
@@ -234,7 +236,11 @@ function dashboardElement(
     playback,
     capabilities,
     servicePlanChoice,
+    agentAccessEnabled,
+    agentRemote,
   }: {
+    agentAccessEnabled?: boolean;
+    agentRemote?: boolean;
     servicePlanChoice?: ServicePlanChoice;
     capabilities?: AccessCapabilities;
     actionMessage?: string | null;
@@ -251,6 +257,8 @@ function dashboardElement(
 ) {
   return (
     <Dashboard
+      agentAccessEnabled={agentAccessEnabled}
+      agentRemote={agentRemote}
       capabilities={capabilities}
       actionMessage={actionMessage}
       dispatch={dispatch}
@@ -2277,5 +2285,54 @@ describe("the service date picker's pill in the Service plan header", () => {
       servicePlanChoice: choice(),
     });
     expect(screen.getByText(text)).toBeInTheDocument();
+  });
+});
+
+
+describe("AI requests on a phone (a remote session)", () => {
+  const remoteOperator: DashboardAccess = {
+    mode: "remote", authentication: "password", authenticated: true, user: { email: "o@example.test", role: "Operator" }, expires_at: null, csrf_token: "csrf",
+    capabilities: { canRead: true, canOperate: true, canConfigure: true, canActivateServices: false },
+  };
+  const agentCalls: string[] = [];
+  const answer = (summaryStatus: number) => vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit = {}) => {
+    const path = String(url).replace(/^https?:\/\/[^/]+/, "");
+    if (path.startsWith("/api/v1/agent-admin/")) agentCalls.push(`${init.method ?? "GET"} ${path}`);
+    if (path.endsWith("/proposals/summary")) {
+      return summaryStatus === 200
+        ? new Response(JSON.stringify({ pending: 2, running: 0, paused: false, auto_unseen: 0 }), { status: 200 })
+        : new Response(JSON.stringify({ detail: "Not Found" }), { status: summaryStatus });
+    }
+    if (path.endsWith("/tokens")) return new Response("[]", { status: 200 });
+    if (path.includes("/proposals")) return new Response("[]", { status: 200 });
+    return new Response("{}", { status: 404 });
+  }));
+  beforeEach(() => { agentCalls.length = 0; setApiAccess(remoteOperator); });
+  afterEach(() => { setApiAccess(null); vi.unstubAllGlobals(); });
+
+  it("shows the chip to an Operator while the switch is on, and opens the inbox", async () => {
+    answer(200);
+    renderDashboard(loadedServiceState, { agentAccessEnabled: true, agentRemote: true, capabilities: remoteOperator.capabilities });
+    const chip = await screen.findByRole("button", { name: /AI requests · 2/ });
+    fireEvent.click(chip);
+    expect(await screen.findByTestId("phone-ai-access")).toHaveTextContent("Open StagePilot on your computer to change this.");
+    for (const call of agentCalls) expect(remoteAdminAllowed(call.split(" ")[0]!, call.split(" ")[1]!), call).toBe(true);
+  });
+
+  it("shows nothing when the one remote-allowed read answers 404 (the switch is off): the feature is off", async () => {
+    answer(404);
+    renderDashboard(loadedServiceState, { agentAccessEnabled: true, agentRemote: true, capabilities: remoteOperator.capabilities });
+    await waitFor(() => expect(agentCalls.some((c) => c.endsWith("/proposals/summary"))).toBe(true));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(screen.queryByRole("button", { name: /AI requests/ })).not.toBeInTheDocument();
+    for (const call of agentCalls) expect(remoteAdminAllowed(call.split(" ")[0]!, call.split(" ")[1]!), call).toBe(true);
+  });
+
+  it("a Viewer sees nothing new and nothing is asked", async () => {
+    answer(200);
+    renderDashboard(loadedServiceState, { agentAccessEnabled: false, agentRemote: true, capabilities: { canRead: true, canOperate: false, canConfigure: false, canActivateServices: false } });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.queryByRole("button", { name: /AI requests/ })).not.toBeInTheDocument();
+    expect(agentCalls).toEqual([]);
   });
 });

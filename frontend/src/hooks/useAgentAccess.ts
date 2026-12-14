@@ -31,19 +31,26 @@ export function useVisiblePoll(work: (signal: AbortSignal) => Promise<void>, int
   }, [work, interval, revision]);
 }
 
-export function useAgentOverview(enabled: boolean) {
+/**
+ * The header's view of AI requests. On the phone (`remote`) the switch for web AI apps is not readable, so the one
+ * remote-allowed read answers for it: a 404 from it means the feature is off (or this person is not an Operator),
+ * and the header shows nothing; it is asked again once a minute in case someone switches it on.
+ */
+export function useAgentOverview(enabled: boolean, remote = false) {
   const [summary, setSummary] = useState<AgentSummary | null>(null);
   const [active, setActive] = useState(0);
+  const [off, setOff] = useState(false);
   const [revision, setRevision] = useState(0);
   const refresh = useCallback(() => setRevision((value) => value + 1), []);
   const poll = useCallback(async (signal: AbortSignal) => {
     try {
       const [queue, tokens] = await Promise.all([agentAdmin.summary(signal), agentAdmin.tokens(signal)]);
-      if (!signal.aborted) { setSummary(queue); setActive(activeAgentTokens(tokens).length); }
-    } catch {
+      if (!signal.aborted) { setSummary(queue); setActive(activeAgentTokens(tokens).length); setOff(false); }
+    } catch (cause) {
       // Best effort in the header. The opened panel explains when it can't load.
+      if (remote && !signal.aborted && cause instanceof ApiError && cause.status === 404) { setSummary(null); setActive(0); setOff(true); }
     }
-  }, []);
-  useVisiblePoll(poll, enabled ? 15000 : null, revision);
-  return { summary: enabled ? summary : null, active: enabled ? active : 0, refresh };
+  }, [remote]);
+  useVisiblePoll(poll, enabled ? (off ? 60000 : 15000) : null, revision);
+  return { summary: enabled ? summary : null, active: enabled ? active : 0, off: enabled && off, refresh };
 }
