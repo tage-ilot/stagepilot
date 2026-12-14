@@ -9,7 +9,8 @@ use subtle::ConstantTimeEq;
 use crate::{registry::safe_text, store::Store};
 
 pub(crate) const PREFIX: &str = "spa_";
-pub(crate) const FIELDS: &str = "id,name,scopes,created_at,expires_at,revoked_at,last_used_at,source,client_name,remote_ok";
+pub(crate) const FIELDS: &str =
+    "id,name,scopes,created_at,expires_at,revoked_at,last_used_at,source,client_name,remote_ok";
 const MAX_ACTIVE: i64 = 128;
 const MAX_LISTED: i64 = 256;
 
@@ -237,7 +238,9 @@ impl Store {
             params![now, id],
         )? == 1;
         let grant: Option<i64> = tx
-            .query_row("SELECT grant_id FROM tokens WHERE id=?1", [id], |r| r.get(0))
+            .query_row("SELECT grant_id FROM tokens WHERE id=?1", [id], |r| {
+                r.get(0)
+            })
             .optional()?
             .flatten();
         if let Some(grant) = grant {

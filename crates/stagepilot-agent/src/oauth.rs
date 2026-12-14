@@ -60,7 +60,10 @@ pub fn s256(verifier: &str) -> String {
 
 /// A challenge is the base64url of a SHA-256: exactly 43 characters.
 pub fn challenge_ok(challenge: &str) -> bool {
-    challenge.len() == 43 && URL_SAFE_NO_PAD.decode(challenge).is_ok_and(|b| b.len() == 32)
+    challenge.len() == 43
+        && URL_SAFE_NO_PAD
+            .decode(challenge)
+            .is_ok_and(|b| b.len() == 32)
 }
 
 /// RFC 7636: 43 to 128 unreserved characters.
@@ -76,7 +79,10 @@ fn secret_ok(value: &str) -> bool {
 }
 
 pub fn client_id_ok(value: &str) -> bool {
-    value.len() == 32 && value.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    value.len() == 32
+        && value
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 pub fn request_id_ok(value: &str) -> bool {
@@ -114,9 +120,9 @@ pub struct Redirect {
 pub fn parse_redirect(uri: &str) -> Option<Redirect> {
     if uri.is_empty()
         || uri.len() > MAX_REDIRECT
-        || !uri
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~' | b'/' | b':'))
+        || !uri.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~' | b'/' | b':')
+        })
     {
         return None;
     }
@@ -146,7 +152,10 @@ pub fn parse_redirect(uri: &str) -> Option<Redirect> {
     let port = match port {
         None => None,
         Some(p) => {
-            if p.is_empty() || p.len() > 5 || p.starts_with('0') || !p.bytes().all(|b| b.is_ascii_digit())
+            if p.is_empty()
+                || p.len() > 5
+                || p.starts_with('0')
+                || !p.bytes().all(|b| b.is_ascii_digit())
             {
                 return None;
             }
@@ -572,7 +581,17 @@ impl Store {
         let code = random_secret().map_err(|_| DecisionError::Store)?;
         let mut db = self.db();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        type Row = (i64, String, String, Option<String>, String, Option<String>, String, i64, i64);
+        type Row = (
+            i64,
+            String,
+            String,
+            Option<String>,
+            String,
+            Option<String>,
+            String,
+            i64,
+            i64,
+        );
         let row: Option<Row> = tx
             .query_row(
                 "SELECT client_pk,redirect_uri,code_challenge,resource,scope,state,issuer,expires_at,decided
@@ -593,8 +612,17 @@ impl Store {
                 },
             )
             .optional()?;
-        let Some((client_pk, redirect_uri, challenge, resource, scope, state, issuer, expires_at, decided)) =
-            row
+        let Some((
+            client_pk,
+            redirect_uri,
+            challenge,
+            resource,
+            scope,
+            state,
+            issuer,
+            expires_at,
+            decided,
+        )) = row
         else {
             return Err(DecisionError::NotFound);
         };
@@ -705,8 +733,17 @@ impl Store {
                 },
             )
             .optional()?;
-        let Some((client_pk, redirect_uri, challenge, resource, scope, user, expires_at, used_at, grant)) =
-            row
+        let Some((
+            client_pk,
+            redirect_uri,
+            challenge,
+            resource,
+            scope,
+            user,
+            expires_at,
+            used_at,
+            grant,
+        )) = row
         else {
             return Err(TokenError::InvalidGrant);
         };
@@ -747,7 +784,12 @@ impl Store {
         let token_id = insert_token(&tx, &client, scope, &access, grant, now)?;
         tx.execute(
             "INSERT INTO oauth_refresh(hash,grant_id,created_at,expires_at) VALUES (?1,?2,?3,?4)",
-            params![digest(&refresh).as_slice(), grant, now, now + REFRESH_SECONDS],
+            params![
+                digest(&refresh).as_slice(),
+                grant,
+                now,
+                now + REFRESH_SECONDS
+            ],
         )?;
         tx.execute(
             "UPDATE oauth_codes SET grant_id=?1 WHERE hash=?2",
@@ -1004,7 +1046,10 @@ mod tests {
 
     #[test]
     fn pkce_matches_the_rfc_7636_example() {
-        assert_eq!(s256(VERIFIER), "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
+        assert_eq!(
+            s256(VERIFIER),
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        );
         assert!(challenge_ok(&s256(VERIFIER)));
         assert!(!challenge_ok("short"));
         assert!(verifier_ok(VERIFIER));
@@ -1068,21 +1113,42 @@ mod tests {
     fn redirect_match_is_exact_except_the_port_of_a_loopback_address() {
         assert!(redirect_matches(REDIRECT, REDIRECT));
         assert!(redirect_matches(REDIRECT, "http://127.0.0.1:9/callback"));
-        assert!(redirect_matches("http://localhost/callback", "http://localhost:5/callback"));
+        assert!(redirect_matches(
+            "http://localhost/callback",
+            "http://localhost:5/callback"
+        ));
         assert!(!redirect_matches(REDIRECT, "http://127.0.0.1:9/other"));
-        assert!(!redirect_matches(REDIRECT, "http://localhost:4000/callback"));
-        assert!(!redirect_matches(CLAUDE, "https://claude.ai:444/api/mcp/auth_callback"));
-        assert!(!redirect_matches(CLAUDE, "https://claude.ai/api/mcp/auth_callback/x"));
-        assert!(!redirect_matches(CLAUDE, "http://claude.ai/api/mcp/auth_callback"));
+        assert!(!redirect_matches(
+            REDIRECT,
+            "http://localhost:4000/callback"
+        ));
+        assert!(!redirect_matches(
+            CLAUDE,
+            "https://claude.ai:444/api/mcp/auth_callback"
+        ));
+        assert!(!redirect_matches(
+            CLAUDE,
+            "https://claude.ai/api/mcp/auth_callback/x"
+        ));
+        assert!(!redirect_matches(
+            CLAUDE,
+            "http://claude.ai/api/mcp/auth_callback"
+        ));
         assert_eq!(known_app(CLAUDE), Some("Claude"));
-        assert_eq!(known_app("https://chatgpt.com/connector/oauth/x1"), Some("ChatGPT"));
+        assert_eq!(
+            known_app("https://chatgpt.com/connector/oauth/x1"),
+            Some("ChatGPT")
+        );
         assert_eq!(known_app(REDIRECT), None);
     }
 
     #[test]
     fn hostile_client_names_are_inert_and_capped() {
         let spa = format!("spa_{}", "A".repeat(43));
-        let name = clean_name(&format!("\u{7}<script>alert(1)</script>\n{spa}{}", "x".repeat(200)));
+        let name = clean_name(&format!(
+            "\u{7}<script>alert(1)</script>\n{spa}{}",
+            "x".repeat(200)
+        ));
         assert!(name.chars().count() <= MAX_NAME);
         assert!(!name.contains('\n') && !name.contains('\u{7}') && !name.contains(&spa));
         assert_eq!(clean_name("  \n\t "), "Unnamed app");
@@ -1094,15 +1160,18 @@ mod tests {
         let (granted, c) = code(&db, 1000);
         db.oauth_exchange(&exchange(&granted, &c), 1001).unwrap();
         for _ in 0..(MAX_CLIENTS - 1) {
-            db.oauth_register("n", &[REDIRECT.to_string()], 1002).unwrap();
+            db.oauth_register("n", &[REDIRECT.to_string()], 1002)
+                .unwrap();
         }
         assert_eq!(
-            db.oauth_register("n", &[REDIRECT.to_string()], 1003).unwrap_err(),
+            db.oauth_register("n", &[REDIRECT.to_string()], 1003)
+                .unwrap_err(),
             RegisterError::Full
         );
         // Unused ones older than an hour go; the one with a live grant stays.
         let later = 1002 + UNUSED_CLIENT_SECONDS + 1;
-        db.oauth_register("fresh", &[REDIRECT.to_string()], later).unwrap();
+        db.oauth_register("fresh", &[REDIRECT.to_string()], later)
+            .unwrap();
         assert!(db.oauth_client(&granted.client_id).unwrap().is_some());
         assert_eq!(db.oauth_summary(later).unwrap().clients, 2);
     }
@@ -1112,12 +1181,21 @@ mod tests {
         let db = store();
         let (c, code) = code(&db, 100);
         let issued = db.oauth_exchange(&exchange(&c, &code), 110).unwrap();
-        assert_eq!(issued.scope, Scope::Read, "the person chose less than the app asked for");
+        assert_eq!(
+            issued.scope,
+            Scope::Read,
+            "the person chose less than the app asked for"
+        );
         assert_eq!(issued.expires_in, 3600);
         let token = db.verify(&issued.access_token, 111).unwrap().unwrap();
         assert!(token.remote_ok && token.source == "oauth" && token.scope == Scope::Read);
         assert_eq!(token.expires_at, Some(110 + 3600));
-        assert!(db.verify(&issued.access_token, 110 + 3600).unwrap().is_none(), "one hour");
+        assert!(
+            db.verify(&issued.access_token, 110 + 3600)
+                .unwrap()
+                .is_none(),
+            "one hour"
+        );
         // Nothing secret at rest.
         let stored: Vec<u8> = db
             .db()
@@ -1130,8 +1208,14 @@ mod tests {
     fn a_wrong_verifier_redirect_client_resource_or_a_late_code_fails_and_burns_the_code() {
         let wrong: [(&str, Box<dyn Fn(&mut CodeGrant<'_>)>); 4] = [
             ("verifier", Box::new(|g| g.verifier = "a".repeat(43).leak())),
-            ("redirect", Box::new(|g| g.redirect_uri = "http://127.0.0.1:4001/callback")),
-            ("resource", Box::new(|g| g.resource = Some("https://other.test/mcp"))),
+            (
+                "redirect",
+                Box::new(|g| g.redirect_uri = "http://127.0.0.1:4001/callback"),
+            ),
+            (
+                "resource",
+                Box::new(|g| g.resource = Some("https://other.test/mcp")),
+            ),
             ("missing verifier", Box::new(|g| g.verifier = "")),
         ];
         for (what, change) in wrong {
@@ -1139,7 +1223,11 @@ mod tests {
             let (c, code) = code(&db, 100);
             let mut grant = exchange(&c, &code);
             change(&mut grant);
-            assert_eq!(db.oauth_exchange(&grant, 110).unwrap_err(), TokenError::InvalidGrant, "{what}");
+            assert_eq!(
+                db.oauth_exchange(&grant, 110).unwrap_err(),
+                TokenError::InvalidGrant,
+                "{what}"
+            );
             assert_eq!(
                 db.oauth_exchange(&exchange(&c, &code), 111).unwrap_err(),
                 TokenError::InvalidGrant,
@@ -1149,7 +1237,8 @@ mod tests {
         let db = store();
         let (c, code) = code(&db, 100);
         assert_eq!(
-            db.oauth_exchange(&exchange(&c, &code), 100 + CODE_SECONDS).unwrap_err(),
+            db.oauth_exchange(&exchange(&c, &code), 100 + CODE_SECONDS)
+                .unwrap_err(),
             TokenError::InvalidGrant,
             "expired"
         );
@@ -1157,12 +1246,19 @@ mod tests {
         let (_, code) = self::code(&db, 200);
         let other = client(&db, 200);
         assert_eq!(
-            db.oauth_exchange(&exchange(&other, &code), 201).unwrap_err(),
+            db.oauth_exchange(&exchange(&other, &code), 201)
+                .unwrap_err(),
             TokenError::InvalidGrant
         );
         assert_eq!(
-            db.oauth_exchange(&CodeGrant { client_id: &"0".repeat(32), ..exchange(&other, &code) }, 201)
-                .unwrap_err(),
+            db.oauth_exchange(
+                &CodeGrant {
+                    client_id: &"0".repeat(32),
+                    ..exchange(&other, &code)
+                },
+                201
+            )
+            .unwrap_err(),
             TokenError::InvalidClient
         );
     }
@@ -1173,10 +1269,17 @@ mod tests {
         let (c, code) = code(&db, 100);
         let issued = db.oauth_exchange(&exchange(&c, &code), 110).unwrap();
         assert!(db.verify(&issued.access_token, 111).unwrap().is_some());
-        assert_eq!(db.oauth_exchange(&exchange(&c, &code), 112).unwrap_err(), TokenError::InvalidGrant);
-        assert!(db.verify(&issued.access_token, 113).unwrap().is_none(), "the access token died");
         assert_eq!(
-            db.oauth_refresh(&issued.refresh_token, &c.client_id, 114).unwrap_err(),
+            db.oauth_exchange(&exchange(&c, &code), 112).unwrap_err(),
+            TokenError::InvalidGrant
+        );
+        assert!(
+            db.verify(&issued.access_token, 113).unwrap().is_none(),
+            "the access token died"
+        );
+        assert_eq!(
+            db.oauth_refresh(&issued.refresh_token, &c.client_id, 114)
+                .unwrap_err(),
             TokenError::InvalidGrant,
             "so did the refresh token"
         );
@@ -1187,20 +1290,32 @@ mod tests {
         let db = store();
         let (c, code) = code(&db, 100);
         let first = db.oauth_exchange(&exchange(&c, &code), 110).unwrap();
-        let second = db.oauth_refresh(&first.refresh_token, &c.client_id, 200).unwrap();
+        let second = db
+            .oauth_refresh(&first.refresh_token, &c.client_id, 200)
+            .unwrap();
         assert_ne!(first.refresh_token, second.refresh_token);
-        assert_eq!(first.token_id, second.token_id, "one token row per connection");
-        assert!(db.verify(&first.access_token, 201).unwrap().is_none(), "the old access token is dead");
+        assert_eq!(
+            first.token_id, second.token_id,
+            "one token row per connection"
+        );
+        assert!(
+            db.verify(&first.access_token, 201).unwrap().is_none(),
+            "the old access token is dead"
+        );
         assert!(db.verify(&second.access_token, 201).unwrap().is_some());
-        let third = db.oauth_refresh(&second.refresh_token, &c.client_id, 300).unwrap();
+        let third = db
+            .oauth_refresh(&second.refresh_token, &c.client_id, 300)
+            .unwrap();
         // The first refresh token comes back: it may have been copied.
         assert_eq!(
-            db.oauth_refresh(&first.refresh_token, &c.client_id, 301).unwrap_err(),
+            db.oauth_refresh(&first.refresh_token, &c.client_id, 301)
+                .unwrap_err(),
             TokenError::InvalidGrant
         );
         assert!(db.verify(&third.access_token, 302).unwrap().is_none());
         assert_eq!(
-            db.oauth_refresh(&third.refresh_token, &c.client_id, 303).unwrap_err(),
+            db.oauth_refresh(&third.refresh_token, &c.client_id, 303)
+                .unwrap_err(),
             TokenError::InvalidGrant,
             "the whole family is dead"
         );
@@ -1213,12 +1328,20 @@ mod tests {
         let first = db.oauth_exchange(&exchange(&c, &code), 110).unwrap();
         let other = client(&db, 120);
         assert_eq!(
-            db.oauth_refresh(&first.refresh_token, &other.client_id, 130).unwrap_err(),
+            db.oauth_refresh(&first.refresh_token, &other.client_id, 130)
+                .unwrap_err(),
             TokenError::InvalidGrant
         );
-        let mid = db.oauth_refresh(&first.refresh_token, &c.client_id, 110 + REFRESH_SECONDS - 5).unwrap();
+        let mid = db
+            .oauth_refresh(
+                &first.refresh_token,
+                &c.client_id,
+                110 + REFRESH_SECONDS - 5,
+            )
+            .unwrap();
         assert_eq!(
-            db.oauth_refresh(&mid.refresh_token, &c.client_id, 110 + REFRESH_SECONDS).unwrap_err(),
+            db.oauth_refresh(&mid.refresh_token, &c.client_id, 110 + REFRESH_SECONDS)
+                .unwrap_err(),
             TokenError::InvalidGrant,
             "rotating does not extend the life"
         );
@@ -1232,7 +1355,8 @@ mod tests {
         assert!(db.revoke(issued.token_id, 120).unwrap());
         assert!(db.verify(&issued.access_token, 121).unwrap().is_none());
         assert_eq!(
-            db.oauth_refresh(&issued.refresh_token, &c.client_id, 122).unwrap_err(),
+            db.oauth_refresh(&issued.refresh_token, &c.client_id, 122)
+                .unwrap_err(),
             TokenError::InvalidGrant
         );
     }
@@ -1242,29 +1366,60 @@ mod tests {
         let db = store();
         let c = client(&db, 100);
         let ask = |scope, now| {
-            db.oauth_start(c.pk, REDIRECT, &s256(VERIFIER), None, scope, None, "https://x.test", now)
+            db.oauth_start(
+                c.pk,
+                REDIRECT,
+                &s256(VERIFIER),
+                None,
+                scope,
+                None,
+                "https://x.test",
+                now,
+            )
         };
         let id = ask(Scope::Read, 100).unwrap();
         assert_eq!(
-            db.oauth_decide(&id, true, Some(Scope::Propose), "u", 101).unwrap_err(),
+            db.oauth_decide(&id, true, Some(Scope::Propose), "u", 101)
+                .unwrap_err(),
             DecisionError::Escalation
         );
-        assert!(db.oauth_request(&id, 101).unwrap().is_some(), "an escalation does not use the request up");
-        assert!(db.oauth_decide(&id, true, None, "u", 102).unwrap().code.is_some());
-        assert_eq!(db.oauth_decide(&id, true, None, "u", 103).unwrap_err(), DecisionError::Decided);
-        assert_eq!(db.oauth_decide(&id, false, None, "u", 103).unwrap_err(), DecisionError::Decided);
+        assert!(
+            db.oauth_request(&id, 101).unwrap().is_some(),
+            "an escalation does not use the request up"
+        );
+        assert!(db
+            .oauth_decide(&id, true, None, "u", 102)
+            .unwrap()
+            .code
+            .is_some());
+        assert_eq!(
+            db.oauth_decide(&id, true, None, "u", 103).unwrap_err(),
+            DecisionError::Decided
+        );
+        assert_eq!(
+            db.oauth_decide(&id, false, None, "u", 103).unwrap_err(),
+            DecisionError::Decided
+        );
         assert!(db.oauth_request(&id, 103).unwrap().is_none());
         let id = ask(Scope::Propose, 200).unwrap();
         let denied = db.oauth_decide(&id, false, None, "u", 201).unwrap();
         assert!(denied.code.is_none());
         let id = ask(Scope::Propose, 300).unwrap();
         assert_eq!(
-            db.oauth_decide(&id, true, None, "u", 300 + REQUEST_SECONDS).unwrap_err(),
+            db.oauth_decide(&id, true, None, "u", 300 + REQUEST_SECONDS)
+                .unwrap_err(),
             DecisionError::Expired,
             "a request lasts ten minutes"
         );
-        assert_eq!(db.oauth_decide(&"0".repeat(32), true, None, "u", 1).unwrap_err(), DecisionError::NotFound);
-        assert_eq!(db.oauth_decide("../x", true, None, "u", 1).unwrap_err(), DecisionError::NotFound);
+        assert_eq!(
+            db.oauth_decide(&"0".repeat(32), true, None, "u", 1)
+                .unwrap_err(),
+            DecisionError::NotFound
+        );
+        assert_eq!(
+            db.oauth_decide("../x", true, None, "u", 1).unwrap_err(),
+            DecisionError::NotFound
+        );
     }
 
     #[test]
@@ -1272,13 +1427,43 @@ mod tests {
         let db = store();
         let c = client(&db, 100);
         for _ in 0..MAX_PENDING {
-            db.oauth_start(c.pk, REDIRECT, &s256(VERIFIER), None, Scope::Read, None, "https://x.test", 100).unwrap();
+            db.oauth_start(
+                c.pk,
+                REDIRECT,
+                &s256(VERIFIER),
+                None,
+                Scope::Read,
+                None,
+                "https://x.test",
+                100,
+            )
+            .unwrap();
         }
         assert_eq!(
-            db.oauth_start(c.pk, REDIRECT, &s256(VERIFIER), None, Scope::Read, None, "https://x.test", 101).unwrap_err(),
+            db.oauth_start(
+                c.pk,
+                REDIRECT,
+                &s256(VERIFIER),
+                None,
+                Scope::Read,
+                None,
+                "https://x.test",
+                101
+            )
+            .unwrap_err(),
             StartError::Busy
         );
-        db.oauth_start(c.pk, REDIRECT, &s256(VERIFIER), None, Scope::Read, None, "https://x.test", 100 + REQUEST_SECONDS).unwrap();
+        db.oauth_start(
+            c.pk,
+            REDIRECT,
+            &s256(VERIFIER),
+            None,
+            Scope::Read,
+            None,
+            "https://x.test",
+            100 + REQUEST_SECONDS,
+        )
+        .unwrap();
     }
 
     #[test]
@@ -1299,7 +1484,11 @@ mod tests {
         // The losers saw a used code, so the connection the winner got has been ended.
         let live: i64 = db
             .db()
-            .query_row("SELECT COUNT(*) FROM tokens WHERE revoked_at IS NULL", [], |r| r.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM tokens WHERE revoked_at IS NULL",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(live, 0);
     }
@@ -1310,15 +1499,32 @@ mod tests {
         assert!(!db.web_ai().unwrap());
         db.set_web_ai(true).unwrap();
         assert!(db.web_ai().unwrap());
-        let ok: Vec<String> = (0..5).map(|n| format!("https://a{n}.example.com/cb")).collect();
+        let ok: Vec<String> = (0..5)
+            .map(|n| format!("https://a{n}.example.com/cb"))
+            .collect();
         assert_eq!(db.set_redirect_allow(&ok).unwrap(), Some(ok.clone()));
         assert_eq!(db.redirect_allow().unwrap(), ok);
-        let six: Vec<String> = (0..6).map(|n| format!("https://a{n}.example.com/cb")).collect();
+        let six: Vec<String> = (0..6)
+            .map(|n| format!("https://a{n}.example.com/cb"))
+            .collect();
         assert_eq!(db.set_redirect_allow(&six).unwrap(), None);
-        for bad in ["http://a.example.com/cb", "https://a.example.com/cb?q=1", "https://a.example.com/*", "https://u@a.example.com/cb"] {
-            assert_eq!(db.set_redirect_allow(&[bad.to_string()]).unwrap(), None, "{bad}");
+        for bad in [
+            "http://a.example.com/cb",
+            "https://a.example.com/cb?q=1",
+            "https://a.example.com/*",
+            "https://u@a.example.com/cb",
+        ] {
+            assert_eq!(
+                db.set_redirect_allow(&[bad.to_string()]).unwrap(),
+                None,
+                "{bad}"
+            );
         }
-        assert_eq!(db.redirect_allow().unwrap(), ok, "a refused list changes nothing");
+        assert_eq!(
+            db.redirect_allow().unwrap(),
+            ok,
+            "a refused list changes nothing"
+        );
     }
 
     #[test]
@@ -1343,7 +1549,10 @@ mod tests {
         assert!(!s.web_ai().unwrap());
         assert_eq!(s.oauth_summary(20).unwrap(), Summary::default());
         drop(s);
-        assert!(Store::open(Some(&path)).is_ok(), "opening again changes nothing");
+        assert!(
+            Store::open(Some(&path)).is_ok(),
+            "opening again changes nothing"
+        );
     }
 
     #[test]
@@ -1363,8 +1572,19 @@ mod tests {
                 .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
                 .unwrap()
         };
-        assert_eq!((count("oauth_codes"), count("oauth_refresh"), count("oauth_requests")), (0, 0, 0));
-        assert_eq!(count("oauth_clients"), 0, "no live grant is left to protect the client");
+        assert_eq!(
+            (
+                count("oauth_codes"),
+                count("oauth_refresh"),
+                count("oauth_requests")
+            ),
+            (0, 0, 0)
+        );
+        assert_eq!(
+            count("oauth_clients"),
+            0,
+            "no live grant is left to protect the client"
+        );
         assert!(db.verify(&issued.access_token, far).unwrap().is_none());
     }
 }

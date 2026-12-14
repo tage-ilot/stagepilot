@@ -190,7 +190,11 @@ async fn read_body(request: Request, cap: usize) -> Result<Vec<u8>, Response> {
             "invalid_request",
             "The request body is too large.",
         )),
-        Err(_) => Err(oauth_error(408, "invalid_request", "The request timed out.")),
+        Err(_) => Err(oauth_error(
+            408,
+            "invalid_request",
+            "The request timed out.",
+        )),
     }
 }
 
@@ -349,10 +353,7 @@ async fn register(rt: &Rt, request: Request) -> Response {
         Ok(extras) => extras,
         Err(response) => return response,
     };
-    if !uris
-        .iter()
-        .all(|uri| oauth::allowed_redirect(uri, &extras))
-    {
+    if !uris.iter().all(|uri| oauth::allowed_redirect(uri, &extras)) {
         return oauth_error(
             400,
             "invalid_redirect_uri",
@@ -468,7 +469,8 @@ async fn authorize(rt: &Rt, origin: &str, request: Request) -> Response {
         return fail("unsupported_response_type");
     }
     let challenge = query.get("code_challenge").map_or("", String::as_str);
-    if !challenge_ok(challenge) || query.get("code_challenge_method").map(String::as_str) != Some("S256")
+    if !challenge_ok(challenge)
+        || query.get("code_challenge_method").map(String::as_str) != Some("S256")
     {
         return fail("invalid_request");
     }
@@ -581,7 +583,10 @@ async fn token(rt: &Rt, origin: &str, request: Request) -> Response {
                 return missing();
             };
             let (client_id, refresh) = (client_id.to_string(), refresh.to_string());
-            store(rt, move |db| Ok(db.oauth_refresh(&refresh, &client_id, now()))).await
+            store(rt, move |db| {
+                Ok(db.oauth_refresh(&refresh, &client_id, now()))
+            })
+            .await
         }
         Some(_) | None => {
             return oauth_error(

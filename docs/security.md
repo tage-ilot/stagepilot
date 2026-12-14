@@ -52,7 +52,9 @@ LAN mode still has no TLS, so every device on that network must be treated as
 trusted and the PIN must not be reused for another account or service. Do not
 enable it on public Wi-Fi or expose its port to the internet.
 
-Internet-facing access is unsupported. Before listening beyond a trusted LAN,
+Web AI apps (claude.ai, ChatGPT) are the one exception, off by default and only through Remote Access: see `agent-api.md`, "Connect Claude on the web or ChatGPT". It opens a short, exact list of paths (OAuth 2.1 with PKCE S256, `/mcp`) to the internet without a login, each with its own body cap and rate limit, and lets a signed-in remote Operator (never a Viewer) approve and cut off AI requests from the phone. Everything else is as described here.
+
+Internet-facing access is otherwise unsupported. Before listening beyond a trusted LAN,
 the project needs an explicit threat model and tested controls for:
 
 - user and device authentication;

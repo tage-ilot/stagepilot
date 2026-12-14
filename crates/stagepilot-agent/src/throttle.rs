@@ -161,7 +161,10 @@ mod tests {
         }
         assert!(!limits.allow(Limit::Register));
         assert!(limits.spent(Limit::Register));
-        assert!(limits.allow(Limit::Token), "another door has its own budget");
+        assert!(
+            limits.allow(Limit::Token),
+            "another door has its own budget"
+        );
         for _ in 0..Limit::TokenFailure.cap() {
             assert!(!limits.spent(Limit::TokenFailure));
             assert!(limits.allow(Limit::TokenFailure));

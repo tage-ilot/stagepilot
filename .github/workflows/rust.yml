@@ -256,7 +256,8 @@ jobs:
         with:
           node-version: "22"
 
-      # The MCP check uses the official SDK client already pinned for the MultiTracks tool.
+      # The MCP checks (local, and the OAuth flow of web AI apps over the remote listener) use the official SDK client
+      # already pinned for the MultiTracks tool.
       - name: Install the pinned MCP SDK client
         run: npm ci --prefix tools/multitracks-cues --ignore-scripts
 

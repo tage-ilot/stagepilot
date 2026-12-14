@@ -1,5 +1,6 @@
 //! Local Agent Access REST transport. Agent auth and human admin auth are disjoint.
 
+use crate::remote_types::{RemoteContext, RemoteOpen};
 use crate::{
     agent_habits, agent_lengths, agent_routines,
     agent_setup::{RuntimeSteps, UPDATE_LENGTHS},
@@ -10,6 +11,7 @@ use crate::{
     validation::http_error,
     Runtime,
 };
+use axum::http::Method;
 use axum::{
     body::{to_bytes, Bytes, HttpBody},
     extract::{rejection::PathRejection, Path, Query, Request, State},
@@ -29,8 +31,6 @@ use stagepilot_agent::{
     throttle::{OauthLimits, Throttle},
     tokens::{CreateError, LaunchSecret, Scope, Token},
 };
-use crate::remote_types::{RemoteContext, RemoteOpen};
-use axum::http::Method;
 use stagepilot_core::auth::RemoteRole;
 use stagepilot_core::settings::SettingsService;
 use std::{
@@ -403,7 +403,9 @@ fn challenged(origin: &str, sent_a_token: bool) -> Response {
         format!("Bearer resource_metadata=\"{origin}/.well-known/oauth-protected-resource\"")
     };
     if let Ok(value) = HeaderValue::from_str(&value) {
-        response.headers_mut().insert(header::WWW_AUTHENTICATE, value);
+        response
+            .headers_mut()
+            .insert(header::WWW_AUTHENTICATE, value);
     }
     response
 }
@@ -620,11 +622,11 @@ async fn create_token(State(rt): State<Rt>, request: Request) -> Result<Response
             fields.remote_ok,
             now(),
         )
-            .map_err(|err| match err {
-                CreateError::Invalid => INVALID,
-                CreateError::Full => Failure(409, "Too many active agent tokens."),
-                CreateError::Store => UNAVAILABLE,
-            })
+        .map_err(|err| match err {
+            CreateError::Invalid => INVALID,
+            CreateError::Full => Failure(409, "Too many active agent tokens."),
+            CreateError::Store => UNAVAILABLE,
+        })
     })
     .await?;
     Ok((StatusCode::CREATED, Json(created)).into_response())
