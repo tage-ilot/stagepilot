@@ -2,11 +2,15 @@
 
 use super::{
     guesses_of, AddSongs, ChosenBy, Fallback, MappingLine, Place, Plan, PlanRequest, PlaylistPlan,
-    SongAction, SongPlan, WantedSong, MAX_SONGS,
+    SongAction, SongPlan, WantedSong, MAX_SONGS, PLAYBACK_ARRANGEMENT,
 };
+use crate::follow::prepare::{assess, AutoPresenterVerdict, Readiness};
+use crate::follow::{CueProblem, SongMap};
 use crate::link::api::{ApiError, LibraryEntry, PlaylistRef};
 use crate::link::{HostInfo, IndexEntry, LibraryFile, LinkError, PLAYBACK_LIBRARY, SONGS_LIBRARY};
-use crate::pro_file::{parse_key, resolve, unmapped_names, How, Mapped, Song};
+use crate::pro_file::{
+    build_copy_for_cues, parse_key, resolve_for, unmapped_names, CopyRequest, How, Mapped, Song,
+};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -285,6 +289,9 @@ pub(crate) struct World {
     /// The files of the Playback library with their times.
     pub playback: Vec<LibraryFile>,
     pub playlist: PlaylistRef,
+    /// How many playlists ProPresenter lists under this playlist's name (1: the name is its own). ProPresenter's API cannot delete a
+    /// playlist, so a test's leftovers make this more than 1; its screen finds a playlist by name only.
+    pub same_name: usize,
     pub playlist_json: Value,
     /// The Playback library as ProPresenter lists it (when it lists it).
     pub entries: Vec<LibraryEntry>,
@@ -307,9 +314,14 @@ impl AddSongs {
         };
         let playlists = self.api.playlists().await.map_err(PlanError::Api)?;
         let playlist = playlists
-            .into_iter()
+            .iter()
             .find(|p| p.uuid.eq_ignore_ascii_case(playlist_id))
+            .cloned()
             .ok_or(PlanError::PlaylistNotFound)?;
+        let same_name = playlists
+            .iter()
+            .filter(|p| p.name.trim().eq_ignore_ascii_case(playlist.name.trim()))
+            .count();
         let playlist_json = self
             .api
             .playlist(&playlist.uuid)
@@ -325,6 +337,7 @@ impl AddSongs {
             index,
             playback,
             playlist,
+            same_name,
             playlist_json,
             entries,
             songs: Vec::new(),
@@ -347,8 +360,19 @@ impl AddSongs {
     }
 
     pub(super) async fn song_of(&self, library: &str, file: &str) -> Option<Song> {
+        self.song_with_bytes(library, file)
+            .await
+            .map(|(song, _)| song)
+    }
+
+    pub(super) async fn song_with_bytes(
+        &self,
+        library: &str,
+        file: &str,
+    ) -> Option<(Song, Vec<u8>)> {
         let bytes = self.host.read_file(library, file).await.ok()?;
-        Song::read(&bytes).ok()
+        let song = Song::read(&bytes).ok()?;
+        Some((song, bytes))
     }
 
     /// The preview. Reads ProPresenter's files and API; writes nothing.
@@ -401,15 +425,28 @@ impl AddSongs {
             .filter(|s| {
                 !s.action.is_stuck()
                     && s.action != SongAction::NeedsFallback
+                    && s.action != SongAction::NotASong
                     && !s.already_in_playlist
             })
             .count();
         // What a screen step needs, asked only when a song will use the screen (or would have, had the screen been usable).
+        // BUILD-22E: a copy needs the screen too (ProPresenter loads a new file when its library is selected on screen, and a copy it
+        // lists but has not opened goes into the playlist through the screen), so the person is told BEFORE pressing Add that the
+        // screen is locked, not by a job that fails. A reused copy that ProPresenter has loaded needs none.
         let preflight = if songs.iter().any(|s| {
-            matches!(
-                s.action,
-                SongAction::ImportThenCopy | SongAction::NeedsFallback
-            ) && !s.already_in_playlist
+            !s.already_in_playlist
+                && match s.action {
+                    SongAction::ImportThenCopy | SongAction::NeedsFallback | SongAction::Copy => {
+                        true
+                    }
+                    SongAction::Reuse => s.file.as_deref().is_some_and(|stem| {
+                        !matches!(
+                            super::apply::listing_of(&world.entries, PLAYBACK_LIBRARY, stem),
+                            super::apply::Listing::Id(_)
+                        )
+                    }),
+                    _ => false,
+                }
         }) {
             Some(self.preflight().await)
         } else {
@@ -420,6 +457,12 @@ impl AddSongs {
         if already > 0 {
             warnings.push(format!(
                 "{already} of these songs are already in the playlist and will not be added again."
+            ));
+        }
+        if world.same_name > 1 {
+            warnings.push(format!(
+                "ProPresenter has {} playlists named \"{}\" (its API cannot delete a playlist, so leftovers of a test pile up). StagePilot writes to the one you chose, but ProPresenter's screen finds a playlist by its name only: a song added through the screen cannot be moved into place while the name is not unique. Rename or delete the others in ProPresenter first.",
+                world.same_name, world.playlist.name
             ));
         }
         let playlist = PlaylistPlan {
@@ -474,6 +517,7 @@ impl AddSongs {
                 .unwrap_or_else(|| wanted.title.clone()),
             position: wanted.position,
             content_id: wanted.content_id,
+            content_type_id: wanted.content_type_id,
             action: SongAction::Blocked,
             file: None,
             source: None,
@@ -492,6 +536,7 @@ impl AddSongs {
             sections: u32::try_from(wanted.sections.len()).unwrap_or(u32::MAX),
             key: wanted.key.clone(),
             already_in_playlist: false,
+            auto_presenter: follow_before_copy(wanted),
         };
         let stuck = |mut plan: SongPlan, why: String| {
             plan.reason = Some(why);
@@ -499,6 +544,13 @@ impl AddSongs {
         };
         if wanted.as_is {
             return Self::plan_as_is(plan, wanted, world, in_playlist, pick);
+        }
+        // An item that is not a song has no MultiTracks song number whatever ProPresenter's library holds: no file is looked up by
+        // it, nothing is imported, nothing is copied. A plain row, not a failure.
+        if super::not_a_song(wanted.content_type_id) {
+            plan.action = SongAction::NotASong;
+            plan.reason = Some(format!("{}.", super::NOT_A_SONG_ROW));
+            return plan;
         }
         let Some(id) = wanted.content_id else {
             return stuck(
@@ -519,7 +571,20 @@ impl AddSongs {
                 "Playback gave no arrangement (no sections) for this song, so there is nothing to copy.".into(),
             );
         }
+        match wanted.click_lead_in() {
+            Err(problem) => {
+                return stuck(
+                    plan,
+                    format!("{}. Nothing is made for this song.", problem.words()),
+                );
+            }
+            Ok(count) if count > 0 => plan
+                .notes
+                .push("The opening Click shares the one blank slide used for Count Off.".into()),
+            Ok(_) => {}
+        }
         plan.notes.extend(key_note(wanted.key.as_deref()));
+        let sections = wanted.copy_sections();
         // 1. a copy in the Playback library that already plays what Playback plays
         let mut copies: Vec<&IndexEntry> = world
             .index
@@ -540,8 +605,9 @@ impl AddSongs {
         });
         for copy in copies.iter().take(MAX_COPIES_LOOKED_AT) {
             if let Some(song) = self.song_of(&copy.library, &copy.file).await {
-                if song.already_plays(&wanted.sections, wanted.key.as_deref()) {
+                if song.already_plays_with(&sections, &wanted.cues, wanted.key.as_deref()) {
                     plan.action = SongAction::Reuse;
+                    plan.auto_presenter = follow_copy(wanted, &song);
                     plan.file = Some(stem(&copy.file).to_string());
                     plan.source = Some(format!("{PLAYBACK_LIBRARY} / {}", copy.file));
                     let wanted_name = format!("{} - [ {PLAYBACK_LIBRARY} ]", stem(&copy.file));
@@ -671,17 +737,23 @@ impl AddSongs {
     ) -> SongPlan {
         struct Candidate {
             entry: IndexEntry,
+            bytes: Vec<u8>,
             mapping: Vec<Mapped>,
+            /// The mapping is the cue sequence's (see `pro_file::resolve_by_cues`).
+            from_cues: bool,
             full: bool,
         }
         let mut read: Vec<Candidate> = Vec::new();
         for entry in candidates {
-            if let Some(song) = self.song_of(&entry.library, &entry.file).await {
-                let mapping = resolve(&song, &wanted.sections);
+            if let Some((song, bytes)) = self.song_with_bytes(&entry.library, &entry.file).await {
+                let (mapping, from_cues) =
+                    resolve_for(&song, &wanted.copy_sections(), &wanted.cues);
                 let full = song.arrangements.iter().any(|a| a.name == "Full");
                 read.push(Candidate {
                     entry: entry.clone(),
+                    bytes,
                     mapping,
+                    from_cues,
                     full,
                 });
             }
@@ -762,6 +834,12 @@ impl AddSongs {
             ));
             return plan;
         }
+        if chosen.from_cues {
+            plan.notes.push(cue_arrangement_note(
+                chosen.mapping.len(),
+                wanted.sections.len(),
+            ));
+        }
         plan.guesses = guesses_of(&chosen.mapping);
         // The guesses are listed on their own (`guesses`); the other lines are notes.
         plan.notes.extend(
@@ -783,11 +861,77 @@ impl AddSongs {
             .map(clean_name)
             .filter(|name| !name.is_empty());
         plan.action = SongAction::Copy;
+        plan.auto_presenter = preview_follow_copy(wanted, &chosen.bytes, None);
         plan.file = Some(claim_copy_name(named.as_deref().unwrap_or(base), taken));
         plan.source = Some(format!("{} / {}", chosen.entry.library, chosen.entry.file));
         plan.source_file = Some((chosen.entry.library.clone(), chosen.entry.file.clone()));
         plan
     }
+}
+
+/// When there is no file yet, don't promise that its slides match the cues. A lack of cues can already be reported.
+fn follow_before_copy(wanted: &WantedSong) -> AutoPresenterVerdict {
+    let readiness = match &wanted.follow {
+        _ if wanted.as_is || super::not_a_song(wanted.content_type_id) => Readiness::NotInPlayback,
+        None => Readiness::LibraryNotReady,
+        Some(song) if song.sections.is_empty() => Readiness::NoSections,
+        Some(song) if song.cues.is_empty() => Readiness::CuesUnavailable {
+            problem: CueProblem::NoCues,
+            lines: None,
+        },
+        Some(_) => Readiness::CheckedAfterImport,
+    };
+    AutoPresenterVerdict::new(&readiness, None)
+}
+
+pub(super) fn follow_copy(wanted: &WantedSong, copy: &Song) -> AutoPresenterVerdict {
+    let Some(input) = &wanted.follow else {
+        return follow_before_copy(wanted);
+    };
+    let Ok(map) = SongMap::from_song(copy) else {
+        return AutoPresenterVerdict::new(&Readiness::ArrangementChanged, None);
+    };
+    let (readiness, _) = assess(&map, input);
+    AutoPresenterVerdict::new(&readiness, map.lines_per_slide())
+}
+
+/// Run the real copy builder in memory: its selected arrangement (including any blank Count Off) is what the follower will see.
+/// No generated names, dates or IDs escape this check; the preview still does not write or change any song.
+pub(super) fn preview_follow_copy(
+    wanted: &WantedSong,
+    source: &[u8],
+    licence: Option<u64>,
+) -> AutoPresenterVerdict {
+    if wanted.follow.is_none() {
+        return follow_before_copy(wanted);
+    }
+    let mut id = 0u64;
+    let copy = build_copy_for_cues(
+        source,
+        &CopyRequest {
+            sections: &wanted.copy_sections(),
+            key: wanted.key.as_deref(),
+            arrangement_name: PLAYBACK_ARRANGEMENT,
+            now: 0,
+        },
+        licence,
+        &wanted.cues,
+        &mut || {
+            id += 1;
+            format!("00000000-0000-4000-8000-{id:012X}")
+        },
+    );
+    let Ok(copy) = copy.and_then(|copy| Song::read(&copy.bytes)) else {
+        return AutoPresenterVerdict::new(&Readiness::ArrangementChanged, None);
+    };
+    follow_copy(wanted, &copy)
+}
+
+/// What the preview says when the copy's arrangement comes from Playback's lyric cues.
+pub(crate) fn cue_arrangement_note(entries: usize, sections: usize) -> String {
+    format!(
+        "The copy's arrangement is built from Playback's lyric cues, not from the section names: {entries} entries, in the order the cues play them (Playback's own list has {sections} sections). A group the cues never use is left out."
+    )
 }
 
 pub(crate) fn how_word(how: How) -> &'static str {
@@ -850,6 +994,10 @@ fn plan_id(plan: &Plan, sources: &BTreeMap<String, String>) -> String {
     copy.plan_id = String::new();
     copy.propresenter = None;
     copy.preflight = None;
+    // Advice is not an add precondition. A changed follow verdict alone does not invalidate a confirmed preview.
+    for song in &mut copy.songs {
+        song.auto_presenter = AutoPresenterVerdict::new(&Readiness::SwitchOff, None);
+    }
     let bytes = serde_json::to_vec(&copy).unwrap_or_default();
     let mut digest = Sha256::new();
     digest.update(&bytes);

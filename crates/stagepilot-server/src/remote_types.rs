@@ -10,6 +10,7 @@ use crate::runtime::Runtime;
 use async_trait::async_trait;
 use serde_json::Value;
 use stagepilot_core::auth::{RemoteAuthError, RemoteSession, RemoteStore};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 
@@ -22,6 +23,9 @@ pub const ACCESS_PATH: &str = "/api/v1/access";
 pub struct RemoteAccess {
     pub store: Arc<RemoteStore>,
     limiter: Arc<Semaphore>,
+    /// The switch for web AI apps (claude.ai, ChatGPT). Off unless a person on the LAN side turned it on.
+    /// The ingress reads it on every request, so it is one atomic, not a database read.
+    web_ai: AtomicBool,
 }
 
 impl RemoteAccess {
@@ -29,7 +33,17 @@ impl RemoteAccess {
         Arc::new(Self {
             store: Arc::new(store),
             limiter: Arc::new(Semaphore::new(2)),
+            web_ai: AtomicBool::new(false),
         })
+    }
+
+    /// May web AI apps reach the unauthenticated OAuth and `/mcp` doors of the remote listener?
+    pub fn web_ai_on(&self) -> bool {
+        self.web_ai.load(Ordering::SeqCst)
+    }
+
+    pub fn set_web_ai(&self, on: bool) {
+        self.web_ai.store(on, Ordering::SeqCst);
     }
 
     /// `RemoteAccess.call`: run a blocking store operation on the limited worker pool.
@@ -70,6 +84,14 @@ pub struct RemoteContext {
     pub access: Arc<RemoteAccess>,
     pub token: Option<String>,
     pub session: Option<RemoteSession>,
+}
+
+/// Set by the ingress, and only for the exact allow-listed doors of web AI apps while the switch is on:
+/// the request is NOT authenticated, the remote session cookie was removed from it, and `public_origin`
+/// is the configured origin (never a header). Handlers refuse a request that does not carry it.
+#[derive(Clone)]
+pub struct RemoteOpen {
+    pub public_origin: Arc<str>,
 }
 
 /// Why a `RemoteManager` operation failed (the Python exception classes the routes map).

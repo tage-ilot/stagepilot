@@ -130,7 +130,7 @@ export function AutoPresenterSection({ follow, library, link, plan }: { follow?:
               <ActionButton busy={follow?.pending === "retry"} busyLabel="Trying again…" label="Try again" onClick={() => follow?.tryAgain()} tone="presentation" />
             </ActionRow>
           )}
-          <AutoPresenterSongs follow={followed} headingId={ids.songs} lock={lock} rows={rows} unpaired={unpaired} />
+          <AutoPresenterSongs follow={followed} headingId={ids.songs} lock={lock} rows={rows} summary={enabled && !lock ? follow?.status?.summary : undefined} unpaired={unpaired} />
         </fieldset>
         {/* Timing is a setting like any other: it stays readable and usable while the list above is locked. */}
         <div className="pt-2"><AutoPresenterTiming follow={follow} /></div>

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { installMadeUpApi } from "../../gallery/madeUpApi";
 import { backendPages, lightingPages, playbackPages, presentationPages, servicesPages } from "../../gallery/PageStates";
+import { connectAiPages, consentPages } from "../../gallery/AgentStates";
 import { remotePages } from "../../gallery/RemoteStates";
 import { BODY_SLOTS, PANEL_ORDER, bodyOrder, type BodySlot } from "./panelOrder";
 
@@ -90,6 +91,30 @@ describe("every configuration page follows PanelLayout's order", () => {
     const parts = partsOf(document.getElementById("backend-configuration")!);
     expectPanelOrder(parts, "top");
     expect(parts).toEqual(["summary", "optional", "other", "saveBar"]);
+  });
+
+  it("Model context protocol access: the line first, then the MCP Preferences fold with the two switches, then Revoke MCP Access last", async () => {
+    const access = draw(connectAiPages, "mcp-preferences");
+    const entry = access.container.querySelector("[data-testid=connect-ai-entry]")!;
+    const line = entry.querySelector("[data-testid=connect-ai-line]")!;
+    const fold = entry.querySelector("[data-testid=mcp-preferences-fold]")!;
+    expect(line.querySelector("[data-section=actions]")!.querySelectorAll("button")).toHaveLength(1);
+    expect(before(line, fold)).toBe(true);
+    await waitFor(() => expect(entry.querySelector("[data-testid=mcp-preferences]")).not.toBeNull());
+    expect([...fold.querySelectorAll("[data-section=settings]")].map((node) => node.getAttribute("data-testid"))).toEqual(["mcp-controls"]);
+    expect([...fold.querySelectorAll("button, [role=switch]")].filter((node) => !node.matches("[aria-expanded]")).map((node) => node.getAttribute("role") ?? node.textContent))
+      .toEqual(["switch", "switch", "Revoke MCP Access"]);
+  });
+
+  it("the Allow screen: facts, then what it can do, then the two buttons with the safe one first", async () => {
+    const view = draw(consentPages, "known");
+    await waitFor(() => expect(view.container.querySelector("[data-testid=consent-host]")).not.toBeNull());
+    const screen = view.container.querySelector("[data-testid=connect-consent]")!;
+    const order = ["h1", "[data-section=summary]", "[data-section=settings]", "[data-section=actions]"].map((selector) => screen.querySelector(selector)!);
+    order.forEach((node, i) => { if (i > 0) expect(before(order[i - 1]!, node)).toBe(true); });
+    const buttons = [...order[3]!.querySelectorAll("button")].map((button) => button.textContent);
+    expect(buttons).toEqual(["Don't allow", "Allow"]);
+    view.unmount();
   });
 
   it("Playback / MIDI (both views)", async () => {

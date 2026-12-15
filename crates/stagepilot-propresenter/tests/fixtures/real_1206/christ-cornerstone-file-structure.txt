@@ -1,0 +1,24 @@
+name The Christ And Cornerstone (Live)
+selected 2E63DE73-BF8A-4DAE-992C-99C06350CCA9
+GROUPS in file order (raw slide ranges):
+  D1E2566A '' slides 0 - 0 (1)
+  E443F0CE 'Intro' slides 1 - 2 (2)
+  DA164D1D 'Verse 1' slides 3 - 10 (8)
+  0848BF50 'Chorus' slides 11 - 18 (8)
+  F27F525D 'Vamp' slides 19 - 19 (1)
+  68AFD279 'Verse 2' slides 20 - 26 (7)
+  8580A1B0 'Chorus' slides 27 - 34 (8)
+  F6FC8877 'Tag' slides 35 - 35 (1)
+  24BD3A18 'Bridge' slides 36 - 43 (8)
+  FA02CED4 'Bridge' slides 44 - 51 (8)
+  C0451867 'Chorus' slides 52 - 59 (8)
+  6C132C99 'Vamp' slides 60 - 60 (1)
+  5B5B80F0 'Chorus' slides 61 - 68 (8)
+  443A2F2D 'Tag' slides 69 - 69 (1)
+  D960CF5C 'Ending' slides 70 - 70 (1)
+total raw slides 71
+ARRANGEMENT 'Full' 18E39BCA
+   ['@0', 'Intro@1', 'Intro@1', 'Verse 1@3', 'Chorus@11', 'Vamp@19', 'Verse 2@20', 'Chorus@27', 'Tag@35', 'Bridge@36', 'Bridge@44', 'Vamp@19', 'Chorus@52', 'Chorus@27', 'Vamp@60', 'Bridge@36', 'Bridge@36', 'Chorus@61', 'Ending@70']
+ARRANGEMENT 'Playback' 2E63DE73
+   ['@0', 'Verse 1@3', 'Chorus@11', 'Vamp@19', 'Verse 2@20', 'Chorus@27', 'Tag@35', 'Bridge@36', 'Bridge@44', 'Vamp@19', 'Chorus@52', 'Chorus@27', 'Vamp@60', 'Bridge@36', 'Bridge@36', 'Chorus@61', 'Tag@69', 'Ending@70']
+

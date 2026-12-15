@@ -8,7 +8,7 @@
 //! It is the last try, after the exact layout, the extra slides and the lines: a song is followed this way only when every section
 //! is consistent (each section's slides run one after the other, a repeated group starts at the same slide, groups follow each
 //! other in the file's order, every section that has words has cues, no section has more slides than the file's group or more than [`MAX_SPREAD`] file slides to one
-//! cue). Anything else stays refused and is followed by bars: a wrong slide is never shown.
+//! cue). Anything else stays refused and is not followed: a wrong slide is never shown.
 
 use super::{Alignment, CuePlan, CueProblem, LyricCue, Section, SongMap, Step, StepKind};
 
@@ -42,7 +42,7 @@ pub fn by_sections(
     if map.arrangement.len() != sections.len() || sorted.is_empty() {
         return Err(mismatch);
     }
-    let entry = super::late_sections(sections, sorted)?;
+    let entry = super::by_time::late_sections(sections, sorted, &|_, _| false)?;
     let mut in_section: Vec<Vec<usize>> = vec![Vec::new(); sections.len()];
     for (i, k) in entry.iter().enumerate() {
         in_section[*k].push(i);
@@ -124,6 +124,7 @@ pub fn by_sections(
                 flat_index: map.entry_base[k] + inside,
                 raw: map.group_start[g] + inside,
                 section_index: k,
+                playback_section: k,
                 kind: StepKind::Cue,
             });
         }
@@ -131,8 +132,11 @@ pub fn by_sections(
     if steps.is_empty() {
         return Err(mismatch);
     }
-    let check_section = steps.first().map_or(0, |s| s.section_index);
+    let check_section = steps.first().map_or(0, |s| s.playback_section);
     Ok(CuePlan {
+        skipped: 0,
+        repaired: false,
+        after_end: 0,
         steps,
         alignment: Some(Alignment {
             extras: 0,

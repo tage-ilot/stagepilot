@@ -3,7 +3,13 @@
 // Run as `xcrun swift click.swift X Y`. It clicks once and prints "clicked X Y". Nothing else.
 import Foundation
 import CoreGraphics
+import ApplicationServices
 
+// macOS may not trust this app any more after an update (the switch in System Settings still looks on): then no event lands.
+guard AXIsProcessTrusted() else {
+    print("not trusted")
+    exit(3)
+}
 let args = CommandLine.arguments
 guard args.count == 3, let x = Double(args[1]), let y = Double(args[2]), x >= 0, y >= 0, x < 20000, y < 20000 else {
     print("usage: click.swift X Y")

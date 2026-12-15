@@ -94,9 +94,9 @@ class FakeProPresenterLinkTests(unittest.TestCase):
     def test_adding_to_a_playlist_on_screen_checks_its_values_before_any_screen_step(self):
         # The stand-in has no screen: every wrong value is refused (400) before one; a right one reaches the screen step, which a
         # computer that is not a Mac answers with 409.
-        ask = {"library": "Playback", "item": "Song (1)", "playlist": "Sunday", "playlist_index": 0, "playlists": 2, "after": "Worship"}
+        ask = {"library": "Playback", "item": "Song (1)", "playlist": "Sunday", "playlist_index": 0, "playlists": 2, "libraries": 2, "after": "Worship"}
         for bad in ({"library": "../x"}, {"item": ""}, {"playlist": "a\nb"}, {"playlist_index": 2}, {"playlist_index": -1},
-                    {"playlists": 0}, {"after": 5}):
+                    {"playlists": 0}, {"libraries": 0}, {"libraries": "2"}, {"after": 5}):
             self.assertEqual(self.rig.call("POST", "/playlist-add", json.dumps(dict(ask, **bad)).encode())[0], 400, bad)
 
     def test_a_new_file_goes_only_to_playback_and_never_replaces(self):

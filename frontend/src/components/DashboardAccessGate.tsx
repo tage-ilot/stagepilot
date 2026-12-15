@@ -4,7 +4,9 @@ import { getAccess, loginDashboard, loginRemote, logoutRemote } from "../api";
 import { isDesktopShell } from "../desktop";
 import { AccessContext } from "../access/AccessContext";
 import { DESKTOP_ACCESS, NO_CAPABILITIES, invalidateAccess, onAccessInvalidated, setApiAccess } from "../access/accessState";
+import { forgetConnectInAddress, parseConnectId } from "../connectConsent";
 import type { DashboardAccess } from "../types";
+import { ConnectConsent } from "./ConnectConsent";
 import { Button, Field, Input, Panel } from "./ui";
 
 export function DashboardAccessGate({ children }: { children: ReactNode }) {
@@ -16,6 +18,10 @@ export function DashboardAccessGate({ children }: { children: ReactNode }) {
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const requestId = useRef(0);
+  // A web AI app sent the browser to `/?connect=<id>`. Only that id is kept (in memory, never in storage), through the
+  // sign-in, so the same screen comes back afterwards. Nothing else from the address is ever carried along.
+  const [connectId, setConnectId] = useState<string | null>(() => parseConnectId(window.location.search));
+  const leaveConnect = useCallback(() => { setConnectId(null); forgetConnectInAddress(); }, []);
 
   const accept = useCallback((next: DashboardAccess) => {
     setApiAccess(next);
@@ -82,6 +88,13 @@ export function DashboardAccessGate({ children }: { children: ReactNode }) {
   };
 
   if (access?.authenticated && access.capabilities.canRead) {
+    if (connectId && access.mode === "remote") {
+      return (
+        <AccessContext.Provider value={access}>
+          <ConnectConsent id={connectId} isOperator={access.user?.role === "Operator"} onLeave={leaveConnect} />
+        </AccessContext.Provider>
+      );
+    }
     return (
       <AccessContext.Provider value={access}>
         {access.mode === "remote" && (

@@ -24,6 +24,8 @@ const ALLOWED_FIXED_503: &[&str] = &[
     "This build of StagePilot cannot sign in to Planning Center.",
     // pco_routes.rs: loading the selected plan failed.
     "Planning Center could not process the plan selection.",
+    // playback_library.rs: writing the selected setlist to local storage failed.
+    "StagePilot could not save the Playback setlist choice.",
 ];
 
 fn sources() -> Vec<(String, String)> {

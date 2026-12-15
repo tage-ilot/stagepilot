@@ -179,14 +179,38 @@ pub fn parse_playback_remote(value: &Value) -> Option<PlaybackRemote> {
         "failed" => RemoteState::Failed,
         _ => return None,
     };
+    let listening = object.get("listening").and_then(Value::as_bool);
+    let auto = object.get("auto").and_then(Value::as_bool).unwrap_or(false);
+    let permission = permission_of(object.get("permission"));
+    let mut message = text_of(&object, "message").map(|m| m.chars().take(200).collect());
+    // Helper 0.5.1 ran its script into the timeout when macOS had not allowed it and reported `failed` (the rig's 23 "took too
+    // long" in two days) while its own `permission` said `not_granted`. Whatever the helper tried, a missing permission is what the
+    // person has to act on, so the state is `needs_permission` (the helper's sentence about the attempt is dropped). A helper that
+    // is not allowed to switch by itself (`auto` false), a port that answers, a Playback that is not running and a permission that
+    // is granted or unknown keep what the helper said.
+    let state = if auto
+        && listening != Some(true)
+        && matches!(
+            permission,
+            Some(PermissionState::NotGranted | PermissionState::Asked)
+        )
+        && matches!(
+            state,
+            RemoteState::Off | RemoteState::Switching | RemoteState::UserBusy | RemoteState::Failed
+        ) {
+        message = None;
+        RemoteState::NeedsPermission
+    } else {
+        state
+    };
     Some(PlaybackRemote {
-        listening: object.get("listening").and_then(Value::as_bool),
-        auto: object.get("auto").and_then(Value::as_bool).unwrap_or(false),
+        listening,
+        auto,
         state,
-        message: text_of(&object, "message").map(|m| m.chars().take(200).collect()),
+        message,
         last_attempt_utc: text_of(&object, "last_attempt_utc")
             .map(|m| m.chars().take(40).collect()),
-        permission: permission_of(object.get("permission")),
+        permission,
     })
 }
 
@@ -338,6 +362,12 @@ pub struct LibrarySection {
     pub name: String,
     pub start: f64,
     pub end: f64,
+    /// The part of the original recording this section plays, `(from, to)` in seconds (the helper's `orig_start + trim_start` and
+    /// `orig_end - trim_end`); `None` when the helper did not give them. Not sent to the window: following uses it to tell which
+    /// clock a cue list was made on.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub original: Option<(f64, f64)>,
 }
 
 /// One song of a Playback setlist as far as StagePilot shows it.
@@ -350,6 +380,11 @@ pub struct LibrarySong {
     /// has; null when the helper gave none. The ProPresenter Link finds the song in ProPresenter by it.
     #[ts(type = "number | null")]
     pub content_id: Option<u64>,
+    /// Playback's content type of the item (the helper's `content_type_id`): a MultiTracks song is 26. Not sent to the window;
+    /// the ProPresenter Link reads it to tell an item that has no MultiTracks song number (a soundbed) from a song.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub content_type_id: Option<u32>,
     /// Place in the Playback setlist, from 1.
     pub position: u32,
     pub title: String,
@@ -767,6 +802,8 @@ fn parse_song(item: &Value, index: usize) -> Option<LibrarySong> {
         setlist_song_id: whole_number(item.get("setlist_song_id")),
         content_id: whole_number(item.get("content_id"))
             .and_then(|n| u64::try_from(n).ok().filter(|n| *n > 0)),
+        content_type_id: whole_number(item.get("content_type_id"))
+            .and_then(|n| u32::try_from(n).ok().filter(|n| *n > 0)),
         position: count_of(item, "order")
             .filter(|n| *n > 0)
             .unwrap_or_else(|| u32::try_from(index + 1).unwrap_or(u32::MAX)),
@@ -865,6 +902,20 @@ fn section_second(value: Option<&Value>) -> Option<f64> {
     (n.is_finite() && (0.0..=MAX_SECTION_SECONDS).contains(&n)).then_some(n)
 }
 
+/// The part of the original recording a section plays: `orig_start + trim_start` to `orig_end - trim_end`. `None` unless both
+/// ends are numbers and the piece is not empty.
+fn original_span(entry: &Value) -> Option<(f64, f64)> {
+    let number = |key: &str| {
+        entry
+            .get(key)
+            .and_then(Value::as_f64)
+            .filter(|n| n.is_finite())
+    };
+    let from = number("orig_start")? + number("trim_start").unwrap_or(0.0);
+    let to = number("orig_end")? - number("trim_end").unwrap_or(0.0);
+    (from >= 0.0 && to > from).then_some((from, to))
+}
+
 /// `arrangement_detail.sections[]` as `{name, start, end}` in playing order. An entry whose times are
 /// missing, not numbers, negative, over a day or with its end not after its start is left out; a name
 /// is trimmed and cut at 40 characters (a missing one is "Section"); at most 200 are kept.
@@ -899,6 +950,7 @@ pub fn parse_sections(sections: &Value) -> Vec<LibrarySection> {
                 },
                 start,
                 end,
+                original: original_span(entry),
             })
         })
         .take(MAX_SECTIONS)
@@ -1438,6 +1490,7 @@ mod tests {
         LibrarySong {
             setlist_song_id: Some(i64::from(order) + 100),
             content_id: None,
+            content_type_id: None,
             position: order,
             title: title.into(),
             key: Some("G".into()),
@@ -1688,6 +1741,25 @@ mod tests {
             (two.key.clone(), two.bpm, two.scan_length_s),
             (None, None, None)
         );
+    }
+
+    #[test]
+    fn the_content_type_of_an_item_is_read_and_is_not_sent_to_the_window() {
+        let song = parse_song(
+            &json!({"title": "Soft Piano Soundbed", "content_id": 70, "content_type_id": 30}),
+            0,
+        )
+        .expect("a song");
+        assert_eq!(
+            (song.content_id, song.content_type_id),
+            (Some(70), Some(30))
+        );
+        assert!(serde_json::to_value(&song)
+            .unwrap()
+            .get("content_type_id")
+            .is_none());
+        let none = parse_song(&json!({"title": "A", "content_id": 5}), 0).expect("a song");
+        assert_eq!(none.content_type_id, None);
     }
 
     /// The countdown length of one setlist item: (scan_length_s, countdown_length_s, length_source).
@@ -2277,6 +2349,88 @@ mod tests {
                 .get("permission")
                 .is_none());
         }
+    }
+
+    #[test]
+    fn a_missing_permission_is_needs_permission_whatever_the_helper_tried() {
+        let read = |state: &str, listening: Value, auto: bool, permission: Value| {
+            parse_playback_remote(&json!({"playback_remote": {
+                "state": state, "listening": listening, "auto": auto, "permission": permission,
+                "message": "Switching Remote Connections took too long and was stopped."
+            }}))
+            .unwrap()
+        };
+        // Helper 0.5.1 on the tracks Mac: `failed` (timeout) with the permission not granted.
+        for state in [
+            "failed",
+            "off",
+            "switching",
+            "user_busy",
+            "needs_permission",
+        ] {
+            for permission in ["not_granted", "asked"] {
+                let remote = read(state, json!(false), true, json!(permission));
+                assert_eq!(
+                    remote.state,
+                    RemoteState::NeedsPermission,
+                    "{state} {permission}"
+                );
+                if state != "needs_permission" {
+                    assert_eq!(
+                        remote.message, None,
+                        "{state}: the attempt's sentence is dropped"
+                    );
+                }
+            }
+        }
+        // Not listening and not known to listen (null) both count; everything else is left as the helper said it.
+        assert_eq!(
+            read("failed", json!(null), true, json!("not_granted")).state,
+            RemoteState::NeedsPermission
+        );
+        for (state, listening, auto, permission, expect) in [
+            ("on", json!(true), true, "not_granted", RemoteState::On),
+            (
+                "failed",
+                json!(true),
+                true,
+                "not_granted",
+                RemoteState::Failed,
+            ),
+            ("failed", json!(false), true, "granted", RemoteState::Failed),
+            ("failed", json!(false), true, "unknown", RemoteState::Failed),
+            (
+                "failed",
+                json!(false),
+                false,
+                "not_granted",
+                RemoteState::Failed,
+            ),
+            ("off", json!(false), false, "not_granted", RemoteState::Off),
+            (
+                "playback_not_running",
+                json!(false),
+                true,
+                "not_granted",
+                RemoteState::PlaybackNotRunning,
+            ),
+        ] {
+            let remote = read(state, listening.clone(), auto, json!(permission));
+            assert_eq!(
+                remote.state, expect,
+                "{state} {listening} {auto} {permission}"
+            );
+            assert!(
+                remote.message.is_some(),
+                "{state}: the helper's sentence stays"
+            );
+        }
+        // A helper that does not say the permission (before 0.5.1) is not second-guessed.
+        let older = parse_playback_remote(
+            &json!({"playback_remote": {"state": "failed", "auto": true, "listening": false}}),
+        )
+        .unwrap();
+        assert_eq!(older.state, RemoteState::Failed);
     }
 
     #[test]

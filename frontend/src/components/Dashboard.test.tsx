@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi, afterEach } from "vitest";
 
@@ -16,7 +16,8 @@ import type { PlaybackController } from "../hooks/usePlaybackInput";
 import { playbackStatus } from "../test/playbackFixtures";
 import * as api from "../api";
 import { REMOTE_OFFLINE_GRACE_MS } from "../hooks/useRemoteOffline";
-import { LOCAL_CAPABILITIES } from "../access/accessState";
+import { LOCAL_CAPABILITIES, setApiAccess } from "../access/accessState";
+import type { DashboardAccess } from "../types";
 import type { ServicePlanChoice } from "../hooks/useServicePlanChoice";
 import { Dashboard } from "./Dashboard";
 
@@ -234,7 +235,9 @@ function dashboardElement(
     playback,
     capabilities,
     servicePlanChoice,
+    agentAccessEnabled,
   }: {
+    agentAccessEnabled?: boolean;
     servicePlanChoice?: ServicePlanChoice;
     capabilities?: AccessCapabilities;
     actionMessage?: string | null;
@@ -251,6 +254,7 @@ function dashboardElement(
 ) {
   return (
     <Dashboard
+      agentAccessEnabled={agentAccessEnabled}
       capabilities={capabilities}
       actionMessage={actionMessage}
       dispatch={dispatch}
@@ -2277,5 +2281,56 @@ describe("the service date picker's pill in the Service plan header", () => {
       servicePlanChoice: choice(),
     });
     expect(screen.getByText(text)).toBeInTheDocument();
+  });
+});
+
+
+describe("no AI requests button in the header", () => {
+  const remoteOperator: DashboardAccess = {
+    mode: "remote", authentication: "password", authenticated: true, user: { email: "o@example.test", role: "Operator" }, expires_at: null, csrf_token: "csrf",
+    capabilities: { canRead: true, canOperate: true, canConfigure: true, canActivateServices: false },
+  };
+  const agentCalls: string[] = [];
+  // The server says two requests are waiting and an AI is connected: the header must still say nothing about it, and must not ask.
+  beforeEach(() => {
+    agentCalls.length = 0;
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit = {}) => {
+      const path = String(url).replace(/^https?:\/\/[^/]+/, "");
+      if (path.startsWith("/api/v1/agent-admin/")) agentCalls.push(`${init.method ?? "GET"} ${path}`);
+      if (path.endsWith("/proposals/summary")) return new Response(JSON.stringify({ pending: 2, running: 0, paused: false, auto_unseen: 1 }), { status: 200 });
+      if (path.endsWith("/tokens")) return new Response(JSON.stringify([{ id: 1, name: "Claude", scopes: ["propose"], created_at: 1, expires_at: null, revoked_at: null, last_used_at: null }]), { status: 200 });
+      return new Response("[]", { status: 200 });
+    }));
+  });
+  afterEach(() => { setApiAccess(null); vi.unstubAllGlobals(); });
+
+  it("a computer window with AI access on draws no AI requests button and never reads the waiting count", async () => {
+    renderDashboard(loadedServiceState, { agentAccessEnabled: true });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(screen.queryByRole("button", { name: /AI requests/ })).not.toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/AI requests|requests waiting|ran by itself/i);
+    expect(document.querySelector(".app-ai-requests, [data-ai-chip]")).toBeNull();
+    expect(agentCalls).toEqual([]);
+  });
+
+  it("the Backend configuration draws Model context protocol access only when the window may (a computer window with AI access on)", async () => {
+    const open = async () => { fireEvent.click(document.querySelector<HTMLElement>('[aria-controls="backend-configuration"]')!); await screen.findByLabelText("Status"); };
+    renderDashboard(loadedServiceState, { agentAccessEnabled: true });
+    await open();
+    const line = await screen.findByTestId("connect-ai-line");
+    expect(within(line).getByText("Model context protocol access")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "MCP Preferences" })).toBeInTheDocument();
+    cleanup();
+    renderDashboard(loadedServiceState, { agentAccessEnabled: false });
+    await open();
+    expect(screen.queryByTestId("connect-ai-line")).not.toBeInTheDocument();
+  });
+
+  it("a signed-in phone Operator sees nothing new and nothing is asked", async () => {
+    setApiAccess(remoteOperator);
+    renderDashboard(loadedServiceState, { agentAccessEnabled: false, capabilities: remoteOperator.capabilities });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(screen.queryByRole("button", { name: /AI requests/ })).not.toBeInTheDocument();
+    expect(agentCalls).toEqual([]);
   });
 });

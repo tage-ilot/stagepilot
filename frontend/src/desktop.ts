@@ -94,6 +94,10 @@ export const collectDiagnosticBundle = async (frontendError?: string): Promise<s
 
 export const isDesktopShell = () => isTauri();
 
+// Do not keep this on window, in a store, or in diagnostic errors.
+export const desktopAgentCredential = () =>
+  invoke<{ secret: string; port: number } | null>("plugin:agent-admin|agent_admin_credential");
+
 export const minimizeDesktopWindow = async () => {
   if (!isTauri()) return;
   await getCurrentWindow().minimize();

@@ -104,6 +104,13 @@ impl PlaybackEvent {
             .pos(position)
             .why("resync")
     }
+    /// A stop that StagePilot itself derived: the heartbeats say Playback has not been playing
+    /// for a while although the timer still runs. It travels the same path as a real stop.
+    pub fn not_playing(timestamp: f64, song_id: i64, position: f64) -> Self {
+        PlaybackEvent::new(EventType::SongStopped, timestamp, Some(song_id))
+            .pos(position)
+            .why("not-playing")
+    }
     fn new(kind: EventType, timestamp: f64, song_id: Option<i64>) -> Self {
         PlaybackEvent {
             kind,

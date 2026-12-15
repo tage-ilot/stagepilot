@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { Frame } from "./Gallery";
 import { installMadeUpApi } from "./madeUpApi";
+import { expectNoRemovedWords } from "../test/removedWords";
 
 /** The section gallery's second part: every template, in every state, on the real configuration pages (made-up data, no backend). */
 const sample = (id: string) => document.querySelector(`[data-sample="${id}"]`) as HTMLElement;
@@ -21,9 +22,11 @@ describe("the section gallery: configuration pages", () => {
     render(<Frame />);
     expect(ids("page-presentation")).toEqual(["clean", "held", "look-chosen", "unavailable", "timer-none", "not-connected", "error", "busy-refresh", "busy-save", "disabled", "failed", "loading"]);
     expect(ids("page-services")).toEqual(["signed-out", "signed-in", "expired", "manual-held", "busy", "no-types", "error", "past-calendar", "upcoming-calendar"]);
-    expect(ids("page-backend")).toEqual(["clean", "advanced-open", "error", "disconnected", "failure"]);
+    expect(ids("page-backend")).toEqual(["clean", "connect-ai-line", "advanced-open", "error", "disconnected", "failure"]);
     expect(ids("page-playback")).toEqual(["api-open", "api-closed", "midi", "midi-held"]);
     expect(ids("page-lighting")).toEqual(["osc", "midi", "midi-held", "midi-busy", "clean-button", "clean-ask", "clean-done", "timeline-closed"]);
+    expect(ids("page-connect-ai")).toEqual(["prompt-remote-off", "prompt-remote-on", "prompt-confirm", "prompt-blocked", "prompt-error", "allow-actions-off", "allow-actions-on", "allow-actions-saving", "allow-actions-fails", "allow-actions-unreadable", "revoke-confirm", "revoke-copied", "revoke-blocked", "revoke-fails", "mcp-preferences", "mcp-preferences-off", "mcp-preferences-fails", "mcp-preferences-unreadable"]);
+    expect(ids("page-connect-consent")).toEqual(["loading", "known", "known-read", "unfamiliar", "loopback", "hostile", "expired", "late", "answered", "viewer"]);
     expect(ids("page-remote")).toEqual(["connected", "persisted-open", "persisted-closed", "bootstrap", "confirm-disable", "confirm-regenerate", "error", "read-only"]);
     expect(ids("template-settings")).toEqual(["clean", "title", "held", "error", "busy", "columns-standard", "columns-inset", "columns-pair", "columns-triple", "columns-lead", "columns-single", "boxed"]);
     expect(ids("template-actions")).toEqual(["idle", "busy", "disabled", "primary"]);
@@ -31,6 +34,21 @@ describe("the section gallery: configuration pages", () => {
     expect(ids("template-notices")).toEqual(["boxes", "title-actions", "group", "lines"]);
     expect(ids("template-optional")).toEqual(["advanced-closed", "advanced-open", "activity", "feature", "forced", "band-open", "band-closed", "band-forced"]);
   });
+
+  it("the removed Agent Access words (More ways to connect, AI requests, Pause AI actions, ...) are drawn nowhere in the whole gallery", async () => {
+    render(<Frame />);
+    await waitFor(() => expect(sample("page-connect-ai-mcp-preferences").querySelector("[data-testid=mcp-preferences]")).not.toBeNull(), WAIT);
+    expectNoRemovedWords(document.body.textContent ?? "");
+    for (const node of document.querySelectorAll("[aria-label], [title], [placeholder]")) {
+      expectNoRemovedWords(`${node.getAttribute("aria-label") ?? ""} ${node.getAttribute("title") ?? ""} ${node.getAttribute("placeholder") ?? ""}`);
+    }
+    const page = sample("page-connect-ai-mcp-preferences");
+    expect(within(page).getByText("Model context protocol access")).toBeInTheDocument();
+    expect(within(page).getByRole("button", { name: "MCP Preferences" })).toBeInTheDocument();
+    expect(within(page).getByRole("switch", { name: "Allow persistent local context" })).toBeInTheDocument();
+    expect(within(page).getByRole("switch", { name: "Allow agentic routines" })).toBeInTheDocument();
+    expect(within(page).getByRole("button", { name: "Revoke MCP Access" })).toBeInTheDocument();
+  }, 60000);
 
   it("draws the Presentation page from the templates, in the fixed order, and reaches a held change and an error by doing what a person does", async () => {
     render(<Frame />);

@@ -16,7 +16,14 @@ pub struct CpalInput;
 
 fn map_error(error: &cpal::Error, device: &str) -> AudioError {
     match error.kind() {
-        ErrorKind::PermissionDenied => AudioError::PermissionDenied,
+        ErrorKind::PermissionDenied => {
+            // The Microphone check failed: StagePilot's own stale entry is reset (once per run, never asked here), so macOS asks
+            // again the next time the recording starts. Nothing happens outside the app.
+            if let Some(guard) = stagepilot_core::permissions::guard() {
+                guard.microphone_refused();
+            }
+            AudioError::PermissionDenied
+        }
         ErrorKind::DeviceNotAvailable => AudioError::DeviceLost(device.to_string()),
         ErrorKind::HostUnavailable => AudioError::NoDevice,
         _ => AudioError::Other(format!("The audio input could not be used: {error}")),

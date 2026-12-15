@@ -29,6 +29,13 @@ use tokio::runtime::{Builder, Runtime};
 use tokio::sync::oneshot;
 use tokio::task::AbortHandle;
 
+pub use stagepilot_agent::tokens::LaunchSecret as AgentAdminSecret;
+
+/// Generate a fresh desktop credential without involving settings or the environment.
+pub fn new_agent_admin_credential() -> std::io::Result<String> {
+    stagepilot_agent::tokens::random_secret().map_err(std::io::Error::other)
+}
+
 /// How long [`EmbeddedServer::stop`] waits for the graceful shutdown before aborting the task.
 pub const DEFAULT_STOP_GRACE: Duration = Duration::from_secs(8);
 
@@ -77,12 +84,13 @@ impl EmbeddedServer {
         host: String,
         port: u16,
         log_path: Option<PathBuf>,
+        agent_admin: Option<AgentAdminSecret>,
     ) -> std::io::Result<(Self, mpsc::Receiver<ExitReport>)> {
         if let Some(path) = log_path {
             install_file_logging(&path);
         }
         Self::start_with(move |stop| async move {
-            crate::launch::run_production_until(Some(host), Some(port), stop)
+            crate::launch::run_production_until(Some(host), Some(port), stop, agent_admin)
                 .await
                 .map_err(|error| error.to_string())
         })
@@ -201,6 +209,7 @@ mod tests {
     use super::*;
 
     const GRACE: Duration = Duration::from_secs(3);
+    static SETTINGS_ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn stop_is_graceful_when_the_body_returns() {
@@ -292,8 +301,9 @@ mod tests {
 
     #[test]
     fn serves_real_http_and_stops_gracefully() {
-        // The production body on an ephemeral port with isolated settings: the real server, the
-        // real health route, then a graceful stop.
+        // Real embedded HTTP, with isolated settings and a fresh in-process credential.
+        let _guard = SETTINGS_ENV.lock().unwrap();
+        let before_env = std::env::var_os("STAGEPILOT_SETTINGS_PATH");
         let dir = tempfile::tempdir().unwrap();
         let settings = dir.path().join("settings.json");
         std::env::set_var("STAGEPILOT_SETTINGS_PATH", &settings);
@@ -301,7 +311,18 @@ mod tests {
             let probe = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
             probe.local_addr().unwrap().port()
         };
-        let (server, reports) = EmbeddedServer::start("127.0.0.1".into(), port, None).unwrap();
+        let credential = new_agent_admin_credential().unwrap();
+        assert!(
+            std::env::var("STAGEPILOT_AGENT_ADMIN_SECRET").as_deref() != Ok(credential.as_str())
+        );
+        let log = dir.path().join("embedded.log");
+        let (server, reports) = EmbeddedServer::start(
+            "127.0.0.1".into(),
+            port,
+            Some(log.clone()),
+            AgentAdminSecret::parse(&credential),
+        )
+        .unwrap();
         let deadline = Instant::now() + Duration::from_secs(20);
         let mut body = None;
         while Instant::now() < deadline && body.is_none() {
@@ -323,20 +344,55 @@ mod tests {
             text.contains("\"application_status\"") && text.contains("\"version\""),
             "{text}"
         );
+        use std::io::{Read, Write};
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        write!(stream, "GET /api/v1/agent-admin/tokens HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nX-StagePilot-Agent-Admin: {credential}\r\n\r\n").unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        assert!(response.starts_with("HTTP/1.1 200"));
+        assert!(!response.contains(&credential));
         assert!(server.stop(DEFAULT_STOP_GRACE));
+        restore_settings_env(before_env);
+        let log_text = std::fs::read_to_string(log).unwrap();
+        assert!(log_text.contains("stagepilot_server_listening"));
+        assert!(!log_text.contains(&credential));
+        for file in std::fs::read_dir(dir.path()).unwrap().flatten() {
+            if file.path().is_file() {
+                let bytes = std::fs::read(file.path()).unwrap();
+                assert!(!bytes
+                    .windows(credential.len())
+                    .any(|part| part == credential.as_bytes()));
+            }
+        }
         assert!(reports.recv_timeout(Duration::from_millis(200)).is_err());
         // The port is released.
         assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_ok());
     }
 
+    fn restore_settings_env(value: Option<std::ffi::OsString>) {
+        if let Some(value) = value {
+            std::env::set_var("STAGEPILOT_SETTINGS_PATH", value);
+        } else {
+            std::env::remove_var("STAGEPILOT_SETTINGS_PATH");
+        }
+    }
+
     #[test]
     fn a_port_conflict_is_a_reported_failure() {
+        let _guard = SETTINGS_ENV.lock().unwrap();
+        let before_env = std::env::var_os("STAGEPILOT_SETTINGS_PATH");
         let dir = tempfile::tempdir().unwrap();
         std::env::set_var("STAGEPILOT_SETTINGS_PATH", dir.path().join("settings.json"));
         let holder = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = holder.local_addr().unwrap().port();
-        let (_server, reports) = EmbeddedServer::start("127.0.0.1".into(), port, None).unwrap();
-        match reports.recv_timeout(Duration::from_secs(20)) {
+        let (_server, reports) =
+            EmbeddedServer::start("127.0.0.1".into(), port, None, None).unwrap();
+        let result = reports.recv_timeout(Duration::from_secs(20));
+        restore_settings_env(before_env);
+        match result {
             Ok(ExitReport::Failed(message)) => assert!(!message.is_empty()),
             other => panic!("expected a startup failure, got {other:?}"),
         }

@@ -61,6 +61,7 @@ fn lib_song(
     LibrarySong {
         setlist_song_id: Some(sid),
         content_id: Some(content),
+        content_type_id: None,
         position,
         title: title.to_string(),
         key: Some(key.to_string()),
@@ -81,6 +82,7 @@ fn lib_song(
                 name: (*n).to_string(),
                 start: i as f64,
                 end: i as f64 + 0.5,
+                original: None,
             })
             .collect(),
         artwork: None,
@@ -269,6 +271,7 @@ fn timing() -> Timing {
         poll: Duration::from_millis(100),
         select_after: Duration::from_millis(400),
         give_up: Duration::from_secs(4),
+        unopened_wait: Duration::from_secs(1),
         read_back: Duration::from_millis(50),
         authorise_tries: 3,
         authorise_wait: Duration::from_millis(5),

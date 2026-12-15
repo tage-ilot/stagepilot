@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { getProPresenterLinkStatus } from "../api";
+import { askProPresenterPermission, getProPresenterLinkStatus } from "../api";
 import { describeError } from "../errorText";
 import type { LinkStatus } from "../propresenterLink";
 import { PRESENTER_LINK_NAME } from "../components/proPresenterLinkState";
@@ -18,6 +18,9 @@ export interface ProPresenterLinkController {
   check: () => void;
   /** A setup box is waiting for the Link: look every few seconds instead of every 30. */
   watch: (on: boolean) => void;
+  /** The button Ask macOS to allow it: StagePilot makes macOS show its Accessibility prompt, then the card waits and looks every few seconds. */
+  ask: () => void;
+  asking: boolean;
 }
 
 /**
@@ -31,7 +34,9 @@ export function useProPresenterLink(enabled: boolean, wanted: boolean): ProPrese
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState<"check" | null>(null);
   const [watching, setWatching] = useState(false);
+  const [asking, setAsking] = useState(false);
   const generation = useRef(0);
+  const waitingForPerson = status?.permission?.state === "waiting";
 
   const read = useCallback(async (check: boolean, current: number) => {
     try {
@@ -52,7 +57,8 @@ export function useProPresenterLink(enabled: boolean, wanted: boolean): ProPrese
   useEffect(() => {
     const current = ++generation.current;
     if (!active) return undefined;
-    const gap = watching ? LINK_WATCH_MS : LINK_REFRESH_MS;
+    // After the macOS prompt was raised the card waits for the person: it looks every few seconds and turns to Allowed by itself.
+    const gap = watching || waitingForPerson ? LINK_WATCH_MS : LINK_REFRESH_MS;
     let timer: number | undefined;
     const tick = async () => {
       if (typeof document === "undefined" || document.visibilityState !== "hidden") await read(false, current);
@@ -63,7 +69,7 @@ export function useProPresenterLink(enabled: boolean, wanted: boolean): ProPrese
       generation.current = current + 1;
       if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [active, watching, read]);
+  }, [active, watching, waitingForPerson, read]);
 
   const check = useCallback(() => {
     if (!active) return;
@@ -73,5 +79,14 @@ export function useProPresenterLink(enabled: boolean, wanted: boolean): ProPrese
 
   const watch = useCallback((on: boolean) => setWatching(on), []);
 
-  return { status, error, pending, check, watch };
+  const ask = useCallback(() => {
+    if (!active) return;
+    setAsking(true);
+    askProPresenterPermission()
+      .then(() => read(true, generation.current))
+      .catch((cause) => setError(describeError(cause, "macOS could not be asked.")))
+      .finally(() => setAsking(false));
+  }, [active, read]);
+
+  return { status, error, pending, check, watch, ask, asking };
 }

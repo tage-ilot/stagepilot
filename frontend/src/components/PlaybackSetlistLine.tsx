@@ -9,9 +9,8 @@ const when = (setlist: LibrarySetlist) => setlist.date ?? "no date";
 const choice = "flex min-h-ds-touch-target w-full touch-manipulation items-center justify-between gap-3 border-2 border-edge-medium bg-surface-950/40 px-3 py-1.5 text-left text-sm text-ink can-hover:border-integration-playback-soft can-hover:bg-integration-playback-soft/10 disabled:cursor-not-allowed disabled:opacity-60";
 
 /**
- * "Playback setlist: ...": which Playback setlist the matchup reads (the one on the loaded plan's date; the newest if there are
- * several), and, when Playback has none for that date, a small chooser of its other setlists. Never a guess: until one is chosen
- * nothing is paired. The choice lasts for this plan while StagePilot runs and changes nothing in Playback or Planning Center.
+ * "Playback setlist: ...": which Playback setlist the matchup reads. If there is no unique setlist on the plan's date,
+ * use the chooser instead of guessing. The choice survives a restart and changes nothing in Playback or Planning Center.
  * The line is a polite live region, so a switch is announced.
  */
 export function PlaybackSetlistLine({ library }: { library: PlaybackLibraryController }) {

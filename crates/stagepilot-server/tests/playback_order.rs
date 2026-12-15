@@ -790,6 +790,73 @@ async fn a_sunday_like_plan_uses_the_library_order_once_the_person_skips_and_pai
 }
 
 #[tokio::test]
+async fn an_old_plan_skip_does_not_block_the_new_plans_timer() {
+    let songs = [
+        (101, "Battle Belongs"),
+        (102, "Holy Forever"),
+        (103, "Gratitude"),
+        (104, "Firm Foundation"),
+        (105, "Piano Soundbed"),
+    ];
+    let r = rig(&songs).await;
+    r.paired_and_in_use().await;
+    let titles = [
+        "Battle Belongs",
+        "Holy Forever",
+        "Gratitude",
+        "Firm Foundation",
+    ];
+    r.set_plan("previous-plan", &titles);
+    r.runtime
+        .playback
+        .save_arrangement(vec![], vec!["previous-plan-1".into()])
+        .await
+        .unwrap();
+    r.set_plan("this-plan", &titles);
+    let (code, status) = r.press().await;
+    assert_eq!(code, StatusCode::OK, "{status}");
+    assert_eq!(status["order_source"], "library", "{status}");
+    r.until("current order", |s| s["stale"] == false).await;
+    {
+        let mut fake = r.fake.state.lock().unwrap();
+        fake.song = 102;
+        fake.position = 0.5;
+        fake.playing = true;
+    }
+    r.fake.beat();
+    for _ in 0..LIMIT {
+        if r.runtime.store.snapshot().timer.status == stagepilot_core::state::TimerStatus::Running {
+            break;
+        }
+        tokio::time::sleep(STEP).await;
+    }
+    let running = r.runtime.store.snapshot();
+    assert_eq!(running.playing_song_index, Some(1));
+    assert_eq!(
+        running.timer.status,
+        stagepilot_core::state::TimerStatus::Running
+    );
+
+    {
+        let mut fake = r.fake.state.lock().unwrap();
+        fake.playing = false;
+        fake.position = 9.0;
+    }
+    r.fake.beat();
+    for _ in 0..LIMIT {
+        if r.runtime.store.snapshot().timer.status == stagepilot_core::state::TimerStatus::Stopped {
+            break;
+        }
+        tokio::time::sleep(STEP).await;
+    }
+    assert_eq!(
+        r.runtime.store.snapshot().timer.status,
+        stagepilot_core::state::TimerStatus::Stopped
+    );
+    r.runtime.stop().await;
+}
+
+#[tokio::test]
 async fn a_hand_pair_that_crosses_the_order_is_used_and_it_starts_the_paired_songs_timer() {
     // Sunday-like, with the long title sitting later in Playback than in the plan: plan song 1 is "Oh My Soul
     // (Psalm 103)", Playback's third song is "Oh My Soul, Bless The Lord (Psalm 103)". Give Thanks has no track.

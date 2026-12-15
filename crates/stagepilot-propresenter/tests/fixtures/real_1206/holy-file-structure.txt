@@ -1,0 +1,23 @@
+name Holy Forever (Christmas🎄)
+selected C9EB2F0A-1287-4E93-8A04-AD85A94EC445
+GROUPS in file order (raw slide ranges):
+  E9B14025 '' slides 0 - 0 (1)
+  2E88366B 'Intro' slides 1 - 2 (2)
+  F5521BCF 'Verse 1' slides 3 - 10 (8)
+  8549ABCA 'Pre Chorus 1' slides 11 - 13 (3)
+  459CA914 'Pre Chorus 2' slides 14 - 16 (3)
+  222E1AC4 'Chorus 1' slides 17 - 20 (4)
+  DAF6A98F 'Verse 2' slides 21 - 30 (10)
+  865861CA 'Chorus 2' slides 31 - 34 (4)
+  894C8E24 'Pre Chorus 2' slides 35 - 38 (4)
+  2F7AF90C 'Pre Chorus 2' slides 39 - 42 (4)
+  B47C6DFA 'Tag 1' slides 43 - 44 (2)
+  E931FB71 'Tag 2' slides 45 - 46 (2)
+  93F7ED86 'Tag 1' slides 47 - 48 (2)
+  A05E7ADF 'Ending' slides 49 - 49 (1)
+total raw slides 50
+ARRANGEMENT 'Full' 0D11455E
+   ['@0', 'Intro@1', 'Verse 1@3', 'Pre Chorus 1@11', 'Pre Chorus 2@14', 'Chorus 1@17', 'Verse 2@21', 'Chorus 1@17', 'Chorus 2@31', 'Pre Chorus 1@11', 'Pre Chorus 2@35', 'Pre Chorus 1@11', 'Pre Chorus 2@39', 'Chorus 1@17', 'Chorus 2@31', 'Tag 1@43', 'Tag 1@47', 'Tag 1@47', 'Ending@49']
+ARRANGEMENT 'Playback' C9EB2F0A
+   ['@0', 'Intro@1', 'Verse 1@3', 'Pre Chorus 1@11', 'Pre Chorus 2@14', 'Chorus 1@17', 'Verse 2@21', 'Chorus 1@17', 'Chorus 2@31', 'Pre Chorus 1@11', 'Pre Chorus 2@35', 'Pre Chorus 1@11', 'Pre Chorus 2@39', 'Chorus 1@17', 'Chorus 2@31', 'Tag 1@43', 'Tag 2@45', 'Tag 1@47', 'Ending@49']
+

@@ -1,14 +1,17 @@
 //! Doing it: the backup, the files, the wait for ProPresenter to load them, the one playlist write and the read-back.
 
+use super::plan::follow_copy;
 use super::plan::{insert_position, item_kind, item_name, item_uuids, items_of};
 use super::screen_add::{ScreenJob, Unavailable};
+use super::screen_reason::{classify_screen_words, is_screen_code, locked_block, no_access_block};
 use super::{
     guesses_of, AddSongs, FallbackKind, FallbackOffer, Plan, PlanError, PlanRequest, SongAction,
     SongGuess, SongPlan, WantedSong, PLAYBACK_ARRANGEMENT,
 };
+use crate::follow::prepare::{AutoPresenterVerdict, Readiness};
 use crate::link::api::{retry_while_unauthorised, ApiError, LibraryEntry};
-use crate::link::{ImportRequest, LinkError, PLAYBACK_LIBRARY, SONGS_LIBRARY};
-use crate::pro_file::{build_copy_for, CopyRequest, KeyOutcome, ProError};
+use crate::link::{ImportRequest, LinkError, SelectOutcome, PLAYBACK_LIBRARY, SONGS_LIBRARY};
+use crate::pro_file::{build_copy_for_cues, CopyRequest, KeyOutcome, ProError};
 use serde::Serialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -29,6 +32,9 @@ pub struct Timing {
     pub select_after: Duration,
     /// After this long without an id the song is reported as not loaded.
     pub give_up: Duration,
+    /// A copy ProPresenter LISTS (by its file name) but gives no id: this long after the library was selected on screen it is
+    /// no longer waited for; it goes to the screen add.
+    pub unopened_wait: Duration,
     /// How long ProPresenter is given before the playlist is read back.
     pub read_back: Duration,
     /// ProPresenter answers 403 for a song until MultiTracks has authorised it (usually the second attempt): a 403 is asked again,
@@ -44,6 +50,7 @@ impl Default for Timing {
             poll: Duration::from_secs(2),
             select_after: Duration::from_secs(10),
             give_up: Duration::from_secs(30),
+            unopened_wait: Duration::from_secs(4),
             read_back: Duration::from_secs(10),
             authorise_tries: 3,
             authorise_wait: Duration::from_secs(3),
@@ -58,6 +65,7 @@ impl Timing {
             poll: Duration::from_millis(5),
             select_after: Duration::from_millis(25),
             give_up: Duration::from_millis(80),
+            unopened_wait: Duration::from_millis(15),
             read_back: Duration::from_millis(1),
             authorise_tries: 3,
             authorise_wait: Duration::from_millis(2),
@@ -87,6 +95,9 @@ pub enum StepState {
     Running,
     Done,
     Failed,
+    /// The step began and was not needed after all (nothing was written, or the song was left out): it never stays `Running` when
+    /// the job has ended (BUILD-23A).
+    Skipped,
     /// Something worth saying that is neither.
     Note,
 }
@@ -100,6 +111,12 @@ pub struct Event {
     pub step: Step,
     pub state: StepState,
     pub text: String,
+    /// Milliseconds since the job started (BUILD-23A: what each step cost can be read from the job).
+    #[ts(type = "number")]
+    pub elapsed_ms: u64,
+    /// For `Done`, `Failed` and `Skipped`: how long the step took from its `Running` event, in milliseconds.
+    #[ts(type = "number | null")]
+    pub took_ms: Option<u64>,
 }
 
 /// Where events go.
@@ -136,6 +153,7 @@ pub enum SongStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
 #[ts(export, rename = "AddSongsSongResult")]
 pub struct SongResult {
+    pub auto_presenter: AutoPresenterVerdict,
     pub ref_id: String,
     pub title: String,
     pub status: SongStatus,
@@ -175,6 +193,10 @@ pub enum ApplyOutcome {
     /// ProPresenter is showing something on screen (or would not say): no screen step was run, nothing was typed or clicked.
     /// Files already made are kept; press Try again once it is clear.
     LiveOnScreen,
+    /// The screen of the ProPresenter computer cannot be used (locked, ProPresenter has no open window, or no permission): no screen
+    /// step was tried for the songs that were left, and `message` says which in the same words as the job's step and the songs'
+    /// results. Files already made are kept; press Try again once it is fixed.
+    ScreenBlocked,
     /// ProPresenter refused the new playlist: it is unchanged.
     PlaylistRefused,
     /// The playlist write failed in another way: look at the playlist (the backup is kept).
@@ -260,6 +282,7 @@ pub const NOT_AUTHORISED_WORDS: &str =
     "ProPresenter says this song is not authorised by MultiTracks; it may refuse to show.";
 const OPEN_LIBRARY_ONCE: &str =
     "Open the Playback library in ProPresenter once, then press Try again.";
+const NOT_LOADED_TEXT: &str = "ProPresenter has not loaded this song's copy yet.";
 const NO_IMPORT_DO: &str = "Press Continue to use the default, or fix the import and try it again.";
 
 /// A song that cannot go on: a code, the real reason in a sentence and one line that says what to do.
@@ -282,8 +305,9 @@ fn link_failure(step: &str, error: &LinkError) -> Failure {
 }
 
 /// A reason that holds for every step on the screen, kept to say once for the songs that still need it.
+#[derive(Debug, Clone)]
 pub(super) struct Block {
-    code: &'static str,
+    pub(super) code: &'static str,
     pub(super) text: String,
     pub(super) do_this: String,
 }
@@ -300,47 +324,65 @@ impl Block {
         }
     }
 
-    fn failure(&self) -> Failure {
+    pub(super) fn failure(&self) -> Failure {
         Failure {
             code: self.code,
             text: self.text.clone(),
-            do_this: Some(self.do_this.clone()),
+            do_this: (!self.do_this.is_empty()).then(|| self.do_this.clone()),
         }
+    }
+
+    /// The reason and what to do, in one text: what the job's step, its message and a waiting song's result say (BUILD-22E).
+    pub(super) fn words(&self) -> String {
+        format!("{} {}", self.text, self.do_this).trim().to_string()
+    }
+
+    /// Whether this is one of the reasons the screen cannot be used at all (not something live on it).
+    pub(super) fn is_screen(&self) -> bool {
+        is_screen_code(self.code)
+    }
+
+    /// Puts the reason on a song the screen could not be used for: it waits, in the same words as the job.
+    pub(super) fn wait_result(&self, result: &mut SongResult) {
+        result.status = SongStatus::NotLoaded;
+        result.code = Some(self.code.to_string());
+        result.text = self.words();
+        result.do_this = (!self.do_this.is_empty()).then(|| self.do_this.clone());
+    }
+}
+
+/// What the job row says about `select_library`: when it did not work, the real reason it gave.
+pub(super) fn select_words(outcome: &SelectOutcome) -> String {
+    if outcome.tried {
+        return "Selected the Playback library on screen so ProPresenter loads it.".to_string();
+    }
+    match outcome
+        .detail
+        .as_deref()
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+    {
+        Some(detail) => {
+            format!("StagePilot could not select the Playback library on screen: {detail}")
+        }
+        None => "StagePilot could not select the Playback library on screen.".to_string(),
     }
 }
 
 /// The real reason an import on screen did not work, in plain words, and one line that says what to do. The screen script names
 /// the step it stopped at; the words of the step are matched, never guessed at.
-fn explain_import(error: &LinkError, id: u64) -> Failure {
+fn explain_import(error: &LinkError, id: u64, locked: Option<bool>) -> Failure {
     let make = |code: &'static str, text: String, do_this: &str| Failure {
         code,
         text,
         do_this: Some(do_this.to_string()),
     };
-    let shown = error.words();
-    let lower = shown.to_lowercase();
-    let access = lower.contains("assistive")
-        || lower.contains("not allowed")
-        || lower.contains("accessibility")
-        || lower.contains("-25211")
-        || lower.contains("-1719");
-    let locked = lower.contains("locked") || lower.contains("login window");
+    // The locked screen, a missing window and a missing permission make EVERY screen step fail: one classification, the same
+    // words as the job's step and message (BUILD-22E).
+    if let Some(block) = classify_screen_words(&error.words(), locked) {
+        return block.failure();
+    }
     match error {
-        LinkError::CannotImport(_) if access => make(
-            "no_access",
-            "StagePilot is not allowed to control ProPresenter on screen.".into(),
-            "On the ProPresenter computer allow StagePilot in System Settings > Privacy & Security > Accessibility, then press Continue.",
-        ),
-        _ if locked => make(
-            "screen_locked",
-            "The screen of the ProPresenter computer is locked.".into(),
-            "Unlock the ProPresenter computer's screen, then press Continue.",
-        ),
-        _ if access => make(
-            "no_access",
-            "StagePilot is not allowed to control ProPresenter on screen.".into(),
-            "On the ProPresenter computer allow StagePilot in System Settings > Privacy & Security > Accessibility and Automation, then press Continue.",
-        ),
         LinkError::CannotImport(why) => make(
             "no_import",
             format!("ProPresenter's Search cannot be used from here. {why}"),
@@ -354,21 +396,41 @@ fn explain_import(error: &LinkError, id: u64) -> Failure {
         LinkError::Screen { step, message } => {
             let step = step.to_lowercase();
             let said = message.to_lowercase();
-            if step.contains("find propresenter") || said.contains("not running") {
-                make("not_running", "ProPresenter is not running on the ProPresenter computer.".into(), "Open ProPresenter, then try the import again.")
+            if not_in_front(&step, &said) {
+                make(
+                    "not_in_front",
+                    if step.contains("open the search panel") {
+                        "ProPresenter was not in front, so its Search panel did not open.".into()
+                    } else {
+                        "ProPresenter was not in front, so StagePilot did not touch it.".into()
+                    },
+                    "Leave ProPresenter in front on its computer (screen unlocked, nothing else on top of it), then try the import again.",
+                )
+            } else if step.contains("find propresenter") || said.contains("not running") {
+                make(
+                    "not_running",
+                    "ProPresenter is not running on the ProPresenter computer.".into(),
+                    "Open ProPresenter, then try the import again.",
+                )
             } else if step.contains("choose the multitracks source") {
                 make(
                     "login_needed",
                     "ProPresenter's Search has no MultiTracks source to look in: the MultiTracks login is probably missing.".into(),
                     "In ProPresenter open Search and sign in to MultiTracks, then try the import again.",
                 )
-            } else if step.contains("read the search result") || said.contains("found no song") || said.contains("not exactly one") {
+            } else if step.contains("read the search result")
+                || said.contains("found no song")
+                || said.contains("not exactly one")
+            {
                 make(
                     "search_empty",
                     format!("ProPresenter's Search found no single song for MultiTracks number {id}."),
                     "Check the MultiTracks login in ProPresenter's Search, or press Continue to use the default.",
                 )
-            } else if step.contains("open the search panel") || said.contains("search button") || said.contains("search panel did not open") {
+            } else if step.contains("open the search panel")
+                || said.contains("search button")
+                || said.contains("search panel did not open")
+            {
                 make(
                     "search_closed",
                     "ProPresenter's Search panel did not open.".into(),
@@ -377,7 +439,10 @@ fn explain_import(error: &LinkError, id: u64) -> Failure {
             } else {
                 make(
                     "import_failed",
-                    format!("The import stopped at the step \"{step}\": {}", message.trim()),
+                    format!(
+                        "The import stopped at the step \"{step}\": {}",
+                        message.trim()
+                    ),
                     "Try the import again, or press Continue to use the default.",
                 )
             }
@@ -388,6 +453,15 @@ fn explain_import(error: &LinkError, id: u64) -> Failure {
             "Try the import again, or press Continue to use the default.",
         ),
     }
+}
+
+/// Whether the screen script stopped because ProPresenter was not the front app (it says so in its own words: BUILD-22C). Both texts
+/// are lower case.
+fn not_in_front(step: &str, said: &str) -> bool {
+    step.contains("bring propresenter")
+        || said.contains("not in front")
+        || said.contains("brought to the front")
+        || said.contains("not the front app")
 }
 
 /// The song is not added by this change: its status says it needs a choice, with the real reason, what to do and the offered
@@ -411,6 +485,25 @@ fn park(result: &mut SongResult, song: &SongPlan, run: &Run<'_>, failed: Failure
         other_id: None,
         file: None,
     }));
+}
+
+/// The reason the screen could not be used, when a song waits or needs a choice because of it, in the words of the job: the first
+/// such song's words, and whether a song waits (`NotLoaded`) for it. One reason holds for all of them.
+pub(super) fn screen_words_of(results: &[SongResult]) -> Option<(String, bool)> {
+    let blocked = |r: &&SongResult| r.code.as_deref().is_some_and(is_screen_code);
+    let waiting = results
+        .iter()
+        .filter(blocked)
+        .any(|r| r.status == SongStatus::NotLoaded);
+    let first = results
+        .iter()
+        .filter(blocked)
+        .find(|r| matches!(r.status, SongStatus::NotLoaded | SongStatus::NeedsChoice))?;
+    let words = match (first.status, &first.do_this) {
+        (SongStatus::NeedsChoice, Some(do_this)) => format!("{} {do_this}", first.text),
+        _ => first.text.clone(),
+    };
+    Some((words, waiting))
 }
 
 /// `2 added, 1 needs your choice`: what happened to the songs, as counts. Zero counts are left out.
@@ -454,6 +547,84 @@ fn counts_prefix(results: &[SongResult]) -> String {
 
 pub(super) struct Run<'a> {
     progress: &'a dyn Progress,
+    /// When the job started: every step of it is written to the backend log with the milliseconds since (BUILD-20).
+    started: std::time::Instant,
+    /// The steps that said `Running` and have not been closed yet: (song, step, when it began). BUILD-23A: whatever is left here when
+    /// the job ends is closed by [`Run::close_open`], so a finished job never lists a step as running.
+    open: std::sync::Mutex<Vec<(Option<String>, Step, std::time::Instant)>>,
+}
+
+/// What is said when ProPresenter's outputs went live while StagePilot was adding songs (BUILD-22D). The song is named; nothing was cleared.
+pub(super) fn hazard_words(song: &str, showing: &[&str]) -> String {
+    format!(
+        "ProPresenter put something on the output while StagePilot was adding songs ({}), at \"{song}\". StagePilot stopped and cleared nothing, because someone may be live. Look at ProPresenter's outputs, then press Try again.",
+        showing.join(", ")
+    )
+}
+
+fn millis(since: std::time::Duration) -> u64 {
+    u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// How a step that is still open when the job ends is closed: by what became of its song, or, for the job's own steps, by the
+/// outcome. A step that did its work is `Done`; one the job never needed is `Skipped`; one that was cut short is `Failed`.
+fn closing_state(song: Option<&str>, report: &ApplyReport) -> StepState {
+    if let Some(ref_id) = song {
+        return match report
+            .songs
+            .iter()
+            .find(|s| s.ref_id == ref_id)
+            .map(|s| s.status)
+        {
+            Some(SongStatus::Added | SongStatus::AlreadyThere) => StepState::Done,
+            Some(SongStatus::Failed | SongStatus::NotLoaded) => StepState::Failed,
+            _ => StepState::Skipped,
+        };
+    }
+    match report.outcome {
+        ApplyOutcome::Done | ApplyOutcome::DoneWithDifferences => StepState::Done,
+        ApplyOutcome::NeedsChoice | ApplyOutcome::NothingToDo => StepState::Skipped,
+        // Some songs were written, the screen could not be used for the rest: what was written is done.
+        ApplyOutcome::ScreenBlocked if report.playlist_changed => StepState::Done,
+        _ => StepState::Failed,
+    }
+}
+
+fn closing_words(step: Step, state: StepState) -> &'static str {
+    match (state, step) {
+        (StepState::Done, Step::Load) => "ProPresenter has the copies.",
+        (StepState::Done, Step::Playlist) => "The playlist is written.",
+        (StepState::Done, Step::ReadBack) => "The playlist was read back.",
+        (StepState::Done, _) => "Finished.",
+        (StepState::Skipped, _) => "Not needed: nothing was written for it.",
+        _ => "It did not finish.",
+    }
+}
+
+impl<'a> Run<'a> {
+    pub(super) fn new(progress: &'a dyn Progress) -> Self {
+        Self {
+            progress,
+            started: std::time::Instant::now(),
+            open: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Closes every step that began and was never closed, before the job reports its end (BUILD-23A: the 12/9 jobs ended `done`
+    /// with `load` and `playlist` still `running`). Each is said once, with how long it ran.
+    pub(super) fn close_open(&self, report: &ApplyReport) {
+        let left: Vec<(Option<String>, Step)> = self
+            .open
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .map(|(song, step, _)| (song.clone(), *step))
+            .collect();
+        for (song, step) in left {
+            let state = closing_state(song.as_deref(), report);
+            self.say(song.as_deref(), step, state, closing_words(step, state));
+        }
+    }
 }
 
 impl Run<'_> {
@@ -464,11 +635,49 @@ impl Run<'_> {
         state: StepState,
         text: impl Into<String>,
     ) {
+        let text = text.into();
+        let now = std::time::Instant::now();
+        let took_ms = {
+            let mut open = self
+                .open
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let at = open
+                .iter()
+                .position(|(s, st, _)| s.as_deref() == song && *st == step);
+            match state {
+                StepState::Running => {
+                    if at.is_none() {
+                        open.push((song.map(str::to_string), step, now));
+                    }
+                    None
+                }
+                StepState::Note => None,
+                StepState::Done | StepState::Failed | StepState::Skipped => at
+                    .map(|i| open.remove(i).2)
+                    .map(|began| millis(now.duration_since(began))),
+            }
+        };
+        let elapsed_ms = millis(now.duration_since(self.started));
+        // The 12/2 run that left three songs in the wrong place left no line in the log: every step, its state and its words are now
+        // written, so a run can be read afterwards. Songs and playlists are named; nothing secret ever is in a step. `took_ms` is what
+        // a finished step cost (BUILD-23A).
+        tracing::info!(
+            song = song.unwrap_or(""),
+            step = ?step,
+            state = ?state,
+            text = %crate::link::screen::loggable(&text),
+            elapsed_ms,
+            took_ms = ?took_ms,
+            "presenter_link_add_step"
+        );
         self.progress.event(Event {
             song: song.map(str::to_string),
             step,
             state,
-            text: text.into(),
+            text,
+            elapsed_ms,
+            took_ms,
         });
     }
 }
@@ -486,6 +695,31 @@ fn needs_entry(song: &SongPlan) -> bool {
 }
 
 impl AddSongs {
+    /// Reads the playlist's items until `ready` accepts them, asking again after a tenth of [`Timing::read_back`], for at most
+    /// `read_back` in all; the last answer is returned either way. BUILD-23A: the fixed wait of `read_back` (10 s) before every
+    /// read-back was three to four waits in a one-song screen add; now it is the longest wait, and a playlist that already is as
+    /// planned is accepted at once. What `ready` refuses is still read for the full time, so a real difference is found as before.
+    pub(super) async fn read_playlist_until(
+        &self,
+        playlist_id: &str,
+        ready: impl Fn(&[Value]) -> bool,
+    ) -> Result<Vec<Value>, ApiError> {
+        let began = tokio::time::Instant::now();
+        let every = (self.timing.read_back / 10).max(Duration::from_micros(100));
+        loop {
+            let read = self.api.playlist(playlist_id).await.map(|v| items_of(&v));
+            match &read {
+                Ok(items) if ready(items) => return read,
+                Err(_) => return read,
+                Ok(_) => {}
+            }
+            if began.elapsed() + every > self.timing.read_back {
+                return read;
+            }
+            tokio::time::sleep(every).await;
+        }
+    }
+
     /// Does the change the preview named: [`Self::begin`] and then [`Self::run`].
     pub async fn apply(
         &self,
@@ -536,6 +770,7 @@ impl AddSongs {
             !skip.contains(&s.ref_id)
                 && !s.action.is_stuck()
                 && s.action != SongAction::NeedsFallback
+                && s.action != SongAction::NotASong
                 && !s.already_in_playlist
         }) {
             return Err(ApplyRefusal::NothingToAdd);
@@ -555,7 +790,10 @@ impl AddSongs {
         guard: &dyn Guard,
         progress: &dyn Progress,
     ) -> ApplyReport {
-        let Ok(report) = self.run_inner(prepared, guard, progress).await;
+        let run = Run::new(progress);
+        let Ok(report) = self.run_inner(prepared, guard, &run).await;
+        // BUILD-23A: no step that began is left `running` once the job has an answer.
+        run.close_open(&report);
         report
     }
 
@@ -563,22 +801,29 @@ impl AddSongs {
         &self,
         prepared: &Prepared,
         guard: &dyn Guard,
-        progress: &dyn Progress,
+        run: &Run<'_>,
     ) -> Result<ApplyReport, std::convert::Infallible> {
         let (plan, request, skip) = (&prepared.plan, &prepared.request, &prepared.skip[..]);
         let active: Vec<&SongPlan> = plan
             .songs
             .iter()
-            .filter(|s| !skip.contains(&s.ref_id) && !s.action.is_stuck())
+            .filter(|s| {
+                !skip.contains(&s.ref_id)
+                    && !s.action.is_stuck()
+                    && s.action != SongAction::NotASong
+            })
             .collect();
-        let run = Run { progress };
         let mut results: Vec<SongResult> = plan
             .songs
             .iter()
             .map(|s| SongResult {
+                auto_presenter: s.auto_presenter.clone(),
                 ref_id: s.ref_id.clone(),
                 title: s.title.clone(),
-                status: if skip.contains(&s.ref_id) || s.action.is_stuck() {
+                status: if skip.contains(&s.ref_id)
+                    || s.action.is_stuck()
+                    || s.action == SongAction::NotASong
+                {
                     SongStatus::Skipped
                 } else if s.already_in_playlist {
                     SongStatus::AlreadyThere
@@ -586,7 +831,9 @@ impl AddSongs {
                     SongStatus::NotTried
                 },
                 file: s.file.clone().filter(|_| !s.action.is_stuck()),
-                text: if skip.contains(&s.ref_id) {
+                text: if s.action == SongAction::NotASong {
+                    format!("{}.", super::NOT_A_SONG_ROW)
+                } else if skip.contains(&s.ref_id) {
                     "Left out.".into()
                 } else if s.already_in_playlist {
                     "Already in the playlist; left as it is.".into()
@@ -656,7 +903,7 @@ impl AddSongs {
             .any(|s| s.action == SongAction::ImportThenCopy && !s.already_in_playlist)
         {
             if let Some(block) = self.screen_problem().await {
-                run.say(None, Step::Check, StepState::Failed, block.text.clone());
+                run.say(None, Step::Check, StepState::Failed, block.words());
                 screen_block = Some(block);
             }
         }
@@ -675,7 +922,7 @@ impl AddSongs {
                 park(
                     &mut results[at],
                     song,
-                    &run,
+                    run,
                     Failure {
                         code: "no_import",
                         text: why,
@@ -685,7 +932,7 @@ impl AddSongs {
                 continue;
             }
             if let (Some(block), SongAction::ImportThenCopy) = (&screen_block, song.action) {
-                park(&mut results[at], song, &run, block.failure());
+                park(&mut results[at], song, run, block.failure());
                 continue;
             }
             work.push(song);
@@ -800,7 +1047,7 @@ impl AddSongs {
             }
             // A reason that holds for every screen step (the screen locked, nothing allowed, something live): said once for the rest.
             if let (Some(block), SongAction::ImportThenCopy) = (&screen_block, song.action) {
-                park(&mut results[at], song, &run, block.failure());
+                park(&mut results[at], song, run, block.failure());
                 continue;
             }
             let wanted = request.songs.iter().find(|w| w.ref_id == song.ref_id);
@@ -815,7 +1062,7 @@ impl AddSongs {
                             "Using the copy \"{stem}\" that is already in the Playback library."
                         ),
                     );
-                    Ok((stem, Vec::new()))
+                    Ok((stem, Vec::new(), song.auto_presenter.clone()))
                 }
                 (Some(_), SongAction::AsIs) => {
                     let stem = song.file.clone().unwrap_or_default();
@@ -829,11 +1076,11 @@ impl AddSongs {
                     );
                     arrangements
                         .insert(song.ref_id.clone(), self.selected_arrangement(&stem).await);
-                    Ok((stem, Vec::new()))
+                    Ok((stem, Vec::new(), song.auto_presenter.clone()))
                 }
                 (Some(wanted), SongAction::Copy | SongAction::ImportThenCopy) => {
                     self.make_song(
-                        &run,
+                        run,
                         wanted,
                         song,
                         &plan.playlist.id,
@@ -845,7 +1092,8 @@ impl AddSongs {
                 _ => Err(failure("not_possible", "This song cannot be added.")),
             };
             match result {
-                Ok((stem, guesses)) => {
+                Ok((stem, guesses, auto_presenter)) => {
+                    results[at].auto_presenter = auto_presenter;
                     results[at].file = Some(stem.clone());
                     results[at].text = match (song.action, song.via) {
                         (SongAction::AsIs, _) => {
@@ -863,7 +1111,11 @@ impl AddSongs {
                 Err(failed) => {
                     let shared = matches!(
                         failed.code,
-                        "live_on_screen" | "screen_locked" | "no_access" | "not_running"
+                        "live_on_screen"
+                            | "screen_locked"
+                            | "no_window"
+                            | "no_access"
+                            | "not_running"
                     );
                     if shared && song.action == SongAction::ImportThenCopy {
                         screen_block = Some(Block::of(&failed));
@@ -878,7 +1130,7 @@ impl AddSongs {
                         StepState::Failed,
                         failed.text.clone(),
                     );
-                    park(&mut results[at], song, &run, failed);
+                    park(&mut results[at], song, run, failed);
                 }
             }
         }
@@ -893,8 +1145,8 @@ impl AddSongs {
                     .map(|stem| (s.ref_id.clone(), stem.clone()))
             })
             .collect();
-        let mut uuids = match self.wait_loaded(&run, &wait_for).await {
-            Ok(found) => found,
+        let (mut uuids, listed_only) = match self.wait_loaded(run, &wait_for).await {
+            Ok(loaded) => (loaded.found, loaded.listed_only),
             Err(Waited::Api(error)) => {
                 run.say(None, Step::Load, StepState::Failed, error.words());
                 return Ok(done(
@@ -913,17 +1165,38 @@ impl AddSongs {
                     format!("{text} The playlist was not changed; the copies that were made are kept and used next time."),
                 ));
             }
-            Err(Waited::Missing { found, missing }) => {
+            Err(Waited::Blocked(wait)) => {
+                let BlockedWait {
+                    block,
+                    found,
+                    missing,
+                } = *wait;
+                // The screen was not touched. What ProPresenter had loaded is still written; the others wait, in the job's words.
+                for result in &mut results {
+                    if missing.contains(&result.ref_id) {
+                        block.wait_result(result);
+                    }
+                }
+                run.say(None, Step::Load, StepState::Failed, block.words());
+                (found, Vec::new())
+            }
+            Err(Waited::Missing {
+                found,
+                missing,
+                listed_only: no_id,
+            }) => {
                 // The songs ProPresenter has not loaded wait; the loaded ones are still written.
                 for result in &mut results {
                     if missing.contains(&result.ref_id) {
                         result.status = SongStatus::NotLoaded;
                         result.code = Some("needs_library_open".into());
-                        result.text = "ProPresenter has not loaded this song's copy yet.".into();
+                        result.text = NOT_LOADED_TEXT.into();
                     }
                 }
-                run.say(None, Step::Load, StepState::Failed, OPEN_LIBRARY_ONCE);
-                found
+                if !missing.is_empty() {
+                    run.say(None, Step::Load, StepState::Failed, OPEN_LIBRARY_ONCE);
+                }
+                (found, no_id)
             }
         };
 
@@ -1030,17 +1303,44 @@ impl AddSongs {
         let mut added: Vec<Value> = Vec::new();
         let mut added_refs: Vec<String> = Vec::new();
         let mut expected: Vec<String> = Vec::new();
+        let mut idless: Vec<(String, String)> = Vec::new();
         for song in &active {
             let Some(stem) = stems.get(&song.ref_id) else {
-                continue;
-            };
-            let Some(uuid) = uuids.get(&song.ref_id) else {
                 continue;
             };
             let slot = results
                 .iter()
                 .position(|r| r.ref_id == song.ref_id)
                 .unwrap_or(0);
+            let Some(uuid) = uuids.get(&song.ref_id) else {
+                // ProPresenter lists the copy but gives it no id: it cannot be written to the playlist by id. It goes in through
+                // ProPresenter's screen after the other songs (unless the screen cannot be used: then it waits, as before).
+                if listed_only.contains(&song.ref_id) {
+                    let arrangement = arrangements
+                        .get(&song.ref_id)
+                        .cloned()
+                        .unwrap_or_else(|| PLAYBACK_ARRANGEMENT.to_string());
+                    if items.iter().any(|i| item_name(i) == *stem) {
+                        results[slot].status = SongStatus::AlreadyThere;
+                        results[slot].text = "Already in the playlist; left as it is.".into();
+                        continue;
+                    }
+                    expected.push(arrangement.clone());
+                    added_refs.push(song.ref_id.clone());
+                    added.push(json!({
+                        "id": {"uuid": "", "name": stem, "index": 0},
+                        "type": "presentation",
+                        "is_hidden": false,
+                        "is_pco": false,
+                        "presentation_info": {"presentation_uuid": "", "arrangement_name": arrangement}
+                    }));
+                    idless.push((song.ref_id.clone(), stem.clone()));
+                    results[slot].status = SongStatus::NotLoaded;
+                    results[slot].code = Some("needs_library_open".into());
+                    results[slot].text = NOT_LOADED_TEXT.into();
+                }
+                continue;
+            };
             if !present.insert(uuid.to_ascii_uppercase()) {
                 results[slot].status = SongStatus::AlreadyThere;
                 results[slot].text = "Already in the playlist; left as it is.".into();
@@ -1081,6 +1381,79 @@ impl AddSongs {
             results[slot].status = SongStatus::Added;
             results[slot].text = "Added to the playlist.".into();
         }
+        // Copies ProPresenter lists without an id (and any copy it lists with an id but has not opened) cannot go in by the API:
+        // the opened songs are written first, then these are added through ProPresenter's own screen (macOS only).
+        if !idless.is_empty() {
+            let mut not_opened = idless.clone();
+            not_opened.extend(
+                self.unopened_copies(&active, &stems, &uuids, &results)
+                    .await,
+            );
+            let triples: Vec<(String, Value, String)> = added_refs
+                .iter()
+                .zip(&added)
+                .zip(&expected)
+                .map(|((r, i), a)| (r.clone(), i.clone(), a.clone()))
+                .collect();
+            let job = ScreenJob {
+                plan,
+                items: &items,
+                at,
+                added: &triples,
+                unopened: &not_opened,
+            };
+            match self
+                .add_by_screen(run, &job, guard, &mut results, &mut report)
+                .await
+            {
+                Ok((outcome, message)) => return Ok(done(report, results, outcome, message)),
+                Err(Unavailable(_, Some(block))) if block.is_screen() => {
+                    // The screen cannot be used at all: the songs ProPresenter gave no id wait, and the job says why in the same
+                    // words as every song, never "open the Playback library" (the library is fine).
+                    for (ref_id, _) in &idless {
+                        if let Some(result) = results.iter_mut().find(|r| &r.ref_id == ref_id) {
+                            block.wait_result(result);
+                        }
+                    }
+                    run.say(None, Step::Load, StepState::Failed, block.words());
+                    let keep: Vec<bool> = added_refs
+                        .iter()
+                        .map(|r| !idless.iter().any(|(i, _)| i == r))
+                        .collect();
+                    let mut flags = keep.iter();
+                    added_refs.retain(|_| *flags.next().unwrap_or(&true));
+                    let mut flags = keep.iter();
+                    added.retain(|_| *flags.next().unwrap_or(&true));
+                    let mut flags = keep.iter();
+                    expected.retain(|_| *flags.next().unwrap_or(&true));
+                }
+                Err(Unavailable(why, _)) => {
+                    // Nothing was touched: the songs ProPresenter gave no id wait (as before), the others are written below.
+                    let text = match why {
+                        Some(why) => format!(
+                            "{NOT_LOADED_TEXT} StagePilot could not add it on ProPresenter's screen: {why}"
+                        ),
+                        None => NOT_LOADED_TEXT.to_string(),
+                    };
+                    for (ref_id, _) in &idless {
+                        if let Some(result) = results.iter_mut().find(|r| &r.ref_id == ref_id) {
+                            result.text = text.clone();
+                        }
+                    }
+                    run.say(None, Step::Load, StepState::Failed, OPEN_LIBRARY_ONCE);
+                    let keep: Vec<bool> = added_refs
+                        .iter()
+                        .map(|r| !idless.iter().any(|(i, _)| i == r))
+                        .collect();
+                    let mut flags = keep.iter();
+                    added_refs.retain(|_| *flags.next().unwrap_or(&true));
+                    let mut flags = keep.iter();
+                    added.retain(|_| *flags.next().unwrap_or(&true));
+                    let mut flags = keep.iter();
+                    expected.retain(|_| *flags.next().unwrap_or(&true));
+                }
+            }
+        }
         if added.is_empty() {
             run.say(
                 None,
@@ -1091,7 +1464,7 @@ impl AddSongs {
             return Ok(self.conclude(report, results, true));
         }
         let mut list: Vec<Value> = items[..at.min(items.len())].to_vec();
-        let new_from = list.len();
+        let mut new_from = list.len();
         list.extend(added.iter().cloned());
         list.extend(items[at.min(items.len())..].iter().cloned());
         for (index, item) in list.iter_mut().enumerate() {
@@ -1099,8 +1472,8 @@ impl AddSongs {
                 item["id"]["index"] = json!(index);
             }
         }
-        let new_count = added.len();
-        let put = retry_while_unauthorised(
+        let mut new_count = added.len();
+        let mut put = retry_while_unauthorised(
             self.timing.authorise_tries,
             self.timing.authorise_wait,
             |_| {
@@ -1114,16 +1487,75 @@ impl AddSongs {
             || self.api.put_playlist(&plan.playlist.id, &list),
         )
         .await;
+        // The write was refused as a whole (404): which songs does ProPresenter list but has not opened?
+        let mut not_opened: Vec<(String, String)> = Vec::new();
+        // BUILD-22C: and when none is unopened, which ones does it still answer 403 for (MultiTracks has not authorised them)? One
+        // such song must not keep the others out: it is left out, the rest is written again, and it says what to do.
+        let mut held_back: Vec<(String, String)> = Vec::new();
+        if matches!(put, Err(ApiError::NotFound)) {
+            not_opened = self
+                .unopened_copies(&active, &stems, &uuids, &results)
+                .await;
+            if not_opened.is_empty() {
+                held_back = self
+                    .unauthorised_songs(&active, &stems, &uuids, &results)
+                    .await;
+            }
+        }
+        if !held_back.is_empty() {
+            for (ref_id, name) in &held_back {
+                run.say(
+                    Some(ref_id),
+                    Step::Playlist,
+                    StepState::Note,
+                    format!("ProPresenter refuses a playlist that holds \"{name}\" because MultiTracks has not authorised it yet: it is left out of this write."),
+                );
+                if let Some(result) = results.iter_mut().find(|r| &r.ref_id == ref_id) {
+                    result.status = SongStatus::NotLoaded;
+                    result.code = Some("not_authorised".into());
+                    result.text = not_authorised_text(name);
+                }
+            }
+            let keep: Vec<bool> = added_refs
+                .iter()
+                .map(|r| !held_back.iter().any(|(h, _)| h == r))
+                .collect();
+            let mut flags = keep.iter();
+            added_refs.retain(|_| *flags.next().unwrap_or(&true));
+            let mut flags = keep.iter();
+            added.retain(|_| *flags.next().unwrap_or(&true));
+            let mut flags = keep.iter();
+            expected.retain(|_| *flags.next().unwrap_or(&true));
+            if added.is_empty() {
+                run.say(
+                    None,
+                    Step::Playlist,
+                    StepState::Done,
+                    "Nothing is left to write to the playlist.",
+                );
+                return Ok(self.conclude(report, results, true));
+            }
+            list = items[..at.min(items.len())].to_vec();
+            new_from = list.len();
+            list.extend(added.iter().cloned());
+            list.extend(items[at.min(items.len())..].iter().cloned());
+            for (index, item) in list.iter_mut().enumerate() {
+                if item.is_object() {
+                    item["id"]["index"] = json!(index);
+                }
+            }
+            new_count = added.len();
+            put = retry_while_unauthorised(
+                self.timing.authorise_tries,
+                self.timing.authorise_wait,
+                |_| {},
+                || self.api.put_playlist(&plan.playlist.id, &list),
+            )
+            .await;
+        }
         if let Err(error) = put {
             let backup = report.backup.clone().unwrap_or_default();
-            run.say(None, Step::Playlist, StepState::Failed, error.words());
-            // The write was refused as a whole: which copies does ProPresenter list but has not opened?
-            let not_opened = if matches!(error, ApiError::NotFound) {
-                self.unopened_copies(&active, &stems, &uuids, &results)
-                    .await
-            } else {
-                Vec::new()
-            };
+            let refused = matches!(error, ApiError::NotFound);
             // The API refuses the copies it has not opened, but ProPresenter's own screen takes them (macOS only, safety rules as for
             // the import): the opened songs are written, the others added on screen, the playlist read back.
             let mut screen_note: Option<String> = None;
@@ -1142,11 +1574,11 @@ impl AddSongs {
                     unopened: &not_opened,
                 };
                 match self
-                    .add_by_screen(&run, &job, guard, &mut results, &mut report)
+                    .add_by_screen(run, &job, guard, &mut results, &mut report)
                     .await
                 {
                     Ok((outcome, message)) => return Ok(done(report, results, outcome, message)),
-                    Err(Unavailable(why)) => screen_note = why,
+                    Err(Unavailable(why, _)) => screen_note = why,
                 }
             }
             for result in &mut results {
@@ -1164,19 +1596,30 @@ impl AddSongs {
                         format!("Not added: ProPresenter refused the whole new playlist because of {names}.")
                     };
                 }
-                if let Some((_, name)) = not_opened
+                if let Some((found, name)) = not_opened
                     .iter()
                     .find(|(ref_id, _)| *ref_id == result.ref_id)
                 {
                     result.status = SongStatus::NotLoaded;
                     result.code = Some("not_opened".into());
-                    result.text = not_opened_text(name, &plan.playlist.name);
+                    result.text = not_opened_text(
+                        name,
+                        &plan.playlist.name,
+                        &libraries_words(
+                            plan,
+                            std::slice::from_ref(&(found.clone(), name.clone())),
+                        ),
+                    );
                 }
             }
-            let (outcome, message) = match error {
+            let (outcome, mut message) = match &error {
                 ApiError::NotFound if !not_opened.is_empty() => {
                     let names: Vec<String> = not_opened.iter().map(|(_, n)| n.clone()).collect();
-                    let mut sentence = not_opened_sentence(&names, &plan.playlist.name);
+                    let mut sentence = not_opened_sentence(
+                        &names,
+                        &plan.playlist.name,
+                        &libraries_words(plan, &not_opened),
+                    );
                     if let Some(note) = &screen_note {
                         sentence.push_str(&format!(" StagePilot could not add {} on ProPresenter's screen: {note}", if names.len() == 1 { "it" } else { "them" }));
                     }
@@ -1191,6 +1634,21 @@ impl AddSongs {
                     format!("{} Look at the playlist in ProPresenter; it is saved as it was at {backup}.", other.words()),
                 ),
             };
+            if refused {
+                message.push_str(&self.existing_playlist_problem(&items).await);
+            }
+            // A 404 on PUT does not necessarily mean a missing playlist. The step/event says the same diagnosis
+            // as the result, including any reason the screen fallback could not run.
+            run.say(
+                None,
+                Step::Playlist,
+                StepState::Failed,
+                if refused {
+                    message.clone()
+                } else {
+                    error.words()
+                },
+            );
             return Ok(done(report, results, outcome, message));
         }
         report.playlist_changed = true;
@@ -1208,9 +1666,13 @@ impl AddSongs {
             StepState::Running,
             "Reading the playlist back from ProPresenter.",
         );
-        tokio::time::sleep(self.timing.read_back).await;
-        let differences = match self.api.playlist(&plan.playlist.id).await {
-            Ok(back) => compare(&list, new_from, &expected, &items_of(&back)),
+        let differences = match self
+            .read_playlist_until(&plan.playlist.id, |back| {
+                compare(&list, new_from, &expected, back).is_empty()
+            })
+            .await
+        {
+            Ok(back) => compare(&list, new_from, &expected, &back),
             Err(error) => vec![format!(
                 "The playlist could not be read back: {}",
                 error.words()
@@ -1241,11 +1703,23 @@ impl AddSongs {
                 format!("{}Added {new_count} song(s) to the playlist \"{}\", but ProPresenter shows {} difference(s) from the plan.", counts_prefix(&results), plan.playlist.name, differences.len()),
             )
         };
+        // Songs the screen could not be used for (locked, no open window, no permission) wait: the job says it in their words.
+        let (outcome, message) = match screen_words_of(&results) {
+            Some((words, waiting)) => (
+                if waiting {
+                    ApplyOutcome::ScreenBlocked
+                } else {
+                    outcome
+                },
+                format!("{message} {words}"),
+            ),
+            None => (outcome, message),
+        };
         Ok(done(report, results, outcome, message))
     }
 
-    /// The copies this write holds (made or reused, not songs that go in as they are) that ProPresenter lists but answers 404
-    /// for on `GET /v1/presentation/{uuid}`: (ref id, copy name). A question that gets no clear answer names nothing.
+    /// The songs this write holds (copies made or reused, and songs that go in as they are: BUILD-22C) that ProPresenter lists but
+    /// answers 404 for on `GET /v1/presentation/{uuid}`: (ref id, name). A question that gets no clear answer names nothing.
     async fn unopened_copies(
         &self,
         active: &[&SongPlan],
@@ -1255,9 +1729,6 @@ impl AddSongs {
     ) -> Vec<(String, String)> {
         let mut out = Vec::new();
         for song in active {
-            if song.action == SongAction::AsIs {
-                continue;
-            }
             let in_this_write = results
                 .iter()
                 .any(|r| r.ref_id == song.ref_id && r.status == SongStatus::Added);
@@ -1266,6 +1737,91 @@ impl AddSongs {
                 continue;
             };
             if in_this_write && matches!(self.api.presentation_opened(uuid).await, Ok(false)) {
+                out.push((song.ref_id.clone(), stem.clone()));
+            }
+        }
+        out
+    }
+
+    /// Read-only diagnosis after a PUT refusal. Existing entries are also sent back in the PUT,
+    /// but must not become screen-add targets. Limit the time spent asking about them.
+    pub(super) async fn existing_playlist_problem(&self, items: &[Value]) -> String {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        let mut checked = HashMap::new();
+        let (mut unopened, mut no_id) = (Vec::new(), Vec::new());
+        for item in items
+            .iter()
+            .filter(|item| item_kind(item) == "presentation")
+        {
+            let name = item_name(item);
+            if name.is_empty() {
+                continue;
+            }
+            let id = item["presentation_info"]
+                .get("presentation_uuid")
+                .unwrap_or(&item["id"]["uuid"])
+                .as_str()
+                .unwrap_or_default();
+            if crate::link::api::plain_id(id).is_err() {
+                if !no_id.contains(&name) {
+                    no_id.push(name);
+                }
+                continue;
+            }
+            let key = id.to_ascii_uppercase();
+            let not_opened = if let Some(&cached) = checked.get(&key) {
+                cached
+            } else if tokio::time::Instant::now() >= deadline {
+                false
+            } else {
+                let confirmed = matches!(
+                    tokio::time::timeout_at(deadline, self.api.presentation_opened(id)).await,
+                    Ok(Ok(false))
+                );
+                checked.insert(key, confirmed);
+                confirmed
+            };
+            if not_opened && !unopened.contains(&name) {
+                unopened.push(name);
+            }
+        }
+        let mut words = String::new();
+        if !unopened.is_empty() {
+            words.push_str(&format!(
+                " Already in the playlist, but ProPresenter has not opened: {}.",
+                quoted_names(&unopened)
+            ));
+        }
+        if !no_id.is_empty() {
+            words.push_str(&format!(" Already in the playlist, but ProPresenter did not give a usable presentation ID for: {}.", quoted_names(&no_id)));
+        }
+        words
+    }
+
+    /// The songs of this write that ProPresenter answers 403 for on `GET /v1/presentation/{uuid}` (MultiTracks has not authorised
+    /// them): (ref id, name). Asked once each, after the first write was refused, so a 403 that is still there is the one that stays.
+    async fn unauthorised_songs(
+        &self,
+        active: &[&SongPlan],
+        stems: &HashMap<String, String>,
+        uuids: &HashMap<String, String>,
+        results: &[SongResult],
+    ) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for song in active {
+            let in_this_write = results
+                .iter()
+                .any(|r| r.ref_id == song.ref_id && r.status == SongStatus::Added);
+            let (Some(stem), Some(uuid)) = (stems.get(&song.ref_id), uuids.get(&song.ref_id))
+            else {
+                continue;
+            };
+            if in_this_write
+                && matches!(
+                    self.api.presentation_opened(uuid).await,
+                    Err(ApiError::Status(403))
+                )
+            {
                 out.push((song.ref_id.clone(), stem.clone()));
             }
         }
@@ -1282,7 +1838,7 @@ impl AddSongs {
         playlist_id: &str,
         items_before: usize,
         differences: &mut Vec<String>,
-    ) -> Result<(String, Vec<SongGuess>), Failure> {
+    ) -> Result<(String, Vec<SongGuess>, AutoPresenterVerdict), Failure> {
         let id = wanted.content_id.ok_or_else(|| {
             failure(
                 "no_id",
@@ -1300,7 +1856,8 @@ impl AddSongs {
                 let name = song.import_as.clone().unwrap_or_default();
                 run.say(ref_id, Step::Import, StepState::Running, format!("Importing the song through ProPresenter's Search as \"{name}\". This takes a few seconds."));
                 // Right before the screen is touched, ask again: something may have gone live since the check at the start.
-                self.screen_is_free().await?;
+                // The lock is asked again here too: the screen can lock between two songs of a long job (the display sleeps).
+                self.screen_gate().await.map_err(|block| block.failure())?;
                 // The title lets the screen script check that the one result row IS this song (ProPresenter can show the answer for
                 // the number typed one digit earlier); the lines per slide are Playback's, so the file's slides match its cues.
                 let imported = self
@@ -1318,7 +1875,13 @@ impl AddSongs {
                     run.say(ref_id, Step::Import, StepState::Note, difference.clone());
                     differences.push(difference);
                 }
-                let made = imported.map_err(|e| explain_import(&e, id))?;
+                let made = match imported {
+                    Ok(made) => made,
+                    Err(error) => {
+                        let locked = self.host.screen_locked().await;
+                        return Err(explain_import(&error, id, locked));
+                    }
+                };
                 let index = self
                     .host
                     .song_index()
@@ -1368,15 +1931,16 @@ impl AddSongs {
                 .map_err(|e| link_failure("Reading the song", &e))?;
             // A copy made by a way out carries Playback's number, so the Auto-Presenter finds it by the exact Playback song.
             let licence = song.via.map(|_| id);
-            let copy = build_copy_for(
+            let copy = build_copy_for_cues(
                 &source,
                 &CopyRequest {
-                    sections: &wanted.sections,
+                    sections: &wanted.copy_sections(),
                     key: wanted.key.as_deref(),
                     arrangement_name: PLAYBACK_ARRANGEMENT,
                     now,
                 },
                 licence,
+                &wanted.cues,
                 &mut next,
             )
             .map_err(|e| match e {
@@ -1415,11 +1979,16 @@ impl AddSongs {
                         StepState::Done,
                         format!("Made \"{name}\" in the Playback library.{key}{count_off}"),
                     );
-                    return Ok((name, guesses));
+                    let verdict = crate::pro_file::Song::read(&bytes)
+                        .map(|copy| follow_copy(wanted, &copy))
+                        .unwrap_or_else(|_| {
+                            AutoPresenterVerdict::new(&Readiness::ArrangementChanged, None)
+                        });
+                    return Ok((name, guesses, verdict));
                 }
                 Err(LinkError::AlreadyExists(_)) => {
                     // Taken since the preview: the same song already says the right thing (an earlier try), or the next number.
-                    if self.same_copy_exists(&name, id, wanted).await {
+                    if let Some(copy) = self.same_copy(&name, id, wanted).await {
                         run.say(
                             ref_id,
                             Step::Copy,
@@ -1428,7 +1997,7 @@ impl AddSongs {
                                 "\"{name}\" is already there and plays this arrangement; using it."
                             ),
                         );
-                        return Ok((name, guesses));
+                        return Ok((name, guesses, follow_copy(wanted, &copy)));
                     }
                     name = super::plan::copy_file_name(&base, next_number(&name) + attempt);
                 }
@@ -1441,24 +2010,43 @@ impl AddSongs {
         ))
     }
 
+    /// Asked right before a screen step, again for every song: the screen must not be locked (a locked Mac has no window to click, and
+    /// a script run then only fails with a reason that points at ProPresenter) and nothing may be live on the outputs. Nothing is
+    /// typed or clicked. A lock that cannot be told (`None`) never blocks.
+    pub(super) async fn screen_gate(&self) -> Result<(), Block> {
+        if self.host.screen_locked().await == Some(true) {
+            return Err(locked_block());
+        }
+        self.screen_is_free().await.map_err(|failed| Block {
+            code: "live_on_screen",
+            text: failed.text,
+            do_this: "Clear what ProPresenter shows, or wait until the song has ended, then press Continue.".into(),
+        })
+    }
+
+    /// What a failed screen step said, as the reason shared by every screen step (locked, no open window, no permission), or `None`
+    /// when it is a reason of that step only. A missing window asks the lock again: the script cannot tell the two apart.
+    pub(super) async fn screen_reason_of(&self, said: &str) -> Option<Block> {
+        let first = classify_screen_words(said, None)?;
+        if first.code == super::screen_reason::NO_WINDOW {
+            return classify_screen_words(said, self.host.screen_locked().await);
+        }
+        Some(first)
+    }
+
     /// Why the screen cannot be used now, when it cannot: locked, StagePilot not allowed to control ProPresenter, or something live.
     pub(super) async fn screen_problem(&self) -> Option<Block> {
         if self.host.screen_locked().await == Some(true) {
-            return Some(Block {
-                code: "screen_locked",
-                text: "The screen of the ProPresenter computer is locked.".into(),
-                do_this: "Unlock the ProPresenter computer's screen, then press Continue.".into(),
-            });
+            return Some(locked_block());
         }
         if let Ok(info) = self.host.info().await {
             if !info.can_import {
-                return Some(Block {
-                    code: "no_access",
-                    text: info.import_blocker.unwrap_or_else(|| {
-                        "StagePilot is not allowed to control ProPresenter on screen.".into()
-                    }),
-                    do_this: "On the ProPresenter computer allow StagePilot in System Settings > Privacy & Security > Accessibility, then press Continue.".into(),
-                });
+                let mut block = no_access_block(info.import_blocker.as_deref().unwrap_or_default());
+                // The host's own sentence is the reason when it has one.
+                if let Some(blocker) = info.import_blocker {
+                    block.text = blocker;
+                }
+                return Some(block);
             }
         }
         match self.screen_is_free().await {
@@ -1493,7 +2081,11 @@ impl AddSongs {
                 .iter()
                 .filter(|r| r.status == SongStatus::NeedsChoice)
                 .all(|r| r.code.as_deref() == Some("live_on_screen"));
-        let (outcome, message) = if waiting > 0 {
+        let screen = screen_words_of(&results);
+        let (outcome, message) = if let Some((words, true)) = &screen {
+            // The screen cannot be used (BUILD-22E): the library is fine, so it is never "open the Playback library".
+            (ApplyOutcome::ScreenBlocked, format!("{words} {unchanged}"))
+        } else if waiting > 0 {
             (
                 ApplyOutcome::NeedsLibraryOpen,
                 format!("{OPEN_LIBRARY_ONCE} {unchanged}"),
@@ -1506,9 +2098,12 @@ impl AddSongs {
                 .unwrap_or_default();
             (ApplyOutcome::LiveOnScreen, format!("{text} {unchanged}"))
         } else if choose > 0 {
+            let why = screen
+                .map(|(words, _)| format!(" {words}"))
+                .unwrap_or_default();
             (
                 ApplyOutcome::NeedsChoice,
-                format!("{}. {unchanged}", counts_words(&results)),
+                format!("{}.{why} {unchanged}", counts_words(&results)),
             )
         } else if failed > 0 {
             let why = results
@@ -1527,6 +2122,17 @@ impl AddSongs {
         report.message = message;
         report.songs = results;
         report
+    }
+
+    /// BUILD-22D: asked right after every screen step of an add. `Some(words)` when something is live on ProPresenter's outputs now
+    /// (`slide`, `media`, `announcements`, `props`, `messages`): the add only runs while `screen_is_free` said nothing was, so anything
+    /// live now was put there while StagePilot was pressing things (a key that reached the wrong place starts a slide or a video).
+    /// Nothing is cleared: the operator may be live. A layers answer that cannot be read says nothing here; the next step asks again
+    /// and does not go on without an answer.
+    pub(super) async fn output_hazard(&self, song: &str) -> Option<String> {
+        let layers = self.api.layers().await.ok()?;
+        let showing = layers.on_screen();
+        (!showing.is_empty()).then(|| hazard_words(song, &showing))
     }
 
     /// `Ok` only when ProPresenter's layers say nothing is on screen (`slide`, `media`, `announcements`, `props`, `messages`
@@ -1588,26 +2194,36 @@ impl AddSongs {
             .unwrap_or_default()
     }
 
-    async fn same_copy_exists(&self, stem: &str, id: u64, wanted: &WantedSong) -> bool {
-        let file = format!("{stem}.pro");
-        let Ok(bytes) = self.host.read_file(PLAYBACK_LIBRARY, &file).await else {
-            return false;
-        };
-        crate::pro_file::Song::read(&bytes).is_ok_and(|song| {
-            song.multitracks_id == Some(id)
-                && song.already_plays(&wanted.sections, wanted.key.as_deref())
-        })
+    async fn same_copy(
+        &self,
+        stem: &str,
+        id: u64,
+        wanted: &WantedSong,
+    ) -> Option<crate::pro_file::Song> {
+        let song = self
+            .song_of(PLAYBACK_LIBRARY, &format!("{stem}.pro"))
+            .await?;
+        (song.multitracks_id == Some(id)
+            && song.already_plays_with(
+                &wanted.copy_sections(),
+                &wanted.cues,
+                wanted.key.as_deref(),
+            ))
+        .then_some(song)
     }
 
     /// Waits until every `(ref_id, file)` has an id in ProPresenter's Playback library. Selects the library on screen once.
+    /// A copy ProPresenter lists by its file name but gives no id is "listed, not opened": it is waited for until the library was
+    /// selected and [`Timing::unopened_wait`] passed, then it is handed back in `listed_only` (the screen add takes it). A copy
+    /// that is not listed at all stays missing.
     async fn wait_loaded(
         &self,
         run: &Run<'_>,
         wanted: &[(String, String)],
-    ) -> Result<HashMap<String, String>, Waited> {
+    ) -> Result<Loaded, Waited> {
         let mut found: HashMap<String, String> = HashMap::new();
         if wanted.is_empty() {
-            return Ok(found);
+            return Ok(Loaded::default());
         }
         run.say(
             None,
@@ -1616,51 +2232,94 @@ impl AddSongs {
             "Waiting for ProPresenter to load the copies.",
         );
         let started = tokio::time::Instant::now();
-        let mut selected = false;
+        let mut selected_at: Option<tokio::time::Instant> = None;
         let mut listed = false;
         let mut last_error: Option<ApiError> = None;
+        // Listed with no id in the newest listing.
+        let mut no_id: Vec<String> = Vec::new();
         loop {
             match self.playback_entries().await {
                 Ok(entries) => {
                     listed = true;
+                    no_id.clear();
                     for (ref_id, stem) in wanted {
-                        if let Some(uuid) = entry_for(&entries, stem) {
-                            found.insert(ref_id.clone(), uuid);
+                        match listing_of(&entries, PLAYBACK_LIBRARY, stem) {
+                            Listing::Id(uuid) => {
+                                found.insert(ref_id.clone(), uuid);
+                            }
+                            Listing::NoId => no_id.push(ref_id.clone()),
+                            Listing::Absent => {}
                         }
                     }
+                    no_id.retain(|r| !found.contains_key(r));
                 }
                 Err(error) => last_error = Some(error),
             }
-            if found.len() == wanted.len() {
-                run.say(
-                    None,
-                    Step::Load,
-                    StepState::Done,
-                    "ProPresenter has loaded the copies.",
-                );
-                return Ok(found);
+            let settled = selected_at.is_some_and(|at| at.elapsed() >= self.timing.unopened_wait);
+            if found.len() == wanted.len() || (settled && found.len() + no_id.len() == wanted.len())
+            {
+                if no_id.is_empty() {
+                    run.say(
+                        None,
+                        Step::Load,
+                        StepState::Done,
+                        "ProPresenter has loaded the copies.",
+                    );
+                } else {
+                    run.say(
+                        None,
+                        Step::Load,
+                        StepState::Note,
+                        format!(
+                            "ProPresenter lists {} cop{} but has not opened {}.",
+                            no_id.len(),
+                            if no_id.len() == 1 { "y" } else { "ies" },
+                            if no_id.len() == 1 { "it" } else { "them" }
+                        ),
+                    );
+                }
+                return Ok(Loaded {
+                    found,
+                    listed_only: no_id,
+                });
             }
             let waited = started.elapsed();
             if waited >= self.timing.give_up {
                 break;
             }
-            if !selected && waited >= self.timing.select_after {
-                selected = true;
-                if let Err(Failure { text, .. }) = self.screen_is_free().await {
-                    return Err(Waited::Live(text));
+            if selected_at.is_none() && waited >= self.timing.select_after {
+                selected_at = Some(tokio::time::Instant::now());
+                // The first screen step of the job: the lock is asked BEFORE it, so a locked screen is named as such and nothing is tried.
+                if let Err(block) = self.screen_gate().await {
+                    return Err(if block.is_screen() {
+                        blocked(block, found, wanted)
+                    } else {
+                        Waited::Live(block.text)
+                    });
                 }
                 let said = match self.host.select_library(PLAYBACK_LIBRARY).await {
-                    Ok(outcome) if outcome.tried => {
-                        "Selected the Playback library on screen so ProPresenter loads it."
-                            .to_string()
+                    Ok(outcome) => {
+                        if !outcome.tried {
+                            // The reason the click could not be made may be one that holds for every screen step: say THAT, not
+                            // "open the Playback library" (the library was fine).
+                            if let Some(block) = self
+                                .screen_reason_of(outcome.detail.as_deref().unwrap_or_default())
+                                .await
+                            {
+                                return Err(blocked(block, found, wanted));
+                            }
+                        }
+                        select_words(&outcome)
                     }
-                    Ok(_) => {
-                        "StagePilot could not select the Playback library on screen.".to_string()
+                    Err(e) => {
+                        if let Some(block) = self.screen_reason_of(&e.words()).await {
+                            return Err(blocked(block, found, wanted));
+                        }
+                        format!(
+                            "Selecting the Playback library on screen failed: {}",
+                            e.words()
+                        )
                     }
-                    Err(e) => format!(
-                        "Selecting the Playback library on screen failed: {}",
-                        e.words()
-                    ),
                 };
                 run.say(None, Step::Load, StepState::Note, said);
             }
@@ -1671,12 +2330,22 @@ impl AddSongs {
                 return Err(Waited::Api(error));
             }
         }
+        // Time is up. What is listed without an id after the library was selected is listed, not opened; the rest is missing.
+        let listed_only: Vec<String> = if selected_at.is_some() {
+            no_id
+        } else {
+            Vec::new()
+        };
         let missing = wanted
             .iter()
-            .filter(|(r, _)| !found.contains_key(r))
+            .filter(|(r, _)| !found.contains_key(r) && !listed_only.contains(r))
             .map(|(r, _)| r.clone())
             .collect();
-        Err(Waited::Missing { found, missing })
+        Err(Waited::Missing {
+            found,
+            missing,
+            listed_only,
+        })
     }
 
     /// `propresenter-playlist-backups/<playlist>-<time>.json`, the newest [`KEEP_BACKUPS`] kept.
@@ -1735,20 +2404,75 @@ impl AddSongs {
     }
 }
 
+/// What the wait for ProPresenter's library listing ended with.
+#[derive(Default)]
+struct Loaded {
+    /// `ref_id` -> the copy's id.
+    found: HashMap<String, String>,
+    /// Listed by file name with no id, still so after the library was selected and a short wait: the screen add takes them.
+    listed_only: Vec<String>,
+}
+
 enum Waited {
-    /// ProPresenter loaded `found` and has not loaded `missing`: the first are still written.
+    /// ProPresenter loaded `found` and has not loaded `missing`: the first are still written. `listed_only` are listed with no id.
     Missing {
         found: HashMap<String, String>,
         missing: Vec<String>,
+        listed_only: Vec<String>,
     },
     Api(ApiError),
     /// ProPresenter is showing something (or would not say): the screen was not touched. The words for the person.
     Live(String),
+    /// The screen cannot be used at all (locked, no open window, no permission): said once, in the same words everywhere. The copies
+    /// ProPresenter had loaded before (`found`) are still written; the others (`missing`) wait.
+    Blocked(Box<BlockedWait>),
 }
 
-/// The id of the entry for a file in ProPresenter's listing of the Playback library.
-fn entry_for(entries: &[LibraryEntry], stem: &str) -> Option<String> {
-    entry_in(entries, PLAYBACK_LIBRARY, stem)
+/// What the wait had when the screen could not be used: the reason, the copies ProPresenter had loaded, the ones that wait.
+struct BlockedWait {
+    block: Block,
+    found: HashMap<String, String>,
+    missing: Vec<String>,
+}
+
+/// The wait ended because the screen cannot be used: what was loaded stays, the rest of `wanted` waits.
+fn blocked(block: Block, found: HashMap<String, String>, wanted: &[(String, String)]) -> Waited {
+    let missing = wanted
+        .iter()
+        .filter(|(r, _)| !found.contains_key(r))
+        .map(|(r, _)| r.clone())
+        .collect();
+    Waited::Blocked(Box::new(BlockedWait {
+        block,
+        found,
+        missing,
+    }))
+}
+
+/// How ProPresenter lists a file of a library.
+pub(super) enum Listing {
+    Id(String),
+    /// Listed by its plain file name with an empty id: ProPresenter has not opened it.
+    NoId,
+    Absent,
+}
+
+pub(super) fn listing_of(entries: &[LibraryEntry], library: &str, stem: &str) -> Listing {
+    let mut seen = false;
+    for entry in entries.iter().filter(|e| e.display_name(library) == stem) {
+        match entry.uuid.as_deref().filter(|u| !u.is_empty()) {
+            Some(uuid) => return Listing::Id(uuid.to_string()),
+            // ProPresenter lists a copy it has not opened by its plain file name, with an empty id (measured, 19.0.1). An entry
+            // WITH the library tag and no id is one it is still loading: it is not counted as listed.
+            None if entry.name == stem => seen = true,
+            None => {}
+        }
+    }
+    if seen {
+        Listing::NoId
+    } else {
+        Listing::Absent
+    }
 }
 
 /// The id of the entry for a file in ProPresenter's listing of the named library.
@@ -1838,7 +2562,7 @@ pub(super) fn compare(
 }
 
 /// `"A"`, `"A" and "B"`, `"A", "B" and "C"`.
-fn quoted_names(names: &[String]) -> String {
+pub(super) fn quoted_names(names: &[String]) -> String {
     let quoted: Vec<String> = names.iter().map(|n| format!("\"{n}\"")).collect();
     match quoted.split_last() {
         Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
@@ -1848,14 +2572,42 @@ fn quoted_names(names: &[String]) -> String {
 }
 
 /// What a copy says that ProPresenter lists but has not opened and that could not be added any other way.
-pub(super) fn not_opened_text(name: &str, playlist: &str) -> String {
+pub(super) fn not_opened_text(name: &str, playlist: &str, library: &str) -> String {
     format!(
-        "ProPresenter has \"{name}\" in its Playback library but has not opened it yet. In ProPresenter click the Playback library, right-click it and choose Add to > \"{playlist}\", then press Try again."
+        "ProPresenter has \"{name}\" in its {library} but has not opened it yet. In ProPresenter click the {library}, right-click it and choose Add to > \"{playlist}\", then press Try again."
     )
 }
 
-/// The one sentence for copies ProPresenter lists in the Playback library but has not opened.
-fn not_opened_sentence(names: &[String], playlist: &str) -> String {
+/// What a song says that ProPresenter refuses to hold in a playlist because MultiTracks has not authorised it yet (BUILD-22C).
+/// StagePilot cannot change that: it is the person opening the song once in ProPresenter that makes it ask MultiTracks again.
+pub(super) fn not_authorised_text(name: &str) -> String {
+    format!(
+        "Not added: ProPresenter says \"{name}\" is not authorised by MultiTracks yet and refuses a playlist that holds it. In ProPresenter open the song once, then press Try again; the other songs were added."
+    )
+}
+
+/// The library a song of the plan is in, for ProPresenter's screen: a song that goes in as it is is in the Songs library, a copy
+/// is in the Playback library.
+pub(super) fn library_of(plan: &Plan, ref_id: &str) -> &'static str {
+    match plan.songs.iter().find(|s| s.ref_id == ref_id) {
+        Some(song) if song.action == SongAction::AsIs => SONGS_LIBRARY,
+        _ => PLAYBACK_LIBRARY,
+    }
+}
+
+/// `Playback library` / `Songs library` / `Playback and Songs libraries` for the sentence that names the songs and where to find them.
+fn libraries_words(plan: &Plan, names: &[(String, String)]) -> String {
+    let mut libraries: Vec<&str> = names.iter().map(|(r, _)| library_of(plan, r)).collect();
+    libraries.sort_unstable();
+    libraries.dedup();
+    match libraries.as_slice() {
+        [one] => format!("{one} library"),
+        _ => format!("{PLAYBACK_LIBRARY} and {SONGS_LIBRARY} libraries"),
+    }
+}
+
+/// The one sentence for songs ProPresenter lists in a library but has not opened.
+fn not_opened_sentence(names: &[String], playlist: &str, library: &str) -> String {
     let (it, they, right_click) = if names.len() == 1 {
         ("it", "it", format!("right-click {}", quoted_names(names)))
     } else {
@@ -1866,7 +2618,49 @@ fn not_opened_sentence(names: &[String], playlist: &str) -> String {
         )
     };
     format!(
-        "ProPresenter has {} in its Playback library but has not opened {it} yet, so {they} cannot go in the playlist from here. In ProPresenter click the Playback library, {right_click}, choose Add to > \"{playlist}\", then press Try again.",
+        "ProPresenter has {} in its {library} but has not opened {it} yet, so {they} cannot go in the playlist from here. In ProPresenter click the {library}, {right_click}, choose Add to > \"{playlist}\", then press Try again.",
         quoted_names(names)
     )
+}
+
+#[cfg(test)]
+mod log_tests {
+    use super::*;
+
+    struct Nobody;
+    impl Progress for Nobody {
+        fn event(&self, _: Event) {}
+    }
+
+    #[test]
+    fn every_step_of_the_job_is_written_to_the_log() {
+        let lines = crate::link::log_capture::capture(|| {
+            let run = Run::new(&Nobody);
+            run.say(
+                Some("11"),
+                Step::Playlist,
+                StepState::Note,
+                "\"Holy Forever (1)\": Added, but not moved: ProPresenter is not the front app, so nothing was clicked.",
+            );
+            run.say(
+                None,
+                Step::ReadBack,
+                StepState::Done,
+                "Read the playlist back.",
+            );
+        });
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].level, "INFO");
+        assert_eq!(lines[0].message, "presenter_link_add_step");
+        assert_eq!(lines[0].field("song"), Some("11"));
+        assert_eq!(lines[0].field("step"), Some("Playlist"));
+        assert_eq!(lines[0].field("state"), Some("Note"));
+        assert!(
+            lines[0].field("text").is_some_and(
+                |t| t.contains("Added, but not moved: ProPresenter is not the front app")
+            )
+        );
+        assert!(lines[0].field("elapsed_ms").is_some());
+        assert_eq!(lines[1].field("song"), Some(""));
+    }
 }

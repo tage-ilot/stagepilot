@@ -527,6 +527,137 @@ async fn a_song_without_a_duration_never_starts_a_timer() {
     }
 }
 
+/// What the rig showed (BUILD-22C): the timer failed while ProPresenter was stalled and stayed in `error` after it came back.
+async fn timer_in_error_with_propresenter_gone() -> (EventBus, StateStore, StateService) {
+    let (bus, store, service) = setup().await;
+    load(&bus, plan(&[("a", "Alpha", Some(240))])).await;
+    service.dispatch(ActionName::StartNext, "test").await;
+    bus.publish(new_event(
+        EventType::TimerFailed,
+        "propresenter",
+        EventPayload::Timer(TimerPayload {
+            message: Some("ProPresenter did not answer.".into()),
+            ..Default::default()
+        }),
+    ))
+    .await;
+    bus.publish(connection_event(
+        "propresenter",
+        ConnectionStatus::Disconnected,
+    ))
+    .await;
+    let state = store.snapshot();
+    assert_eq!(state.timer.status, TimerStatus::Error);
+    assert_eq!(state.propresenter_status, ConnectionStatus::Disconnected);
+    (bus, store, service)
+}
+
+async fn timer_status_within(store: &StateStore, wanted: TimerStatus) -> bool {
+    for _ in 0..100 {
+        if store.snapshot().timer.status == wanted {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    false
+}
+
+#[tokio::test]
+async fn a_timer_in_error_is_resumed_at_playbacks_position_when_propresenter_comes_back() {
+    use stagepilot_core::state_service::PlaybackNow;
+    let (bus, store, service) = timer_in_error_with_propresenter_gone().await;
+    service.set_playback_probe(Some(Arc::new(|| {
+        Some(PlaybackNow {
+            playing: true,
+            position_seconds: 42.0,
+        })
+    })));
+    bus.publish(connection_event(
+        "propresenter",
+        ConnectionStatus::Connected,
+    ))
+    .await;
+    assert!(timer_status_within(&store, TimerStatus::Running).await);
+    let timer = store.snapshot().timer;
+    assert_eq!(timer.position_seconds, Some(42.0));
+    assert_eq!(
+        timer.duration_seconds,
+        Some(198),
+        "240 s minus the 42 s already played"
+    );
+    assert!(timer.last_error.is_none());
+}
+
+#[tokio::test]
+async fn a_timer_in_error_becomes_stopped_when_nothing_plays_after_propresenter_comes_back() {
+    use stagepilot_core::state_service::PlaybackNow;
+    for probe in [
+        None,
+        Some(PlaybackNow {
+            playing: false,
+            position_seconds: 42.0,
+        }),
+    ] {
+        let (bus, store, service) = timer_in_error_with_propresenter_gone().await;
+        let stops = Arc::new(AtomicUsize::new(0));
+        let s = stops.clone();
+        bus.subscribe(Some(EventType::TimerStopRequested), move |_| {
+            let s = s.clone();
+            async move {
+                s.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+        });
+        service.set_playback_probe(probe.map(|now| {
+            Arc::new(move || Some(now)) as stagepilot_core::state_service::PlaybackProbe
+        }));
+        bus.publish(connection_event(
+            "propresenter",
+            ConnectionStatus::Connected,
+        ))
+        .await;
+        assert!(timer_status_within(&store, TimerStatus::Stopped).await);
+        for _ in 0..100 {
+            if stops.load(Ordering::SeqCst) > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            stops.load(Ordering::SeqCst),
+            1,
+            "the consumers are asked to stop too"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_timer_that_is_not_in_error_is_left_alone_when_propresenter_comes_back() {
+    use stagepilot_core::state_service::PlaybackNow;
+    let (bus, store, service) = setup().await;
+    load(&bus, plan(&[("a", "Alpha", Some(240))])).await;
+    service.dispatch(ActionName::StartNext, "test").await;
+    service.set_playback_probe(Some(Arc::new(|| {
+        Some(PlaybackNow {
+            playing: true,
+            position_seconds: 42.0,
+        })
+    })));
+    bus.publish(connection_event(
+        "propresenter",
+        ConnectionStatus::Disconnected,
+    ))
+    .await;
+    let before = store.snapshot().timer;
+    bus.publish(connection_event(
+        "propresenter",
+        ConnectionStatus::Connected,
+    ))
+    .await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(store.snapshot().timer, before);
+}
+
 #[tokio::test]
 async fn demo_events_cannot_impersonate_a_real_integration_connection() {
     let (bus, store, _service) = setup().await;

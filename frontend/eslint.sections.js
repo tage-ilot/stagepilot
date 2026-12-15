@@ -17,6 +17,12 @@ export const PAGE_FILES = [
   "src/components/PresenterLinkSection.tsx",
   "src/components/PresenterSongList.tsx",
   "src/components/AddSongsParts.tsx",
+  // Model context protocol access in the Backend page: the Copy prompt line, and MCP Preferences (Revoke MCP Access and two switches).
+  "src/components/ConnectAiLine.tsx",
+  "src/components/McpPreferences.tsx",
+  "src/components/ConnectAiEntry.tsx",
+  // The Allow screen web AI apps send people to.
+  "src/components/ConnectConsent.tsx",
 ];
 
 const USE = "Use the section templates (import from components/sections, see DESIGN.md 6.6)";

@@ -63,8 +63,11 @@ fn wanted(ref_id: &str, title: &str, position: u32, id: Option<u64>, names: &[&s
         title: title.to_string(),
         position,
         content_id: id,
+        content_type_id: None,
         key: Some("Eb".to_string()),
         sections: sections(names),
+        cues: Vec::new(),
+        follow: None,
         rental_expired: false,
         as_is: false,
         plan_name: None,
@@ -79,8 +82,11 @@ fn titled(ref_id: &str, title: &str, position: u32) -> WantedSong {
         title: title.to_string(),
         position,
         content_id: None,
+        content_type_id: None,
         key: None,
         sections: Vec::new(),
+        cues: Vec::new(),
+        follow: None,
         rental_expired: false,
         as_is: true,
         plan_name: None,
@@ -229,6 +235,218 @@ fn names_of(items: &[Value]) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn click_lead_in_shares_one_blank_slide_and_the_copy_is_reused() {
+    let rig = rig(Loading::Immediately);
+    let req = request(
+        &rig,
+        vec![wanted(
+            "1",
+            "Beta",
+            1,
+            Some(1002),
+            &["cLiCk", "Count Off", "Intro", "Intro", "Verse 1", "Chorus"],
+        )],
+        Place::End,
+    );
+    let plan = rig.engine.preview(&req).await.unwrap();
+    assert_eq!(
+        plan.songs[0].action,
+        SongAction::Copy,
+        "{:?}",
+        plan.songs[0].reason
+    );
+    let report = rig
+        .engine
+        .apply(&req, &plan.plan_id, &[], &Quiet, &Log::default())
+        .await
+        .unwrap();
+    assert_eq!(report.outcome, ApplyOutcome::Done);
+    let files = rig.host.files_of("Playback");
+    assert_eq!(files.len(), 1);
+    let copy = Song::read(&files[0].1).unwrap();
+    let selected = copy.selected_arrangement().unwrap();
+    assert_eq!(
+        copy.arrangement_group_names(selected),
+        ["", "Intro", "Intro", "Verse 1", "Chorus"]
+    );
+    let map = stagepilot_propresenter::follow::SongMap::from_song(&copy).unwrap();
+    let blank = &map.groups()[map.arrangement()[0]];
+    assert_eq!(blank.has_text, [false]);
+    let plan = rig.engine.preview(&req).await.unwrap();
+    assert_eq!(plan.songs[0].action, SongAction::Reuse);
+}
+
+/// Numbers of three real songs (no words), read on the real Playback 2026-12-12.
+const ANGELS_1212: &str = include_str!("fixtures/angels-1212.fixture.json");
+
+/// The real Angels (BUILD-25A): a `Click` of 4.068 s in front of everything and a cue list on the recording's clock (its first cue,
+/// 3.559 s, lies "inside" the Click's played 0 to 4.068 s). The song file is made up: the groups the real song has, one line each.
+fn angels_wanted() -> WantedSong {
+    use stagepilot_propresenter::follow::{prepare::SongInput, LyricCue, Section};
+    let v: Value = serde_json::from_str(ANGELS_1212).unwrap();
+    let rows = v["angels"]["sections"].as_array().unwrap();
+    let num = |row: &Value, i: usize| row[i].as_f64().unwrap();
+    let names: Vec<String> = rows
+        .iter()
+        .map(|r| r[0].as_str().unwrap().to_string())
+        .collect();
+    let cues: Vec<LyricCue> = v["angels"]["cues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| LyricCue {
+            time_s: c[0].as_f64().unwrap(),
+            slide: c[1].as_u64().unwrap() as u32,
+        })
+        .collect();
+    let mut song = wanted(
+        "30917515",
+        "Angels",
+        1,
+        Some(35441),
+        &names.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    song.cues = cues.iter().map(|c| c.slide).collect();
+    song.follow = Some(SongInput {
+        key: song.ref_id.clone(),
+        title: song.title.clone(),
+        playback_song_id: Some(30917515),
+        content_id: song.content_id,
+        sections: rows
+            .iter()
+            .map(|r| Section {
+                name: r[0].as_str().unwrap().to_string(),
+                start: num(r, 5),
+                end: num(r, 6),
+            })
+            .collect(),
+        original: rows
+            .iter()
+            .map(|r| Some((num(r, 1) + num(r, 3), num(r, 2) - num(r, 4))))
+            .collect(),
+        cues,
+    });
+    song
+}
+
+/// The file of Angels as ProPresenter has it: the song's groups (27 one-line slides), no blank Count Off.
+fn angels_file() -> Vec<u8> {
+    let groups: [(&str, usize); 11] = [
+        ("Intro", 1),
+        ("Verse 1", 4),
+        ("Chorus", 1),
+        ("Vamp", 1),
+        ("Verse 2", 4),
+        ("Interlude", 1),
+        ("Bridge", 6),
+        ("Verse 3", 4),
+        ("Chorus", 2),
+        ("Outro", 2),
+        ("Ending", 1),
+    ];
+    let mut built = SyntheticSong::new("Angels").id(35441).seed(0xA9E15000);
+    for (g, (name, slides)) in groups.iter().enumerate() {
+        let texts: Vec<String> = (0..*slides).map(|c| format!("g{g}c{c}")).collect();
+        let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+        built = built.group(name, &texts);
+    }
+    built
+        .arrangement("Full", &(0..groups.len()).collect::<Vec<_>>())
+        .selected(0)
+        .build()
+}
+
+#[tokio::test]
+async fn the_real_angels_with_an_opening_click_and_cues_on_the_recordings_clock_is_made_and_followed(
+) {
+    let host = Arc::new(
+        FakeHost::new()
+            .with_file("Songs", "Alpha.pro", &alpha())
+            .with_file("Songs", "Angels.pro", &angels_file()),
+    );
+    let rig = rig_from(host, Loading::Immediately);
+    let req = request(&rig, vec![angels_wanted()], Place::End);
+    let plan = rig.engine.preview(&req).await.unwrap();
+    let song = &plan.songs[0];
+    assert_eq!(song.action, SongAction::Copy, "{:?}", song.reason);
+    // The preview lets the song in; the Auto-Presenter verdict (the follower's own reading of the copy) says it can be followed.
+    assert!(
+        song.auto_presenter.works,
+        "{} {:?}",
+        song.auto_presenter.code, song.auto_presenter.text
+    );
+    let report = rig
+        .engine
+        .apply(&req, &plan.plan_id, &[], &Quiet, &Log::default())
+        .await
+        .unwrap();
+    assert_eq!(report.outcome, ApplyOutcome::Done);
+    let files = rig.host.files_of("Playback");
+    assert_eq!(files.len(), 1);
+    let copy = Song::read(&files[0].1).unwrap();
+    let names = copy.arrangement_group_names(copy.selected_arrangement().unwrap());
+    // One blank lead-in group for the Click and the Count Off together, then the song.
+    assert_eq!(names[0], "");
+    assert_eq!(names.iter().filter(|n| n.is_empty()).count(), 1);
+    assert_eq!(names[1], "Intro");
+}
+
+#[tokio::test]
+async fn click_is_blocked_after_lyrics_or_when_it_carries_a_cue() {
+    use stagepilot_propresenter::follow::{prepare::SongInput, LyricCue, Section};
+    let rig = rig(Loading::Immediately);
+    for (names, first_cue) in [
+        (["Count Off", "Intro", "Click", "Verse 1", "Chorus"], 11.0),
+        (["Click", "Count Off", "Intro", "Verse 1", "Chorus"], 1.0),
+    ] {
+        // Enough slide numbers to build a cue-based arrangement: it must not silently drop the invalid Click.
+        let mut song = wanted("1", "Beta", 1, Some(1002), &names);
+        song.cues = vec![1, 2, 3];
+        song.follow = Some(SongInput {
+            key: song.ref_id.clone(),
+            title: song.title.clone(),
+            playback_song_id: Some(1),
+            content_id: song.content_id,
+            sections: names
+                .iter()
+                .enumerate()
+                .map(|(i, name)| Section {
+                    name: (*name).into(),
+                    start: 10.0 * i as f64,
+                    end: 10.0 * (i + 1) as f64,
+                })
+                .collect(),
+            original: Vec::new(),
+            cues: vec![
+                LyricCue {
+                    time_s: first_cue,
+                    slide: 1,
+                },
+                LyricCue {
+                    time_s: 31.0,
+                    slide: 2,
+                },
+                LyricCue {
+                    time_s: 41.0,
+                    slide: 3,
+                },
+            ],
+        });
+        let plan = rig
+            .engine
+            .preview(&request(&rig, vec![song], Place::End))
+            .await
+            .unwrap();
+        assert_eq!(plan.songs[0].action, SongAction::Blocked, "{names:?}");
+        assert!(plan.songs[0]
+            .reason
+            .as_deref()
+            .unwrap_or_default()
+            .contains("Click"));
+    }
+}
+
+#[tokio::test]
 async fn a_copy_is_planned_for_a_song_that_is_in_songs_and_nothing_is_written() {
     let rig = rig(Loading::Immediately);
     let req = request(
@@ -288,6 +506,134 @@ async fn a_copy_is_planned_for_a_song_that_is_in_songs_and_nothing_is_written() 
         rig.engine.preview(&req).await.unwrap().plan_id,
         plan.plan_id
     );
+}
+
+#[tokio::test]
+async fn a_song_with_cues_gets_an_arrangement_built_from_them_and_the_preview_says_so() {
+    let rig = rig(Loading::Immediately);
+    // Alpha: 0 Count Off, 1 Intro, 2 Verse 1, 3 Chorus, 4 Bridge, one slide each. The cues play Verse 1, Chorus, Bridge, Chorus and
+    // slide 1 (the Intro's, cued although Playback's sections have no Intro).
+    let mut song = wanted(
+        "11",
+        "Alpha",
+        1,
+        Some(1001),
+        &["Count Off", "Verse 1", "Chorus", "Bridge", "Chorus"],
+    );
+    song.cues = vec![2, 3, 4, 3, 1];
+    let req = request(&rig, vec![song], worship());
+    let plan = rig.engine.preview(&req).await.unwrap();
+    let plan_song = &plan.songs[0];
+    assert_eq!(plan_song.action, SongAction::Copy);
+    assert!(
+        plan_song.notes.iter().any(|n| n
+            .contains("built from Playback's lyric cues, not from the section names: 5 entries")),
+        "{:?}",
+        plan_song.notes
+    );
+    assert_eq!(
+        plan_song
+            .mapping
+            .iter()
+            .map(|m| m.group.clone().unwrap_or_default())
+            .collect::<Vec<_>>(),
+        ["", "Verse 1", "Chorus", "Bridge", "Chorus"]
+    );
+    // No cues: the names decide, with no such note.
+    let names = request(
+        &rig,
+        vec![wanted(
+            "11",
+            "Alpha",
+            1,
+            Some(1001),
+            &["Count Off", "Intro", "Verse 1", "Chorus"],
+        )],
+        worship(),
+    );
+    let plan = rig.engine.preview(&names).await.unwrap();
+    assert!(plan.songs[0]
+        .notes
+        .iter()
+        .all(|n| !n.contains("lyric cues")));
+}
+
+#[tokio::test]
+async fn the_copy_made_for_a_song_with_cues_plays_the_cue_sequence() {
+    let rig = rig(Loading::Immediately);
+    let mut song = wanted(
+        "11",
+        "Alpha",
+        1,
+        Some(1001),
+        &["Count Off", "Verse 1", "Chorus", "Bridge", "Chorus"],
+    );
+    song.cues = vec![2, 3, 4, 3, 1];
+    let req = request(&rig, vec![song], worship());
+    let plan = rig.engine.preview(&req).await.unwrap();
+    let done = rig
+        .engine
+        .apply(&req, &plan.plan_id, &[], &Quiet, &Log::default())
+        .await
+        .unwrap();
+    assert_eq!(done.outcome, ApplyOutcome::Done, "{done:#?}");
+    let files = rig.host.files_of("Playback");
+    assert_eq!(files.len(), 1);
+    let copy = stagepilot_propresenter::pro_file::Song::read(&files[0].1).unwrap();
+    let selected = copy.selected_arrangement().unwrap();
+    assert_eq!(selected.name, "Playback");
+    assert_eq!(
+        copy.arrangement_group_names(selected),
+        ["", "Verse 1", "Chorus", "Bridge", "Chorus"]
+    );
+}
+
+#[tokio::test]
+async fn an_item_that_is_not_a_song_is_a_plain_row_even_when_a_song_has_its_number_and_the_rest_is_applied(
+) {
+    let rig = rig(Loading::Immediately);
+    // Playback's soundbed has content id 1001, which is also the MultiTracks number of Alpha in ProPresenter: the type says it is
+    // not a song, so Alpha is NOT copied for it.
+    let mut soundbed = wanted("21", "Soft Piano Soundbed", 1, Some(1001), &["Intro"]);
+    soundbed.content_type_id = Some(33);
+    let song = wanted("22", "Beta", 2, Some(1002), &["Intro", "Verse 1", "Chorus"]);
+    let req = request(&rig, vec![soundbed, song], worship());
+    let plan = rig.engine.preview(&req).await.unwrap();
+    assert_eq!(plan.songs[0].action, SongAction::NotASong);
+    assert_eq!(plan.songs[0].file, None);
+    assert_eq!(plan.songs[0].content_type_id, Some(33));
+    assert_eq!(plan.songs[1].action, SongAction::Copy);
+    assert_eq!((plan.stuck, plan.needs_choice, plan.to_add), (0, 0, 1));
+    assert!(plan.can_apply);
+    // Nothing needs to be left out: the plain row is no failure and no pick, and the song is added.
+    let report = rig
+        .engine
+        .apply(&req, &plan.plan_id, &[], &Quiet, &Log::default())
+        .await
+        .unwrap();
+    assert_eq!(report.outcome, ApplyOutcome::Done, "{report:#?}");
+    assert_eq!(
+        report.songs[0].text,
+        "Playback item, not a song: nothing to import."
+    );
+    assert_eq!(
+        report.songs[0].status,
+        stagepilot_propresenter::link::add_songs::SongStatus::Skipped
+    );
+    let files: Vec<String> = rig
+        .host
+        .files_of("Playback")
+        .into_iter()
+        .map(|(n, _)| n)
+        .collect();
+    assert_eq!(files, ["Beta (1).pro"], "no copy was made for the soundbed");
+    // Alone it is nothing to add.
+    let mut only = wanted("21", "Soft Piano Soundbed", 1, Some(1001), &["Intro"]);
+    only.content_type_id = Some(12);
+    let req = request(&rig, vec![only], worship());
+    let plan = rig.engine.preview(&req).await.unwrap();
+    assert_eq!(plan.songs[0].action, SongAction::NotASong);
+    assert!(!plan.can_apply);
 }
 
 #[tokio::test]
@@ -421,6 +767,36 @@ async fn a_song_not_in_propresenter_is_imported_then_copied_when_it_can_be() {
     );
     assert_eq!(song.file.as_deref(), Some("New Song (feat Someone) (1)"));
     assert!(plan.can_import);
+    // An item Playback gives a content type that is not a song's (a soundbed) has no MultiTracks song number: Search would find
+    // another song, so nothing is offered, and the reason says why in plain words.
+    let mut soundbed = wanted("1", "Soft Piano Soundbed", 1, Some(70), &["Intro"]);
+    soundbed.content_type_id = Some(30);
+    let plan = rig
+        .engine
+        .preview(&request(&rig, vec![soundbed], Place::End))
+        .await
+        .unwrap();
+    let song = &plan.songs[0];
+    assert_eq!(song.action, SongAction::NotASong);
+    assert_eq!(song.content_type_id, Some(30));
+    assert!(
+        !song.action.is_stuck(),
+        "a plain row, never a pick or a failure"
+    );
+    assert_eq!(
+        song.reason.as_deref(),
+        Some("Playback item, not a song: nothing to import.")
+    );
+    // Only a MultiTracks song (26) and an unknown type are offered an import: the other types measured (12 click tracks, 33
+    // soundbeds, 13, 18 and 44 others) are not songs.
+    for kind in [Some(26), None] {
+        assert!(!stagepilot_propresenter::link::add_songs::not_a_song(kind));
+    }
+    for kind in [12, 13, 18, 30, 32, 33, 44] {
+        assert!(stagepilot_propresenter::link::add_songs::not_a_song(Some(
+            kind
+        )));
+    }
     // A title that another song already has is imported under another name.
     let plan = rig
         .engine
@@ -1212,6 +1588,89 @@ async fn a_file_that_loads_only_after_the_library_is_selected_is_waited_for() {
         .texts()
         .iter()
         .any(|t| t.contains("Selected the Playback library on screen")));
+}
+
+/// BUILD-16: `select_library` says why it could not click (the permission macOS stopped honouring, the closed window); the job's note
+/// carries that reason instead of only "could not select".
+#[tokio::test]
+async fn the_reason_the_library_could_not_be_selected_reaches_the_job() {
+    for (detail, shown) in [
+        (
+            Some("The library row was not found on screen (step \"find the library row\": The Playback row is not on screen.)."),
+            "The Playback row is not on screen.",
+        ),
+        (None, "StagePilot could not select the Playback library on screen."),
+    ] {
+        let rig = rig(Loading::AfterSelect);
+        rig.host.set_select_tries(false);
+        rig.host.set_select_detail(detail);
+        let req = request(
+            &rig,
+            vec![wanted("1", "Alpha", 1, Some(1001), &["Intro"])],
+            Place::End,
+        );
+        let plan = rig.engine.preview(&req).await.unwrap();
+        let log = Log::default();
+        let _ = rig
+            .engine
+            .apply(&req, &plan.plan_id, &[], &Quiet, &log)
+            .await;
+        let texts = log.texts();
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.starts_with("StagePilot could not select the Playback library on screen") && t.contains(shown)),
+            "{shown}: {texts:#?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_refused_write_names_old_unopened_and_missing_id_playlist_entries() {
+    use stagepilot_propresenter::link::add_songs::{Step, StepState};
+    let mut rig = rig(Loading::Immediately);
+    let uuid = stagepilot_propresenter::link::api::fake::entry_uuid("Songs", "Alpha.pro");
+    rig.api.unopen("Songs", "Alpha");
+    let old = vec![
+        FakeApi::header_item("Worship", 0.2),
+        FakeApi::presentation_item(&uuid, "Alpha", "Full", 5.0),
+        FakeApi::presentation_item("", "Old copy without an ID", "Playback", 5.0),
+    ];
+    rig.playlist = rig.api.add_playlist("Old setlist", None, old);
+    let before = rig.api.stored(&rig.playlist);
+    let req = request(
+        &rig,
+        vec![wanted("1", "Beta", 1, Some(1002), &["Intro"])],
+        Place::End,
+    );
+    let plan = rig.engine.preview(&req).await.unwrap();
+    let log = Log::default();
+    let report = rig
+        .engine
+        .apply(&req, &plan.plan_id, &[], &Quiet, &log)
+        .await
+        .unwrap();
+    assert_eq!(report.outcome, ApplyOutcome::PlaylistRefused);
+    assert!(
+        report
+            .message
+            .contains("ProPresenter has not opened: \"Alpha\"."),
+        "{}",
+        report.message
+    );
+    assert!(report
+        .message
+        .contains("did not give a usable presentation ID for: \"Old copy without an ID\"."));
+    assert!(log
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|e| e.step == Step::Playlist
+            && e.state == StepState::Failed
+            && e.text == report.message));
+    assert!(rig.host.screen_adds().is_empty());
+    assert_eq!(rig.api.stored(&rig.playlist), before);
 }
 
 #[tokio::test]

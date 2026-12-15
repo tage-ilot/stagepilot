@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { addSong, guess, report, result } from "../test/propresenterLinkFixtures";
 import {
-  backupName, canTryAgain, CHANGE_FILE, END_OF_PLAYLIST, fileLabels, fileWords, guessAnnouncement, guessLine, guessNote, IMPORT_SONGS, IMPORTING, isStuck, mappingLines, neighbours,
+  autoPresenterWords, backupName, canTryAgain, CHANGE_FILE, END_OF_PLAYLIST, fileLabels, fileWords, guessAnnouncement, guessLine, guessNote, IMPORT_SONGS, IMPORTING, isStuck, mappingLines, neighbours,
   orderWords, ordinal, OUTCOME, playlistLabel, presenterSummary, resultCounts, selectedWords, usingPhrase, SONG_STATUS, songSentence, STEP_STATE, STEP_WORDS, stuckReason, twoHeadersLine,
 } from "./addSongsWording";
 
@@ -83,7 +83,7 @@ describe("the playlist side", () => {
 describe("the job and its result", () => {
   it("has words for every step, step state, song status and outcome", () => {
     for (const step of ["check", "backup", "library", "import", "copy", "load", "playlist", "read_back"] as const) expect(STEP_WORDS[step]).toBeTruthy();
-    for (const state of ["running", "done", "failed", "note"] as const) expect(STEP_STATE[state].word && STEP_STATE[state].mark).toBeTruthy();
+    for (const state of ["running", "done", "failed", "skipped", "note"] as const) expect(STEP_STATE[state].word && STEP_STATE[state].mark).toBeTruthy();
     for (const status of ["added", "already_there", "skipped", "failed", "not_tried", "not_loaded"] as const) expect(SONG_STATUS[status].word && SONG_STATUS[status].mark).toBeTruthy();
     for (const outcome of ["done", "done_with_differences", "needs_library_open", "stopped", "song_playing", "live_on_screen", "playlist_refused", "playlist_failed", "backup_failed", "not_reachable", "nothing_to_do"] as const) {
       expect(OUTCOME[outcome].heading).toBeTruthy();
@@ -241,5 +241,13 @@ describe("the Presenter Link's header line", () => {
       expect(text).not.toMatch(/\.$/);
       expect(text.length).toBeLessThanOrEqual(30);
     }
+  });
+});
+
+describe("review of #453: a song that is imported first", () => {
+  it("is not called unavailable before its copy exists", () => {
+    expect(
+      autoPresenterWords({ works: false, code: "checked_after_import", text: "Checked after the import", advice: null }),
+    ).toBe("Auto-Presenter: checked after the song is imported");
   });
 });

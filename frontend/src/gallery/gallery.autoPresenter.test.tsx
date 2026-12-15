@@ -21,7 +21,7 @@ describe("the Auto-Presenter states", { timeout: 120000 }, () => {
   it("lists every state, as the task names them", () => {
     draw();
     const ids = Array.from(document.querySelectorAll('[data-group="auto-presenter"] [data-sample]')).map((node) => node.getAttribute("data-sample")?.replace("auto-presenter-", ""));
-    expect(ids).toEqual(["off", "starts-folded", "following", "folded", "held", "paused", "no-cues", "mismatch", "aligned", "not-authorised", "not-followed", "locked-library", "locked-keychain", "locked-link", "waiting", "timing-changed", "timing", "timing-error"]);
+    expect(ids).toEqual(["off", "starts-folded", "following", "folded", "held", "paused", "no-cues", "mismatch", "aligned", "repaired", "not-authorised", "not-followed", "locked-library", "locked-keychain", "locked-link", "waiting", "timing-changed", "timing", "timing-error"]);
   });
 
   it("a song MultiTracks has not authorised: a warning chip and one sentence on its row, the song still followed", async () => {
@@ -62,16 +62,29 @@ describe("the Auto-Presenter states", { timeout: 120000 }, () => {
 
   it("no cues, mismatch, aligned: the exact words, and the sentence that names the template", async () => {
     draw();
-    await waitFor(() => expect(chips("no-cues")).toEqual(["No cues: following by bars", "No cues: following by bars", "Following by Playback cues", "No cues: following by bars"]), WAIT);
+    await waitFor(() => expect(chips("no-cues")).toEqual(["Not available: Playback has no lyric cues for this song", "Not available: Playback has no lyric cues for this song", "Following by Playback cues", "Not available: Playback has no lyric cues for this song"]), WAIT);
     expect(within(sample("no-cues")).queryAllByTestId("follow-song-no-cues")).toHaveLength(0);
     expect(within(sample("no-cues")).getAllByTestId("follow-song-chip")).toHaveLength(4);
     const fixes = within(sample("no-cues")).getAllByTestId("follow-song-fix").map((fix) => fix.textContent);
-    expect(fixes[0]).toContain("Edit, the \u201C...\u201D on the song, MIDI OUT, Lyrics Bus, ProPresenter 1 Line Template, Update");
-    expect(fixes[1]).toContain("Lyrics Bus, ProPresenter 2 Line Template, Update");
-    expect(fixes[2]).toContain("Lyrics Bus, a ProPresenter Line Template that matches the file, Update");
-    await waitFor(() => expect(chips("mismatch")).toEqual(["Cues do not match the file (cues go to slide 30, file has 54 cues)", "Arrangement was changed in ProPresenter", "Not in the ProPresenter playlist", "Following by Playback cues"]), WAIT);
+    expect(fixes[0]).toContain("Lyrics Bus, and choose a ProPresenter 1 Line Template");
+    expect(fixes[1]).toContain("Lyrics Bus, and choose the ProPresenter 2 Line Template");
+    expect(fixes[2]).toContain("Lyrics Bus, and choose a ProPresenter Line Template that matches the file");
+    await waitFor(() => expect(chips("mismatch")).toEqual(["Not available: the cues do not match the file (cues go to slide 30, file has 54 cues)", "Arrangement was changed in ProPresenter", "Not in the ProPresenter playlist", "Following by Playback cues"]), WAIT);
     expect(within(sample("mismatch")).getByTestId("follow-song-fix")).toHaveTextContent("ProPresenter 2 Line Template");
     await waitFor(() => expect(chips("aligned")[1]).toBe("Following by Playback cues, aligned with extra slides (check the first slide of Verse 1)"), WAIT);
+  });
+
+  it("repaired: the chip says what was done to the cues, in brackets, with a ! mark and no template tip", async () => {
+    draw();
+    await waitFor(() => expect(chips("repaired")).toEqual([
+      "Following by Playback cues",
+      "Following by Playback cues (4 cues of a cut section skipped)",
+      "Following by Playback cues (the cues were made while this song was not loaded in Playback: times repaired; 1 cue of a cut section skipped)",
+      "Following by Playback cues",
+    ]), WAIT);
+    const marks = within(sample("repaired")).getAllByTestId("follow-song-chip").map((chip) => chip.textContent?.charAt(0));
+    expect(marks).toEqual(["\u2713", "!", "!", "\u2713"]);
+    expect(within(sample("repaired")).queryAllByTestId("follow-song-fix")).toHaveLength(0);
   });
 
   it("locked: visibly locked with ONE reason; a switch saved as on says Waiting for ... and claims nothing", async () => {
