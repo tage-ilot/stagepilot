@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [2.47.2-rc.1] - 2026-12-14
+
 ### Fixed
 
 - StagePilot now opens added songs in ProPresenter even while a camera input is showing, so the Auto-Presenter can find the playlist without someone clicking a song by hand.
