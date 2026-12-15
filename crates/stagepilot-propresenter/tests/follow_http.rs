@@ -88,18 +88,6 @@ async fn focused_item_reads_only_the_focused_playlist_endpoint() {
 }
 
 #[tokio::test]
-async fn selection_requires_a_known_state_for_every_layer() {
-    let (base, _) = serve(vec![(
-        "/v1/status/layers",
-        200,
-        r#"{"slide":false,"media":false,"announcements":false,"props":false,"messages":false,"video_input":false}"#,
-    )]);
-    let api = HttpApi::at(&base);
-    assert!(api.layers().await.unwrap().on_screen().is_empty());
-    assert_eq!(api.all_layers().await, Err(ApiError::Unreadable));
-}
-
-#[tokio::test]
 async fn where_it_is_is_read_from_the_three_answers() {
     let (base, _) = serve(vec![
         (

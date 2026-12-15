@@ -34,6 +34,12 @@
 - The note "Remote Access needs to be turned on to use this over the internet." now also shows when StagePilot cannot read Remote Access (for example on a server that has no Remote Access set up).
 - Web AI apps: one app can no longer hold all ten places in the waiting list (its new question replaces its old one), a flood of wrong codes can no longer stop a real app from renewing its access (the limit now only caps what failures write down, plus a fair share for each source behind the tunnel), and an app that sends the same renewal again right after a lost answer is turned away without being cut off.
 
+## [2.47.2-rc.1] - 2026-12-14
+
+### Fixed
+
+- StagePilot now opens added songs in ProPresenter even while a camera input is showing, so the Auto-Presenter can find the playlist without someone clicking a song by hand.
+
 ## [2.47.1] - 2026-12-13
 
 StagePilot 2.47.1 lets the Auto-Presenter follow two more kinds of real songs, one with an opening Playback Click (Angels) and one whose cues run past the end of its arrangement (Holy), names the real reason when a song cannot be followed, and makes adding a song through ProPresenter's screen on the same Mac much faster.

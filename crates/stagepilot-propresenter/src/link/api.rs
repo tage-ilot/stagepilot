@@ -182,13 +182,6 @@ pub fn parse_layers(value: &Value) -> Option<Layers> {
     })
 }
 
-// Selection requires every layer's state. The existing add still accepts servers that omit camera/audio.
-fn parse_all_layers(value: &Value) -> Option<Layers> {
-    value.get("video_input")?.as_bool()?;
-    value.get("audio")?.as_bool()?;
-    parse_layers(value)
-}
-
 /// An id that is safe to put in a path.
 pub fn plain_id(id: &str) -> Result<&str, ApiError> {
     if id.is_empty() || id.len() > 80 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
@@ -215,10 +208,7 @@ pub trait ProPresenterApi: Send + Sync {
     async fn library(&self, id: &str) -> Result<Vec<LibraryEntry>, ApiError>;
     /// `GET /v1/status/layers`: what is on ProPresenter's outputs right now.
     async fn layers(&self) -> Result<Layers, ApiError>;
-    /// Like `layers`, but fail closed if the response omits video input or audio.
-    async fn all_layers(&self) -> Result<Layers, ApiError> {
-        self.layers().await
-    }
+
     /// `GET /v1/playlist/active`: the playlist and item last triggered on the presentation layer; `None` when there is none.
     async fn active_playlist(&self) -> Result<Option<ActivePlaylist>, ApiError>;
     /// `GET /v1/playlist/focused`: the playlist and item that are selected in ProPresenter's window; `None` when there is none.
@@ -514,10 +504,6 @@ impl ProPresenterApi for HttpApi {
 
     async fn layers(&self) -> Result<Layers, ApiError> {
         parse_layers(&self.get("/v1/status/layers").await?).ok_or(ApiError::Unreadable)
-    }
-
-    async fn all_layers(&self) -> Result<Layers, ApiError> {
-        parse_all_layers(&self.get("/v1/status/layers").await?).ok_or(ApiError::Unreadable)
     }
 
     async fn active_playlist(&self) -> Result<Option<ActivePlaylist>, ApiError> {
