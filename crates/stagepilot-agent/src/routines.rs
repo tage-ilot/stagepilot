@@ -247,6 +247,7 @@ pub(crate) fn note(db: &Connection, proposal_id: &str) -> rusqlite::Result<Optio
     .optional()
 }
 
+/// "Allow agentic routines": OFF until a person switches it on.
 pub(crate) fn global_on(db: &Connection) -> bool {
     db.query_row(
         "SELECT value FROM agent_state WHERE key='routines_global'",
@@ -256,7 +257,7 @@ pub(crate) fn global_on(db: &Connection) -> bool {
     .optional()
     .ok()
     .flatten()
-    .is_none_or(|v| v != "0")
+    .is_some_and(|v| v == "1")
 }
 
 pub(crate) fn auto_unseen(db: &Connection) -> rusqlite::Result<i64> {

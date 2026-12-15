@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../api";
-import { AllowMcpActions, ALLOW_LABEL, ALLOW_LINE, type McpActionsApi } from "./AllowMcpActions";
+import { AllowMcpActions, ALLOW_LABEL, type McpActionsApi } from "./AllowMcpActions";
 import { ConnectAiEntry } from "./ConnectAiEntry";
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
@@ -15,15 +15,12 @@ function fakes(enabled = false) {
 const control = () => screen.getByRole("switch", { name: ALLOW_LABEL });
 
 describe("Allow MCP actions", () => {
-  it("has the exact words: the label, and ONE line that is the only text near it that mentions asking", async () => {
+  it("has the exact label and no description line", async () => {
     render(<AllowMcpActions api={fakes()} />);
     await waitFor(() => expect(control()).toBeEnabled());
     expect(ALLOW_LABEL).toBe("Allow MCP actions");
-    expect(ALLOW_LINE).toBe("When on, changes your AI asks for happen at once, without asking you first. Off by default.");
     const box = screen.getByTestId("allow-mcp-actions");
-    expect(box).toHaveTextContent(ALLOW_LINE);
-    expect(box.textContent).toBe(ALLOW_LABEL + ALLOW_LINE);
-    expect(control()).toHaveAccessibleDescription(ALLOW_LINE);
+    expect(box.textContent).toBe(ALLOW_LABEL);
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
   });
 
@@ -134,5 +131,15 @@ describe("Allow MCP actions", () => {
     expect(copy.compareDocumentPosition(control()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(control().compareDocumentPosition(fold) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(fold).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("draws one thin outline around the whole section: Copy prompt, the switch and the MCP Preferences fold", async () => {
+    render(<ConnectAiEntry actionsApi={fakes()} />);
+    const outline = screen.getByTestId("connect-ai-entry");
+    expect(outline).toHaveClass("border", "border-edge", "rounded-ds-lg");
+    expect(outline).toContainElement(screen.getByRole("button", { name: "Copy prompt" }));
+    expect(outline).toContainElement(screen.getByRole("button", { name: "MCP Preferences" }));
+    await waitFor(() => expect(control()).toBeEnabled());
+    expect(outline).toContainElement(control());
   });
 });

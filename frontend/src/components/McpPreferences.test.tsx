@@ -32,8 +32,10 @@ describe("MCP Preferences", () => {
     expect(within(box).getAllByRole("switch").map((s) => s.closest("label")?.textContent)).toEqual(["Allow persistent local context", "Allow agentic routines"]);
     expect(within(box).queryAllByRole("textbox")).toEqual([]);
     expect(within(box).queryByRole("button", { name: /save/i })).not.toBeInTheDocument();
-    expect(box).toHaveTextContent("stays on this computer and is never sent anywhere");
-    expect(box).toHaveTextContent("When off, saved routines always wait for you.");
+    expect(box.textContent).toBe("Allow persistent local contextAllow agentic routinesRevoke MCP Access");
+    const order = within(box).getAllByRole("button").concat(within(box).getAllByRole("switch"));
+    expect(within(box).getAllByRole("switch")[1]!.compareDocumentPosition(within(box).getByRole("button", { name: "Revoke MCP Access" })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(order.length).toBe(3);
   });
 
   it("reads each switch's value when it opens", async () => {

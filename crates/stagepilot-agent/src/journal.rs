@@ -450,8 +450,7 @@ pub(crate) fn migrate_v4(tx: &Connection) -> rusqlite::Result<()> {
     )
 }
 
-/// Learning is ON once any AI access exists (a token was ever made) and OFF before, until a person
-/// chooses.
+/// Learning is ON until a person switches it off ("Allow persistent local context" defaults to on).
 fn learning_on(db: &Connection) -> bool {
     match db
         .query_row(
@@ -462,12 +461,7 @@ fn learning_on(db: &Connection) -> bool {
         .optional()
     {
         Ok(Some(value)) => value == "1",
-        Ok(None) => db
-            .query_row("SELECT EXISTS(SELECT 1 FROM tokens)", [], |r| {
-                r.get::<_, i64>(0)
-            })
-            .map(|n| n == 1)
-            .unwrap_or(false),
+        Ok(None) => true,
         Err(_) => false,
     }
 }
@@ -985,16 +979,9 @@ mod tests {
     }
 
     #[test]
-    fn learning_defaults_off_until_a_token_exists_then_follows_the_switch() {
+    fn learning_defaults_on_then_follows_the_switch() {
         let store = Store::open(None).unwrap();
-        assert!(!store.learning());
-        assert!(!manual(
-            &store,
-            100,
-            AUTO_PRESENTER,
-            json!({"enabled":true}),
-            20_800
-        ));
+        assert!(store.learning());
         with_token(&store);
         assert!(store.learning());
         assert!(manual(

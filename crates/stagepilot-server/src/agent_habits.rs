@@ -334,7 +334,7 @@ async fn suggest(
             return Ok(json!({
                 "learning": "off",
                 "candidates": [],
-                "not_enough_history": "Learning from setups is switched off. Ask the user what they want, then propose it.",
+                "not_enough_history": "Learning from setups is switched off ('Allow persistent local context' under MCP Preferences in StagePilot). Ask the user what they want, or ask them to turn it on.",
             }));
         }
         let rows = store.journal_rows(now_ts)?;

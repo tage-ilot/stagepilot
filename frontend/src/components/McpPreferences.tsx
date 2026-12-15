@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { agentText } from "../agentAccess";
 import { agentAdmin, ApiError } from "../api";
 import { connectPrompt } from "../connectAiPrompt";
@@ -42,8 +42,6 @@ export function McpPreferences({ api = agentAdmin, webApi = agentAdmin, remote =
   /** For the gallery: start with the Revoke MCP Access question showing. */
   defaultAsking?: boolean;
 }) {
-  const learnNote = useId();
-  const routinesNote = useId();
   const [learning, setLearning] = useState<boolean | null>(null);
   const [routines, setRoutines] = useState<boolean | null>(null);
   const [asking, setAsking] = useState(defaultAsking);
@@ -94,6 +92,16 @@ export function McpPreferences({ api = agentAdmin, webApi = agentAdmin, remote =
 
   return <div className="space-y-4" data-testid="mcp-preferences">
     <SettingsSection aria-label="MCP Preferences controls" columns="single" divided testId="mcp-controls">
+      <Switch label="Allow persistent local context" disabled={busy || learning === null} checked={learning ?? false}
+        onChange={(event) => {
+          const enabled = event.target.checked;
+          void run(async () => { const saved = await api.setLearning(enabled); if (alive.current) setLearning(saved.learning); }, "Couldn't change that. Try again.");
+        }} />
+      <Switch label="Allow agentic routines" disabled={busy || routines === null} checked={routines ?? false}
+        onChange={(event) => {
+          const enabled = event.target.checked;
+          void run(async () => { const saved = await api.setRoutinesGlobal(enabled); if (alive.current) setRoutines(saved.global); }, "Couldn't change that. Try again.");
+        }} />
       {!asking && <ActionRow>
         <Button type="button" variant="secondary" disabled={busy} onClick={() => { setNotice(""); setError(""); setAsking(true); }}>Revoke MCP Access</Button>
       </ActionRow>}
@@ -101,18 +109,6 @@ export function McpPreferences({ api = agentAdmin, webApi = agentAdmin, remote =
         <Button type="button" variant="secondary" disabled={busy} onClick={() => setAsking(false)}>Cancel</Button>
         <Button type="button" variant="destructive" disabled={busy} onClick={() => void run(revoke, "Couldn't revoke MCP access. Nothing was changed. Try again.")}>Revoke MCP Access</Button>
       </ActionRow>}>{REVOKE_QUESTION}</SectionNotice>}
-      <Switch label="Allow persistent local context" aria-describedby={learnNote} disabled={busy || learning === null} checked={learning ?? false}
-        onChange={(event) => {
-          const enabled = event.target.checked;
-          void run(async () => { const saved = await api.setLearning(enabled); if (alive.current) setLearning(saved.learning); }, "Couldn't change that. Try again.");
-        }} />
-      <SectionNotice id={learnNote} tone="info" variant="line" quiet>What StagePilot notices about how you set things up stays on this computer and is never sent anywhere.</SectionNotice>
-      <Switch label="Allow agentic routines" aria-describedby={routinesNote} disabled={busy || routines === null} checked={routines ?? false}
-        onChange={(event) => {
-          const enabled = event.target.checked;
-          void run(async () => { const saved = await api.setRoutinesGlobal(enabled); if (alive.current) setRoutines(saved.global); }, "Couldn't change that. Try again.");
-        }} />
-      <SectionNotice id={routinesNote} tone="info" variant="line" quiet>When off, saved routines always wait for you.</SectionNotice>
     </SettingsSection>
     {byHand !== null && <PromptByHand text={byHand} writeText={writeText} onHide={clearByHand}
       onCopied={() => { if (alive.current) { clearByHand(); setNotice(REVOKED_AND_COPIED); } }}

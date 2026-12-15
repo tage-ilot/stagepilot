@@ -38,6 +38,15 @@ fn routines_off_answer() -> Value {
     })
 }
 
+fn both_off_answer() -> Value {
+    json!({
+        "started": false, "mcp_actions": "off", "agentic_routines": "off",
+        "message": BOTH_OFF_MESSAGE,
+    })
+}
+
+const BOTH_OFF_MESSAGE: &str = "Two switches are off in StagePilot. Ask the user to turn on 'Allow MCP actions' under Model context protocol access and 'Allow agentic routines' under MCP Preferences, then try again.";
+
 const ROUTINES_OFF_MESSAGE: &str = "Agentic routines are switched off in StagePilot. Ask the user to turn on 'Allow agentic routines' under MCP Preferences, then try again.";
 
 pub(crate) fn specs() -> Vec<ToolSpec> {
@@ -108,7 +117,8 @@ pub(crate) async fn act(
                 return Err(ToolError::Rejected("That is not a routine id.".into()));
             }
             if !store.mcp_actions().map_err(unavailable)? {
-                return Ok(off_answer());
+                // Say every switch that is missing at once, so the user is asked once.
+                return Ok(if store.routines_global() { off_answer() } else { both_off_answer() });
             }
             if !store.routines_global() {
                 return Ok(routines_off_answer());

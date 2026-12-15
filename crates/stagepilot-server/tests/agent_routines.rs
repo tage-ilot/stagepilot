@@ -93,7 +93,7 @@ impl Env {
     }
 
     /// Make an access. It also switches "Allow MCP actions" ON (the tests here are about what a request does while it
-    /// is on); "Allow agentic routines" is on by default. The tests about a switch being off turn it off themselves.
+    /// is on) and "Allow agentic routines" too (both are off by default). The tests about a switch being off turn it off themselves.
     async fn mint(&self, name: &str, scope: &str) -> String {
         let on = self
             .human(
@@ -103,6 +103,14 @@ impl Env {
             )
             .await;
         assert_eq!(on.status, 200, "{}", on.raw);
+        let routines = self
+            .human(
+                "PUT",
+                &format!("{ADMIN}/routines/global"),
+                Some(json!({"enabled": true})),
+            )
+            .await;
+        assert_eq!(routines.status, 200, "{}", routines.raw);
         let reply = self
             .human("POST", TOKENS, Some(json!({"name": name, "scope": scope})))
             .await;

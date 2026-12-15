@@ -314,6 +314,9 @@ struct Capabilities<'a> {
     connections: &'a [Capability],
     habits: Habits,
     routines: Routines,
+    /// Plain sentences for each of the person's switches that is off and matters here (empty when none): which
+    /// switch, where it is, and what it lets you do. Only the person can turn a switch on.
+    turn_on_hints: Vec<&'static str>,
     agent_cannot_do: [&'static str; 8],
 }
 
@@ -381,7 +384,18 @@ async fn list_capabilities(rt: &Runtime, b: &mut Bounds) -> Answer {
             if store.routines_global() { "on" } else { "off" },
         )
     });
+    let mut turn_on_hints = Vec::new();
+    if mcp_actions == "off" {
+        turn_on_hints.push("'Allow MCP actions' is off: setup changes (propose_setup, run_routine) create nothing until the user turns it on under Model context protocol access in StagePilot.");
+    }
+    if agentic == "off" {
+        turn_on_hints.push("'Allow agentic routines' is off: run_routine does nothing until the user turns it on under MCP Preferences in StagePilot.");
+    }
+    if learning == "off" {
+        turn_on_hints.push("'Allow persistent local context' is off: suggest_setup has no habits to offer until the user turns it on under MCP Preferences in StagePilot.");
+    }
     value(Capabilities {
+        turn_on_hints,
         mcp_actions,
         routines: Routines {
             count: routine_count,

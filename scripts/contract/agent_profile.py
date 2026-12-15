@@ -169,7 +169,7 @@ def routines(cookie, secret, pid, loaded):
         call(method, ADMIN + path, 401, auth=secret, cookie=cookie, body=body)
         call(method, ADMIN + path, 401, auth=secret, body=body)
     empty, _ = call("GET", f"{ADMIN}/routines", 200, cookie=cookie)
-    assert empty["global"] is True and empty["routines"] == [] and [g["name"] for g in empty["groups"]] == ["plan", "songs", "setlist"]
+    assert empty["global"] is False and empty["routines"] == [] and [g["name"] for g in empty["groups"]] == ["plan", "songs", "setlist"]
     none, _ = call("POST", f"{AGENT}/tools/list_routines", 200, auth=secret, body={"arguments": {}})
     assert none["routines"] == []
     made, _ = call("POST", f"{ADMIN}/routines", 201, cookie=cookie, body={"proposal_id": pid, "name": "Sunday service", "variable": ["plan"]})
@@ -177,7 +177,11 @@ def routines(cookie, secret, pid, loaded):
     call("PUT", f"{ADMIN}/routines/{made['id']}/auto-run", 409, cookie=cookie, body={"enabled": True})
     seen, _ = call("POST", f"{AGENT}/tools/list_routines", 200, auth=secret, body={"arguments": {}})
     assert seen["routines"][0]["needs"][0]["name"] == "plan" and seen["routines"][0]["auto_run"] is False
+    # The person turns on Allow agentic routines (it is off by default); the checks below are about what a run does then.
+    call("PUT", f"{ADMIN}/routines/global", 200, cookie=cookie, body={"enabled": True})
     call("POST", f"{AGENT}/tools/run_routine", 422, auth=secret, body={"arguments": {"routine_id": made["id"], "values": {"playlist_id": "x"}}})
+    caps0, _ = call("POST", f"{AGENT}/tools/list_capabilities", 200, auth=secret, body={"arguments": {}})
+    assert caps0["mcp_actions"] == "on" and caps0["habits"]["learning"] == "on" and isinstance(caps0["turn_on_hints"], list) and caps0["routines"]["agentic"] in ("on", "off"), caps0
     unknown, _ = call("POST", f"{AGENT}/tools/run_routine", 200, auth=secret, body={"arguments": {"routine_id": zero, "values": {}}})
     assert unknown["started"] is False
     # A run needs BOTH switches: Allow MCP actions (on here) and Allow agentic routines.

@@ -93,7 +93,7 @@ describe("every configuration page follows PanelLayout's order", () => {
     expect(parts).toEqual(["summary", "optional", "other", "saveBar"]);
   });
 
-  it("Model context protocol access: the line first, then the MCP Preferences fold with Revoke MCP Access before the two switches", async () => {
+  it("Model context protocol access: the line first, then the MCP Preferences fold with the two switches, then Revoke MCP Access last", async () => {
     const access = draw(connectAiPages, "mcp-preferences");
     const entry = access.container.querySelector("[data-testid=connect-ai-entry]")!;
     const line = entry.querySelector("[data-testid=connect-ai-line]")!;
@@ -103,7 +103,7 @@ describe("every configuration page follows PanelLayout's order", () => {
     await waitFor(() => expect(entry.querySelector("[data-testid=mcp-preferences]")).not.toBeNull());
     expect([...fold.querySelectorAll("[data-section=settings]")].map((node) => node.getAttribute("data-testid"))).toEqual(["mcp-controls"]);
     expect([...fold.querySelectorAll("button, [role=switch]")].filter((node) => !node.matches("[aria-expanded]")).map((node) => node.getAttribute("role") ?? node.textContent))
-      .toEqual(["Revoke MCP Access", "switch", "switch"]);
+      .toEqual(["switch", "switch", "Revoke MCP Access"]);
   });
 
   it("the Allow screen: facts, then what it can do, then the two buttons with the safe one first", async () => {

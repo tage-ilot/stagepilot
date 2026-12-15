@@ -11,7 +11,7 @@ export const PROMPT_ACCESS_DAYS = 90;
 /** The longest the prompt may be, so it pastes into any chat. */
 export const PROMPT_MAX_BYTES = 1536;
 
-export const REMOTE_OFF_NOTE = "Remote Access needs to be turned on to use this over the internet.";
+export const REMOTE_OFF_NOTE = "Internet Connection Access needs to be turned on above to use this over the internet.";
 export const INTERNET_QUESTION = "This lets AI apps reach StagePilot over the internet. They can look at it and, while Allow MCP actions is on, change your setup. Turning Remote Access off closes it again.";
 
 const ADDRESS = /^https?:\/\/[A-Za-z0-9.:[\]-]+\/mcp$/;

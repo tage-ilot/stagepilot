@@ -27,6 +27,8 @@ type Reshape = Box<dyn Fn(&mut Vec<NewStep>)>;
 
 fn w() -> W {
     let s = Store::open(None).unwrap();
+    // "Allow agentic routines" is off until a person turns it on; these tests are about what happens after.
+    s.set_routines_global(true, T0).unwrap();
     let token = s
         .create("AI", Scope::Propose, None, T0)
         .ok()
@@ -1344,3 +1346,13 @@ fn the_migration_is_additive_and_keeps_every_earlier_row() {
 }
 
 use crate::proposals::PROPOSAL_TTL_SECONDS as PROPOSAL_TTL;
+
+#[test]
+fn allow_agentic_routines_is_off_until_a_person_turns_it_on() {
+    let s = Store::open(None).unwrap();
+    assert!(!s.routines_global());
+    s.set_routines_global(true, T0).unwrap();
+    assert!(s.routines_global());
+    s.set_routines_global(false, T0 + 1).unwrap();
+    assert!(!s.routines_global());
+}

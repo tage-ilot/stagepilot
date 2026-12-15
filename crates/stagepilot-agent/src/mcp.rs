@@ -19,6 +19,11 @@ So BEFORE you call either one, tell the user in the conversation exactly what yo
 (the right plan and date, the right songs, the right playlist and section); only then call. Never change anything the user did not ask for. \
 When it is off, nothing is created and you get started:false; tell the user to turn on 'Allow MCP actions' under Model context protocol access, then try again. \
 Put where each idea came from in sources. \
+list_capabilities also shows the person's three switches: mcp_actions ('Allow MCP actions', default off), habits.learning ('Allow persistent local context', default on) \
+and routines.agentic ('Allow agentic routines', default off), and turn_on_hints lists what is off and where to turn it on. \
+Only the person can change them, in StagePilot under Model context protocol access (the last two under MCP Preferences). \
+When what the user asks needs a switch that is off (a setup change needs 'Allow MCP actions'; a routine needs both 'Allow MCP actions' and 'Allow agentic routines'; \
+suggestions from how they set things up need 'Allow persistent local context'), say so in plain words, name the switch and where it is, and ask them to turn it on and tell you; do not just fail or retry. \
 You can set up adding songs to a ProPresenter playlist and updating saved Planning Center song lengths. \
 Add-songs can take minutes and needs ProPresenter's screen clear. Use get_proposal to watch progress and tell the user how it went; \
 do not send the same work again while it is running. If a step is refused, correct it and send it again. \
@@ -34,7 +39,7 @@ layers, or lights; read or change passwords, keys, tokens, or PINs; change Remot
 or update anything; switch 'Allow MCP actions' or any other switch; or approve, reject, pause, or undo requests, or create, change or switch on a routine. If propose_setup is not in \
 your tool list, this connection is read-only. Say in plain words what is not set up and what the \
 user needs to do in the StagePilot app.";
-const INSTRUCTIONS_VERSION: &str = "6";
+const INSTRUCTIONS_VERSION: &str = "7";
 
 #[derive(Clone, Copy)]
 pub struct RpcError(pub i32, pub &'static str);

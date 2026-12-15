@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { agentText } from "../agentAccess";
 import { agentAdmin, ApiError } from "../api";
 import { agentError } from "../hooks/useAgentAccess";
@@ -9,8 +9,6 @@ import { Switch } from "./ui/Switch";
 export type McpActionsApi = Pick<typeof agentAdmin, "mcpActions" | "setMcpActions">;
 
 export const ALLOW_LABEL = "Allow MCP actions";
-/** The ONE line under the switch, and the only text near it that mentions asking. */
-export const ALLOW_LINE = "When on, changes your AI asks for happen at once, without asking you first. Off by default.";
 
 /** The server's own plain words for what it refused, or the fallback when it said nothing a person can read. */
 function problem(cause: unknown, fallback: string): string {
@@ -24,7 +22,6 @@ function problem(cause: unknown, fallback: string): string {
  * never what was hoped for; one change at a time. If it cannot be read it says so and offers Try again; it never guesses.
  */
 export function AllowMcpActions({ api = agentAdmin }: { api?: McpActionsApi }) {
-  const note = useId();
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -55,10 +52,9 @@ export function AllowMcpActions({ api = agentAdmin }: { api?: McpActionsApi }) {
 
   const unknown = enabled === null;
   return <div className="space-y-1" data-testid="allow-mcp-actions">
-    <Switch label={ALLOW_LABEL} aria-describedby={note} aria-busy={unknown || saving} disabled={unknown || saving} checked={enabled ?? false}
+    <Switch label={ALLOW_LABEL} aria-busy={unknown || saving} disabled={unknown || saving} checked={enabled ?? false}
       className={unknown ? "[&>span[aria-hidden]]:after:hidden" : undefined}
       onChange={(event) => change(event.target.checked)} />
-    <SectionNotice id={note} tone="info" variant="line" quiet>{ALLOW_LINE}</SectionNotice>
     {saving && <SectionNotice live tone="info" variant="line" quiet role="status">Saving…</SectionNotice>}
     {error && <SectionNotice tone="danger" variant="line" role="alert" actions={unknown ? <ActionRow><Button type="button" variant="secondary" onClick={() => { setError(""); setRevision((value) => value + 1); }}>Try again</Button></ActionRow> : undefined}>{error}</SectionNotice>}
   </div>;

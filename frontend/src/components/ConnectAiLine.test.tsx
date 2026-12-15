@@ -68,6 +68,8 @@ describe("the Model context protocol access line", () => {
     expect(within(line).getByText("Model context protocol access")).toBeInTheDocument();
     expect(within(line).getAllByRole("button").map((b) => b.textContent)).toEqual(["Copy prompt"]);
     expect(screen.getByTestId("remote-off-note")).toHaveTextContent(REMOTE_OFF_NOTE);
+    expect(REMOTE_OFF_NOTE).toBe("Internet Connection Access needs to be turned on above to use this over the internet.");
+    expect(screen.getByText(REMOTE_OFF_NOTE).tagName).toBe("STRONG");
     expect(screen.getByRole("button", { name: "Copy prompt" })).toHaveAccessibleDescription(REMOTE_OFF_NOTE);
     // No form, no recipes, no code box, no fold of more ways.
     for (const gone of ["Create access", "Name", "Claude Desktop", "Access code", "Download the connector file", "More ways to connect", "Connect an AI"]) expect(screen.queryByText(gone)).not.toBeInTheDocument();

@@ -97,7 +97,7 @@ export function ConnectAiLine({ remote, api = agentAdmin, webApi = agentAdmin, w
       <ActionRow>
         <ActionButton aria-describedby={noteShown ? noteId : undefined} busy={busy} busyLabel="Copying…" label="Copy prompt" onClick={press} reason={asking ? "Answer the question below first." : undefined} tone="backend" variant="tinted" disabled={busy} />
       </ActionRow>
-      {noteShown && <SectionNotice id={noteId} quiet testId="remote-off-note" tone="info" variant="line">{REMOTE_OFF_NOTE}</SectionNotice>}
+      {noteShown && <SectionNotice id={noteId} quiet testId="remote-off-note" tone="info" variant="line"><strong>{REMOTE_OFF_NOTE}</strong></SectionNotice>}
     </div>
     {asking && <SectionNotice group="Let AI apps reach StagePilot over the internet" tone="warning" actions={<ActionRow>
       <Button type="button" variant="secondary" disabled={busy} onClick={keepLocal}>Copy the local prompt instead</Button>

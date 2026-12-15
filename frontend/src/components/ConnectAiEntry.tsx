@@ -25,7 +25,7 @@ export function ConnectAiEntry({ remote = NO_REMOTE, api = agentAdmin, webApi = 
   writeText?: (text: string) => Promise<void>;
 }) {
   const [open, setOpen] = useState(defaultPreferencesOpen);
-  return <div className="space-y-4" data-testid="connect-ai-entry">
+  return <div className="space-y-4 rounded-ds-lg border border-edge p-4" data-testid="connect-ai-entry">
     <ConnectAiLine api={api} remote={remote} webApi={webApi} writeText={writeText}><AllowMcpActions api={actionsApi} /></ConnectAiLine>
     <OptionalSection onOpenChange={setOpen} open={open} testId="mcp-preferences-fold" title="MCP Preferences" variant="activity">
       {open && <McpPreferences api={preferencesApi} defaultAsking={defaultRevokeAsking} remote={remote} webApi={webApi} writeText={writeText} />}
