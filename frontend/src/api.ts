@@ -213,8 +213,15 @@ export const agentAdmin = {
   approve: (id: string, digest: string, remove_steps: number[]) => agentPost<void>(`${proposalPath(id)}/approve`, { digest, remove_steps }),
   reject: (id: string) => agentPost<void>(`${proposalPath(id)}/reject`, {}),
   pause: (paused: boolean) => agentPost<void>("pause", { paused }),
-  /** Revoke MCP Access: every access code and every web connection ends at once. Human credential only; never on the phone's allow-list. */
-  revokeAll: () => agentPost<{ revoked: number }>("revoke-all", {}),
+  /**
+   * Revoke MCP Access: every access code and every web connection ends and, in the same step, ONE new access is made and returned once.
+   * `remoteOk`: the new access may also be used over the internet (only when Remote Access and the web switch are both on).
+   * Human credential only; never on the phone's allow-list.
+   */
+  revokeAll: (remoteOk = false) => agentPost<{ revoked: number; id: number; secret: string }>("revoke-all", remoteOk ? { remote_ok: true } : {}),
+  /** Allow MCP actions: the person's switch (default off). When on, what an AI asks for happens at once. Human credential only. */
+  mcpActions: (signal?: AbortSignal) => requestJson<{ enabled: boolean }>(AGENT_ADMIN + "mcp-actions", { signal }),
+  setMcpActions: (enabled: boolean) => agentPut<{ enabled: boolean }>("mcp-actions", { enabled }),
   undo: (id: string) => agentPost<AgentResult>(`${proposalPath(id)}/undo`, {}),
   bridge: async () => (await request(AGENT_ADMIN + "bridge.mjs")).blob(),
   habits: (signal?: AbortSignal) => requestJson<AgentHabits>(AGENT_ADMIN + "habits", { signal }),

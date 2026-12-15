@@ -11,7 +11,7 @@ import { Select } from "./ui/Select";
 
 type Scope = "read" | "propose";
 const ACCESS_WORDS: Record<Scope, string> = {
-  propose: "Can look and prepare setups for me to approve",
+  propose: "Can look and, while Allow MCP actions is on, change my setup",
   read: "Can only look",
 };
 
@@ -133,8 +133,8 @@ export function ConnectConsent({ id, isOperator, onLeave, framed = false, loadRe
         <SettingsSection columns="single" divided title="What this app can do">
           <ul className="list-disc space-y-1 pl-4 text-sm">
             <li>Look at your service plans, songs, timer status and connections.</li>
-            {(request ? (request.scope_requested === "propose" && scope === "propose") : true) && <li>Prepare setups that wait for you to approve them.</li>}
-            <li>It can never approve anything itself or run your show.</li>
+            {(request ? (request.scope_requested === "propose" && scope === "propose") : true) && <li>Change your setup at once, but only while Allow MCP actions is on (it is off unless you switched it on).</li>}
+            <li>It can never switch Allow MCP actions on itself, change what is live, or run your show.</li>
           </ul>
           {request?.scope_requested === "propose" ? <Field label="Access to give it" hint={<span data-testid="consent-access-words">{ACCESS_WORDS[scope]}.</span>}>
             <Select disabled={busy} value={scope} onChange={(e) => setScope(e.target.value === "read" ? "read" : "propose")}>

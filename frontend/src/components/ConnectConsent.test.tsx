@@ -31,7 +31,7 @@ describe("the consent screen", () => {
     expect(screen.getByTestId("consent-host")).toHaveTextContent("claude.ai");
     expect(screen.getByText("It will send you back to")).toBeInTheDocument();
     expect(screen.getByTestId("consent-known")).toHaveTextContent("Claude");
-    expect(container).toHaveTextContent("It can never approve anything itself or run your show");
+    expect(container).toHaveTextContent("It can never switch Allow MCP actions on itself, change what is live, or run your show");
     expect(container).toHaveTextContent("Only continue if you just started this from Claude. Not you? Choose Don't allow.");
     expect(screen.queryByText("Not a known app")).not.toBeInTheDocument();
     expect(screen.queryByText(/runs on the computer you are using now/i)).not.toBeInTheDocument();
@@ -87,7 +87,7 @@ describe("the consent screen", () => {
     const { unmount } = setup();
     await screen.findByTestId("consent-host");
     expect(screen.getByRole("combobox")).toHaveValue("propose");
-    expect(screen.getByTestId("consent-access-words")).toHaveTextContent("Can look and prepare setups for me to approve");
+    expect(screen.getByTestId("consent-access-words")).toHaveTextContent("Can look and, while Allow MCP actions is on, change my setup");
     unmount();
     const { decide } = setup({ scope_requested: "read" });
     await screen.findByTestId("consent-host");

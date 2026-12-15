@@ -6,6 +6,7 @@ import type { RemoteFacts } from "../webAiAddress";
 import { ConnectConsent } from "../components/ConnectConsent";
 import { ConnectAiEntry } from "../components/ConnectAiEntry";
 import type { PromptApi, WebAiApi } from "../components/ConnectAiLine";
+import type { McpActionsApi } from "../components/AllowMcpActions";
 import type { PreferencesApi } from "../components/McpPreferences";
 import { Switch } from "../components/ui/Switch";
 import { Panel } from "../components/ui/Panel";
@@ -49,19 +50,37 @@ function usePreferencesApi(kind: PreferencesKind): PreferencesApi {
     },
     revokeAll: async () => {
       if (kind === "fails") throw new ApiError("StagePilot could not reach its access store. Nothing was revoked.", 503);
-      return { revoked: 2 };
+      return { revoked: 2, id: 21, secret: "spa_GALLERYROTATED" + "1".repeat(25) };
     },
   }), [kind, learning, routines]);
+}
+
+/** What the Allow MCP actions switch does in the gallery: in memory. `saving` never answers a save; `fails` and `unreadable` answer in the server's words. */
+export type ActionsKind = "off" | "on" | "saving" | "fails" | "unreadable";
+function useActionsApi(kind: ActionsKind): McpActionsApi {
+  const [enabled, setEnabled] = useState(kind === "on");
+  return useMemo<McpActionsApi>(() => ({
+    mcpActions: async () => {
+      if (kind === "unreadable") throw new ApiError("StagePilot could not read its access store.", 503);
+      return { enabled };
+    },
+    setMcpActions: async (next) => {
+      if (kind === "saving") return new Promise<{ enabled: boolean }>(() => undefined);
+      if (kind === "fails") throw new ApiError("StagePilot could not save that. Try again in a moment.", 503);
+      setEnabled(next); return { enabled: next };
+    },
+  }), [kind, enabled]);
 }
 
 /** What the prompt line's sample does when its button is pressed: copies, has its clipboard refused, or fails to make the access. */
 export type PromptKind = "copies" | "blocked" | "error";
 
 /** Model context protocol access in the gallery: the prompt line with a made-up Remote Access switch above it, and the MCP Preferences fold. */
-export function ConnectSample({ prompt = "copies", web = "off", preferences = "on", open = false }: { prompt?: PromptKind; web?: "off" | "on" | "no-remote"; preferences?: PreferencesKind; /** Start with MCP Preferences open. */ open?: boolean }) {
+export function ConnectSample({ prompt = "copies", web = "off", preferences = "on", actions = "off", open = false, asking = false }: { prompt?: PromptKind; web?: "off" | "on" | "no-remote"; preferences?: PreferencesKind; actions?: ActionsKind; /** Start with MCP Preferences open. */ open?: boolean; /** Start with the Revoke MCP Access question showing. */ asking?: boolean }) {
   const [remoteOn, setRemoteOn] = useState(web !== "no-remote");
   const webApi = useWebApi(web, remoteOn);
   const preferencesApi = usePreferencesApi(preferences);
+  const actionsApi = useActionsApi(actions);
   const [copied, setCopied] = useState("");
   const remote = useMemo<RemoteFacts>(() => remoteOn ? { on: true, url: GALLERY_ADDRESS } : { on: false, url: null }, [remoteOn]);
   const api = useMemo<PromptApi>(() => ({
@@ -76,7 +95,7 @@ export function ConnectSample({ prompt = "copies", web = "off", preferences = "o
   const writeText = useMemo(() => async (text: string) => { if (prompt === "blocked") throw new Error("blocked"); setCopied(text.length + " characters copied (made up: nothing reached a real clipboard)"); }, [prompt]);
   return <Panel variant="setup" tone="backend">
     <div className="mb-3"><Switch checked={remoteOn} label="Remote Access (made up: switch it to watch the note)" onChange={(event) => setRemoteOn(event.target.checked)} /></div>
-    <ConnectAiEntry api={api} defaultPreferencesOpen={open} preferencesApi={preferencesApi} remote={remote} webApi={webApi} writeText={writeText} />
+    <ConnectAiEntry actionsApi={actionsApi} api={api} defaultPreferencesOpen={open} defaultRevokeAsking={asking} preferencesApi={preferencesApi} remote={remote} webApi={webApi} writeText={writeText} />
     {copied && <p className="mt-2 text-xs text-ink-muted" data-testid="sample-clipboard">{copied}</p>}
   </Panel>;
 }

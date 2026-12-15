@@ -29,11 +29,12 @@ function fakes(web: Partial<OauthSummary> = {}) {
   };
   return { api, webApi, calls };
 }
-const preferencesApi = { revokeAll: vi.fn().mockResolvedValue({ revoked: 0 }), habits: vi.fn().mockResolvedValue({ learning: true, setups: 0, habits: [] }), setLearning: vi.fn(), routines: vi.fn().mockResolvedValue({ global: true, groups: [], routines: [] }), setRoutinesGlobal: vi.fn() };
+const actionsApi = { mcpActions: vi.fn(async () => ({ enabled: false })), setMcpActions: vi.fn(async (enabled: boolean) => ({ enabled })) };
+const preferencesApi = { revokeAll: vi.fn().mockResolvedValue({ revoked: 0, id: 9, secret: SECRET }), habits: vi.fn().mockResolvedValue({ learning: true, setups: 0, habits: [] }), setLearning: vi.fn(), routines: vi.fn().mockResolvedValue({ global: true, groups: [], routines: [] }), setRoutinesGlobal: vi.fn() };
 
 type Fakes = ReturnType<typeof fakes>;
 function entry(f: Fakes, remote: RemoteFacts, extra: Partial<React.ComponentProps<typeof ConnectAiEntry>> = {}) {
-  const props = { api: f.api, webApi: f.webApi, preferencesApi, remote, ...extra };
+  const props = { api: f.api, webApi: f.webApi, preferencesApi, actionsApi, remote, ...extra };
   const view = render(<ConnectAiEntry {...props} />);
   return { ...view, props, again: (next: RemoteFacts) => view.rerender(<ConnectAiEntry {...props} remote={next} />) };
 }
@@ -142,7 +143,7 @@ describe("the Model context protocol access line", () => {
     entry(f, ON);
     press();
     const question = await screen.findByRole("group", { name: "Let AI apps reach StagePilot over the internet" });
-    expect(question).toHaveTextContent("This lets AI apps reach StagePilot over the internet. They can look and prepare setups; only you can approve. Turning Remote Access off closes it again.");
+    expect(question).toHaveTextContent("This lets AI apps reach StagePilot over the internet. They can look at it and, while Allow MCP actions is on, change your setup. Turning Remote Access off closes it again.");
     expect(f.api.create).not.toHaveBeenCalled();
     expect(f.webApi.setOauthSwitch).not.toHaveBeenCalled();
     expect(clipboard).not.toHaveBeenCalled();
