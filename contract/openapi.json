@@ -7328,11 +7328,47 @@
     }
    }
   },
-  "/api/v1/agent-admin/revoke-all": {
-   "post": {
-    "operationId": "revokeAllAgentAccess",
-    "summary": "Revoke MCP Access: end every AI's access at once (human only)",
-    "description": "In one step every access code and every web connection (its grant and its whole refresh family) stops working, and one audit row records it. Unredeemed authorization codes are burned. The paused flag, the habit journal, routines and requests are not touched. An agent Bearer is refused, and Remote Access never reaches this path.",
+  "/api/v1/agent-admin/mcp-actions": {
+   "get": {
+    "operationId": "getMcpActions",
+    "summary": "Read Allow MCP actions (human only)",
+    "description": "Off until a person switches it on. An agent Bearer is refused, and Remote Access never reaches this path.",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The saved value.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "enabled"
+         ],
+         "properties": {
+          "enabled": {
+           "type": "boolean"
+          }
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   },
+   "put": {
+    "operationId": "setMcpActions",
+    "summary": "Switch Allow MCP actions on or off (human only)",
+    "description": "On: what an AI asks for with propose_setup or run_routine is checked, approved by the switch itself in the same step and run at once. Off (the default): they create nothing. Turning it on never approves anything that already exists; turning it off stops running work before its next step. Each change writes an audit row. An agent Bearer is refused, and Remote Access never reaches this path.",
     "security": [
      {
       "DashboardPinSession": []
@@ -7347,25 +7383,108 @@
       "application/json": {
        "schema": {
         "type": "object",
-        "additionalProperties": false
+        "required": [
+         "enabled"
+        ],
+        "additionalProperties": false,
+        "properties": {
+         "enabled": {
+          "type": "boolean"
+         }
+        }
        }
       }
      }
     },
     "responses": {
      "200": {
-      "description": "How many accesses were ended (0 when nothing was connected).",
+      "description": "The new state.",
       "content": {
        "application/json": {
         "schema": {
          "type": "object",
          "required": [
-          "revoked"
+          "enabled"
+         ],
+         "properties": {
+          "enabled": {
+           "type": "boolean"
+          }
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/revoke-all": {
+   "post": {
+    "operationId": "revokeAllAgentAccess",
+    "summary": "Revoke MCP Access: end every AI's access and make one new one (human only)",
+    "description": "In ONE step every access code and every web connection (its grant and its whole refresh family) stops working, unredeemed authorization codes are burned, and ONE new access is made (propose scope, 90 days, named \"MCP access <date and time>\"; internet use only when remote_ok is true). One audit row records it. If anything fails nothing changes and the old accesses stay valid. Allow MCP actions, the paused flag, the habit journal, routines and requests are not touched. The new secret is returned once, never stored in the clear, logged or audited. An agent Bearer is refused, and Remote Access never reaches this path.",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+         "remote_ok": {
+          "type": "boolean",
+          "default": false,
+          "description": "May the new access also be used through Remote Access (only while web AI apps are on)?"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "How many accesses were ended (0 when nothing was connected) and the new access, shown once.",
+      "headers": {
+       "Cache-Control": {
+        "schema": {
+         "type": "string",
+         "enum": [
+          "no-store"
+         ]
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "revoked",
+          "id",
+          "secret"
          ],
          "properties": {
           "revoked": {
            "type": "integer",
            "minimum": 0
+          },
+          "id": {
+           "type": "integer"
+          },
+          "secret": {
+           "type": "string",
+           "description": "The new access code (spa_...): shown once."
           }
          }
         }

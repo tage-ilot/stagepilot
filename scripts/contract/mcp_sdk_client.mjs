@@ -103,6 +103,53 @@ try {
   assert.ok(!JSON.stringify(stdioPlan).includes(secret));
   await stdio.close();
   checks += 2;
+  // Allow MCP actions: a propose connection gets the plain "off" answer by default and, when a person switches the
+  // switch on, the same request runs at once (no approval step). The person is the dashboard session; the AI never is.
+  const person = (method, path, body) => fetch(new URL(`/api/v1/agent-admin/${path}`, base), {
+    method, headers: { 'content-type': 'application/json', cookie }, body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const proposerMade = await person('POST', 'tokens', { name: 'MCP SDK propose', scope: 'propose' });
+  assert.equal(proposerMade.status, 201);
+  const proposer = await proposerMade.json();
+  try {
+    const { client: writer } = await connect(proposer.secret);
+    assert.match(writer.getInstructions(), /Allow MCP actions/);
+    assert.match(writer.getInstructions(), /no approval screen/);
+    assert.doesNotMatch(writer.getInstructions(), /AI requests/);
+    const capabilities = (await writer.callTool({ name: 'list_capabilities', arguments: {} })).structuredContent;
+    assert.equal(capabilities.mcp_actions, 'off');
+    const plans = (await writer.callTool({ name: 'list_planning_center_service_types_and_plans', arguments: {} })).structuredContent;
+    const request = { title: 'Sunday', reason: 'The usual setup.', steps: [
+      { tool: 'select_planning_center_plan', args: { plan_id: plans.upcoming_id }, why: 'This is the Sunday service.' }] };
+    const before = await (await person('GET', 'proposals')).json();
+    const off = await writer.callTool({ name: 'propose_setup', arguments: request });
+    assert.equal(off.isError, false);
+    assert.equal(off.structuredContent.started, false);
+    assert.equal(off.structuredContent.mcp_actions, 'off');
+    assert.match(off.structuredContent.message, /Allow MCP actions/);
+    assert.deepEqual(await (await person('GET', 'proposals')).json(), before);
+    assert.equal((await person('PUT', 'mcp-actions', { enabled: true })).status, 200);
+    const on = await writer.callTool({ name: 'propose_setup', arguments: request });
+    assert.equal(on.isError, false);
+    assert.equal(on.structuredContent.ran_automatically, true);
+    assert.equal(on.structuredContent.status, 'approved');
+    let followed;
+    for (let i = 0; i < 100; i += 1) {
+      followed = (await writer.callTool({ name: 'get_proposal', arguments: { id: on.structuredContent.proposal_id } })).structuredContent;
+      if (!['approved', 'running'].includes(followed.status)) break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.equal(followed.status, 'done');
+    // Back to the default, as the replay after this client expects.
+    assert.equal((await person('PUT', 'mcp-actions', { enabled: false })).status, 200);
+    const again = await writer.callTool({ name: 'propose_setup', arguments: request });
+    assert.equal(again.structuredContent.started, false);
+    assert.ok(!JSON.stringify([off, on, followed, again]).includes(proposer.secret));
+    await writer.close();
+    checks += 3;
+  } finally {
+    assert.equal((await person('DELETE', `tokens/${proposer.id}`)).status, 204);
+  }
 } finally {
   const revoked = await fetch(new URL(`/api/v1/agent-admin/tokens/${id}`, base), { method: 'DELETE', headers: { cookie } });
   assert.equal(revoked.status, 204);
