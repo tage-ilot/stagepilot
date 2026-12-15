@@ -1920,10 +1920,19 @@ async fn two_identical_requests_at_the_same_moment_write_the_playlist_once() {
         );
     }
     ended.sort();
-    assert_eq!(
-        ended.iter().filter(|s| *s == "done").count(),
-        1,
-        "{ended:?}"
+    // The invariant is that the playlist is written once. Both requests are approved the moment they are made now, and the
+    // executor runs them one after the other: whether the second one is stopped as stale or finds nothing left to do
+    // depends on how fast the first finishes, so only the playlist itself is pinned exactly.
+    let added = w
+        .api
+        .stored(&w.playlist)
+        .iter()
+        .filter(|i| i["id"]["name"].as_str() == Some("Alpha (1)"))
+        .count();
+    assert_eq!(added, 1, "the song was added once; ended {ended:?}");
+    assert!(
+        ended.iter().any(|s| s == "done"),
+        "at least one request ran: {ended:?}"
     );
     assert!(
         ended
@@ -1931,13 +1940,6 @@ async fn two_identical_requests_at_the_same_moment_write_the_playlist_once() {
             .all(|s| s == "done" || s == "stale" || s == "failed"),
         "{ended:?}"
     );
-    let added = w
-        .api
-        .stored(&w.playlist)
-        .iter()
-        .filter(|i| i["id"]["name"].as_str() == Some("Alpha (1)"))
-        .count();
-    assert_eq!(added, 1, "the song was added once");
 }
 
 /// A saved add-songs routine adds that week's songs at once, and only while BOTH switches are on: its check still
