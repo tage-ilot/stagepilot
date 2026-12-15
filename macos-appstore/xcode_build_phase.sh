@@ -13,6 +13,13 @@ cd "$ROOT/desktop"
 bash "$ROOT/scripts/build_mas.sh" --adhoc
 SRC="$ROOT/desktop/src-tauri/target/mas/StagePilot.app"
 [[ -d "$SRC" ]] || { echo "error: $SRC not found" >&2; exit 1; }
+# The version Xcode will put on the app (project build settings, from version.sh) must be the version of the app that was just built,
+# and the build number a plain integer: a stale generated project cannot ship a wrong version.
+source "$SRCROOT/version.sh"
+BUILT="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$SRC/Contents/Info.plist")"
+[[ "$BUILT" == "$STAGEPILOT_VERSION" ]] || { echo "error: the built app says $BUILT, the repository says $STAGEPILOT_VERSION" >&2; exit 1; }
+[[ "${MARKETING_VERSION:-}" == "$STAGEPILOT_MARKETING_VERSION" ]] || { echo "error: Xcode's MARKETING_VERSION is '${MARKETING_VERSION:-}', the repository's is $STAGEPILOT_MARKETING_VERSION (run macos-appstore/generate_project.sh)" >&2; exit 1; }
+[[ "${CURRENT_PROJECT_VERSION:-}" =~ ^[1-9][0-9]*$ ]] || { echo "error: CURRENT_PROJECT_VERSION '${CURRENT_PROJECT_VERSION:-}' is not a plain integer" >&2; exit 1; }
 DST="$TARGET_BUILD_DIR/$FULL_PRODUCT_NAME"
 rm -rf "$DST/Contents/MacOS" "$DST/Contents/Resources"
 mkdir -p "$DST/Contents"

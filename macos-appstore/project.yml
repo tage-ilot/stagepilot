@@ -8,8 +8,8 @@ settings:
   base:
     DEVELOPMENT_TEAM: GGJT6738MD
     CODE_SIGN_STYLE: Automatic
-    MARKETING_VERSION: "2.46.0"
-    CURRENT_PROJECT_VERSION: "1"
+    MARKETING_VERSION: "${STAGEPILOT_MARKETING_VERSION}"   # from desktop/package.json (version.sh); never edit by hand
+    CURRENT_PROJECT_VERSION: "${STAGEPILOT_BUILD_NUMBER}"     # a growing integer (version.sh)
     SWIFT_VERSION: "5.0"
 targets:
   StagePilot:
