@@ -704,6 +704,22 @@ async fn agent_lengths_preview_writes_only_its_items_and_undo_restores_exactly_o
     assert_eq!(preview["change_count"], 3);
     assert_eq!(preview["items"][0]["old_seconds"], 275);
     assert_eq!(preview["items"][0]["new_seconds"], 280);
+    // Off: nothing is made and nothing is written to Planning Center.
+    agent::allow(&r.router, &cookie, false).await;
+    let (code, off) = agent::propose(
+        &r.router,
+        &bearer,
+        LENGTHS_STEP,
+        json!({"category_id":"42"}),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{off}");
+    assert_eq!(
+        (off["started"].clone(), off["mcp_actions"].clone()),
+        (json!(false), json!("off"))
+    );
+    assert_eq!(r.patches(), 0);
+    agent::allow(&r.router, &cookie, true).await;
     let (code, made) = agent::propose(
         &r.router,
         &bearer,
@@ -712,18 +728,13 @@ async fn agent_lengths_preview_writes_only_its_items_and_undo_restores_exactly_o
     )
     .await;
     assert_eq!(code, StatusCode::OK, "{made}");
+    // The song-length write is part of what the switch allows: it runs at once, with the same checked preview.
+    assert_eq!(made["ran_automatically"], true);
     assert!(made["steps"][0]["summary"]
         .as_str()
         .unwrap()
         .contains("This changes the lengths saved in Planning Center"));
     assert_eq!(made["steps"][0]["changes"].as_array().unwrap().len(), 3);
-    assert_eq!(r.patches(), 0);
-    assert!(r
-        .runtime
-        .playback
-        .config()
-        .planning_center_update_service_type_id
-        .is_none());
     let id = agent::approve(&r.router, &cookie, &made).await;
     let view = agent::finish(&r.router, &cookie, &id).await;
     assert_eq!(view["status"], "done", "{view}");
@@ -813,9 +824,10 @@ async fn agent_lengths_preview_writes_only_its_items_and_undo_restores_exactly_o
 async fn agent_lengths_conflict_at_the_per_item_check_does_not_overwrite_the_edit() {
     let r = rig_with(|config| config.song_lengths[1..].fill(None)).await;
     let (cookie, bearer) = agent::token(&r.router, &r.runtime, "propose").await;
+    // The edit lands at the per-item check, which happens only when the step runs (the preview does not read items).
+    *r.fake.conflict_on_item_read.lock().unwrap() = Some(("i1", 289));
     let (code, made) = agent::propose(&r.router, &bearer, LENGTHS_STEP, json!({})).await;
     assert_eq!(code, StatusCode::OK, "{made}");
-    *r.fake.conflict_on_item_read.lock().unwrap() = Some(("i1", 289));
     let id = agent::approve(&r.router, &cookie, &made).await;
     let view = agent::finish(&r.router, &cookie, &id).await;
     assert_eq!(view["status"], "failed", "{view}");

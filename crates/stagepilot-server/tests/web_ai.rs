@@ -1011,7 +1011,8 @@ async fn a_remote_operator_reaches_only_the_fixed_phone_paths_never_a_viewer_nev
 async fn an_operator_can_approve_from_the_phone_and_cut_an_app_off() {
     let env = Env::on().await;
     let conn = env.connect("propose").await;
-    let made = env
+    // While the switch is off (its default) the app's request makes nothing: a plain answer, not an error.
+    let off = env
         .mcp(
             Some(&conn.access),
             "tools/call",
@@ -1021,8 +1022,34 @@ async fn an_operator_can_approve_from_the_phone_and_cut_an_app_off() {
             }}),
         )
         .await;
-    assert_eq!(made.status, 200, "{}", made.text);
-    let proposal = made.json()["result"]["structuredContent"].clone();
+    assert_eq!(off.status, 200, "{}", off.text);
+    let off = off.json()["result"].clone();
+    assert_eq!(off["isError"], false, "{off}");
+    assert_eq!(off["structuredContent"]["started"], false);
+    // A request that WAITS for a person (the old path: a test hook, no tool or route makes one now) is what the
+    // phone's Operator can still approve, and a Viewer and the app itself never can.
+    let oauth_token = env
+        .lan("GET", "/tokens", Value::Null)
+        .await
+        .1
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["source"] == "oauth")
+        .unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    let args = json!({
+        "title": "Sunday", "reason": "Reload the plan",
+        "steps": [{"tool": "reload_service_plan", "args": {}, "why": "Pick up the latest order."}]
+    });
+    let proposal = stagepilot_server::waiting_request_for_test(
+        &env.rt,
+        oauth_token,
+        args.as_object().unwrap().clone(),
+    )
+    .await
+    .unwrap();
     let id = proposal["proposal_id"].as_str().unwrap().to_string();
     // The app cannot approve; a Viewer cannot; the Operator on the phone can.
     let digest = proposal["digest"].clone();
@@ -2534,13 +2561,105 @@ async fn paused_and_scope_filtering_match_the_lan_and_nothing_secret_is_ever_in_
 
 // ---- the guard on its own (defence in depth: no ingress in front) ----------------------------------------
 
+/// A revoke-all request with any body at all (to prove a body that holds anything but remote_ok is refused).
+async fn ask_raw(env: &Env, body: Value) -> (u16, axum::http::HeaderMap, Value) {
+    let (code, headers, body) = lan::request_with_headers(
+        &env.lan,
+        "POST",
+        &format!("{ADMIN}/revoke-all"),
+        Some(&env.pin),
+        None,
+        body,
+    )
+    .await;
+    (code.as_u16(), headers, body)
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn revoke_all_ends_every_bearer_and_refresh_token_at_once_and_only_a_person_on_the_lan_can_ask(
+async fn revoke_all_ends_every_bearer_and_refresh_token_and_makes_exactly_one_new_access_and_only_a_person_on_the_lan_can_ask(
 ) {
+    let logs = support::Capture::start();
     let env = Env::on().await;
-    // Nothing connected: zero, not an error.
-    let (code, body) = env.lan("POST", "/revoke-all", json!({})).await;
-    assert_eq!((code, body), (200, json!({"revoked": 0})));
+    let ask = |remote_ok: Option<bool>| {
+        let env = &env;
+        async move {
+            let body = remote_ok.map_or(json!({}), |ok| json!({"remote_ok": ok}));
+            lan::request_with_headers(
+                &env.lan,
+                "POST",
+                &format!("{ADMIN}/revoke-all"),
+                Some(&env.pin),
+                None,
+                body,
+            )
+            .await
+        }
+    };
+    let active = |env: &Env| -> Vec<_> {
+        env.db
+            .list(now())
+            .unwrap()
+            .into_iter()
+            .filter(|t| t.revoked_at.is_none())
+            .collect()
+    };
+    // The person's other switches, to prove the rotation leaves them as they were.
+    assert_eq!(
+        env.lan("PUT", "/mcp-actions", json!({"enabled": true}))
+            .await
+            .0,
+        200
+    );
+    assert_eq!(
+        env.lan("PUT", "/routines/global", json!({"enabled": false}))
+            .await
+            .0,
+        200
+    );
+    assert_eq!(
+        env.lan("PUT", "/habits/learning", json!({"enabled": false}))
+            .await
+            .0,
+        200
+    );
+    assert_eq!(
+        env.lan("POST", "/pause", json!({"paused": true})).await.0,
+        200
+    );
+
+    // Nothing connected: zero ended, and ONE new access, shown once, never cached.
+    let (code, headers, first) = ask(None).await;
+    assert_eq!(code, 200, "{first}");
+    assert_eq!(first["revoked"], 0);
+    assert_eq!(headers.get("cache-control").unwrap(), "no-store");
+    let first_secret = first["secret"].as_str().unwrap().to_string();
+    assert!(first_secret.starts_with("spa_"));
+    let mine = active(&env);
+    assert_eq!(mine.len(), 1, "exactly one new access");
+    assert_eq!(mine[0].id, first["id"].as_i64().unwrap());
+    assert!(mine[0].name.starts_with("MCP access "), "{}", mine[0].name);
+    assert_eq!(
+        mine[0].scopes,
+        &[
+            stagepilot_agent::tokens::Scope::Read,
+            stagepilot_agent::tokens::Scope::Propose
+        ]
+    );
+    assert!(!mine[0].remote_ok, "remote_ok is only what was sent");
+    let lifetime = mine[0].expires_at.unwrap() - mine[0].created_at;
+    assert_eq!(lifetime, 90 * 86_400);
+    // It works with the propose scope, on the LAN and over MCP.
+    let (code, tools) = env
+        .lan_bearer(
+            "GET",
+            "/api/v1/agent/tools",
+            &format!("Bearer {first_secret}"),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(code, 200);
+    assert!(tools.to_string().contains("propose_setup"));
+
     // One made by hand (works from the internet too), two web connections.
     let (code, made) = env
         .lan(
@@ -2560,7 +2679,7 @@ async fn revoke_all_ends_every_bearer_and_refresh_token_at_once_and_only_a_perso
         .as_str()
         .unwrap()
         .to_string();
-    let bearers = [&manual, &one.access, &two_access];
+    let bearers = [&first_secret, &manual, &one.access, &two_access];
     // All of them work before, on the LAN and through Remote Access.
     for (n, bearer) in bearers.into_iter().enumerate() {
         let (code, _) = env
@@ -2572,13 +2691,16 @@ async fn revoke_all_ends_every_bearer_and_refresh_token_at_once_and_only_a_perso
             )
             .await;
         assert_eq!(code, 200, "valid before {n}");
-        assert_eq!(
-            env.mcp(Some(bearer), "tools/list", json!({})).await.status,
-            200
-        );
+        if bearer != &first_secret {
+            assert_eq!(
+                env.mcp(Some(bearer), "tools/list", json!({})).await.status,
+                200
+            );
+        }
     }
     // An agent bearer cannot ask, whatever its scope; neither can nobody, a phone Operator or a Viewer.
-    for bearer in bearers {
+    // (Each refused bearer counts against a small per-address budget, so only two are tried over HTTP.)
+    for bearer in [&first_secret, &one.access] {
         let (code, _) = env
             .lan_bearer(
                 "POST",
@@ -2587,7 +2709,7 @@ async fn revoke_all_ends_every_bearer_and_refresh_token_at_once_and_only_a_perso
                 json!({}),
             )
             .await;
-        assert_eq!(code, 401);
+        assert_eq!(code, 401, "an agent can never rotate its own access");
     }
     let (anonymous, _) = lan_request(
         &env.lan,
@@ -2609,55 +2731,53 @@ async fn revoke_all_ends_every_bearer_and_refresh_token_at_once_and_only_a_perso
             )
             .await;
         assert_eq!(answer.status, 404, "never through Remote Access");
+        assert!(!answer.text.contains("secret"));
     }
     assert_eq!(
         env.mcp(Some(&manual), "tools/list", json!({})).await.status,
         200,
         "nothing was revoked by the refusals"
     );
-    // A body that is not exactly {} is refused and revokes nothing.
-    let (code, _) = env
-        .lan("POST", "/revoke-all", json!({"everything": true}))
-        .await;
-    assert_eq!(code, 400);
+    assert_eq!(active(&env).len(), 4, "and no access was made by a refusal");
+    // A body that holds anything but remote_ok is refused and changes nothing.
+    for bad in [
+        json!({"everything": true}),
+        json!({"remote_ok": "yes"}),
+        json!([]),
+    ] {
+        let (code, _, _) = ask_raw(&env, bad).await;
+        assert_eq!(code, 400);
+    }
+    assert_eq!(active(&env).len(), 4);
+
+    // The person asks, with the internet allowed: four accesses end and ONE new one begins, in the same answer.
+    let (code, headers, rotated_all) = ask(Some(true)).await;
+    assert_eq!(code, 200, "{rotated_all}");
+    assert_eq!(rotated_all["revoked"], 4);
+    assert_eq!(headers.get("cache-control").unwrap(), "no-store");
+    let fresh = rotated_all["secret"].as_str().unwrap().to_string();
+    assert!(!bearers.contains(&&fresh));
+    // Every old one is refused on the LAN, over MCP and through Remote Access; every refresh token is dead.
     let (code, _) = env
         .lan_bearer(
             "GET",
             "/api/v1/agent/tools",
-            &format!("Bearer {manual}"),
+            &format!("Bearer {first_secret}"),
             Value::Null,
         )
         .await;
-    assert_eq!(code, 200);
-    // The person asks: three accesses end in one answer.
-    let paused = env.lan("POST", "/pause", json!({"paused": true})).await;
-    assert_eq!(paused.0, 200);
-    let (code, body) = env.lan("POST", "/revoke-all", json!({})).await;
-    assert_eq!((code, body), (200, json!({"revoked": 3})));
-    // Over HTTP on the LAN and through Remote Access (each bad token counts against a small per-address
-    // budget, so only some pairs go over HTTP); every one of them is also checked in the store.
-    for bearer in [&manual, &one.access] {
-        let (code, _) = env
-            .lan_bearer(
-                "GET",
-                "/api/v1/agent/tools",
-                &format!("Bearer {bearer}"),
-                Value::Null,
-            )
-            .await;
-        assert_eq!(code, 401, "revoked on the LAN");
-    }
-    for bearer in [&manual, &two_access] {
-        assert_eq!(
-            env.mcp(Some(bearer), "tools/list", json!({})).await.status,
-            401,
-            "revoked through Remote Access"
-        );
-    }
+    assert_eq!(code, 401, "revoked on the LAN");
+    // (Each refused bearer counts against a small per-address budget, so only one goes over Remote Access here.)
+    assert_eq!(
+        env.mcp(Some(&two_access), "tools/list", json!({}))
+            .await
+            .status,
+        401,
+        "revoked through Remote Access"
+    );
     for bearer in bearers {
         assert!(env.db.verify(bearer, now()).unwrap().is_none());
     }
-    // Every refresh token, the one before and the one after a rotation, is dead; so is a new yes nobody used.
     for (client, refresh) in [
         (&one.client, &one.refresh),
         (&two.client, &two.refresh),
@@ -2669,17 +2789,72 @@ async fn revoke_all_ends_every_bearer_and_refresh_token_at_once_and_only_a_perso
             (400, json!("invalid_grant"))
         );
     }
-    // Everything is listed as ended, and the paused flag is as the person left it.
+    // The new one works with the propose scope on the LAN and, because remote_ok was sent, through Remote Access.
+    let (code, tools) = env
+        .lan_bearer(
+            "GET",
+            "/api/v1/agent/tools",
+            &format!("Bearer {fresh}"),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(code, 200);
+    assert!(tools.to_string().contains("propose_setup"));
+    assert_eq!(
+        env.mcp(Some(&fresh), "tools/list", json!({})).await.status,
+        200
+    );
+    let now_active = active(&env);
+    assert_eq!(now_active.len(), 1, "exactly one new access, no more");
+    assert!(now_active[0].remote_ok);
+    // Everything else is listed as ended, and the person's switches are as they left them.
     let (_, listed) = env.lan("GET", "/tokens", Value::Null).await;
-    assert_eq!(listed.as_array().unwrap().len(), 3);
-    assert!(listed
-        .as_array()
-        .unwrap()
-        .iter()
-        .all(|row| !row["revoked_at"].is_null()));
+    assert_eq!(
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["revoked_at"].is_null())
+            .count(),
+        1
+    );
+    assert_eq!(
+        env.lan("GET", "/mcp-actions", Value::Null).await.1,
+        json!({"enabled": true})
+    );
+    assert_eq!(
+        env.lan("GET", "/routines", Value::Null).await.1["global"],
+        json!(false)
+    );
+    assert_eq!(
+        env.lan("GET", "/habits", Value::Null).await.1["learning"],
+        json!(false)
+    );
     let (_, summary) = env.lan("GET", "/proposals/summary", Value::Null).await;
     assert_eq!(summary["paused"], json!(true));
-    // One audit row for each time the person asked (the empty first one and this one), with no secret anywhere.
+    // The fresh access, without remote_ok, would NOT reach through Remote Access: a second asking without it.
+    let (code, _, again) = ask(Some(false)).await;
+    assert_eq!(code, 200);
+    assert_eq!(again["revoked"], 1);
+    let local_only = again["secret"].as_str().unwrap().to_string();
+    assert!(env.db.verify(&fresh, now()).unwrap().is_none());
+    assert_eq!(
+        env.mcp(Some(&local_only), "tools/list", json!({}))
+            .await
+            .status,
+        401,
+        "not remote_ok: refused through Remote Access"
+    );
+    let (code, _) = env
+        .lan_bearer(
+            "GET",
+            "/api/v1/agent/tools",
+            &format!("Bearer {local_only}"),
+            Value::Null,
+        )
+        .await;
+    assert_eq!(code, 200, "but fine on the LAN");
+    // One audit row for each time the person asked (the three that worked), and no secret anywhere.
     let (_, audit) = env.lan("GET", "/audit", Value::Null).await;
     assert_eq!(
         audit
@@ -2688,31 +2863,35 @@ async fn revoke_all_ends_every_bearer_and_refresh_token_at_once_and_only_a_perso
             .iter()
             .filter(|row| row["tool"] == "revoke_all")
             .count(),
-        2
+        3
     );
+    let everything = [
+        audit.to_string(),
+        listed.to_string(),
+        summary.to_string(),
+        env.rt.agent_journal_dump_for_test(),
+        logs.everything().join("\n"),
+        env.lan("GET", "/routines", Value::Null).await.1.to_string(),
+    ]
+    .join("\n");
     for secret in [
+        &first_secret,
+        &fresh,
+        &local_only,
         &manual,
         &one.access,
         &one.refresh,
         &two_access,
         &two_refresh,
     ] {
-        assert!(!audit.to_string().contains(secret.as_str()));
-        assert!(!listed.to_string().contains(secret.as_str()));
+        assert!(!everything.contains(secret.as_str()), "a secret leaked");
     }
-    // A new connection after the cut-off works normally (the switch and the door are still on).
-    let fresh = env.connect("read").await;
-    assert_eq!(
-        env.mcp(Some(&fresh.access), "tools/list", json!({}))
-            .await
-            .status,
-        200
-    );
     // An unredeemed yes given before the cut-off cannot make a connection afterwards.
     let client = env.client().await;
     let waiting = env.code(&client, &[], "read").await;
-    let (code, body) = env.lan("POST", "/revoke-all", json!({})).await;
-    assert_eq!((code, body), (200, json!({"revoked": 1})));
+    let (code, _, gone) = ask(None).await;
+    assert_eq!(code, 200);
+    assert_eq!(gone["revoked"], 1);
     let late = env.exchange(&client, &waiting).await;
     assert_eq!(
         (late.status, late.json()["error"].clone()),

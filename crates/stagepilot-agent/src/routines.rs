@@ -247,7 +247,7 @@ pub(crate) fn note(db: &Connection, proposal_id: &str) -> rusqlite::Result<Optio
     .optional()
 }
 
-fn global_on(db: &Connection) -> bool {
+pub(crate) fn global_on(db: &Connection) -> bool {
     db.query_row(
         "SELECT value FROM agent_state WHERE key='routines_global'",
         [],

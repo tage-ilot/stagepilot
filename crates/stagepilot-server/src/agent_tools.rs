@@ -282,7 +282,7 @@ const AGENT_CANNOT_DO: [&str; 8] = [
     "Change Remote Access.",
     "Install or update helpers or StagePilot itself.",
     "Send diagnostics, or read or write files or run commands on the computer.",
-    "Approve, reject, pause, or undo its own requests: only a person does that, in StagePilot.",
+    "Approve, reject, pause, or undo requests, or turn 'Allow MCP actions' or any other switch on or off: only a person does that, in StagePilot.",
     "Change anything that is not listed under agent_can_propose.",
 ];
 
@@ -299,6 +299,8 @@ struct Habits {
 struct Routines {
     count: usize,
     tools: Vec<&'static str>,
+    /// "on" or "off": the person's "Allow agentic routines" switch (a run needs it as well as `mcp_actions`).
+    agentic: &'static str,
 }
 
 #[derive(Serialize)]
@@ -306,6 +308,9 @@ struct Capabilities<'a> {
     mode: ServiceSource,
     /// Can web AI apps (claude.ai, ChatGPT) reach StagePilot through Remote Access right now?
     remote: bool,
+    /// "on" or "off": the person's "Allow MCP actions" switch. When on, `propose_setup` and `run_routine` act at
+    /// once and nobody approves them; when off they create nothing. Only reported here; no tool can change it.
+    mcp_actions: &'static str,
     connections: &'a [Capability],
     habits: Habits,
     routines: Routines,
@@ -366,10 +371,22 @@ async fn list_capabilities(rt: &Runtime, b: &mut Bounds) -> Answer {
     if scope.allows(Scope::Propose) {
         routine_tools.push(agent_routines::RUN);
     }
+    let (mcp_actions, agentic) = rt.agent.store_if_present().map_or(("off", "off"), |store| {
+        (
+            if store.mcp_actions().unwrap_or(false) {
+                "on"
+            } else {
+                "off"
+            },
+            if store.routines_global() { "on" } else { "off" },
+        )
+    });
     value(Capabilities {
+        mcp_actions,
         routines: Routines {
             count: routine_count,
             tools: routine_tools,
+            agentic,
         },
         habits: Habits {
             learning,

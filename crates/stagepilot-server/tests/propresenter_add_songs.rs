@@ -1642,7 +1642,6 @@ async fn agent_add_songs_approves_the_worship_section_and_reports_each_song() {
     assert!(made["steps"][0]["warnings"]
         .to_string()
         .contains("45 seconds"));
-    assert!(w.api.puts().is_empty() && w.host.imports().is_empty());
     let id = agent::approve(&w.app, &cookie, &made).await;
     let human = agent::finish(&w.app, &cookie, &id).await;
     let (code, seen) = agent::tool(&w.app, &bearer, "get_proposal", json!({"id": id})).await;
@@ -1727,10 +1726,11 @@ async fn agent_add_songs_refuses_a_missing_header_or_blocked_song_before_approva
 async fn agent_add_songs_stales_on_removed_song_renamed_playlist_and_live_layer() {
     for change in ["song", "rename", "layer"] {
         let w = world(Loading::Immediately).await;
-        let (cookie, bearer) = agent::token(&w.app, &w.rt, "propose").await;
-        let (code, made) =
-            agent::propose(&w.app, &bearer, AGENT_ADD, ask(&w, &[11], worship())).await;
-        assert_eq!(code, StatusCode::OK, "{made}");
+        let (cookie, _bearer) = agent::token(&w.app, &w.rt, "propose").await;
+        // A request that waits holds still while the world changes (one the switch approved would already be
+        // running; its Stale stop is proved in `stagepilot-agent`'s engine tests with the same executor).
+        let made =
+            agent::waiting(&w.app, &w.rt, &cookie, AGENT_ADD, ask(&w, &[11], worship())).await;
         let renamed_api = Arc::new(FakeApi::new(w.host.clone(), Loading::Immediately));
         let reason = match change {
             "song" => {
@@ -1889,11 +1889,61 @@ async fn agent_get_proposal_shows_job_progress_and_the_actual_final_refusal() {
     assert_eq!(w.api.stored(&w.playlist), before);
 }
 
-/// The proof that add-songs, the one step that writes to ProPresenter, can go ahead without asking
-/// under the rules: its check always carries the same standing notices (and no others).
+/// Two identical requests at the same moment: the playlist is written once. The second is a different request by
+/// then (the first's Playback copy already changed what it would do), waits behind it and is stopped as stale.
 #[tokio::test]
-async fn a_saved_add_songs_routine_runs_by_itself_after_three_approved_runs_and_adds_that_weeks_songs(
-) {
+async fn two_identical_requests_at_the_same_moment_write_the_playlist_once() {
+    let w = world(Loading::AfterReads(1)).await;
+    let (cookie, bearer) = agent::token(&w.app, &w.rt, "propose").await;
+    let (a, b) = tokio::join!(
+        agent::propose(&w.app, &bearer, AGENT_ADD, ask(&w, &[11], worship())),
+        agent::propose(&w.app, &bearer, AGENT_ADD, ask(&w, &[11], worship())),
+    );
+    assert_eq!(
+        (a.0, b.0),
+        (StatusCode::OK, StatusCode::OK),
+        "{} {}",
+        a.1,
+        b.1
+    );
+    let ids = [
+        a.1["proposal_id"].as_str().unwrap(),
+        b.1["proposal_id"].as_str().unwrap(),
+    ];
+    let mut ended = Vec::new();
+    for id in ids {
+        ended.push(
+            agent::finish(&w.app, &cookie, id).await["status"]
+                .as_str()
+                .unwrap()
+                .to_string(),
+        );
+    }
+    ended.sort();
+    assert_eq!(
+        ended.iter().filter(|s| *s == "done").count(),
+        1,
+        "{ended:?}"
+    );
+    assert!(
+        ended
+            .iter()
+            .all(|s| s == "done" || s == "stale" || s == "failed"),
+        "{ended:?}"
+    );
+    let added = w
+        .api
+        .stored(&w.playlist)
+        .iter()
+        .filter(|i| i["id"]["name"].as_str() == Some("Alpha (1)"))
+        .count();
+    assert_eq!(added, 1, "the song was added once");
+}
+
+/// A saved add-songs routine adds that week's songs at once, and only while BOTH switches are on: its check still
+/// carries the same standing notices (and no others).
+#[tokio::test]
+async fn a_saved_add_songs_routine_adds_that_weeks_songs_at_once_only_while_both_switches_are_on() {
     let w = world(Loading::AfterReads(1)).await;
     let (cookie, bearer) = agent::token(&w.app, &w.rt, "propose").await;
     load_service(&w);
@@ -1921,7 +1971,7 @@ async fn a_saved_add_songs_routine_runs_by_itself_after_three_approved_runs_and_
         let (app, cookie) = (w.app.clone(), cookie.clone());
         async move { agent::request(&app, method, &path, Some(&cookie), None, body).await }
     };
-    // A person approves one run, then saves it as a routine where the AI picks the songs.
+    // One run (it runs at once: the switch is on), then the person saves it as a routine where the AI picks the songs.
     let (code, made) = agent::propose(&w.app, &bearer, AGENT_ADD, ask(&w, &[21], worship())).await;
     assert_eq!(code, StatusCode::OK, "{made}");
     let id = agent::approve(&w.app, &cookie, &made).await;
@@ -1950,38 +2000,75 @@ async fn a_saved_add_songs_routine_runs_by_itself_after_three_approved_runs_and_
             .await
         }
     };
-    // Auto-run on from the start: the first three runs still wait, and a person approves each as shown.
-    let digest = routine["confirm"]["digest"].as_str().unwrap().to_string();
+    let puts_before = w.api.puts().len();
+    // Allow agentic routines off: a plain answer that names it, and nothing is added.
     let (code, _) = admin(
         "PUT",
-        format!("{}/routines/{rid}/auto-run", agent::ADMIN),
-        json!({"enabled": true, "confirm_digest": digest}),
+        format!("{}/routines/global", agent::ADMIN),
+        json!({"enabled": false}),
     )
     .await;
-    assert_eq!(code, StatusCode::NO_CONTENT);
-    for n in 22..25 {
-        let (code, made) = run(n).await;
-        assert_eq!(code, StatusCode::OK, "{made}");
-        assert_eq!(
-            (made["status"].as_str(), made["ran_automatically"].as_bool()),
-            (Some("pending"), Some(false)),
-            "{made}"
-        );
-        let id = agent::approve(&w.app, &cookie, &made).await;
-        assert_eq!(
-            agent::finish(&w.app, &cookie, &id).await["status"],
-            "done",
-            "week {n}"
-        );
-    }
-    // The next week's songs are added without anyone approving.
+    assert_eq!(code, StatusCode::OK);
+    let (code, answer) = run(22).await;
+    assert_eq!(code, StatusCode::OK, "{answer}");
+    assert_eq!(
+        (
+            answer["started"].clone(),
+            answer["agentic_routines"].clone()
+        ),
+        (json!(false), json!("off"))
+    );
+    assert!(answer["message"]
+        .as_str()
+        .unwrap()
+        .contains("Allow agentic routines"));
+    // Allow MCP actions off (routines on): the plain answer names that one.
+    admin(
+        "PUT",
+        format!("{}/routines/global", agent::ADMIN),
+        json!({"enabled": true}),
+    )
+    .await;
+    agent::allow(&w.app, &cookie, false).await;
+    let (code, answer) = run(22).await;
+    assert_eq!(code, StatusCode::OK, "{answer}");
+    assert_eq!(
+        (answer["started"].clone(), answer["mcp_actions"].clone()),
+        (json!(false), json!("off"))
+    );
+    assert_eq!(
+        w.api.puts().len(),
+        puts_before,
+        "nothing was added while a switch was off"
+    );
+    assert_eq!(
+        admin("GET", format!("{}/proposals", agent::ADMIN), Value::Null)
+            .await
+            .1
+            .as_array()
+            .unwrap()
+            .len(),
+        1,
+        "and no request was made"
+    );
+    agent::allow(&w.app, &cookie, true).await;
+    // Both on: the next week's songs are added without anyone approving.
     let (code, made) = run(25).await;
     assert_eq!(code, StatusCode::OK, "{made}");
     assert_eq!(made["ran_automatically"], true, "{made}");
     let id = made["proposal_id"].as_str().unwrap();
     let view = agent::finish(&w.app, &cookie, id).await;
     assert_eq!(view["status"], "done", "{view}");
-    assert_eq!(view["routine"]["auto"], true);
+    let approved = view["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["kind"] == "approved")
+        .unwrap();
+    assert_eq!(
+        approved["detail"],
+        "Approved automatically because Allow MCP actions was on."
+    );
     let names: Vec<String> = w
         .api
         .stored(&w.playlist)

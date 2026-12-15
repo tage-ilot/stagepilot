@@ -533,6 +533,24 @@ pub(crate) enum Decision<'a> {
     Expired,
 }
 
+/// File the context a proposal's outcomes will be journaled under. Best effort (a savepoint of its own).
+pub(crate) fn put_context(db: &Connection, id: &str, context: &Context) {
+    best_effort(db, |db| {
+        db.execute(
+            "INSERT OR REPLACE INTO proposal_context(proposal_id,svc,weekday,bucket,day,tokens) VALUES (?1,?2,?3,?4,?5,?6)",
+            params![
+                id,
+                context.service_type,
+                context.weekday,
+                context.bucket.as_str(),
+                context.day,
+                json!(context.tokens).to_string()
+            ],
+        )
+        .map(|_| ())
+    });
+}
+
 fn proposal_context(db: &Connection, id: &str) -> rusqlite::Result<Option<Context>> {
     db.query_row(
         "SELECT svc,weekday,bucket,day,tokens FROM proposal_context WHERE proposal_id=?1",
@@ -661,20 +679,7 @@ impl Store {
 
     /// File the context a proposal's outcomes will be journaled under. Best effort.
     pub fn set_proposal_context(&self, id: &str, context: &Context) {
-        best_effort(&self.db(), |db| {
-            db.execute(
-                "INSERT OR REPLACE INTO proposal_context(proposal_id,svc,weekday,bucket,day,tokens) VALUES (?1,?2,?3,?4,?5,?6)",
-                params![
-                    id,
-                    context.service_type,
-                    context.weekday,
-                    context.bucket.as_str(),
-                    context.day,
-                    json!(context.tokens).to_string()
-                ],
-            )
-            .map(|_| ())
-        });
+        put_context(&self.db(), id, context);
     }
 
     /// A person did this on the dashboard. `Ok(false)` when learning is off or the step is not one

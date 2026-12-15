@@ -11,9 +11,9 @@ use tokio::time::{sleep, timeout_at, Instant};
 
 use crate::{
     proposals::{
-        clean_text, step_digest, AgentProposalView, CreateError, NewProposal, NewStep, Preview,
-        ProposalStatus, Source, StepStatus, EXCERPT_CHARS, LABEL_CHARS, REASON_CHARS, RESULT_CHARS,
-        STALE_MESSAGE, TITLE_CHARS, WHEN_CHARS, WHY_CHARS,
+        clean_text, step_digest, AgentProposalView, Approval, CreateError, NewProposal, NewStep,
+        Preview, ProposalStatus, Source, StepStatus, EXCERPT_CHARS, LABEL_CHARS, MCP_STOPPED,
+        REASON_CHARS, RESULT_CHARS, STALE_MESSAGE, TITLE_CHARS, WHEN_CHARS, WHY_CHARS,
     },
     registry::sanitize,
     store::{now, Store},
@@ -120,6 +120,12 @@ pub enum Refusal {
     /// The AI can correct this: the reason is plain words.
     Invalid(String),
     TooMany,
+    /// "Allow MCP actions" is off: nothing was made.
+    Off,
+    /// A routine's run needs "Allow agentic routines" too, and it is off: nothing was made.
+    RoutinesOff,
+    /// AI actions are paused: nothing was made.
+    Paused,
     Unavailable,
 }
 
@@ -206,11 +212,23 @@ pub async fn propose(
     args: Map<String, Value>,
     at: i64,
 ) -> Result<Proposed, Refusal> {
-    propose_with(store, steps, token_id, agent_name, args, at, None).await
+    propose_with(
+        store,
+        steps,
+        token_id,
+        agent_name,
+        args,
+        at,
+        None,
+        Approval::Wait,
+    )
+    .await
 }
 
-/// The same path as [`propose`], for a request made from a routine: the routine and its version
-/// are recorded with the request when it is created. Nothing here approves it.
+/// The same path as [`propose`], for a request made from a routine (the routine and its version are recorded
+/// with the request) and for the live path: with `Approval::Setting` the store approves it in the very
+/// transaction that makes it, but only while "Allow MCP actions" is on. Nothing else approves here.
+#[allow(clippy::too_many_arguments)]
 pub async fn propose_with(
     store: &Store,
     steps: &dyn SetupSteps,
@@ -219,6 +237,7 @@ pub async fn propose_with(
     args: Map<String, Value>,
     at: i64,
     routine: Option<crate::routines::RoutineRef>,
+    approval: Approval,
 ) -> Result<Proposed, Refusal> {
     let invalid = |text: &str| Refusal::Invalid(text.to_string());
     let input: ProposeIn = serde_json::from_value(Value::Object(args)).map_err(|_| {
@@ -299,8 +318,9 @@ pub async fn propose_with(
             args: normalised,
         });
     }
+    let context = steps.context(&planned).await;
     let created = store
-        .create_proposal(
+        .create_proposal_with(
             NewProposal {
                 token_id,
                 agent_name: clean_text(agent_name, LABEL_CHARS, false),
@@ -310,15 +330,17 @@ pub async fn propose_with(
                 steps: prepared,
                 routine,
             },
+            approval,
+            context.as_ref(),
             at,
         )
         .map_err(|e| match e {
             CreateError::TooMany => Refusal::TooMany,
+            CreateError::Off => Refusal::Off,
+            CreateError::RoutinesOff => Refusal::RoutinesOff,
+            CreateError::Paused => Refusal::Paused,
             CreateError::Store => Refusal::Unavailable,
         })?;
-    if let Some(context) = steps.context(&planned).await {
-        store.set_proposal_context(&created.id, &context);
-    }
     let view = store
         .proposal(&created.id, Some(token_id), at)
         .map_err(|_| Refusal::Unavailable)?
@@ -385,6 +407,12 @@ pub async fn run_next(store: &Store, steps: &dyn SetupSteps) -> rusqlite::Result
     for step in run.steps.iter().filter(|s| s.status != "removed") {
         if store.paused()? {
             problem = Some("AI actions were paused; the remaining steps did not run.".into());
+            break;
+        }
+        // The switch is read again before EVERY step, so turning it off stops a run that it started (a step
+        // already begun finishes). A request a person approved is not the switch's to stop.
+        if run.by_setting && !store.mcp_actions()? {
+            problem = Some(MCP_STOPPED.into());
             break;
         }
         store.step_begin(&run.id, step.idx, now())?;
@@ -1341,5 +1369,295 @@ mod tests {
             store.proposal(&young, None, later).unwrap().is_none(),
             "and the proposal at 90 days"
         );
+    }
+
+    // ---- "Allow MCP actions": the request that runs at once -------------------------------------------------
+
+    use crate::proposals::{Approval, MCP_APPROVED, MCP_STOPPED};
+
+    async fn make_live(
+        store: &Store,
+        fake: &Fake,
+        token_id: i64,
+        tools: &[&str],
+    ) -> Result<Proposed, Refusal> {
+        let steps = Value::Array(tools.iter().map(|t| step(t)).collect());
+        propose_with(
+            store,
+            fake,
+            token_id,
+            "Claude",
+            input(steps),
+            now(),
+            None,
+            Approval::Setting,
+        )
+        .await
+    }
+
+    fn events_of(store: &Store, id: &str) -> Vec<String> {
+        store
+            .events(id)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.detail)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn off_makes_nothing_and_on_approves_it_in_the_same_step_with_the_setting_as_the_approver(
+    ) {
+        let store = Store::open(None).unwrap();
+        let id = token(&store);
+        let fake = Fake::default();
+        // Off by default: nothing is made, nothing is journaled, nothing is audited, nothing runs.
+        assert!(!store.mcp_actions().unwrap());
+        assert_eq!(
+            make_live(&store, &fake, id, &["alpha"]).await.err(),
+            Some(Refusal::Off)
+        );
+        assert!(store.proposals(None, None, 10, now()).unwrap().is_empty());
+        assert!(store
+            .audit(now(), 50)
+            .unwrap()
+            .iter()
+            .all(|a| a.tool != "mcp_auto_run"));
+        assert!(!run_next(&store, &fake).await.unwrap());
+        assert!(fake.ran.lock().unwrap().is_empty());
+        // On: the same request is made and approved by the switch, nobody else.
+        store.set_mcp_actions(true, "dashboard", now()).unwrap();
+        let made = make_live(&store, &fake, id, &["alpha", "beta"])
+            .await
+            .ok()
+            .unwrap();
+        assert_eq!(made.view.status, "approved");
+        assert!(!made.duplicate);
+        let events = events_of(&store, &made.view.id);
+        assert!(events.iter().any(|e| e == MCP_APPROVED), "{events:?}");
+        assert_eq!(
+            MCP_APPROVED,
+            "Approved automatically because Allow MCP actions was on."
+        );
+        assert!(!events.iter().any(|e| e.starts_with("Approved as proposed")));
+        let audit = store.audit(now(), 50).unwrap();
+        assert_eq!(
+            audit
+                .iter()
+                .filter(|a| a.tool == "mcp_auto_run" && a.ok)
+                .count(),
+            1
+        );
+        assert_eq!(
+            audit.iter().filter(|a| a.tool == "mcp_actions_on").count(),
+            1
+        );
+        assert!(run_next(&store, &fake).await.unwrap());
+        assert_eq!(*fake.ran.lock().unwrap(), ["alpha", "beta"]);
+        let view = store.proposal(&made.view.id, None, now()).unwrap().unwrap();
+        assert_eq!(view.status, "done");
+    }
+
+    #[tokio::test]
+    async fn turning_it_on_never_approves_or_runs_anything_that_already_exists() {
+        let store = Store::open(None).unwrap();
+        let id = token(&store);
+        let fake = Fake::default();
+        let waiting = propose(&store, &fake, id, "A", input(json!([step("alpha")])), now())
+            .await
+            .ok()
+            .unwrap();
+        let expired = propose(
+            &store,
+            &fake,
+            id,
+            "A",
+            input(json!([step("beta")])),
+            now() - 90_000,
+        )
+        .await
+        .ok()
+        .unwrap();
+        let withdrawn = propose(&store, &fake, id, "A", input(json!([step("job")])), now())
+            .await
+            .ok()
+            .unwrap();
+        assert_eq!(store.cancel(&withdrawn.view.id, id, now()), Ok(true));
+        store.set_mcp_actions(true, "dashboard", now()).unwrap();
+        assert!(!run_next(&store, &fake).await.unwrap());
+        assert!(fake.ran.lock().unwrap().is_empty());
+        let status = |p: &Proposed| {
+            store
+                .proposal(&p.view.id, None, now())
+                .unwrap()
+                .unwrap()
+                .status
+        };
+        assert_eq!(status(&waiting), "pending");
+        assert_eq!(status(&expired), "expired");
+        assert_eq!(status(&withdrawn), "cancelled");
+        // A new request made while it is on does not pick them up either: only it runs.
+        let live = make_live(&store, &fake, id, &["alpha"]).await.ok().unwrap();
+        assert_ne!(
+            live.view.id, waiting.view.id,
+            "the old waiting twin is not reused or approved"
+        );
+        assert!(run_next(&store, &fake).await.unwrap());
+        assert!(!run_next(&store, &fake).await.unwrap());
+        assert_eq!(*fake.ran.lock().unwrap(), ["alpha"]);
+        assert_eq!(status(&waiting), "pending");
+    }
+
+    #[tokio::test]
+    async fn a_world_that_changed_between_asking_and_running_is_stale_even_when_the_switch_approved_it(
+    ) {
+        let store = Store::open(None).unwrap();
+        let id = token(&store);
+        let fake = Fake::default();
+        store.set_mcp_actions(true, "dashboard", now()).unwrap();
+        let made = make_live(&store, &fake, id, &["alpha", "beta"])
+            .await
+            .ok()
+            .unwrap();
+        *fake.version.lock().unwrap() = 1;
+        assert!(run_next(&store, &fake).await.unwrap());
+        assert!(fake.ran.lock().unwrap().is_empty(), "nothing was written");
+        let view = store.proposal(&made.view.id, None, now()).unwrap().unwrap();
+        assert_eq!(view.status, "failed");
+        assert_eq!(
+            view.steps
+                .iter()
+                .map(|s| s.status.as_str())
+                .collect::<Vec<_>>(),
+            ["stale", "not_run"]
+        );
+    }
+
+    #[tokio::test]
+    async fn switching_it_off_mid_run_stops_before_the_next_step_and_the_run_ends_partial() {
+        let store = Store::open(None).unwrap();
+        let id = token(&store);
+        let fake = Fake::default();
+        store.set_mcp_actions(true, "dashboard", now()).unwrap();
+        let made = make_live(&store, &fake, id, &["alpha", "beta"])
+            .await
+            .ok()
+            .unwrap();
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let entered = Arc::new(tokio::sync::Notify::new());
+        *fake.gate.lock().unwrap() = Some(gate.clone());
+        *fake.entered.lock().unwrap() = Some(entered.clone());
+        tokio::join!(async { run_next(&store, &fake).await.unwrap() }, async {
+            // The first step has begun: it finishes (a step that started always does), the next never starts.
+            entered.notified().await;
+            store.set_mcp_actions(false, "dashboard", now()).unwrap();
+            *fake.gate.lock().unwrap() = None;
+            gate.notify_one();
+        });
+        assert_eq!(*fake.ran.lock().unwrap(), ["alpha"]);
+        let view = store.proposal(&made.view.id, None, now()).unwrap().unwrap();
+        assert_eq!(view.status, "partial", "{:?}", view.summary);
+        assert!(
+            view.summary.as_deref().unwrap().contains(MCP_STOPPED),
+            "{:?}",
+            view.summary
+        );
+        assert_eq!(
+            MCP_STOPPED,
+            "MCP actions were switched off; the remaining steps did not run."
+        );
+        assert_eq!(
+            view.steps
+                .iter()
+                .map(|s| s.status.as_str())
+                .collect::<Vec<_>>(),
+            ["done", "not_run"]
+        );
+        // And what was queued behind it and had not started never starts.
+        store.set_mcp_actions(true, "dashboard", now()).unwrap();
+        let queued = make_live(&store, &fake, id, &["beta"]).await.ok().unwrap();
+        store.set_mcp_actions(false, "dashboard", now()).unwrap();
+        assert!(run_next(&store, &fake).await.unwrap());
+        assert_eq!(
+            *fake.ran.lock().unwrap(),
+            ["alpha"],
+            "still only the first step of the first run"
+        );
+        let queued = store
+            .proposal(&queued.view.id, None, now())
+            .unwrap()
+            .unwrap();
+        assert_eq!(queued.status, "failed");
+        assert!(queued.summary.as_deref().unwrap().contains(MCP_STOPPED));
+    }
+
+    #[tokio::test]
+    async fn the_switch_stops_only_what_it_approved_a_person_approved_request_is_not_the_switchs_to_stop(
+    ) {
+        let store = Store::open(None).unwrap();
+        let id = token(&store);
+        let fake = Fake::default();
+        let waiting = propose(&store, &fake, id, "A", input(json!([step("alpha")])), now())
+            .await
+            .ok()
+            .unwrap();
+        store
+            .approve(&waiting.view.id, Some(&waiting.digest), &[], now())
+            .unwrap();
+        assert!(!store.mcp_actions().unwrap());
+        assert!(run_next(&store, &fake).await.unwrap());
+        assert_eq!(*fake.ran.lock().unwrap(), ["alpha"]);
+    }
+
+    #[tokio::test]
+    async fn the_setting_cannot_approve_while_it_is_off_or_paused_and_a_pause_wins() {
+        let store = Store::open(None).unwrap();
+        let id = token(&store);
+        let fake = Fake::default();
+        store.set_mcp_actions(true, "dashboard", now()).unwrap();
+        store.set_paused(true, now()).unwrap();
+        assert_eq!(
+            make_live(&store, &fake, id, &["alpha"]).await.err(),
+            Some(Refusal::Paused)
+        );
+        assert!(store.proposals(None, None, 10, now()).unwrap().is_empty());
+        store.set_paused(false, now()).unwrap();
+        // A revoked token cannot have one approved either.
+        assert!(store.revoke(id, now()).unwrap());
+        assert!(make_live(&store, &fake, id, &["alpha"]).await.is_err());
+        assert!(store.proposals(None, None, 10, now()).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_request_that_runs_at_once_is_capped_at_20_queued_and_an_identical_one_is_the_same_run(
+    ) {
+        let store = Store::open(None).unwrap();
+        let id = token(&store);
+        let fake = Fake::default();
+        store.set_mcp_actions(true, "dashboard", now()).unwrap();
+        let with = |n: i64| {
+            propose_with(
+                &store,
+                &fake,
+                id,
+                "Claude",
+                input(json!([{"tool": "alpha", "args": {"n": n}, "why": "needed"}])),
+                now(),
+                None,
+                Approval::Setting,
+            )
+        };
+        let first = with(0).await.ok().unwrap();
+        let twin = with(0).await.ok().unwrap();
+        assert!(
+            twin.duplicate && twin.view.id == first.view.id,
+            "at most one run for the same steps"
+        );
+        for n in 1..20 {
+            assert!(!with(n).await.ok().unwrap().duplicate);
+        }
+        assert_eq!(with(20).await.err(), Some(Refusal::TooMany));
+        // Done requests make room again.
+        while run_next(&store, &fake).await.unwrap() {}
+        assert!(with(20).await.is_ok());
     }
 }

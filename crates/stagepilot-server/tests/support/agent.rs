@@ -22,6 +22,19 @@ pub async fn request(
     bearer: Option<&str>,
     body: Value,
 ) -> (StatusCode, Value) {
+    let (status, _, body) = request_with_headers(app, method, path, cookie, bearer, body).await;
+    (status, body)
+}
+
+/// The same request, with the answer's headers too.
+pub async fn request_with_headers(
+    app: &Router,
+    method: &str,
+    path: &str,
+    cookie: Option<&str>,
+    bearer: Option<&str>,
+    body: Value,
+) -> (StatusCode, header::HeaderMap, Value) {
     let mut req = Request::builder()
         .method(method)
         .uri(path)
@@ -46,13 +59,31 @@ pub async fn request(
     let bytes = body.collect().await.unwrap().to_bytes();
     (
         parts.status,
+        parts.headers,
         serde_json::from_slice(&bytes).unwrap_or(Value::Null),
     )
 }
 
+/// A person switches "Allow MCP actions" on or off (the dashboard session's PUT).
+pub async fn allow(app: &Router, cookie: &str, on: bool) {
+    let (code, result) = request(
+        app,
+        "PUT",
+        &format!("{ADMIN}/mcp-actions"),
+        Some(cookie),
+        None,
+        json!({"enabled": on}),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{result}");
+}
+
+/// Mint an access with the person's dashboard session. It also switches "Allow MCP actions" ON: the tests that
+/// use this module are about what an AI's request does while the switch is on.
 pub async fn token(app: &Router, rt: &Runtime, scope: &str) -> (String, String) {
     // Dashboard PIN is on. Mint with the same human cookie the login handler issues.
     let cookie = format!("{COOKIE_NAME}={}", rt.sessions.create());
+    allow(app, &cookie, true).await;
     let (code, result) = request(
         app,
         "POST",
@@ -93,8 +124,14 @@ pub async fn propose(app: &Router, bearer: &str, step: &str, args: Value) -> (St
     .await
 }
 
+/// What used to be the person's Approve. A request the switch approved is already on its way: nobody approves it,
+/// so this only returns its id (and checks that it says so).
 pub async fn approve(app: &Router, cookie: &str, made: &Value) -> String {
     let id = made["proposal_id"].as_str().unwrap();
+    if made["ran_automatically"] == true {
+        assert_eq!(made["status"], "approved", "{made}");
+        return id.into();
+    }
     let (code, response) = request(
         app,
         "POST",
@@ -129,4 +166,32 @@ pub async fn finish(app: &Router, cookie: &str, id: &str) -> Value {
     })
     .await
     .expect("proposal remained in progress")
+}
+
+/// A request that WAITS for the person, the way every request did before "Allow MCP actions" (a test hook: no tool
+/// or route makes one any more; `stagepilot_server::waiting_request_for_test`). Only a request that waits holds
+/// still between asking and running, which the "the world changed in between" tests need.
+#[allow(dead_code)] // not every test crate sharing this file waits for a person
+pub async fn waiting(
+    app: &Router,
+    rt: &std::sync::Arc<Runtime>,
+    cookie: &str,
+    step: &str,
+    args: Value,
+) -> Value {
+    let (code, tokens) = request(
+        app,
+        "GET",
+        &format!("{ADMIN}/tokens"),
+        Some(cookie),
+        None,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{tokens}");
+    let id = tokens[0]["id"].as_i64().unwrap();
+    let args = json!({"title":"Sunday", "reason":"Set up the service", "steps":[{"tool": step, "why":"Use the service’s song order", "args": args}]});
+    stagepilot_server::waiting_request_for_test(rt, id, args.as_object().unwrap().clone())
+        .await
+        .unwrap_or_else(|why| panic!("{why}"))
 }

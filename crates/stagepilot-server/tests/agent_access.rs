@@ -439,6 +439,10 @@ async fn remote_ingress_itself_denies_agent_namespace_and_mcp_even_for_an_operat
         ("GET", AUDIT),
         ("POST", "/mcp"),
         ("GET", "/api/v1/agent-admin/bridge.mjs"),
+        // The AG-9 switch and the rotation: never through Remote Access, not even for a signed-in Operator.
+        ("GET", "/api/v1/agent-admin/mcp-actions"),
+        ("PUT", "/api/v1/agent-admin/mcp-actions"),
+        ("POST", "/api/v1/agent-admin/revoke-all"),
     ] {
         assert_eq!(
             send(&app, method, path, None, LOCAL, &auth).await.status,
@@ -446,6 +450,169 @@ async fn remote_ingress_itself_denies_agent_namespace_and_mcp_even_for_an_operat
             "{path}"
         );
     }
+}
+
+const MCP_ACTIONS: &str = "/api/v1/agent-admin/mcp-actions";
+
+#[tokio::test]
+async fn allow_mcp_actions_is_off_by_default_and_only_a_person_can_read_or_flip_it() {
+    let secret = random_secret().unwrap();
+    let settings = Arc::new(SettingsService::new(
+        Box::new(MemorySettingsStore::new(Some(PersistentSettings {
+            web_dashboard_pin_enabled: true,
+            ..Default::default()
+        }))),
+        Box::new(MemoryCredentialStore::default()),
+        BTreeMap::from([("STAGEPILOT_AGENT_ADMIN_SECRET".into(), secret.clone())]),
+    ));
+    settings.load();
+    let rt = Runtime::new(settings, true);
+    let app = app(&rt);
+    let session = cookie(&rt);
+    let pin = ("cookie", session.as_str());
+    let desktop = (DESKTOP, secret.as_str());
+    let enabled = |reply: Reply| reply.json()["enabled"].clone();
+    // Off until a person turns it on.
+    let read = send(&app, "GET", MCP_ACTIONS, None, LOCAL, &[pin]).await;
+    assert_eq!((read.status, enabled(read)), (200, json!(false)));
+    // The desktop app's per-launch secret (loopback only) is accepted, and so is the PIN session.
+    let on = send(
+        &app,
+        "PUT",
+        MCP_ACTIONS,
+        Some(json!({"enabled": true})),
+        LOCAL,
+        &[desktop],
+    )
+    .await;
+    assert_eq!((on.status, enabled(on)), (200, json!(true)));
+    let read = send(&app, "GET", MCP_ACTIONS, None, LOCAL, &[desktop]).await;
+    assert_eq!((read.status, enabled(read)), (200, json!(true)));
+    // An agent can never read it, flip it either way, or do so with a person's credential next to its Bearer.
+    let (_, read_token) = mint(&app, &session, "Reader").await;
+    let propose = send(
+        &app,
+        "POST",
+        TOKENS,
+        Some(json!({"name": "Claude", "scope": "propose"})),
+        LOCAL,
+        &[pin],
+    )
+    .await
+    .json();
+    let propose = format!("Bearer {}", propose["secret"].as_str().unwrap());
+    for bearer in [read_token.as_str(), propose.as_str()] {
+        for fields in [
+            vec![("authorization", bearer)],
+            vec![("authorization", bearer), pin],
+            vec![("authorization", bearer), desktop],
+        ] {
+            for (method, body) in [
+                ("GET", None),
+                ("PUT", Some(json!({"enabled": false}))),
+                ("PUT", Some(json!({"enabled": true}))),
+            ] {
+                let reply = send(&app, method, MCP_ACTIONS, body, LOCAL, &fields).await;
+                assert_eq!(reply.status, 401, "{method}: {}", reply.raw);
+            }
+        }
+    }
+    // Nobody, a wrong secret, the right secret from another machine, and a doubled secret are all refused.
+    for (peer, fields) in [
+        (LOCAL, vec![]),
+        (LOCAL, vec![(DESKTOP, "wrong")]),
+        (LAN, vec![desktop]),
+        (LOCAL, vec![desktop, desktop]),
+        (LOCAL, vec![DESKTOP_ORIGIN]),
+    ] {
+        for (method, body) in [("GET", None), ("PUT", Some(json!({"enabled": false})))] {
+            assert_eq!(
+                send(&app, method, MCP_ACTIONS, body, peer, &fields)
+                    .await
+                    .status,
+                401
+            );
+        }
+    }
+    let still = send(&app, "GET", MCP_ACTIONS, None, LOCAL, &[pin]).await;
+    assert_eq!(enabled(still), json!(true), "no refusal changed it");
+    // The tool surface has nothing that reads or sets it, and list_capabilities only REPORTS it.
+    let tools = send(
+        &app,
+        "GET",
+        TOOLS,
+        None,
+        LOCAL,
+        &[("authorization", propose.as_str())],
+    )
+    .await;
+    assert!(
+        !tools.raw.contains("mcp_actions") && !tools.raw.to_lowercase().contains("allow_mcp"),
+        "{}",
+        tools.raw
+    );
+    for name in [
+        "set_mcp_actions",
+        "allow_mcp_actions",
+        "enable_mcp_actions",
+        "mcp_actions",
+    ] {
+        assert_eq!(call(&app, &propose, name).await.status, 404, "{name}");
+    }
+    let caps = call(&app, &propose, "list_capabilities").await.json();
+    assert_eq!(caps["mcp_actions"], "on");
+    let off = send(
+        &app,
+        "PUT",
+        MCP_ACTIONS,
+        Some(json!({"enabled": false})),
+        LOCAL,
+        &[pin],
+    )
+    .await;
+    assert_eq!((off.status, enabled(off)), (200, json!(false)));
+    assert_eq!(
+        call(&app, &propose, "list_capabilities").await.json()["mcp_actions"],
+        "off"
+    );
+    // Bodies that are not exactly {enabled: bool} are refused and change nothing.
+    for bad in [
+        json!({}),
+        json!({"enabled": "yes"}),
+        json!({"enabled": true, "also": 1}),
+        json!([true]),
+    ] {
+        assert_eq!(
+            send(&app, "PUT", MCP_ACTIONS, Some(bad), LOCAL, &[pin])
+                .await
+                .status,
+            400
+        );
+    }
+    assert_eq!(
+        enabled(send(&app, "GET", MCP_ACTIONS, None, LOCAL, &[pin]).await),
+        json!(false)
+    );
+    // Every change is on the record, by what the person used, and the audit names nothing secret.
+    let audit = send(&app, "GET", AUDIT, None, LOCAL, &[pin]).await;
+    let rows = audit.json();
+    let tools: Vec<&str> = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["tool"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        tools.iter().filter(|t| **t == "mcp_actions_on").count(),
+        1,
+        "{tools:?}"
+    );
+    assert_eq!(
+        tools.iter().filter(|t| **t == "mcp_actions_off").count(),
+        1,
+        "{tools:?}"
+    );
+    assert!(!audit.raw.contains(&secret) && !audit.raw.contains(&propose.replace("Bearer ", "")));
 }
 
 #[tokio::test]
@@ -1098,7 +1265,7 @@ async fn mcp_session(
         assert_eq!(content["mimeType"], mime);
         let text = content["text"].as_str().unwrap();
         if tool.is_empty() {
-            assert!(text.contains(instructions) && text.contains("instructions v5"));
+            assert!(text.contains(instructions) && text.contains("instructions v6"));
         } else if tool == "get_overview" {
             let data: Value = serde_json::from_str(text).unwrap();
             assert_eq!(
@@ -1139,7 +1306,7 @@ async fn mcp_session(
         );
         assert!(text.contains("Sunday\\n") && text.contains("[REDACTED]"));
         if name == "prepare_this_sunday" {
-            assert!(text.contains("propose_setup") && text.contains("AI requests"));
+            assert!(text.contains("propose_setup") && text.contains("Allow MCP actions"));
         }
     }
     (tools, hello)

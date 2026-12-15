@@ -92,7 +92,17 @@ impl Env {
         send(&self.app, method, path, body, &[("cookie", &self.session)]).await
     }
 
+    /// Make an access. It also switches "Allow MCP actions" ON (the tests here are about what a request does while it
+    /// is on); "Allow agentic routines" is on by default. The tests about a switch being off turn it off themselves.
     async fn mint(&self, name: &str, scope: &str) -> String {
+        let on = self
+            .human(
+                "PUT",
+                &format!("{ADMIN}/mcp-actions"),
+                Some(json!({"enabled": true})),
+            )
+            .await;
+        assert_eq!(on.status, 200, "{}", on.raw);
         let reply = self
             .human("POST", TOKENS, Some(json!({"name": name, "scope": scope})))
             .await;
@@ -165,6 +175,11 @@ impl Env {
     /// Approve exactly what the person saw, then wait for the executor to finish.
     async fn approve_and_settle(&self, proposed: &Value, remove: &[i64]) -> Value {
         let id = proposed["proposal_id"].as_str().unwrap();
+        // A request the switch approved is already on its way: nobody approves it.
+        if proposed["ran_automatically"] == true {
+            assert!(remove.is_empty());
+            return self.settle(id).await;
+        }
         let reply = self.approve(id, proposed["digest"].as_str(), remove).await;
         assert_eq!(reply.status, 200, "{}", reply.raw);
         self.settle(id).await
@@ -293,11 +308,21 @@ fn other_plan(plans: &[Value], loaded: &str) -> Value {
 }
 
 const ROUTINES: &str = "/api/v1/agent-admin/routines";
-const SUMMARY: &str = "/api/v1/agent-admin/proposals/summary";
 const SELECT: &str = "select_planning_center_plan";
 const RELOAD: &str = "reload_service_plan";
 
 impl Env {
+    /// The person's "Allow MCP actions" switch; returns the HTTP status.
+    async fn allow(&self, on: bool) -> u16 {
+        self.human(
+            "PUT",
+            &format!("{ADMIN}/mcp-actions"),
+            Some(json!({"enabled": on})),
+        )
+        .await
+        .status
+    }
+
     async fn next_plan(&self, bearer: &str) -> String {
         let plans = self.plans(bearer).await;
         other_plan(&plans, &self.loaded_plan_id())["id"]
@@ -359,87 +384,110 @@ impl Env {
             .unwrap_or_else(|| panic!("no routine {rid}"))
             .clone()
     }
-
-    async fn auto_run(&self, rid: &str, enabled: bool, digest: Option<&str>) -> Reply {
-        let mut body = json!({"enabled": enabled});
-        if let Some(digest) = digest {
-            body["confirm_digest"] = json!(digest);
-        }
-        self.human("PUT", &format!("{ROUTINES}/{rid}/auto-run"), Some(body))
-            .await
-    }
-
-    /// Three runs approved as shown, then auto-run switched on with the list the person was shown.
-    async fn ready(&self, bearer: &str) -> String {
-        let rid = self.routine(bearer).await;
-        for _ in 0..3 {
-            let made = self.run(bearer, &rid).await;
-            assert_eq!(made["ran_automatically"], false, "{made}");
-            let view = self.approve_and_settle(&made, &[]).await;
-            assert_eq!(view["status"], "done", "{view}");
-        }
-        let digest = self.routine_view(&rid).await["confirm"]["digest"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        assert_eq!(self.auto_run(&rid, true, Some(&digest)).await.status, 204);
-        rid
-    }
-
-    async fn waiting_reason(&self, id: &str) -> String {
-        let view = self.detail(id).await;
-        assert_eq!(view["status"], "pending", "{view}");
-        view["routine"]["waiting"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string()
-    }
 }
 
 #[tokio::test]
-async fn a_routine_runs_by_itself_only_after_three_runs_approved_as_shown_and_only_when_switched_on(
-) {
+async fn a_routine_run_needs_both_switches_then_runs_at_once_with_the_switch_as_its_approver() {
     let env = configured(&NO_CANARY).await;
     let bearer = env.mint("Claude", "propose").await;
     let rid = env.routine(&bearer).await;
-    // Off by default; turning it on needs the exact list that was shown.
-    let shown = env.routine_view(&rid).await;
-    assert_eq!(shown["auto_run"], false);
-    assert_eq!(env.auto_run(&rid, true, None).await.status, 409);
-    assert_eq!(
-        env.auto_run(&rid, true, Some(&"0".repeat(64))).await.status,
-        409
-    );
-    let digest = shown["confirm"]["digest"].as_str().unwrap();
-    assert_eq!(env.auto_run(&rid, true, Some(digest)).await.status, 204);
-    let on = env.routine_view(&rid).await;
-    assert_eq!(on["auto_run"], true);
-    assert_eq!(on["auto_by"], "dashboard");
-    assert!(on["auto_at"].as_i64().unwrap() > 0);
-    // Switched on, but there are no approved runs yet: each of the first three waits for a person.
-    for n in 0..3 {
-        let made = env.run(&bearer, &rid).await;
-        assert_eq!(made["ran_automatically"], false, "run {n}: {made}");
-        assert_eq!(made["status"], "pending");
-        let id = made["proposal_id"].as_str().unwrap();
-        assert!(env.waiting_reason(id).await.contains("last 3 runs"));
-        let view = env.approve_and_settle(&made, &[]).await;
-        assert_eq!(view["status"], "done", "{view}");
-        assert_eq!(view["routine"]["name"], "Sunday service");
-        assert_eq!(view["routine"]["auto"], false);
-    }
-    assert_eq!(env.rt.agent_journal_auto_for_test(), 0);
-    // The fourth: StagePilot approves it, with no call to any approve route, and it really runs.
+    // The routine's own "run without asking" flag is off and stays off: it no longer matters.
+    assert_eq!(env.routine_view(&rid).await["auto_run"], false);
+
+    // Allow MCP actions off: a plain answer that says what to turn on, and nothing is made or changed.
+    assert_eq!(env.allow(false).await, 200);
+    let plan = env.next_plan(&bearer).await;
     let before = env.loaded_plan_id();
+    let proposals_before = env
+        .human("GET", "/api/v1/agent-admin/proposals?limit=50", None)
+        .await
+        .json()
+        .as_array()
+        .unwrap()
+        .len();
+    let (error, answer) = env.run_with(&bearer, &rid, json!({"plan_id": plan})).await;
+    assert!(!error, "{answer}");
+    assert_eq!(answer["started"], false);
+    assert_eq!(answer["mcp_actions"], "off");
+    assert!(
+        answer["message"]
+            .as_str()
+            .unwrap()
+            .contains("Allow MCP actions"),
+        "{answer}"
+    );
+    // Allow MCP actions on, Allow agentic routines off: the same plain answer, naming THAT switch.
+    assert_eq!(env.allow(true).await, 200);
+    assert_eq!(
+        env.human(
+            "PUT",
+            &format!("{ROUTINES}/global"),
+            Some(json!({"enabled": false}))
+        )
+        .await
+        .status,
+        200
+    );
+    let (error, answer) = env.run_with(&bearer, &rid, json!({"plan_id": plan})).await;
+    assert!(!error, "{answer}");
+    assert_eq!(
+        (
+            answer["started"].clone(),
+            answer["agentic_routines"].clone()
+        ),
+        (json!(false), json!("off"))
+    );
+    assert!(
+        answer["message"]
+            .as_str()
+            .unwrap()
+            .contains("Allow agentic routines"),
+        "{answer}"
+    );
+    assert_eq!(env.loaded_plan_id(), before, "nothing ran");
+    assert_eq!(
+        env.human("GET", "/api/v1/agent-admin/proposals?limit=50", None)
+            .await
+            .json()
+            .as_array()
+            .unwrap()
+            .len(),
+        proposals_before,
+        "and nothing was made"
+    );
+    // A plain request is not held back by the routines switch.
+    let other = env
+        .propose(
+            &bearer,
+            json!([{"tool": RELOAD, "args": {}, "why": "Fresh"}]),
+        )
+        .await;
+    assert_eq!(other["ran_automatically"], true);
+    env.settle(other["proposal_id"].as_str().unwrap()).await;
+
+    // Both on: it runs at once, approved by the switch, with no call to any approve route.
+    assert_eq!(
+        env.human(
+            "PUT",
+            &format!("{ROUTINES}/global"),
+            Some(json!({"enabled": true}))
+        )
+        .await
+        .status,
+        200
+    );
     let made = env.run(&bearer, &rid).await;
     assert_eq!(made["ran_automatically"], true, "{made}");
     assert_eq!(made["status"], "approved");
-    assert!(made["message"].as_str().unwrap().contains("running it now"));
+    assert!(made["message"]
+        .as_str()
+        .unwrap()
+        .contains("running this now"));
+    assert!(made.get("how_to_approve").is_none());
     let id = made["proposal_id"].as_str().unwrap();
     let view = env.settle(id).await;
     assert_eq!(view["status"], "done", "{view}");
     assert_ne!(env.loaded_plan_id(), before, "the plan was really changed");
-    assert_eq!(view["routine"]["auto"], true);
     let details: Vec<String> = view["events"]
         .as_array()
         .unwrap()
@@ -449,65 +497,35 @@ async fn a_routine_runs_by_itself_only_after_three_runs_approved_as_shown_and_on
     assert!(
         details
             .iter()
-            .any(|d| d.contains("Approved automatically by your routine (Sunday service)")),
+            .any(|d| d == "Approved automatically because Allow MCP actions was on."),
         "{details:?}"
     );
-    assert!(!details.iter().any(|d| d == "Approved as proposed."));
-    // Visible: an audit row, a journal row, "ran automatically" in the inbox but not in the waiting count.
+    assert!(!details
+        .iter()
+        .any(|d| d.contains("by your routine") || d == "Approved as proposed."));
+    // Recorded: an audit row for the switch's approval, and a journal row as an automatic decision.
     let audit = env
-        .human("GET", "/api/v1/agent-admin/audit?limit=50", None)
+        .human("GET", "/api/v1/agent-admin/audit?limit=100", None)
         .await
         .json();
     assert!(audit
         .as_array()
         .unwrap()
         .iter()
-        .any(|a| a["tool"] == "routine_auto_run" && a["ok"] == true));
+        .any(|a| a["tool"] == "mcp_auto_run" && a["ok"] == true));
+    assert!(!audit
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|a| a["tool"] == "routine_auto_run"));
     assert!(env.rt.agent_journal_auto_for_test() > 0);
-    let list = env
-        .human("GET", "/api/v1/agent-admin/proposals?limit=10", None)
-        .await
-        .json();
-    let row = list
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["id"] == id)
-        .unwrap();
-    assert_eq!(
-        (row["auto"].clone(), row["routine"].clone()),
-        (json!(true), json!("Sunday service"))
-    );
-    let summary = env.human("GET", SUMMARY, None).await.json();
-    assert_eq!(
-        (summary["pending"].clone(), summary["auto_unseen"].clone()),
-        (json!(0), json!(1))
-    );
-    assert_eq!(
-        env.human("POST", &format!("{ROUTINES}/seen"), None)
-            .await
-            .status,
-        204
-    );
-    assert_eq!(
-        env.human("GET", SUMMARY, None).await.json()["auto_unseen"],
-        0
-    );
-    // The history shows how each run went.
-    let history: Vec<String> = env.routine_view(&rid).await["runs"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|r| r["result"].as_str().unwrap().to_string())
-        .collect();
-    assert_eq!(history, ["as_shown"; 4]);
-    // Another run right away waits: at most one automatic run per routine in 6 hours.
+    // The old three-clean-runs and six-hours rules are not consulted any more: another run right away also runs.
     let again = env.run(&bearer, &rid).await;
-    assert_eq!(again["ran_automatically"], false, "{again}");
-    assert!(env
-        .waiting_reason(again["proposal_id"].as_str().unwrap())
-        .await
-        .contains("6 hours"));
+    assert_eq!(again["ran_automatically"], true, "{again}");
+    assert_eq!(
+        env.settle(again["proposal_id"].as_str().unwrap()).await["status"],
+        "done"
+    );
     env.stop().await;
 }
 
@@ -666,11 +684,9 @@ async fn run_routine_refuses_extra_fixed_and_unknown_fields_and_answers_plainly_
         let (error, body) = env.run_with(&bearer, &rid, values.clone()).await;
         assert!(error, "{values} was not refused: {body}");
     }
-    // Nothing was proposed by any of them.
-    let (_, listed) = env
-        .tool(&bearer, "list_proposals", json!({"status": "pending"}))
-        .await;
-    assert_eq!(listed["proposals"].as_array().unwrap().len(), 0, "{listed}");
+    // Nothing was made by any of them: the only request is the one the routine was saved from.
+    let (_, listed) = env.tool(&bearer, "list_proposals", json!({})).await;
+    assert_eq!(listed["proposals"].as_array().unwrap().len(), 1, "{listed}");
     // A top-level extra field is refused as well.
     let reply = env
         .rest_tool(
@@ -727,110 +743,63 @@ async fn run_routine_refuses_extra_fixed_and_unknown_fields_and_answers_plainly_
 }
 
 #[tokio::test]
-async fn the_same_steps_sent_through_propose_setup_are_never_run_without_asking() {
+async fn pause_and_a_stopped_routine_start_nothing_and_say_so_in_plain_words() {
     let env = configured(&NO_CANARY).await;
     let bearer = env.mint("Claude", "propose").await;
-    let rid = env.ready(&bearer).await;
+    let rid = env.routine(&bearer).await;
     let plan = env.next_plan(&bearer).await;
-    let made = env
-        .propose(
-            &bearer,
-            json!([
-                {"tool": SELECT, "args": {"plan_id": plan}, "why": "Sunday"},
-                {"tool": RELOAD, "args": {}, "why": "Fresh"}
-            ]),
-        )
-        .await;
-    assert_eq!(made["status"], "pending");
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let view = env.detail(made["proposal_id"].as_str().unwrap()).await;
-    assert_eq!(view["status"], "pending", "{view}");
-    assert!(view.get("routine").is_none());
-    assert_eq!(env.routine_view(&rid).await["auto_run"], true);
-    env.stop().await;
-}
-
-#[tokio::test]
-async fn pause_the_global_switch_and_a_stopped_routine_make_every_run_wait() {
-    let env = configured(&NO_CANARY).await;
-    let bearer = env.mint("Claude", "propose").await;
-    let rid = env.ready(&bearer).await;
-    // Paused.
+    let before = env.loaded_plan_id();
+    let paused = |on: bool| {
+        let env = &env;
+        async move {
+            env.human(
+                "POST",
+                &format!("{ADMIN}/pause"),
+                Some(json!({"paused": on})),
+            )
+            .await
+            .status
+        }
+    };
+    assert_eq!(paused(true).await, 200);
+    let (error, answer) = env.run_with(&bearer, &rid, json!({"plan_id": plan})).await;
+    assert!(!error, "{answer}");
+    assert_eq!(answer["started"], false);
+    assert!(
+        answer["message"].as_str().unwrap().contains("paused"),
+        "{answer}"
+    );
+    assert_eq!(env.loaded_plan_id(), before);
+    assert_eq!(paused(false).await, 200);
+    // A routine the person stopped answers plainly, and nothing starts.
     assert_eq!(
         env.human(
-            "POST",
-            &format!("{ADMIN}/pause"),
-            Some(json!({"paused": true}))
-        )
-        .await
-        .status,
-        200
-    );
-    let paused = env.run(&bearer, &rid).await;
-    assert_eq!(paused["ran_automatically"], false, "{paused}");
-    assert!(env
-        .waiting_reason(paused["proposal_id"].as_str().unwrap())
-        .await
-        .contains("paused"));
-    env.human(
-        "POST",
-        &format!(
-            "/api/v1/agent-admin/proposals/{}/reject",
-            paused["proposal_id"].as_str().unwrap()
-        ),
-        Some(json!({})),
-    )
-    .await;
-    assert_eq!(
-        env.human(
-            "POST",
-            &format!("{ADMIN}/pause"),
-            Some(json!({"paused": false}))
-        )
-        .await
-        .status,
-        200
-    );
-    // The global switch: "Allow routines to run without asking".
-    assert_eq!(
-        env.human("GET", ROUTINES, None).await.json()["global"],
-        true
-    );
-    assert_eq!(
-        env.human(
-            "PUT",
-            &format!("{ROUTINES}/global"),
+            "PATCH",
+            &format!("{ROUTINES}/{rid}"),
             Some(json!({"enabled": false}))
         )
         .await
         .status,
-        200
+        204
     );
-    let off = env.run(&bearer, &rid).await;
-    assert_eq!(off["ran_automatically"], false, "{off}");
-    assert!(env
-        .waiting_reason(off["proposal_id"].as_str().unwrap())
-        .await
-        .contains("switched off"));
-    // Rejecting broke the streak and switched the routine itself off with a notice: the person sees why.
-    let view = env.routine_view(&rid).await;
-    assert_eq!(view["auto_run"], false);
+    let (error, answer) = env.run_with(&bearer, &rid, json!({"plan_id": plan})).await;
     assert!(
-        view["notice"]
-            .as_str()
-            .unwrap()
-            .starts_with("Stopped running without asking because"),
-        "{view}"
+        !error
+            && answer["started"] == false
+            && answer["message"].as_str().unwrap().contains("turned off"),
+        "{answer}"
     );
+    assert_eq!(env.loaded_plan_id(), before);
     env.stop().await;
 }
 
 #[tokio::test]
-async fn a_revoked_token_cannot_ask_for_a_run_and_a_routine_edited_after_a_request_waits() {
+async fn a_revoked_token_cannot_ask_for_a_run_and_an_edited_routine_is_a_plain_answer_for_an_old_version(
+) {
     let env = configured(&NO_CANARY).await;
     let bearer = env.mint("Claude", "propose").await;
-    let rid = env.ready(&bearer).await;
-    // Edit what the AI fills in: a new version, auto-run off, the streak starts again.
+    let rid = env.routine(&bearer).await;
+    // Edit what the AI fills in: a new version. A run that names the old one is told it changed.
     let changed = env
         .human(
             "PUT",
@@ -839,22 +808,18 @@ async fn a_revoked_token_cannot_ask_for_a_run_and_a_routine_edited_after_a_reque
         )
         .await;
     assert_eq!(changed.status, 204);
-    let view = env.routine_view(&rid).await;
-    assert_eq!(
-        (view["version"].clone(), view["auto_run"].clone()),
-        (json!(2), json!(false))
+    let plan = env.next_plan(&bearer).await;
+    let (error, old) = env
+        .tool(
+            &bearer,
+            "run_routine",
+            json!({"routine_id": rid, "version": 1, "values": {"plan_id": plan}}),
+        )
+        .await;
+    assert!(
+        !error && old["started"] == false && old["message"].as_str().unwrap().contains("changed"),
+        "{old}"
     );
-    let digest = view["confirm"]["digest"].as_str().unwrap().to_string();
-    assert_eq!(env.auto_run(&rid, true, Some(&digest)).await.status, 204);
-    let run = env.run(&bearer, &rid).await;
-    assert_eq!(
-        run["ran_automatically"], false,
-        "version 2 has no approved runs yet: {run}"
-    );
-    assert!(env
-        .waiting_reason(run["proposal_id"].as_str().unwrap())
-        .await
-        .contains("last 3 runs"));
     // Revoking the token ends its access altogether.
     let tokens = env.human("GET", TOKENS, None).await.json();
     for token in tokens.as_array().unwrap() {
@@ -877,43 +842,6 @@ async fn a_revoked_token_cannot_ask_for_a_run_and_a_routine_edited_after_a_reque
 }
 
 #[tokio::test]
-async fn two_run_routine_calls_at_the_same_moment_run_by_themselves_at_most_once() {
-    let env = configured(&NO_CANARY).await;
-    let bearer = env.mint("Claude", "propose").await;
-    let rid = env.ready(&bearer).await;
-    let plan = env.next_plan(&bearer).await;
-    let (a, b) = tokio::join!(
-        env.run_with(&bearer, &rid, json!({"plan_id": plan})),
-        env.run_with(&bearer, &rid, json!({"plan_id": plan}))
-    );
-    let ran = [&a.1, &b.1]
-        .iter()
-        .filter(|r| r["ran_automatically"] == true)
-        .count();
-    assert_eq!(ran, 1, "{a:?} {b:?}");
-    let id = if a.1["ran_automatically"] == true {
-        &a.1
-    } else {
-        &b.1
-    }["proposal_id"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    assert_eq!(env.settle(&id).await["status"], "done");
-    let automatic = env
-        .human("GET", "/api/v1/agent-admin/proposals?limit=20", None)
-        .await
-        .json()
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|r| r["auto"] == true)
-        .count();
-    assert_eq!(automatic, 1);
-    env.stop().await;
-}
-
-#[tokio::test]
 async fn canary_secrets_never_reach_routines_requests_audit_journal_or_any_agent_answer() {
     let canaries: [&'static str; 4] = [
         "CANARY_ACCESS_ROUTINE",
@@ -923,7 +851,7 @@ async fn canary_secrets_never_reach_routines_requests_audit_journal_or_any_agent
     ];
     let env = configured(&canaries).await;
     let bearer = env.mint("Claude", "propose").await;
-    let rid = env.ready(&bearer).await;
+    let rid = env.routine(&bearer).await;
     let ran = env.run(&bearer, &rid).await;
     env.settle(ran["proposal_id"].as_str().unwrap()).await;
     let (_, listed) = env.tool(&bearer, "list_routines", json!({})).await;

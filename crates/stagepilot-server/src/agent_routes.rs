@@ -137,6 +137,10 @@ pub(crate) fn routes() -> Router<Rt> {
         .route("/api/v1/agent-admin/pause", post(pause))
         .route("/api/v1/agent-admin/revoke-all", post(revoke_all))
         .route(
+            "/api/v1/agent-admin/mcp-actions",
+            get(get_mcp_actions).put(put_mcp_actions),
+        )
+        .route(
             "/api/v1/agent-admin/habits",
             get(list_habits).delete(forget_all_habits),
         )
@@ -526,7 +530,13 @@ pub(crate) async fn read_json_body(request: Request, cap: usize) -> Result<Bytes
 }
 
 pub(crate) async fn payload<T: DeserializeOwned>(request: Request) -> Result<T, Failure> {
-    serde_json::from_slice(&read_json_body(request, MAX_BODY).await?).map_err(|_| INVALID)
+    let value: Value =
+        serde_json::from_slice(&read_json_body(request, MAX_BODY).await?).map_err(|_| INVALID)?;
+    // Only a JSON object: serde would also build a struct from a bare list (`[true]`), which no caller means.
+    if !value.is_object() {
+        return Err(INVALID);
+    }
+    serde_json::from_value(value).map_err(|_| INVALID)
 }
 
 async fn bridge() -> Response {
@@ -808,6 +818,7 @@ fn decide_failure(error: DecideError) -> Response {
         ),
         DecideError::Paused => (409, "AI actions are paused. Resume them first.".into()),
         DecideError::TokenRevoked => (409, "That AI's access was removed.".into()),
+        DecideError::McpOff => (409, "Allow MCP actions is off.".into()),
         DecideError::Store => (503, "Agent Access is unavailable.".into()),
     };
     http_error(status, &text).into_response()
@@ -919,14 +930,75 @@ async fn pause(State(rt): State<Rt>, request: Request) -> Result<Response, Failu
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RevokeAll {}
+struct RevokeAll {
+    /// May the new access also be used through Remote Access? The page sends true only when Remote Access is
+    /// on and the web switch is on, exactly as Copy prompt decides.
+    #[serde(default)]
+    remote_ok: bool,
+}
 
-/// "Revoke MCP Access": every access code and every web connection ends at once. Human credential only
-/// (the guard refuses an agent Bearer) and never on the phone's allow-list, so Remote Access answers 404.
+/// "Revoke MCP Access": every access code and every web connection ends at once and, in the same step, ONE
+/// new access is made and returned once (`Cache-Control: no-store`). Human credential only (the guard refuses
+/// an agent Bearer) and never on the phone's allow-list, so Remote Access answers 404. If anything fails
+/// nothing changes: the old accesses stay valid. "Allow MCP actions", routines, learning and pause are not
+/// touched.
 async fn revoke_all(State(rt): State<Rt>, request: Request) -> Result<Response, Failure> {
-    let _: RevokeAll = payload(request).await?;
-    let revoked = on_store(&rt, move |db| db.revoke_all(now()).map_err(|_| UNAVAILABLE)).await?;
-    Ok(Json(serde_json::json!({ "revoked": revoked })).into_response())
+    let body: RevokeAll = payload(request).await?;
+    let at = now();
+    let name = format!(
+        "MCP access {}",
+        chrono::DateTime::from_timestamp(at, 0)
+            .map(|t| t
+                .with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M")
+                .to_string())
+            .unwrap_or_default()
+    );
+    let (revoked, created) = on_store(&rt, move |db| {
+        db.revoke_all_and_rotate(&name, body.remote_ok, at)
+            .map_err(|_| UNAVAILABLE)
+    })
+    .await?;
+    let mut response = Json(serde_json::json!({
+        "revoked": revoked,
+        "id": created.token.id,
+        "secret": created.secret,
+    }))
+    .into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct McpActions {
+    enabled: bool,
+}
+
+/// "Allow MCP actions": a person's switch (default off). Human credential only, like every route in this
+/// namespace, and not on the phone's allow-list. No tool can read it as a setting or change it.
+async fn get_mcp_actions(State(rt): State<Rt>) -> Result<Response, Failure> {
+    let enabled = on_store(&rt, |db| db.mcp_actions().map_err(|_| UNAVAILABLE)).await?;
+    Ok(Json(serde_json::json!({ "enabled": enabled })).into_response())
+}
+
+async fn put_mcp_actions(State(rt): State<Rt>, request: Request) -> Result<Response, Failure> {
+    let by = human_via(&rt, &request).unwrap_or("person");
+    let body: McpActions = payload(request).await?;
+    on_store(&rt, move |db| {
+        db.set_mcp_actions(body.enabled, by, now())
+            .map_err(|_| UNAVAILABLE)
+    })
+    .await?;
+    // Turning it on never runs anything that already exists: only a request made while it is on is approved.
+    // Turning it off: anything the switch approved and not yet finished is ended by the executor, which reads
+    // the switch before every step; make sure it looks now.
+    if !body.enabled {
+        kick(&rt);
+    }
+    Ok(Json(serde_json::json!({ "enabled": body.enabled })).into_response())
 }
 
 // ---- habits and preferences: what StagePilot has learned, and the person's control over it --------------

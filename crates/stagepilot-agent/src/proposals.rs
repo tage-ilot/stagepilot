@@ -77,6 +77,15 @@ pub struct NewStep {
     pub preview: Preview,
 }
 
+/// What happens to a proposal the moment it is made. `Wait` leaves it for a person (the old path, still used by
+/// the tests of the approval routes). `Setting` is the only way an AI's request can run without a person: the
+/// same transaction that makes it checks that "Allow MCP actions" is on and approves it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Approval {
+    Wait,
+    Setting,
+}
+
 pub struct NewProposal {
     pub token_id: i64,
     pub agent_name: String,
@@ -376,6 +385,12 @@ pub struct QueueSummary {
 #[derive(Debug, PartialEq, Eq)]
 pub enum CreateError {
     TooMany,
+    /// "Allow MCP actions" is off: nothing was made.
+    Off,
+    /// A routine's run, and "Allow agentic routines" is off: nothing was made.
+    RoutinesOff,
+    /// AI actions are paused: nothing was made.
+    Paused,
     Store,
 }
 
@@ -410,6 +425,8 @@ pub enum DecideError {
     Steps,
     Paused,
     TokenRevoked,
+    /// A setting-approval was asked for while "Allow MCP actions" is off.
+    McpOff,
     Store,
 }
 
@@ -437,6 +454,8 @@ pub struct RunStep {
 pub struct Run {
     pub id: String,
     pub steps: Vec<RunStep>,
+    /// The switch approved it (nobody else did): it stops before the next step if the switch goes off.
+    pub by_setting: bool,
 }
 
 const SELECT: &str = "SELECT id,token_id,agent_name,title,reason,sources_json,created_at,expires_at,status,digest,decided_at,finished_at,summary FROM proposals";
@@ -569,6 +588,15 @@ pub(crate) fn migrate_v3(tx: &Connection) -> rusqlite::Result<()> {
                       INSERT INTO schema_version VALUES (3);")
 }
 
+/// Which proposals the switch approved (as opposed to a person or a routine): those, and only those, are
+/// stopped before the next step when "Allow MCP actions" is switched off.
+pub(crate) fn migrate_v7(tx: &Connection) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        "ALTER TABLE proposals ADD COLUMN by_setting INTEGER NOT NULL DEFAULT 0;
+         INSERT INTO schema_version VALUES (7);",
+    )
+}
+
 /// Runs inside the opening transaction. Nothing that was approved or running before a restart is
 /// ever run again: a person must look and ask again.
 pub(crate) fn recover_and_trim(tx: &Connection, now: i64) -> rusqlite::Result<()> {
@@ -651,6 +679,19 @@ fn dedupe_key(token_id: i64, steps: &[NewStep]) -> String {
 
 impl Store {
     pub fn create_proposal(&self, proposal: NewProposal, now: i64) -> Result<Created, CreateError> {
+        self.create_proposal_with(proposal, Approval::Wait, None, now)
+    }
+
+    /// Make the proposal. With `Approval::Setting` the check of the switch, the proposal, its steps, its
+    /// context and its approval all happen in ONE transaction: if the switch is off (or anything fails) nothing
+    /// exists afterwards, and nothing that already existed is approved.
+    pub fn create_proposal_with(
+        &self,
+        proposal: NewProposal,
+        approval: Approval,
+        context: Option<&crate::journal::Context>,
+        now: i64,
+    ) -> Result<Created, CreateError> {
         let id = new_id()?;
         let dedupe = dedupe_key(proposal.token_id, &proposal.steps);
         let mut parts = Vec::new();
@@ -672,9 +713,26 @@ impl Store {
         let mut db = self.db();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         expire(&tx, now)?;
+        if approval == Approval::Setting {
+            if !mcp_actions_on(&tx)? {
+                return Err(CreateError::Off);
+            }
+            if paused(&tx)? {
+                return Err(CreateError::Paused);
+            }
+            if proposal.routine.is_some() && !crate::routines::global_on(&tx) {
+                return Err(CreateError::RoutinesOff);
+            }
+        }
+        // A request that runs at once is the same as one already queued or running; one that waits is the same
+        // as one already waiting. An old waiting request is never approved by the switch.
+        let live = match approval {
+            Approval::Wait => "status='pending'",
+            Approval::Setting => "status IN ('approved','running')",
+        };
         let same: Option<(String, String, i64)> = tx
             .query_row(
-                "SELECT id,digest,expires_at FROM proposals WHERE token_id=?1 AND status='pending' AND dedupe=?2 ORDER BY created_at DESC LIMIT 1",
+                &format!("SELECT id,digest,expires_at FROM proposals WHERE token_id=?1 AND {live} AND dedupe=?2 ORDER BY created_at DESC LIMIT 1"),
                 params![proposal.token_id, dedupe],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
@@ -688,7 +746,7 @@ impl Store {
             });
         }
         let pending: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM proposals WHERE token_id=?1 AND status='pending'",
+            &format!("SELECT COUNT(*) FROM proposals WHERE token_id=?1 AND {live}"),
             [proposal.token_id],
             |r| r.get(0),
         )?;
@@ -727,6 +785,20 @@ impl Store {
         event(&tx, now, &id, "created", "An AI proposed this.")?;
         if let Some(routine) = &proposal.routine {
             crate::routines::link(&tx, &id, routine, now)?;
+        }
+        if let Some(context) = context {
+            crate::journal::put_context(&tx, &id, context);
+        }
+        if approval == Approval::Setting {
+            approve_in(&tx, &id, Some(&digest), &[], now, Actor::Setting).map_err(|e| match e {
+                DecideError::McpOff => CreateError::Off,
+                DecideError::Paused => CreateError::Paused,
+                _ => CreateError::Store,
+            })?;
+            tx.execute(
+                "INSERT INTO audit(ts,token_id,tool,ok,status,bytes) VALUES (?1,?2,'mcp_auto_run',1,200,0)",
+                params![now, proposal.token_id],
+            )?;
         }
         tx.commit()?;
         Ok(Created {
@@ -959,8 +1031,16 @@ impl Store {
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
         event(&tx, now, &id, "started", "Running the approved steps.")?;
+        let by_setting: bool =
+            tx.query_row("SELECT by_setting FROM proposals WHERE id=?1", [&id], |r| {
+                r.get::<_, i64>(0).map(|v| v != 0)
+            })?;
         tx.commit()?;
-        Ok(Some(Run { id, steps }))
+        Ok(Some(Run {
+            id,
+            steps,
+            by_setting,
+        }))
     }
 
     pub fn step_begin(&self, id: &str, idx: i64, now: i64) -> rusqlite::Result<()> {
@@ -1120,6 +1200,41 @@ impl Store {
         paused(&self.db())
     }
 
+    /// Is "Allow MCP actions" on? A store that cannot answer counts as off.
+    pub fn mcp_actions(&self) -> rusqlite::Result<bool> {
+        mcp_actions_on(&self.db())
+    }
+
+    /// A person's choice (the admin route; no tool reaches this). Turning it ON approves nothing that exists;
+    /// turning it OFF is read before every step of a running proposal. `by` is a fixed label of how the person
+    /// proved who they are.
+    pub fn set_mcp_actions(&self, on: bool, by: &str, now: i64) -> rusqlite::Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT INTO agent_state(key,value) VALUES ('mcp_actions',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [if on { "1" } else { "0" }],
+        )?;
+        let (kind, detail) = if on {
+            ("mcp_actions_on", "A person switched Allow MCP actions on")
+        } else {
+            ("mcp_actions_off", "A person switched Allow MCP actions off")
+        };
+        tx.execute(
+            "INSERT INTO proposal_events(ts,proposal_id,kind,detail) VALUES (?1,'-',?2,?3)",
+            params![
+                now,
+                kind,
+                format!("{detail} ({}).", clean_text(by, 40, false))
+            ],
+        )?;
+        tx.execute(
+            "INSERT INTO audit(ts,token_id,tool,ok,status,bytes) VALUES (?1,NULL,?2,1,200,0)",
+            params![now, kind],
+        )?;
+        tx.commit()
+    }
+
     pub fn set_paused(&self, value: bool, now: i64) -> rusqlite::Result<()> {
         let mut db = self.db();
         let db = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1173,6 +1288,23 @@ impl Store {
     }
 }
 
+/// The event text of a request the switch approved.
+pub const MCP_APPROVED: &str = "Approved automatically because Allow MCP actions was on.";
+/// What a run says when the switch was turned off while it ran.
+pub const MCP_STOPPED: &str = "MCP actions were switched off; the remaining steps did not run.";
+
+/// "Allow MCP actions": OFF unless a person switched it on.
+pub(crate) fn mcp_actions_on(db: &Connection) -> rusqlite::Result<bool> {
+    Ok(db
+        .query_row(
+            "SELECT value FROM agent_state WHERE key='mcp_actions'",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+        .is_some_and(|v| v == "1"))
+}
+
 pub(crate) fn paused(db: &Connection) -> rusqlite::Result<bool> {
     Ok(db
         .query_row(
@@ -1189,6 +1321,8 @@ pub(crate) fn paused(db: &Connection) -> rusqlite::Result<bool> {
 pub(crate) enum Actor<'a> {
     Person,
     Routine(&'a str),
+    /// "Allow MCP actions" is on: nobody decided this one, the person's switch did.
+    Setting,
 }
 
 /// The one approval path, for a person and for a routine's guarded auto-run alike: the stored
@@ -1234,6 +1368,9 @@ pub(crate) fn approve_in(
     if paused(tx)? {
         return Err(DecideError::Paused);
     }
+    if matches!(actor, Actor::Setting) && !mcp_actions_on(tx)? {
+        return Err(DecideError::McpOff);
+    }
     let active: i64 = tx.query_row(
         "SELECT COUNT(*) FROM tokens WHERE id=?1 AND revoked_at IS NULL",
         [view.token_id],
@@ -1264,6 +1401,9 @@ pub(crate) fn approve_in(
         "UPDATE proposals SET status='approved', decided_at=?2 WHERE id=?1 AND status='pending'",
         params![id, now],
     )?;
+    if matches!(actor, Actor::Setting) {
+        tx.execute("UPDATE proposals SET by_setting=1 WHERE id=?1", [id])?;
+    }
     let detail = match actor {
         Actor::Routine(routine) => {
             format!(
@@ -1271,6 +1411,7 @@ pub(crate) fn approve_in(
                 routine_label(tx, routine)
             )
         }
+        Actor::Setting => MCP_APPROVED.to_string(),
         Actor::Person if remove.is_empty() => "Approved as proposed.".to_string(),
         Actor::Person => format!("Approved with {} step(s) removed.", remove.len()),
     };
@@ -1292,7 +1433,7 @@ pub(crate) fn approve_in(
                 )?;
             }
         }
-        Actor::Routine(_) => {
+        Actor::Routine(_) | Actor::Setting => {
             crate::journal::proposal_decided(tx, id, crate::journal::Decision::Auto, now);
         }
     }

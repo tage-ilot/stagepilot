@@ -47,6 +47,8 @@ pub mod static_files;
 pub mod validation;
 pub mod versevision_addon;
 
+#[doc(hidden)]
+pub use agent_proposals::waiting_request_for_test;
 pub use app::{build_app, default_web_root, AppOptions};
 pub use outputs::OutputBackends;
 pub use remote_feature::RemoteFeature;

@@ -421,9 +421,11 @@ pub struct Summary {
     pub grants: i64,
 }
 
-/// A database as it was before web AI apps: no OAuth tables, no source/remote_ok columns on tokens.
+/// A database as it was before web AI apps: no OAuth tables, no source/remote_ok columns on tokens (and so
+/// before "Allow MCP actions" too: no `by_setting` column).
 #[cfg(test)]
-pub(crate) const OLDER_THAN_OAUTH: &str = "DROP TABLE oauth_clients; DROP TABLE oauth_requests; DROP TABLE oauth_codes; DROP TABLE oauth_grants; DROP TABLE oauth_refresh;
+pub(crate) const OLDER_THAN_OAUTH: &str = "ALTER TABLE proposals DROP COLUMN by_setting; DELETE FROM schema_version WHERE version=7;
+    DROP TABLE oauth_clients; DROP TABLE oauth_requests; DROP TABLE oauth_codes; DROP TABLE oauth_grants; DROP TABLE oauth_refresh;
     ALTER TABLE tokens DROP COLUMN source; ALTER TABLE tokens DROP COLUMN client_name; ALTER TABLE tokens DROP COLUMN remote_ok; ALTER TABLE tokens DROP COLUMN grant_id;
     DELETE FROM agent_state WHERE key IN ('web_ai','oauth_redirect_allow');";
 

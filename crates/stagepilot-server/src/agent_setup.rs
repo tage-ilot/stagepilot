@@ -43,6 +43,7 @@ pub const TOOLS: &[&str] = &[
 
 /// Warnings a step's check always carries and that are no news (the second only when the screen
 /// steps are needed). A routine may run without asking with these and no others.
+#[allow(dead_code)] // kept for the guarded auto-run of AG-5b, which nothing calls since AG-9
 pub(crate) const STANDING: &[(&str, &str)] = &[
     (ADD_SONGS, propresenter_add_songs::NO_AGENT_UNDO),
     (ADD_SONGS, propresenter_add_songs::SCREEN_STEPS_NOTE),

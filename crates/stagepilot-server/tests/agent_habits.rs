@@ -93,7 +93,17 @@ impl Env {
         send(&self.app, method, path, body, &[("cookie", &self.session)]).await
     }
 
+    /// Make an access. It also switches "Allow MCP actions" ON (what an AI's request does while it is on is what
+    /// these tests are about).
     async fn mint(&self, name: &str, scope: &str) -> String {
+        let on = self
+            .human(
+                "PUT",
+                &format!("{ADMIN}/mcp-actions"),
+                Some(json!({"enabled": true})),
+            )
+            .await;
+        assert_eq!(on.status, 200, "{}", on.raw);
         let reply = self
             .human("POST", TOKENS, Some(json!({"name": name, "scope": scope})))
             .await;
@@ -142,6 +152,24 @@ impl Env {
         body
     }
 
+    /// A request that WAITS for a person (a test hook; no tool or route makes one any more): the only kind that
+    /// can be edited or rejected.
+    async fn waiting(&self, name: &str, steps: Value) -> Value {
+        let tokens = self.human("GET", TOKENS, None).await.json();
+        let id = tokens
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == name)
+            .unwrap()["id"]
+            .as_i64()
+            .unwrap();
+        let args = json!({"title": "Sunday", "reason": "The usual setup.", "steps": steps});
+        stagepilot_server::waiting_request_for_test(&self.rt, id, args.as_object().unwrap().clone())
+            .await
+            .unwrap_or_else(|why| panic!("{why}"))
+    }
+
     async fn detail(&self, id: &str) -> Value {
         let reply = self
             .human("GET", &format!("{ADMIN}/proposals/{id}"), None)
@@ -166,6 +194,11 @@ impl Env {
     /// Approve exactly what the person saw, then wait for the executor to finish.
     async fn approve_and_settle(&self, proposed: &Value, remove: &[i64]) -> Value {
         let id = proposed["proposal_id"].as_str().unwrap();
+        // A request the switch approved is already on its way: nobody approves it.
+        if proposed["ran_automatically"] == true {
+            assert!(remove.is_empty());
+            return self.settle(id).await;
+        }
         let reply = self.approve(id, proposed["digest"].as_str(), remove).await;
         assert_eq!(reply.status, 200, "{}", reply.raw);
         self.settle(id).await
@@ -433,9 +466,10 @@ async fn removed_and_rejected_steps_are_journaled_as_decisions() {
     let bearer = env.mint("Claude", "propose").await;
     let plans = env.plans(&bearer).await;
     let target = other_plan(&plans, &env.loaded_plan_id());
+    // These two need a request that waits for a person (removing a step and rejecting are still the person's).
     let first = env
-        .propose(
-            &bearer,
+        .waiting(
+            "Claude",
             json!([
                 {"tool": SELECT, "args": {"plan_id": target["id"]}, "why": "The usual."},
                 {"tool": "reload_service_plan", "args": {}, "why": "The usual."}
@@ -445,8 +479,8 @@ async fn removed_and_rejected_steps_are_journaled_as_decisions() {
     let finished = env.approve_and_settle(&first, &[1]).await;
     assert_eq!(finished["status"], "done");
     let rejected = env
-        .propose(
-            &bearer,
+        .waiting(
+            "Claude",
             json!([{"tool": AUTO, "args": {"enabled": false}, "why": "Hands on."}]),
         )
         .await;
