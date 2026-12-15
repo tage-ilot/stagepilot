@@ -5,6 +5,13 @@
 pub use stagepilot_core::logging;
 pub use stagepilot_core::settings::APP_VERSION;
 
+mod agent_habits;
+mod agent_lengths;
+mod agent_proposals;
+mod agent_routes;
+mod agent_routines;
+mod agent_setup;
+mod agent_tools;
 pub mod app;
 pub mod demo;
 pub mod diagnostics;
@@ -12,6 +19,8 @@ pub mod embedded;
 pub mod helper_install;
 pub mod helper_update;
 pub mod launch;
+mod mcp_route;
+mod oauth_routes;
 pub mod outputs;
 pub mod pco_routes;
 pub mod playback_helper_install;
@@ -38,6 +47,8 @@ pub mod static_files;
 pub mod validation;
 pub mod versevision_addon;
 
+#[doc(hidden)]
+pub use agent_proposals::waiting_request_for_test;
 pub use app::{build_app, default_web_root, AppOptions};
 pub use outputs::OutputBackends;
 pub use remote_feature::RemoteFeature;

@@ -1062,6 +1062,29 @@ mod tests {
     }
 
     #[test]
+    fn a_skip_from_another_plan_does_not_disable_countdowns() {
+        let mut m = ready();
+        m.set_skips(&[], &["old-plan-item".to_string()]);
+        let plan = state(None);
+        for (song, position) in [(10, 1), (20, 2), (30, 3)] {
+            assert_eq!(
+                plan_of(&mut m, ev(EventType::SongStarted, Some(song)), &plan),
+                Some(Plan::Position(position))
+            );
+        }
+        m.set_skips(&[], &["old-plan-item".to_string(), "s1".to_string()]);
+        assert_eq!(
+            plan_of(&mut m, ev(EventType::SongStarted, Some(20)), &plan),
+            Some(Plan::Position(3)),
+            "a skip that still belongs to this plan must continue to apply"
+        );
+        assert_eq!(
+            plan_of(&mut m, ev(EventType::SongStarted, Some(30)), &plan),
+            None
+        );
+    }
+
+    #[test]
     fn a_hand_pair_starts_the_paired_plan_songs_timer_never_the_nth() {
         let mut m = ready(); // Playback songs 10, 20, 30; plan songs s0, s1, s2.
         m.observe(Some(hb(10, 5)), &[], None);

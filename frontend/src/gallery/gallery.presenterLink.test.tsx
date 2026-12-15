@@ -9,16 +9,17 @@ const real = window.fetch;
 beforeEach(() => { installMadeUpApi(); window.localStorage.clear(); });
 afterEach(() => { window.fetch = real; });
 // The gallery presses every sample's real buttons one after another; the slow macOS Intel runner needs well over 15 s for the later ones (release dry runs, three times, a different test each time; the file now draws 22 states, one after another, and took about 230 s there).
-const WAIT = { timeout: 150000 };
+// 2.46.1 stable build: the whole file took 172-190 s on the Intel runner three times in a row (150 s was not enough); 420 s.
+const WAIT = { timeout: 420000 };
 const sample = (id: string) => document.querySelector(`[data-sample="presenter-link-${id}"]`) as HTMLElement;
 const hook = (id: string, testId: string) => () => { const found = sample(id)?.querySelector(`[data-testid="${testId}"]`); expect(found, `${id}: ${testId}`).not.toBeNull(); return found as HTMLElement; };
 const draw = () => render(<Frame only={["presenter-link"]} />);
 
-describe("the Presenter Link states", { timeout: 200000 }, () => {
+describe("the Presenter Link states", { timeout: 450000 }, () => {
   it("lists every state, as the task names them", () => {
     draw();
     const ids = Array.from(document.querySelectorAll('[data-group="presenter-link"] [data-sample]')).map((node) => node.getAttribute("data-sample")?.replace("presenter-link-", ""));
-    expect(ids).toEqual(["closed-ready", "closed-some", "closed-none", "closed-playing", "closed-no-songs", "open", "forced-preview", "forced-importing", "forced-finished", "no-playlists", "options", "end-of-playlist", "no-sections", "two-headers", "names", "playback", "mixed", "no-songs", "playback-stopped", "pick-one", "picked", "picked-by-name", "statuses", "playing", "swap", "previewing", "progress", "result", "result-differs", "result-stopped", "result-names", "choice", "choice-no-default", "choice-pick", "choice-skipped", "choice-continued", "choice-reasons", "preflight", "preflight-ready", "not-authorised", "live", "library", "try-again", "this-computer", "not-ready"]);
+    expect(ids).toEqual(["closed-ready", "closed-some", "closed-none", "closed-playing", "closed-no-songs", "open", "forced-preview", "forced-importing", "forced-finished", "no-playlists", "options", "end-of-playlist", "no-sections", "two-headers", "names", "playback", "mixed", "no-songs", "playback-stopped", "pick-one", "picked", "picked-by-name", "statuses", "not-a-song", "playing", "swap", "previewing", "progress", "result", "result-differs", "result-stopped", "result-names", "choice", "choice-no-default", "choice-pick", "choice-skipped", "choice-continued", "choice-reasons", "preflight", "preflight-ready", "not-authorised", "live", "library", "try-again", "this-computer", "not-ready"]);
   });
 
   it("the fold: every closed state is folded and says whether the songs can be imported; the others are open for what they show", async () => {
@@ -133,6 +134,9 @@ describe("the Presenter Link states", { timeout: 200000 }, () => {
     const phrases = within(sample("playback-stopped")).getAllByTestId("add-songs-phrase").map((node) => node.textContent);
     expect(phrases).toContain("Interlude (3rd use): 2nd group");
     expect(phrases).toContain("Missing: Bridge");
+    const preview = within(sample("playback-stopped")).getAllByTestId("add-songs-preview-song");
+    expect(within(preview[0]!).getByTestId("add-songs-auto-presenter")).toHaveTextContent("Auto-Presenter: will follow this song");
+    expect(within(preview[1]!).getByTestId("add-songs-auto-presenter")).toHaveTextContent("Auto-Presenter: not available. Playback has no lyric cues for this song. In Playback open the song, Lyrics Bus, and choose a ProPresenter 1 Line Template.");
   });
 
   it("Pick one: the card has the files as radio buttons under the title and nothing was imported", async () => {
@@ -162,6 +166,17 @@ describe("the Presenter Link states", { timeout: 200000 }, () => {
     expect(within(li).getByTestId("add-songs-using-chip").getAttribute("title")).toContain("its name matches the Playback title");
     within(li).getByRole("button", { name: "Firm Foundation: change the file" }).click();
     await waitFor(() => expect(within(li).getAllByRole("radio").map((radio) => radio.getAttribute("aria-checked"))).toEqual(["false", "true"]), WAIT);
+  });
+
+  it("a Playback item that is not a song is a plain row: Other item, nothing to import, no pick and no failure", async () => {
+    draw();
+    await waitFor(() => expect(hook("not-a-song", "add-songs-summary")()).toBeInTheDocument(), WAIT);
+    // 2 go in, 1 cannot be mapped (Firm Foundation); the soundbed is counted as none of these.
+    expect(hook("not-a-song", "add-songs-summary")()).toHaveTextContent("2 to add \u00B7 1 can't map");
+    const row = within(sample("not-a-song")).getByText("Soft Piano Soundbed").closest("li")!;
+    expect(row).toHaveTextContent("Other item");
+    expect(row).toHaveTextContent("Playback item: nothing to import");
+    expect(within(row as HTMLElement).queryByRole("radio")).toBeNull();
   });
 
   it("every status in one preview: the four of the old screenshot, then will import, can't map, no mtID, check, ready and new copy", async () => {

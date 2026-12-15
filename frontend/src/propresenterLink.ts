@@ -30,6 +30,8 @@ export type { AddSongsStepState } from "../../generated/ts/AddSongsStepState";
 export type { LinkMode } from "../../generated/ts/LinkMode";
 export type { TitleFound } from "../../generated/ts/TitleFound";
 export type { LinkState } from "../../generated/ts/LinkState";
+export type { AccessReport } from "../../generated/ts/AccessReport";
+export type { AccessState } from "../../generated/ts/AccessState";
 export type { LinkStatus } from "../../generated/ts/LinkStatus";
 export type { CompanionState } from "../../generated/ts/CompanionState";
 export type { CompanionStatus } from "../../generated/ts/CompanionStatus";
@@ -89,6 +91,9 @@ export interface AddSongsJobStep {
   state: AddSongsStepState;
   text: string;
   notes: string[];
+  /** Milliseconds from the job's start to the step's first word, and how long the step took (BUILD-23A). */
+  started_ms?: number;
+  took_ms?: number;
 }
 
 export interface AddSongsJobSong {

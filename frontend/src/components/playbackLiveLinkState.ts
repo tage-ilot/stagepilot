@@ -31,6 +31,8 @@ export const REMOTE_SWITCHING = "The Library Link is switching on Playback's Rem
 export const REMOTE_NEEDS_PERMISSION = "The Library Link can switch on Playback's Remote Connections by itself once this Mac allows it. At the Playback computer open System Settings > Privacy & Security > Accessibility and turn on \"Playback Library\". Until then turn on Playback > menu > Playback Remote > Allow Remote Connections by hand.";
 export const PERMISSION_BUTTON = "Ask macOS to allow it";
 export const PERMISSION_ASKED = "Look for the macOS window on the Playback computer and click Allow.";
+export const PERMISSION_CHIP = "Playback Library needs your OK on the Playback computer";
+export const REMOTE_OFF_UNTIL_ALLOWED = "Playback's Remote Connections is off and StagePilot cannot switch it on until you allow it.";
 export const PERMISSION_GRANTED = "Allowed.";
 export const PERMISSION_NOT_YET = "Not allowed yet.";
 const SETTINGS_PATH = "At the Playback computer open System Settings > Privacy & Security > Accessibility and turn on \"Playback Library\".";
@@ -158,4 +160,21 @@ export function permissionAsk(remote: PlaybackRemote | undefined, answer: { valu
   if (waiting) return { tone: "info", text: PERMISSION_ASKED, button: true };
   const opened = answer?.value.pane_opened ? " System Settings was opened on the Playback computer." : "";
   return { tone: "warning", text: `${PERMISSION_NOT_YET}${opened} ${SETTINGS_PATH}`, button: true };
+}
+
+export interface PermissionNeeded {
+  /** The one warning chip's words (the chip carries its own mark). */
+  chip: string;
+  /** Said once, in one sentence, while Playback's Remote Connections is off; null when it is on or the Library Link cannot tell. */
+  sentence: string | null;
+}
+
+/**
+ * Whether the Library Link is waiting for the person to allow it (`needs_permission` with a permission that is not `granted`, helper 0.5.1 and
+ * newer): then the card shows ONE warning chip, and, while nothing answers on Playback's port, why StagePilot cannot switch it on. The button
+ * is `permissionAsk`'s, the same one.
+ */
+export function permissionNeeded(remote: PlaybackRemote | undefined): PermissionNeeded | null {
+  if (!remote || remote.permission === undefined || remote.state !== "needs_permission" || remote.permission === "granted") return null;
+  return { chip: PERMISSION_CHIP, sentence: remote.listening === false ? REMOTE_OFF_UNTIL_ALLOWED : null };
 }

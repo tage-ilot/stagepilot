@@ -8,7 +8,7 @@
 use super::plan::{clean_name, same_key, stem, World};
 use super::{AddSongs, Fallback, FallbackKind, FallbackOffer, SongPlan, WantedSong};
 use crate::link::{IndexEntry, PLAYBACK_LIBRARY, SONGS_LIBRARY};
-use crate::pro_file::{resolve, How};
+use crate::pro_file::{resolve_for, How};
 use serde::Serialize;
 use ts_rs::TS;
 
@@ -90,7 +90,7 @@ impl AddSongs {
     ) -> Option<&'a IndexEntry> {
         for entry in files {
             if let Some(song) = self.song_of(&entry.library, &entry.file).await {
-                let mapping = resolve(&song, &wanted.sections);
+                let (mapping, _) = resolve_for(&song, &wanted.copy_sections(), &wanted.cues);
                 if !mapping.is_empty() && mapping.iter().all(|m| m.how == How::Full) {
                     return Some(entry);
                 }
@@ -161,14 +161,22 @@ impl AddSongs {
                     });
                     return plan;
                 };
-                let Some(song) = self.song_of(&entry.library, &entry.file).await else {
+                let Some((song, bytes)) = self.song_with_bytes(&entry.library, &entry.file).await
+                else {
                     plan.reason = Some(
                         "ProPresenter's file for this song could not be read, so nothing can be copied from it."
                             .into(),
                     );
                     return plan;
                 };
-                let mapping = resolve(&song, &wanted.sections);
+                let (mapping, from_cues) =
+                    resolve_for(&song, &wanted.copy_sections(), &wanted.cues);
+                if from_cues {
+                    plan.notes.push(super::plan::cue_arrangement_note(
+                        mapping.len(),
+                        wanted.sections.len(),
+                    ));
+                }
                 plan.mapping = mapping
                     .iter()
                     .map(|m| super::MappingLine {
@@ -187,6 +195,7 @@ impl AddSongs {
                 }
                 plan.guesses = super::guesses_of(&mapping);
                 plan.action = super::SongAction::Copy;
+                plan.auto_presenter = super::plan::preview_follow_copy(wanted, &bytes, Some(id));
                 plan.via = Some(if matches!(chosen, Fallback::Pick(_)) {
                     FallbackKind::Pick
                 } else {
@@ -226,7 +235,7 @@ impl AddSongs {
                 "screen_unlocked",
                 CheckState::NotReady,
                 "The screen of the ProPresenter computer is locked.",
-                Some("Unlock the ProPresenter computer's screen, then press Continue."),
+                Some("Unlock the ProPresenter computer's screen before you import."),
             ),
             Some(false) => PreflightCheck::new(
                 "screen_unlocked",

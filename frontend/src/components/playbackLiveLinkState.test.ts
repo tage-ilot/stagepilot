@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { helperOf, libraryStatus } from "../test/libraryFixtures";
 import { playbackStatus } from "../test/playbackFixtures";
 import type { HelperState, PermissionAnswer, PlaybackRemote } from "../types";
-import { PERMISSION_ALLOWED_SHOWN_MS, PERMISSION_ASKED, PERMISSION_ASK_GAP_MS, PERMISSION_GRANTED, PERMISSION_NOT_YET, REMOTE_NEEDS_PERMISSION, REMOTE_NOT_RUNNING, REMOTE_SWITCHING, REMOTE_USER_BUSY, apiGood, apiLine, permissionAsk, pillParts, remoteWords, scriptActive, scriptLine, scriptNote, withRemoteWords } from "./playbackLiveLinkState";
+import { PERMISSION_ALLOWED_SHOWN_MS, PERMISSION_ASKED, PERMISSION_ASK_GAP_MS, PERMISSION_CHIP, PERMISSION_GRANTED, PERMISSION_NOT_YET, REMOTE_NEEDS_PERMISSION, REMOTE_NOT_RUNNING, REMOTE_OFF_UNTIL_ALLOWED, REMOTE_SWITCHING, REMOTE_USER_BUSY, apiGood, apiLine, permissionAsk, permissionNeeded, pillParts, remoteWords, scriptActive, scriptLine, scriptNote, withRemoteWords } from "./playbackLiveLinkState";
 
 describe("the Playback API line: the backend's own sentence, with a tone", () => {
   it("connected, MIDI, searching and not connected", () => {
@@ -166,6 +166,20 @@ describe("the macOS permission: one click for a Library Link that can ask (helpe
     expect(remoteWords(remote())).toBeNull();
     expect(remoteWords(remote({ permission: "asked" }))).toBeNull();
     expect(remoteWords(remote({ state: "user_busy" }))).toBe(REMOTE_USER_BUSY);
+  });
+
+  it("needs_permission: the chip's words, and the Remote Connections is off sentence only while nothing listens", () => {
+    expect(PERMISSION_CHIP).toBe("Playback Library needs your OK on the Playback computer");
+    expect(REMOTE_OFF_UNTIL_ALLOWED).toBe("Playback's Remote Connections is off and StagePilot cannot switch it on until you allow it.");
+    for (const permission of ["not_granted", "asked", "unknown"] as const) {
+      expect(permissionNeeded(remote({ permission }))).toEqual({ chip: PERMISSION_CHIP, sentence: REMOTE_OFF_UNTIL_ALLOWED });
+    }
+    expect(permissionNeeded(remote({ listening: null }))).toEqual({ chip: PERMISSION_CHIP, sentence: null });
+    expect(permissionNeeded(remote({ permission: "granted" }))).toBeNull();
+    expect(permissionNeeded(remote({ permission: undefined }))).toBeNull();      // a Library Link that cannot ask: the by-hand sentence only
+    expect(permissionNeeded(remote({ state: "failed" }))).toBeNull();
+    expect(permissionNeeded(remote({ state: "on", listening: true }))).toBeNull();
+    expect(permissionNeeded(undefined)).toBeNull();
   });
 
   it("not allowed yet: says so with the System Settings path and offers the button", () => {

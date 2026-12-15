@@ -9,10 +9,10 @@ use stagepilot_propresenter::follow::engine::{
     FollowState, Follower, Input, PlaybackNow, SongView, Timing, HOLD_REASON,
 };
 use stagepilot_propresenter::follow::prepare::{
-    Preparer, Readiness, SongInput, SongStatus, ARRANGEMENT_CHANGED, FOLLOWING_BY_BARS,
-    FOLLOWING_BY_CUES, LINK_NOT_READY, NOT_IN_PLAYLIST,
+    Preparer, Readiness, SongInput, SongStatus, ARRANGEMENT_CHANGED, FOLLOWING_BY_CUES,
+    LINK_NOT_READY, NOT_IN_PLAYLIST, NO_ACTIVE_PLAYLIST, NO_CUES_TEXT,
 };
-use stagepilot_propresenter::follow::{LyricCue, Section, HASH_VERSION};
+use stagepilot_propresenter::follow::{CueProblem, LyricCue, Section, HASH_VERSION};
 use stagepilot_propresenter::link::api::fake::{entry_uuid, FakeApi, Loading, Trigger};
 use stagepilot_propresenter::link::api::ApiError;
 use stagepilot_propresenter::link::fake::FakeHost;
@@ -177,6 +177,7 @@ fn inputs(with_cues: bool) -> Vec<SongInput> {
             playback_song_id: Some(11),
             content_id: Some(1001),
             sections: f.sections.clone(),
+            original: Vec::new(),
             cues: if with_cues {
                 f.cues.clone()
             } else {
@@ -189,7 +190,11 @@ fn inputs(with_cues: bool) -> Vec<SongInput> {
             playback_song_id: Some(12),
             content_id: Some(1002),
             sections: plain_sections(),
-            cues: Vec::new(),
+            original: Vec::new(),
+            cues: [(4.0, 1), (8.0, 2), (12.0, 3), (16.0, 4), (20.0, 5)]
+                .into_iter()
+                .map(|(time_s, slide)| LyricCue { time_s, slide })
+                .collect(),
         },
         SongInput {
             key: "plain".into(),
@@ -197,6 +202,7 @@ fn inputs(with_cues: bool) -> Vec<SongInput> {
             playback_song_id: Some(13),
             content_id: Some(1003),
             sections: plain_sections(),
+            original: Vec::new(),
             cues: Vec::new(),
         },
     ]
@@ -339,7 +345,7 @@ async fn the_real_song_is_followed_through_play_pause_seek_loop_stop_new_song_an
     assert_eq!(log(&rig.api).len(), count);
     assert_eq!(rig.api.raw_on_screen(), Some(8));
 
-    // A new song starts: its playlist item is shown (item 1) and the bars take over from there (flat slide 1 at 4 s).
+    // A new song starts: its playlist item is shown (item 1) and its cues take over from there (flat slide 1 at 4 s).
     let mut clock = Clock::start(0.0);
     advance(&mut follower, &rig.api, second, &mut clock, 5.0, true, 0).await;
     assert_eq!(&log(&rig.api)[count..], strings(&["item:1", "slide:1"]));
@@ -383,32 +389,35 @@ async fn every_cue_of_the_real_song_shows_the_raw_cue_playback_meant() {
 }
 
 #[tokio::test]
-async fn a_song_with_no_cues_is_followed_by_bars_and_says_so() {
+async fn a_song_with_no_cues_triggers_nothing_and_the_next_song_follows() {
     let rig = rig();
     let all = songs(&rig, true).await;
-    let plain = &all[2];
-    assert_eq!(plain.readiness_text, FOLLOWING_BY_BARS);
     let mut follower = Follower::new(Timing::default());
     let mut clock = Clock::start(0.0);
-    advance(&mut follower, &rig.api, plain, &mut clock, 22.0, true, 0).await;
-    // Verse (4 s to 12 s): two slides at 4 s and 8 s. Chorus (12 s to 24 s): three slides at 12 s, 16 s and 20 s.
+    advance(&mut follower, &rig.api, &all[2], &mut clock, 22.0, true, 0).await;
+    assert!(rig.api.calls().is_empty(), "{:?}", rig.api.calls());
+    assert_eq!(follower.handle().status().state, FollowState::NotFollowed);
     assert_eq!(
-        log(&rig.api),
-        strings(&["item:2", "slide:1", "slide:2", "slide:3", "slide:4", "slide:5"])
+        follower.handle().status().message,
+        "Not available: Playback has no lyric cues for this song"
     );
-    assert_eq!(rig.api.raw_on_screen(), Some(5), "the last chorus slide");
+
+    clock.position = 0.0;
+    advance(&mut follower, &rig.api, &all[0], &mut clock, 9.0, true, 0).await;
+    assert_eq!(log(&rig.api), strings(&["item:0", "slide:1", "slide:2"]));
+    assert_eq!(follower.handle().status().state, FollowState::Following);
 }
 
 #[tokio::test]
-async fn a_cue_less_oh_my_soul_goes_to_bars_too() {
+async fn seeking_into_a_cue_less_song_triggers_nothing() {
     let rig = rig();
     let all = songs(&rig, false).await;
-    assert_eq!(all[0].readiness_text, FOLLOWING_BY_BARS);
+    assert_eq!(all[0].readiness_text, NO_CUES_TEXT);
     let mut follower = Follower::new(Timing::default());
     let mut clock = Clock::start(4.5);
     advance(&mut follower, &rig.api, &all[0], &mut clock, 0.2, true, 0).await;
-    // Intro starts at 4.03 s: its first slide (flat 1) is wanted at 4.5 s.
-    assert_eq!(log(&rig.api), strings(&["item:0", "slide:1"]));
+    assert!(rig.api.calls().is_empty());
+    assert_eq!(follower.handle().status().state, FollowState::NotFollowed);
 }
 
 #[tokio::test]
@@ -416,14 +425,14 @@ async fn the_offset_moves_every_slide_change() {
     for (offset_ms, first_at) in [(0, 4.0), (500, 3.5), (-500, 4.5), (2000, 2.0)] {
         let rig = rig();
         let all = songs(&rig, true).await;
-        let plain = &all[2];
+        let second = &all[1];
         let mut follower = Follower::new(Timing::default());
         let mut clock = Clock::start(0.0);
         // Up to just before the slide: only the item.
         advance(
             &mut follower,
             &rig.api,
-            plain,
+            second,
             &mut clock,
             first_at - 0.15,
             true,
@@ -432,13 +441,13 @@ async fn the_offset_moves_every_slide_change() {
         .await;
         assert_eq!(
             log(&rig.api),
-            strings(&["item:2"]),
+            strings(&["item:1"]),
             "offset {offset_ms}: too early"
         );
         advance(
             &mut follower,
             &rig.api,
-            plain,
+            second,
             &mut clock,
             0.3,
             true,
@@ -447,7 +456,7 @@ async fn the_offset_moves_every_slide_change() {
         .await;
         assert_eq!(
             log(&rig.api),
-            strings(&["item:2", "slide:1"]),
+            strings(&["item:1", "slide:1"]),
             "offset {offset_ms}: the slide is due at {first_at} s"
         );
     }
@@ -734,7 +743,7 @@ async fn a_song_that_cannot_be_followed_and_no_song_at_all_send_nothing() {
     let statuses = rig
         .preparer
         .prepare(&*rig.host, &*rig.api, &inputs(true), true)
-        .await; // no active playlist: not found
+        .await; // no active playlist: nothing could be looked at (BUILD-22C: not a miss)
     rig.api.clear_calls();
     let not_there = view(&statuses[0]);
     assert_eq!(not_there.prepared, None);
@@ -753,7 +762,7 @@ async fn a_song_that_cannot_be_followed_and_no_song_at_all_send_nothing() {
     assert!(rig.api.calls().is_empty());
     let status = follower.handle().status();
     assert_eq!(status.state, FollowState::NotFollowed);
-    assert_eq!(status.message, NOT_IN_PLAYLIST);
+    assert_eq!(status.message, NO_ACTIVE_PLAYLIST);
     assert_eq!(status.song_title.as_deref(), Some("Oh My Soul"));
     // Playback with no song, and a song that is not in the plan.
     for (playback, song) in [
@@ -808,7 +817,7 @@ async fn songs_are_found_in_the_active_playlist_and_the_binding_is_remembered() 
     let readiness: Vec<String> = statuses.iter().map(|s| s.readiness.text()).collect();
     assert_eq!(
         readiness,
-        vec![FOLLOWING_BY_CUES, FOLLOWING_BY_BARS, FOLLOWING_BY_BARS]
+        vec![FOLLOWING_BY_CUES, FOLLOWING_BY_CUES, NO_CUES_TEXT]
     );
     let remembered = rig.store.all();
     assert_eq!(remembered.len(), 3);
@@ -816,6 +825,41 @@ async fn songs_are_found_in_the_active_playlist_and_the_binding_is_remembered() 
     assert_eq!(remembered[&1002].file, "Second Song.pro");
     assert_eq!(remembered[&1001].playlist_id, rig.playlist);
     assert_eq!(remembered[&1001].group_cues.iter().sum::<usize>(), 54);
+}
+
+/// BUILD-22C (rig 2026-12-09): a song with no remembered binding said "Not in the ProPresenter playlist" when ProPresenter simply had
+/// no active playlist (`GET /v1/playlist/active` -> `playlist: null`: at startup, after "clear layers"). The words say what is true;
+/// a song that really is not in the active playlist keeps the old words.
+#[tokio::test]
+async fn no_active_playlist_is_not_said_to_be_a_missing_song() {
+    let rig = rig();
+    let statuses = rig
+        .preparer
+        .prepare(&*rig.host, &*rig.api, &inputs(true), true)
+        .await;
+    for status in &statuses[..2] {
+        assert_eq!(status.readiness.code(), "no_active_playlist");
+        assert_eq!(status.readiness.text(), NO_ACTIVE_PLAYLIST);
+    }
+    assert!(NO_ACTIVE_PLAYLIST.contains("click any item of the service playlist once"));
+    // Once an item of the playlist was triggered, the same songs are found.
+    rig.api.focus_playlist(&rig.playlist, 0);
+    let found = rig
+        .preparer
+        .prepare(&*rig.host, &*rig.api, &inputs(true), true)
+        .await;
+    assert!(found[..2].iter().all(|s| s.prepared.is_some()));
+    // A real miss: the playlist is active, and the song (another number) is not in it.
+    let mut other = inputs(true);
+    other[0].content_id = Some(999_999);
+    let rig = self::rig();
+    rig.api.focus_playlist(&rig.playlist, 0);
+    let miss = rig
+        .preparer
+        .prepare(&*rig.host, &*rig.api, &other, true)
+        .await;
+    assert_eq!(miss[0].readiness.code(), "not_in_playlist");
+    assert_eq!(miss[0].readiness.text(), NOT_IN_PLAYLIST);
 }
 
 #[tokio::test]
@@ -838,7 +882,9 @@ async fn a_remembered_binding_needs_no_active_playlist_and_follows_the_item_when
         .preparer
         .prepare(&*rig.host, &*rig.api, &inputs(true), true)
         .await;
-    assert!(statuses.iter().all(|s| s.prepared.is_some()));
+    assert!(statuses[..2].iter().all(|s| s.prepared.is_some()));
+    assert_eq!(statuses[2].readiness.code(), "no_cues");
+    assert!(statuses[2].prepared.is_none());
     assert!(!rig.api.calls().iter().any(|c| c == "active_playlist"));
     // A header put in front moves every item by one: the items are found again where they are now.
     let mut items: Vec<Value> = rig.api.stored(&rig.playlist);
@@ -868,14 +914,14 @@ async fn a_remembered_binding_needs_no_active_playlist_and_follows_the_item_when
 #[tokio::test]
 async fn a_song_that_is_not_in_the_playlist_or_the_link_is_not_ready_is_not_followed() {
     let rig = rig();
-    // Not in the active playlist and nothing remembered.
+    // No active playlist and nothing remembered (the real miss is `no_active_playlist_is_not_said_to_be_a_missing_song`).
     let statuses = rig
         .preparer
         .prepare(&*rig.host, &*rig.api, &inputs(true), true)
         .await;
     assert!(statuses
         .iter()
-        .all(|s| s.readiness == Readiness::NotInPlaylist));
+        .all(|s| s.readiness == Readiness::NoActivePlaylist));
     // The link is not ready: nothing is read from ProPresenter at all.
     rig.api.clear_calls();
     let statuses = rig
@@ -967,7 +1013,7 @@ async fn an_arrangement_changed_after_the_song_was_added_is_not_followed() {
 }
 
 #[tokio::test]
-async fn cues_that_do_not_fit_the_file_are_said_in_plain_words_and_the_song_goes_by_bars() {
+async fn cues_that_do_not_fit_the_file_are_said_in_plain_words_and_not_followed() {
     let rig = rig();
     rig.api.focus_playlist(&rig.playlist, 0);
     let mut odd = inputs(true);
@@ -979,24 +1025,42 @@ async fn cues_that_do_not_fit_the_file_are_said_in_plain_words_and_the_song_goes
         .await;
     assert_eq!(
         statuses[0].readiness.text(),
-        "Cues do not match the file (cues go to slide 30, file has 54 cues)"
+        "Not available: the cues do not match the file (cues go to slide 30, file has 54 cues)"
     );
-    assert_eq!(statuses[0].readiness.following(), Some("bars"));
-    assert!(statuses[0].prepared.is_some());
-    // No cues at all: bars, with the advice for Playback.
+    assert_eq!(statuses[0].readiness.following(), None);
+    assert!(statuses[0].prepared.is_none());
+    // No cues at all: not available, with the advice for Playback.
     let statuses = rig
         .preparer
         .prepare(&*rig.host, &*rig.api, &inputs(false), true)
         .await;
-    assert_eq!(statuses[0].readiness.text(), FOLLOWING_BY_BARS);
+    assert_eq!(statuses[0].readiness.text(), NO_CUES_TEXT);
     assert_eq!(
         statuses[0].readiness.advice().as_deref(),
-        Some("No cues: in Playback choose a ProPresenter 1 Line Template for this song")
+        Some("In Playback open the song, Lyrics Bus, and choose a ProPresenter 1 Line Template. If Playback only offers \"Request Production Cues\", MultiTracks has not made cues for this song yet.")
     );
     // Playback gives no sections, or sections that no longer fit the copy.
     let mut odd = inputs(true);
     odd[1].sections.clear();
-    odd[2].sections.pop();
+    // The third song's cues do not fit its file (BUILD-25B: with no cues, or cues that only fail in another way, there is nothing that says the
+    // sections changed): with the copy's one entry per section that is the cue problem, with a section gone it is a changed arrangement.
+    odd[2].cues = vec![(4.0, 1), (8.0, 2), (12.0, 3), (16.0, 4), (20.0, 99)]
+        .into_iter()
+        .map(|(time_s, slide)| LyricCue { time_s, slide })
+        .collect();
+    let statuses = rig
+        .preparer
+        .prepare(&*rig.host, &*rig.api, &odd, true)
+        .await;
+    assert!(matches!(
+        statuses[2].readiness,
+        Readiness::CuesUnavailable {
+            problem: CueProblem::Mismatch { .. },
+            ..
+        }
+    ));
+    odd[1].sections.clear();
+    odd[2].sections.remove(1);
     let statuses = rig
         .preparer
         .prepare(&*rig.host, &*rig.api, &odd, true)
@@ -1267,6 +1331,7 @@ async fn the_advice_names_the_template_that_fits_the_file() {
             playback_song_id: Some(13),
             content_id: Some(1003),
             sections: plain_sections(),
+            original: Vec::new(),
             cues,
         };
         // No cues.
@@ -1275,7 +1340,7 @@ async fn the_advice_names_the_template_that_fits_the_file() {
             .await;
         assert_eq!(
             no_cues[0].advice().as_deref(),
-            Some(format!("No cues: in Playback choose {template} for this song").as_str())
+            Some(format!("In Playback open the song, Lyrics Bus, and choose {template}. If Playback only offers \"Request Production Cues\", MultiTracks has not made cues for this song yet.").as_str())
         );
         // Cues that stop far short of the file's 13 slides: the numbers do not fit, and the advice names the same template.
         let short = vec![
@@ -1295,7 +1360,7 @@ async fn the_advice_names_the_template_that_fits_the_file() {
         let mismatch = preparer.prepare(&*host, &*api, &[song(short)], true).await;
         assert_eq!(
             mismatch[0].readiness.text(),
-            "Cues do not match the file (cues go to slide 3, file has 13 cues)"
+            "Not available: the cues do not match the file (cues go to slide 3, file has 13 cues)"
         );
         assert_eq!(
             mismatch[0].advice().as_deref(),
@@ -1688,7 +1753,7 @@ async fn a_403_from_propresenter_is_a_warning_on_the_song_and_it_is_still_follow
     assert!(!statuses[2].not_authorised);
     // Nothing else changes: the song is judged and followed as before.
     assert!(statuses[1].prepared.is_some());
-    assert_eq!(statuses[1].readiness.following(), Some("bars"));
+    assert_eq!(statuses[1].readiness.following(), Some("cues"));
 }
 
 // ---- MultiTracks authorisation: the first 403 is never a failure ---------------------------------------------------------
@@ -1737,4 +1802,205 @@ async fn a_song_that_stays_403_after_the_tries_does_not_stop_the_next_song() {
     let mut clock = Clock::start(0.0);
     advance(&mut follower, &rig.api, &all[1], &mut clock, 0.3, true, 0).await;
     assert_eq!(follower.handle().status().state, FollowState::Following);
+}
+
+// ---- BUILD-21B: a 403 that stays is named by song; every presentation flip is logged ------------------------------------------
+
+const NOT_SHOWN_ADVICE: &str =
+    "In ProPresenter click the song once in the playlist, or restart ProPresenter, then press Try again.";
+
+#[tokio::test]
+async fn a_song_that_stays_403_is_named_in_the_pause_and_the_next_song_still_follows() {
+    let rig = rig();
+    let all = songs(&rig, true).await;
+    let mut follower = Follower::new(quick_authorise());
+    let mut clock = Clock::start(0.0);
+    rig.api.forbid_triggers(u32::MAX);
+    advance(&mut follower, &rig.api, &all[0], &mut clock, 12.0, true, 0).await;
+    let status = follower.handle().status();
+    assert_eq!(status.state, FollowState::Paused, "{}", status.message);
+    assert_eq!(
+        status.message,
+        format!("Paused: ProPresenter would not show Oh My Soul. {NOT_SHOWN_ADVICE}")
+    );
+    // The song's own verdict says the same, by its key, for the songs list.
+    assert_eq!(
+        follower.handle().not_shown_songs(),
+        [("oms".to_string(), "Oh My Soul".to_string())]
+    );
+    // A failed song never stops the next one; the first one keeps saying it would not be shown.
+    rig.api.forbid_triggers(0);
+    let mut clock = Clock::start(0.0);
+    advance(&mut follower, &rig.api, &all[1], &mut clock, 0.3, true, 0).await;
+    assert_eq!(follower.handle().status().state, FollowState::Following);
+    assert_eq!(follower.handle().not_shown_songs().len(), 1);
+    // After the person's remedy and Try again, the song is shown and no longer named.
+    let mut clock = Clock::start(0.0);
+    follower.handle().try_again();
+    advance(&mut follower, &rig.api, &all[0], &mut clock, 0.5, true, 0).await;
+    assert_eq!(follower.handle().status().state, FollowState::Following);
+    assert!(follower.handle().not_shown_songs().is_empty());
+}
+
+#[tokio::test]
+async fn a_403_that_goes_away_is_no_pause_and_names_no_song() {
+    let rig = rig();
+    let all = songs(&rig, true).await;
+    let mut follower = Follower::new(quick_authorise());
+    let mut clock = Clock::start(0.0);
+    rig.api.forbid_triggers(1);
+    advance(&mut follower, &rig.api, &all[0], &mut clock, 4.0, true, 0).await;
+    let status = follower.handle().status();
+    assert_eq!(status.state, FollowState::Following, "{}", status.message);
+    assert!(
+        !status.message.contains("would not show"),
+        "{}",
+        status.message
+    );
+    assert!(follower.handle().not_shown_songs().is_empty());
+}
+
+/// What the code wrote to the backend log while `body` ran on this thread: (level, message, fields).
+type Logged = Vec<(String, String, Vec<(String, String)>)>;
+
+fn capture_log(body: impl FnOnce()) -> Logged {
+    use tracing::field::{Field, Visit};
+    struct Fields(Vec<(String, String)>);
+    impl Visit for Fields {
+        fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+            self.0
+                .push((field.name().to_string(), format!("{value:?}")));
+        }
+    }
+    struct Collect(Arc<std::sync::Mutex<Logged>>);
+    impl tracing::Subscriber for Collect {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            let mut fields = Fields(Vec::new());
+            event.record(&mut fields);
+            let message = fields
+                .0
+                .iter()
+                .find(|(n, _)| n == "message")
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default();
+            self.0.lock().unwrap().push((
+                event.metadata().level().to_string(),
+                message,
+                fields
+                    .0
+                    .into_iter()
+                    .filter(|(n, _)| n != "message")
+                    .collect(),
+            ));
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+    let lines = Arc::new(std::sync::Mutex::new(Vec::new()));
+    tracing::subscriber::with_default(Collect(lines.clone()), body);
+    let out = lines.lock().unwrap().clone();
+    out
+}
+
+fn field<'a>(line: &'a (String, String, Vec<(String, String)>), name: &str) -> &'a str {
+    line.2
+        .iter()
+        .find(|(n, _)| n == name)
+        .map(|(_, v)| v.as_str())
+        .unwrap_or_else(|| panic!("no field {name}: {line:?}"))
+}
+
+fn run_on_one_thread(future: impl std::future::Future<Output = ()>) {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(future);
+}
+
+#[test]
+fn an_item_trigger_that_ends_on_another_song_is_logged_with_both_songs_and_the_time() {
+    let lines = capture_log(|| {
+        run_on_one_thread(async {
+            let rig = rig();
+            let all = songs(&rig, true).await;
+            // Another song is on screen and ProPresenter accepts the trigger but does not switch to the song's presentation.
+            assert!(rig.api.open_presentation("Second Song"));
+            rig.api.ignore_item_triggers(true);
+            let mut follower = Follower::new(Timing {
+                settle_s: 0.2,
+                ..quick_authorise()
+            });
+            let mut clock = Clock::start(0.0);
+            advance(&mut follower, &rig.api, &all[0], &mut clock, 0.2, true, 0).await;
+        });
+    });
+    let flips: Vec<_> = lines
+        .iter()
+        .filter(|l| l.1 == "presenter_follow_presentation_not_the_one_asked")
+        .collect();
+    assert!(!flips.is_empty(), "{lines:?}");
+    let line = flips[0];
+    assert_eq!(line.0, "WARN");
+    assert_eq!(field(line, "song"), "Oh My Soul");
+    assert_eq!(field(line, "asked_name"), "Oh My Soul");
+    assert_eq!(
+        field(line, "asked_uuid"),
+        entry_uuid("Playback", "Oh My Soul.pro")
+    );
+    assert_eq!(field(line, "found_name"), "Second Song");
+    assert_eq!(
+        field(line, "found_uuid"),
+        entry_uuid("Playback", "Second Song.pro")
+    );
+    let elapsed: u64 = field(line, "elapsed_ms").parse().unwrap();
+    assert!((150..2000).contains(&elapsed), "{elapsed}");
+    assert!(field(line, "seen").contains(&entry_uuid("Playback", "Second Song.pro")));
+}
+
+#[test]
+fn a_change_of_presentation_that_stagepilot_did_not_make_is_logged_once_with_both_names_and_the_slide(
+) {
+    let lines = capture_log(|| {
+        run_on_one_thread(async {
+            let rig = rig();
+            let all = songs(&rig, true).await;
+            let mut follower = Follower::new(quick_authorise());
+            let mut clock = Clock::start(0.0);
+            advance(&mut follower, &rig.api, &all[0], &mut clock, 2.0, true, 0).await;
+            assert_eq!(follower.handle().status().state, FollowState::Following);
+            // Someone (or something) opens another song; the poll goes on for a few seconds.
+            assert!(rig.api.open_presentation("Second Song"));
+            advance(&mut follower, &rig.api, &all[0], &mut clock, 3.0, true, 0).await;
+        });
+    });
+    let flips: Vec<_> = lines
+        .iter()
+        .filter(|l| l.1 == "presenter_follow_presentation_changed_by_someone_else")
+        .collect();
+    assert_eq!(flips.len(), 1, "{lines:?}");
+    let line = flips[0];
+    assert_eq!(line.0, "INFO");
+    assert_eq!(field(line, "song"), "Oh My Soul");
+    assert_eq!(field(line, "found_name"), "Second Song");
+    assert_eq!(field(line, "last_triggered_name"), "Oh My Soul");
+    assert_eq!(
+        field(line, "found_uuid"),
+        entry_uuid("Playback", "Second Song.pro")
+    );
+    assert_eq!(
+        field(line, "last_triggered_uuid"),
+        entry_uuid("Playback", "Oh My Soul.pro")
+    );
+    assert_eq!(field(line, "slide"), "0");
+    let since: u64 = field(line, "since_our_trigger_ms").parse().unwrap();
+    assert!((1..10_000).contains(&since), "{since}");
 }

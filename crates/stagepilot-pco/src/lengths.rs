@@ -115,6 +115,30 @@ pub enum LengthError {
     Pco(#[from] PcoError),
 }
 
+/// A read-only preview tied to its exact plan, items and scan. Agent reads do not
+/// replace the dashboard's single-use confirmation token.
+pub struct PreparedLengths {
+    pub preview: LengthPreview,
+    pub service_type_id: String,
+    pub plan_id: String,
+    pub scan_signature: String,
+    candidates: Vec<PlanningCenterLengthUndo>,
+    created: Instant,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct LengthUndo {
+    current: PlanningCenterLengthUndo,
+    previous: Option<PlanningCenterLengthUndo>,
+    restore_to: i64,
+}
+
+type WriteAllowed = Arc<dyn Fn() -> bool + Send + Sync>;
+
+fn same_item(a: &PlanningCenterLengthUndo, b: &PlanningCenterLengthUndo) -> bool {
+    (&a.service_type_id, &a.plan_id, &a.item_id) == (&b.service_type_id, &b.plan_id, &b.item_id)
+}
+
 struct PreviewState {
     preview: LengthPreview,
     candidates: Vec<PlanningCenterLengthUndo>,
@@ -228,11 +252,6 @@ impl LengthService {
         *lk(&self.write_allowed) = hook;
     }
 
-    fn write_allowed_now(&self) -> bool {
-        let hook = lk(&self.write_allowed).clone();
-        hook()
-    }
-
     fn client(&self) -> Result<Arc<dyn PcoApi>, PcoError> {
         (self.factory)(&(self.effective)())
     }
@@ -258,6 +277,18 @@ impl LengthService {
     ) -> Result<LengthPreview, LengthError> {
         let _guard = self.lock.lock().await;
         *lk(&self.preview) = None;
+        let prepared = self
+            .prepare_lengths(category_id, lengths, signature)
+            .await?;
+        Ok(self.remember(prepared))
+    }
+
+    pub async fn prepare_lengths(
+        &self,
+        category_id: &str,
+        lengths: &[Option<f64>],
+        signature: &str,
+    ) -> Result<PreparedLengths, LengthError> {
         let runtime = self.settings.effective_runtime_settings();
         let pco = (self.effective)();
         let timezone = crate::client::parse_timezone(&runtime.timezone)?;
@@ -337,7 +368,12 @@ impl LengthService {
         }
         .await;
         client.close().await;
-        self.preview_plan(&outcome?, lengths, signature)
+        Self::prepare_plan(
+            &outcome?,
+            lengths,
+            signature,
+            &self.settings.snapshot().planning_center_length_undo,
+        )
     }
 
     pub fn preview_plan(
@@ -346,12 +382,27 @@ impl LengthService {
         lengths: &[Option<f64>],
         signature: &str,
     ) -> Result<LengthPreview, LengthError> {
+        let prepared = Self::prepare_plan(
+            plan,
+            lengths,
+            signature,
+            &self.settings.snapshot().planning_center_length_undo,
+        )?;
+        Ok(self.remember(prepared))
+    }
+
+    fn prepare_plan(
+        plan: &ServicePlan,
+        lengths: &[Option<f64>],
+        signature: &str,
+        undo: &[PlanningCenterLengthUndo],
+    ) -> Result<PreparedLengths, LengthError> {
         let service_type_id = plan
             .service_type_id
             .clone()
             .filter(|s| !s.is_empty())
             .ok_or_else(|| LengthError::Value("The plan has no service type.".into()))?;
-        let undo = self.settings.snapshot().planning_center_length_undo;
+        let written_at = Utc::now();
         let mut rows: Vec<LengthItemResult> = Vec::new();
         let mut candidates: Vec<PlanningCenterLengthUndo> = Vec::new();
         for (index, song) in plan.songs.iter().enumerate() {
@@ -398,7 +449,7 @@ impl LengthService {
                         title: song.title.clone(),
                         old_length: old,
                         new_length: target,
-                        written_at: Utc::now(),
+                        written_at,
                         pending_from_length: None,
                     });
                 }
@@ -424,17 +475,39 @@ impl LengthService {
             items: rows,
             message: message.to_string(),
         };
+        Ok(PreparedLengths {
+            preview,
+            service_type_id,
+            plan_id: plan.id.clone(),
+            candidates,
+            scan_signature: signature.to_string(),
+            created: Instant::now(),
+        })
+    }
+
+    fn remember(&self, prepared: PreparedLengths) -> LengthPreview {
+        let preview = prepared.preview;
         *lk(&self.preview) = Some(PreviewState {
             preview: preview.clone(),
-            candidates,
-            signature: signature.to_string(),
-            created: Instant::now(),
+            candidates: prepared.candidates,
+            signature: prepared.scan_signature,
+            created: prepared.created,
         });
-        *lk(&self.target_label) = format!("{} {}", plan.title, plan.date);
-        Ok(preview)
+        *lk(&self.target_label) = format!("{} {}", preview.plan_title, preview.plan_date);
+        preview
     }
 
     pub async fn confirm(&self, token: &str, signature: &str) -> Result<(), LengthError> {
+        let allowed = lk(&self.write_allowed).clone();
+        self.confirm_with_guard(token, signature, allowed).await
+    }
+
+    pub async fn confirm_with_guard(
+        &self,
+        token: &str,
+        signature: &str,
+        allowed: WriteAllowed,
+    ) -> Result<(), LengthError> {
         let _guard = self.lock.lock().await;
         let stale =
             || LengthError::Value("The scan or Playback changed. Preview the plan again.".into());
@@ -456,12 +529,58 @@ impl LengthService {
             || !current
             || signature != saved_signature
             || created.elapsed() > Duration::from_secs(300)
-            || !self.write_allowed_now()
+            || !allowed()
         {
             *lk(&self.preview) = None;
             return Err(stale());
         }
         *lk(&self.preview) = None;
+        self.apply_preview(&preview, &candidates, &allowed).await;
+        Ok(())
+    }
+
+    /// Apply exactly this prepared preview, independently of dashboard previews or later reads.
+    pub async fn confirm_prepared(
+        &self,
+        prepared: PreparedLengths,
+        allowed: WriteAllowed,
+    ) -> Result<(LengthUpdateResult, Vec<LengthUndo>), LengthError> {
+        let _guard = self.lock.lock().await;
+        if prepared.created.elapsed() > Duration::from_secs(300)
+            || !(self.plan_current)().await
+            || !allowed()
+        {
+            return Err(LengthError::Value(
+                "The scan or Playback changed. Preview the plan again.".into(),
+            ));
+        }
+        let previous = self.settings.snapshot().planning_center_length_undo;
+        self.apply_preview(&prepared.preview, &prepared.candidates, &allowed)
+            .await;
+        let records = self.settings.snapshot().planning_center_length_undo;
+        let undo = prepared
+            .candidates
+            .iter()
+            .filter_map(|candidate| {
+                let current = records
+                    .iter()
+                    .find(|r| same_item(r, candidate) && r.written_at == candidate.written_at)?;
+                Some(LengthUndo {
+                    current: current.clone(),
+                    previous: previous.iter().find(|r| same_item(r, candidate)).cloned(),
+                    restore_to: candidate.old_length,
+                })
+            })
+            .collect();
+        Ok((self.result(), undo))
+    }
+
+    async fn apply_preview(
+        &self,
+        preview: &LengthPreview,
+        candidates: &[PlanningCenterLengthUndo],
+        allowed: &WriteAllowed,
+    ) {
         *lk(&self.result) = LengthUpdateResult {
             status: RunStatus::Running,
             items: preview
@@ -472,7 +591,7 @@ impl LengthService {
                 .collect(),
             ..Default::default()
         };
-        self.apply(&candidates, false).await;
+        self.apply(candidates, false, allowed, &[]).await;
         let result = self.result();
         if !candidates.is_empty()
             && result.status == RunStatus::Done
@@ -481,18 +600,52 @@ impl LengthService {
             // Never turn a finished write into an error.
             (self.on_applied)(&candidates[0].plan_id);
         }
-        Ok(())
     }
 
     pub async fn restore(&self) {
         let _guard = self.lock.lock().await;
+        let records = self.settings.snapshot().planning_center_length_undo;
+        self.restore_records(&records, &[]).await;
+    }
+
+    pub async fn restore_scoped(
+        &self,
+        undo: &[LengthUndo],
+    ) -> Result<LengthUpdateResult, LengthError> {
+        let _guard = self.lock.lock().await;
+        let records = self.settings.snapshot().planning_center_length_undo;
+        let targets: Vec<_> = undo
+            .iter()
+            .filter(|item| records.contains(&item.current))
+            .map(|item| PlanningCenterLengthUndo {
+                old_length: item.restore_to,
+                ..item.current.clone()
+            })
+            .collect();
+        if targets.is_empty() {
+            return Err(LengthError::Value(
+                "Those Planning Center changes have already been restored or were superseded."
+                    .into(),
+            ));
+        }
+        self.restore_records(&targets, undo).await;
+        let mut result = self.result();
+        if targets.len() != undo.len() {
+            result.message.push_str(
+                " Other changes were already restored or superseded; they were left alone.",
+            );
+        }
+        Ok(result)
+    }
+
+    async fn restore_records(&self, records: &[PlanningCenterLengthUndo], scoped: &[LengthUndo]) {
         *lk(&self.result) = LengthUpdateResult {
             operation: Operation::Restore,
             status: RunStatus::Running,
             ..Default::default()
         };
-        let records = self.settings.snapshot().planning_center_length_undo;
-        self.apply(&records, true).await;
+        let unused: WriteAllowed = Arc::new(|| true);
+        self.apply(records, true, &unused, scoped).await;
     }
 
     fn push_item(&self, item: LengthItemResult) -> usize {
@@ -506,7 +659,13 @@ impl LengthService {
     }
 
     #[allow(clippy::too_many_lines)]
-    async fn apply(&self, candidates: &[PlanningCenterLengthUndo], restore: bool) {
+    async fn apply(
+        &self,
+        candidates: &[PlanningCenterLengthUndo],
+        restore: bool,
+        allowed: &WriteAllowed,
+        scoped: &[LengthUndo],
+    ) {
         let mut changed: Vec<PlanningCenterLengthUndo> = Vec::new();
         let mut completed: Vec<PlanningCenterLengthUndo> = Vec::new();
         let mut halted: Option<String> = None;
@@ -559,7 +718,7 @@ impl LengthService {
                     continue;
                 }
                 let step = self
-                    .apply_one(client.as_ref(), record, restore, index)
+                    .apply_one(client.as_ref(), record, restore, index, allowed)
                     .await;
                 match step {
                     Step::Changed(done) => {
@@ -588,7 +747,26 @@ impl LengthService {
                 .snapshot()
                 .planning_center_length_undo
                 .into_iter()
-                .filter(|r| !completed.contains(r))
+                .filter_map(|r| {
+                    if scoped.is_empty() {
+                        return (!completed.contains(&r)).then_some(r);
+                    }
+                    if let Some(item) = scoped.iter().find(|item| item.current == r) {
+                        if completed
+                            .iter()
+                            .any(|c| same_item(c, &r) && c.written_at == r.written_at)
+                        {
+                            // Reinstate earlier dashboard undo only if we actually restored that
+                            // earlier value (never when an operator's edit was left alone).
+                            return changed
+                                .iter()
+                                .any(|c| same_item(c, &r))
+                                .then(|| item.previous.clone())
+                                .flatten();
+                        }
+                    }
+                    Some(r)
+                })
                 .collect();
             if self.persist(remaining).is_err() {
                 halted = Some("Restored times could not be cleared from the undo record.".into());
@@ -615,6 +793,7 @@ impl LengthService {
         record: &PlanningCenterLengthUndo,
         restore: bool,
         index: usize,
+        allowed: &WriteAllowed,
     ) -> Step {
         let mut expected = if restore {
             record.new_length
@@ -646,7 +825,7 @@ impl LengthService {
                     "Playback started; stop it before changing plan times.",
                 ));
             }
-            if !restore && !(self.write_allowed_now() && (self.plan_current)().await) {
+            if !restore && !(allowed() && (self.plan_current)().await) {
                 return Err(PcoError::configuration(
                     "The scan or Playback changed; preview again.",
                 ));
@@ -709,7 +888,7 @@ impl LengthService {
             }
             attempted = true;
             let playing = self.is_playing.clone();
-            let allowed = lk(&self.write_allowed).clone();
+            let allowed = allowed.clone();
             let response = client
                 .update_plan_item_length(
                     &record.service_type_id,

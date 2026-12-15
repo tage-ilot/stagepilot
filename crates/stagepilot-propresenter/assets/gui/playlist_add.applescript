@@ -4,14 +4,37 @@
 -- not opened, which its API refuses in a playlist.
 -- Arguments: 1 the library (it is already selected on screen), 2 the song's row (the file's name without .pro), 3 the playlist's name,
 -- 4 the playlist's place among the playlists from 0, 5 how many playlists ProPresenter lists, 6 the item the song goes right after
--- ("" leaves it at the end). Values are only ever compared with what is on screen, never typed.
--- It touches only: the one row named like the song (a right-click menu on it), that menu's Add to entry and ONE entry of its submenu.
--- It presses Escape to close that menu at an unexpected thing. It types nothing else and clicks nothing else.
--- The mouse drag itself is made by drag.swift (a real mouse event), from the two points this script prints.
--- Prints ADDED (the song is in the playlist, nothing to drag), ADDED|<why it could not be moved> (the playlist is read back by the
--- caller), DRAG|x1|y1|x2|y2 (drag the song's row from the first point to the second) or ERR|<step>|<reason> (nothing was added).
+-- ("" leaves it at the end), 7 the folder of the screen programs, 8 how many libraries ProPresenter lists, 9 (optional) "move": only
+-- move a song that is already in the playlist. Values are only ever compared with what is on screen, never typed.
+-- It touches only: the menu entry Window > ProPresenter (only when ProPresenter's main window is closed), the mouse wheel over the list
+-- that holds the row it needs, the one row named like the song (a right-click menu on it), that menu's Add to entry and ONE entry of
+-- its submenu, and the playlist's own row in the sidebar (one click).
+-- BUILD-22D: a list shows only part of its rows; the others are still in the screen tree, below the list's edge, where a click lands on
+-- another panel. Every row is scrolled fully into its list (scroll.swift, a real mouse wheel) and read again BEFORE it is clicked.
+-- A key goes to ProPresenter ONLY through pressMenuKey, which first checks that ProPresenter is the front app and that a context menu
+-- really is open in its window. With no menu nothing is pressed (a key sent into ProPresenter's main window can start a slide or a
+-- video on the live outputs) and the answer is an ERR that says so. Escape is sent the same way, never blind.
+-- BUILD-26A: System Events answers about 64 ms per screen element (598 elements in the window: about 38 s for ONE read of every
+-- element's role, measured on the iMac). The first version read the whole window before EVERY key and four more times for rows, so one
+-- add needed 8 and more whole reads and ran past its 300 s. Now a run reads the whole window TWICE (rowsNamedMany: the rows are found in
+-- one pass) and looks for the context menu once (findMenu, which stops at the first menu: the first of six AXMenu elements is at place
+-- 170 of 598); every later key only asks the one menu element that was found whether it is still an AXMenu (menuIsOpen).
+-- The script stops itself after 240 s (slowAfter) with ERR|slow|<where it was>, closing a menu it opened, so ProPresenter is not left
+-- with a menu open when StagePilot's 300 s run out.
+-- Prints ADDED (the song's row is in the playlist panel; nothing to drag), ADDED|<why it could not be moved> (the same: the caller
+-- reads the playlist back, this script cannot count its items), DRAG|x1|y1|x2|y2 (drag the song's row from the first point to the
+-- second), ERR|slow|<where it was> (240 s were not enough: the caller reads the playlist back to see whether the song went in) or
+-- ERR|<step>|<reason> (the song was not added, or it could not be told; nothing was triggered).
 -- The Add to entries have no names on ProPresenter 19.0.1: when they have none, the entry at the playlist's place is used, and only
 -- when the menu has exactly as many entries as there are playlists. Any other count stops here with nothing added.
+
+-- The script gives up after this many seconds (StagePilot waits 300 s for it, so the answer still arrives and a menu can be closed).
+property slowAfter : 240
+-- When the run started, and where it is now in words (only for the ERR|slow answer; never a name from the screen).
+property startedAt : missing value
+property reached : "starting"
+-- The first AXMenu element found by findMenu: where the open context menu was (see menuIsOpen).
+property knownMenu : missing value
 
 -- At most 40 characters, on one line, safe to print: control characters become ? and | becomes /.
 on shortText(v)
@@ -63,33 +86,118 @@ on assertFront(procName)
 	if isFront is not true then error "ProPresenter is not the front app, so nothing was clicked."
 end assertFront
 
--- Every row element of the main window whose text is exactly `wanted`: a list of {index into els, x, y, width, height}.
-on rowsNamed(els, wanted)
+-- Stops the run, with nothing more pressed, once it has taken longer than slowAfter. Never call it inside a `try` that hides the error.
+on checkTime()
+	if ((current date) - (my startedAt)) > (my slowAfter) then error "SLOW|" & (my reached)
+end checkTime
+
+-- Whether `shown` is the row's text: exactly the name, or the name and ProPresenter's ` - [ library ]` suffix.
+on nameMatches(shown, wanted)
+	if my sameText(shown, wanted) then return true
+	considering case
+		if shown starts with (wanted & " - [ ") then return true
+	end considering
+	return false
+end nameMatches
+
+-- Adds one row to the k-th list of `found` (outside any System Events block, where a list is only a list).
+on noteRow(found, k, rowInfo)
+	set theRows to item k of found
+	set end of theRows to rowInfo
+	set item k of found to theRows
+end noteRow
+
+-- Every row element of the main window whose text is exactly one of the names in `wanted`, found in ONE pass over `els` (the pass is
+-- the expensive part: one System Events question per element). The answer has one list per name, in the order of `wanted`; each is a
+-- list of {index into els, x, y, width, height}. It stops the run when it takes longer than slowAfter (every 20 elements).
+on rowsNamedMany(els, wanted)
 	set found to {}
+	repeat with k from 1 to (count of wanted)
+		set end of found to {}
+	end repeat
 	tell application "System Events"
 		repeat with idx from 1 to (count of els)
+			if idx mod 20 is 0 then my checkTime()
 			try
 				set e to item idx of els
 				set r to role of e
 				if r is "AXStaticText" or r is "AXTextField" then
-					if my sameText(my textOf(e), wanted) then
-						set p to position of e
-						set s to size of e
-						set end of found to {idx, (item 1 of p), (item 2 of p), (item 1 of s), (item 2 of s)}
-					end if
+					set shown to my textOf(e)
+					repeat with k from 1 to (count of wanted)
+						if my nameMatches(shown, item k of wanted) then
+							set p to position of e
+							set s to size of e
+							my noteRow(found, k, {idx, (item 1 of p), (item 2 of p), (item 1 of s), (item 2 of s)})
+						end if
+					end repeat
 				end if
 			end try
 		end repeat
 	end tell
 	return found
-end rowsNamed
+end rowsNamedMany
 
--- Closes a right-click menu that is still open (Escape, at most three times, only while ProPresenter is the front app).
+-- Looks for an open context menu in ProPresenter's main window: the first AXMenu element in its screen tree (0 without a menu, 7 right
+-- after a right click on a visible row, measured on the rig; the first is at place 170 of 598). It stops at the first one and
+-- REMEMBERS it in knownMenu, so the checks that follow ask only that element. Any trouble reading the window counts as "no menu", so
+-- no key is sent. With no menu open it reads every element (about 38 s): that is the case that ends in an error anyway.
+on findMenu(procName)
+	set my knownMenu to missing value
+	try
+		tell application "System Events"
+			tell process procName
+				set menuEls to entire contents of window "ProPresenter"
+			end tell
+		end tell
+		tell application "System Events"
+			repeat with idx from 1 to (count of menuEls)
+				try
+					set e to item idx of menuEls
+					if (role of e) is "AXMenu" then
+						set my knownMenu to e
+						return true
+					end if
+				end try
+			end repeat
+		end tell
+	end try
+	return false
+end findMenu
+
+-- Whether the menu that findMenu found is still open: its element, asked at the place where it was found, still says AXMenu. One question
+-- (about 0.1 s) instead of a read of the whole window. A menu that closed leaves nothing at that place that says AXMenu (an element
+-- that cannot be read, or another kind of element, is "closed"). It can miss one thing the whole read would not: a menu that opened at
+-- ANOTHER place after the first one closed; menuIsOpen then looks again with findMenu, so that is only slower, never a wrong "closed".
+on rememberedMenuIsOpen()
+	if (my knownMenu) is missing value then return false
+	try
+		set theMenu to my knownMenu
+		tell application "System Events" to set theRole to role of theMenu
+		return (theRole is "AXMenu")
+	on error
+		return false
+	end try
+end rememberedMenuIsOpen
+
+-- A context menu is open in ProPresenter's main window right now: the remembered menu still is, or a new look finds one.
+on menuIsOpen(procName)
+	if my rememberedMenuIsOpen() then return true
+	return my findMenu(procName)
+end menuIsOpen
+
+-- THE ONLY PLACE A KEY IS SENT. ProPresenter must be the front app and a context menu must be open right now, else an error and no key.
+on pressMenuKey(procName, theCode)
+	my assertFront(procName)
+	if not (my menuIsOpen(procName)) then error "ProPresenter's right-click menu is not open, so no key was pressed."
+	tell application "System Events" to key code theCode
+end pressMenuKey
+
+-- Closes a right-click menu that is still open: Escape, at most three times, and only while a menu is verified open.
 on closeMenus(procName)
 	repeat 3 times
 		try
-			my assertFront(procName)
-			tell application "System Events" to key code 53
+			if not (my menuIsOpen(procName)) then return
+			my pressMenuKey(procName, 53)
 			delay 0.3
 		end try
 	end repeat
@@ -111,17 +219,161 @@ on titlesOf(theMenu)
 	return my shortText(out)
 end titlesOf
 
+-- The playlist's row must be in the sidebar exactly once, else an error (said before the song is added when it can be).
+on needOnePlaylistRow(plRows, playlistName)
+	if (count of plRows) is not 1 then error "The playlist \"" & my shortText(playlistName) & "\" is not exactly once in the sidebar, so it could not be looked at."
+end needOnePlaylistRow
+
+-- ProPresenter's floating Search panel and every click and every typed key need ProPresenter to be the ACTIVE app. Before anything is
+-- clicked or typed (also when its main window already exists): ProPresenter is made the front process and the script waits (up to
+-- about 3 s) until `frontmost` reads true; else the one error below and nothing is touched.
+on bringToFront(procName)
+	repeat with attempt from 0 to 12
+		set isFront to false
+		tell application "System Events"
+			try
+				set isFront to (frontmost of process procName)
+			end try
+		end tell
+		if isFront is true then return
+		if attempt is 12 then exit repeat
+		tell application "System Events"
+			try
+				set frontmost of process procName to true
+			end try
+		end tell
+		delay 0.25
+	end repeat
+	error "ProPresenter could not be brought to the front."
+end bringToFront
+
+-- {x, y, width, height} of an element, read now.
+on frameOf(e)
+	tell application "System Events"
+		set p to position of e
+		set s to size of e
+	end tell
+	return {(item 1 of p), (item 2 of p), (item 1 of s), (item 2 of s)}
+end frameOf
+
+-- The visible frame {x, y, width, height} of the scrolling list that holds the element at `idx` of `els`: the first AXScrollArea above it.
+on listFrameOf(els, idx)
+	tell application "System Events"
+		set cur to item idx of els
+		repeat 12 times
+			set cur to value of attribute "AXParent" of cur
+			if (role of cur) is "AXScrollArea" then
+				set p to position of cur
+				set s to size of cur
+				return {(item 1 of p), (item 2 of p), (item 1 of s), (item 2 of s)}
+			end if
+		end repeat
+	end tell
+	error "The list that holds the row could not be found on screen."
+end listFrameOf
+
+-- Whether the point lies inside the frame.
+on pointInside(x, y, f)
+	if x < (item 1 of f) or x > ((item 1 of f) + (item 3 of f)) then return false
+	if y < (item 2 of f) or y > ((item 2 of f) + (item 4 of f)) then return false
+	return true
+end pointInside
+
+-- Mouse wheel clicks (about 22 points each; a negative number moves the rows up) that bring a point `delta` below the list's middle to it.
+on wheelClicks(delta)
+	set n to (delta / 22) as integer
+	if n > 12 then set n to 12
+	if n < -12 then set n to -12
+	if n is 0 then
+		if delta >= 0 then
+			set n to 1
+		else
+			set n to -1
+		end if
+	end if
+	return 0 - n
+end wheelClicks
+
+-- Scrolls the list `lf` with the mouse wheel (scroll.swift) until the rows at `idxTop` and `idxBottom` of `els` (the same row for one
+-- row) lie fully inside it, reading their places again after every turn. At most 10 turns. true when they are inside, else false.
+on bringIntoView(els, idxTop, idxBottom, lf, scriptDir, procName)
+	set margin to 3
+	set listTop to item 2 of lf
+	set listHeight to item 4 of lf
+	if listHeight < 60 then return false
+	repeat with attempt from 0 to 10
+		my checkTime()
+		set tf to my frameOf(item idxTop of els)
+		set bf to my frameOf(item idxBottom of els)
+		set spanTop to item 2 of tf
+		set spanBottom to (item 2 of bf) + (item 4 of bf)
+		if (spanBottom - spanTop) > (listHeight - 2 * margin) then return false
+		if spanTop >= (listTop + margin) and spanBottom <= (listTop + listHeight - margin) then return true
+		if attempt is 10 then return false
+		set delta to ((spanTop + spanBottom) div 2) - (listTop + (listHeight div 2))
+		set wheelBy to my wheelClicks(delta)
+		set wx to (item 1 of lf) + ((item 3 of lf) div 2)
+		set wy to listTop + (listHeight div 2)
+		my assertFront(procName)
+		do shell script "/usr/bin/xcrun swift " & quoted form of (scriptDir & "scroll.swift") & " " & wx & " " & wy & " " & wheelBy
+		delay 0.6
+	end repeat
+	return false
+end bringIntoView
+
+-- The point to click on a row that is inside its list: the left part of the row's text (never past the list's edge), in the middle of its height.
+on clickPoint(rf)
+	set halfW to (item 3 of rf) div 2
+	if halfW > 60 then set halfW to 60
+	return {((item 1 of rf) + halfW), ((item 2 of rf) + ((item 4 of rf) div 2))}
+end clickPoint
+
+-- ProPresenter's main window can be closed while the program runs (only a dialog is left): Window > ProPresenter opens it again.
+on ensureMainWindow(procName)
+	my bringToFront(procName)
+	tell application "System Events"
+		tell process procName
+			if exists window "ProPresenter" then return
+			try
+				click menu item "ProPresenter" of menu "Window" of menu bar 1
+			on error
+				error "ProPresenter's main window is closed and the Window menu could not open it."
+			end try
+		end tell
+	end tell
+	repeat 20 times
+		tell application "System Events" to set isOpen to (exists window "ProPresenter" of process procName)
+		if isOpen then
+			my bringToFront(procName)
+			return
+		end if
+		delay 0.25
+	end repeat
+	error "ProPresenter's main window did not open."
+end ensureMainWindow
+
 on run argv
 	set procName to "ProPresenter"
 	set stepName to "start"
+	set menuMayBeOpen to false
+	set verified to false
+	set moveOnly to false
+	set my startedAt to (current date)
+	set my reached to "starting"
+	set my knownMenu to missing value
 	try
-		if (count of argv) is not 6 then error "The script needs the library, the song, the playlist, its place, how many playlists there are and the item to go after."
+		if (count of argv) is not 8 and (count of argv) is not 9 then error "The script needs the library, the song, the playlist, its place, how many playlists there are, the item to go after, the folder of the screen programs and how many libraries there are (and \"move\" to only move a song that is already in the playlist)."
 		set libraryName to item 1 of argv
 		set itemName to item 2 of argv
 		set playlistName to item 3 of argv
 		set playlistIndex to (item 4 of argv) as integer
 		set playlistCount to (item 5 of argv) as integer
 		set afterName to item 6 of argv
+		set scriptDir to item 7 of argv
+		set libraryCount to (item 8 of argv) as integer
+		-- A ninth argument "move": the song is already in the playlist (a first try could not move it): nothing is added again, the
+		-- playlist is selected again and only the place of the song's row is worked out.
+		set moveOnly to ((count of argv) is 9 and (item 9 of argv) is "move")
 		if itemName is "" or playlistName is "" then error "The song or the playlist has no name."
 		if playlistIndex < 0 or playlistCount < 1 or playlistIndex >= playlistCount then error "The playlist's place is not valid."
 
@@ -129,144 +381,162 @@ on run argv
 		tell application "System Events"
 			if not (exists process procName) then error "ProPresenter is not running."
 		end tell
+		set stepName to "open the main window"
+		my ensureMainWindow(procName)
 		my assertFront(procName)
 
-		set stepName to "find the song's row"
-		tell application "System Events"
-			tell process procName
-				set w to window "ProPresenter"
-				-- The window's elements are read once into a list and taken one by one (see select_library.applescript).
-				set els to entire contents of w
+		-- ONE read of the whole window finds every row this run needs before it presses anything: the song's row in the library and the
+		-- playlist's row in the sidebar (both are in the screen tree, the lists show only part of their rows). A move-only run
+		-- (the song is already in the playlist) reads the window later, once the playlist is selected, and needs no library row.
+		if not moveOnly then
+			set stepName to "find the song's row"
+			set my reached to "looking at the window for the song's row (nothing was pressed yet)"
+			tell application "System Events"
+				tell process procName
+					set w to window "ProPresenter"
+					-- The window's elements are read once into a list and taken one by one (see select_library.applescript).
+					set els to entire contents of w
+				end tell
 			end tell
-		end tell
-		set libraryRows to my rowsNamed(els, itemName)
-		if (count of libraryRows) is 0 then error "The song's row \"" & my shortText(itemName) & "\" is not in the list on screen. Select the library " & libraryName & " in ProPresenter."
-		if (count of libraryRows) is not 1 then error "There are " & (count of libraryRows) & " rows named \"" & my shortText(itemName) & "\" on screen, so the right one cannot be told."
-		set libraryRow to item 1 of libraryRows
+			set found to my rowsNamedMany(els, {itemName, playlistName})
+			set libraryRows to item 1 of found
+			set plRows to item 2 of found
+			if (count of libraryRows) is 0 then error "The song's row \"" & my shortText(itemName) & "\" is not in the list on screen. Select the library " & libraryName & " in ProPresenter."
+			if (count of libraryRows) is not 1 then error "There are " & (count of libraryRows) & " rows named \"" & my shortText(itemName) & "\" on screen, so the right one cannot be told."
+			-- The playlist is looked for BEFORE the song is added: when it is not there once, nothing has been done yet.
+			my needOnePlaylistRow(plRows, playlistName)
+			set rowIdx to item 1 of (item 1 of libraryRows)
 
-		set stepName to "open the row's menu"
-		my assertFront(procName)
-		set theMenu to missing value
-		tell application "System Events"
-			tell process procName
-				set target to item (item 1 of libraryRow) of els
-				-- The menu opens on the text element itself or on the row that holds it.
-				try
-					perform action "AXShowMenu" of target
-					delay 0.7
-					set theMenu to menu 1 of target
-					set menuSize to count of menu items of theMenu
-				on error
-					set theMenu to missing value
-				end try
-				if theMenu is missing value then
-					try
-						set holder to value of attribute "AXParent" of target
-						perform action "AXShowMenu" of holder
-						delay 0.7
-						set theMenu to menu 1 of holder
-						set menuSize to count of menu items of theMenu
-					on error
-						set theMenu to missing value
-					end try
-				end if
-			end tell
-		end tell
-		if theMenu is missing value then error "The right-click menu of the song's row did not open."
+			-- The list shows only part of the library: the row may be below its edge. Scroll it in, then read its place again.
+			set stepName to "scroll the song's row into view"
+			set my reached to "scrolling the song's row into view (nothing was pressed yet)"
+			set lf to my listFrameOf(els, rowIdx)
+			if not (my bringIntoView(els, rowIdx, rowIdx, lf, scriptDir, procName)) then error "The song's row \"" & my shortText(itemName) & "\" was not on screen (the list shows only part of the library and the row could not be scrolled into view), so nothing was pressed."
+			if not (my nameMatches(my textOf(item rowIdx of els), itemName)) then error "The song's row \"" & my shortText(itemName) & "\" changed while the list was scrolled, so nothing was pressed."
 
-		set stepName to "choose Add to"
-		my assertFront(procName)
-		set addItem to missing value
-		tell application "System Events"
-			tell process procName
-				repeat with k from 1 to (count of menu items of theMenu)
-					try
-						if ((title of menu item k of theMenu) as text) starts with "Add to" then
-							set addItem to menu item k of theMenu
-							exit repeat
-						end if
-					end try
-				end repeat
-			end tell
-		end tell
-		if addItem is missing value then error "The row's menu has no Add to entry (it has:" & my titlesOf(theMenu) & ")."
-		set subMenu to missing value
-		tell application "System Events"
-			tell process procName
-				try
-					click addItem
-					delay 0.7
-					set subMenu to menu 1 of addItem
-					set subSize to count of menu items of subMenu
-				on error
-					set subMenu to missing value
-				end try
-			end tell
-		end tell
-		if subMenu is missing value then error "The Add to entry did not open its list of playlists."
+			set stepName to "open the row's menu"
+			my assertFront(procName)
+			set rowFrame to my frameOf(item rowIdx of els)
+			set rowPoint to my clickPoint(rowFrame)
+			set rx to item 1 of rowPoint
+			set ry to item 2 of rowPoint
+			if not (my pointInside(rx, ry, lf)) then error "The song's row is not inside the visible list, so it was not clicked and nothing was pressed."
+			-- A real right click (AppleScript's own AXShowMenu opens nothing on this list). The menu is then driven by the keyboard:
+			-- ProPresenter 19's menu has no names AppleScript can read.
+			my checkTime()
+			set my reached to "right-clicking the song's row (menu level 1)"
+			set menuMayBeOpen to true
+			do shell script "/usr/bin/xcrun swift " & quoted form of (scriptDir & "rclick.swift") & " " & rx & " " & ry
+			delay 0.9
+			my assertFront(procName)
+			-- The ONE look at the whole window for the menu: it stops at the first menu and remembers it (findMenu).
+			if not (my menuIsOpen(procName)) then error "The row's right-click menu did not open, so no key was pressed and nothing was triggered."
 
-		set stepName to "choose the playlist"
-		my assertFront(procName)
-		set chosen to 0
-		set nameCount to 0
-		set nameHits to 0
-		tell application "System Events"
-			tell process procName
-				repeat with k from 1 to subSize
-					try
-						set tt to (title of menu item k of subMenu) as text
-						if tt is not "" and tt is not "missing value" then
-							set nameCount to nameCount + 1
-							if my sameText(tt, playlistName) then
-								set nameHits to nameHits + 1
-								set chosen to k
-							end if
-						end if
-					end try
-				end repeat
-			end tell
-		end tell
-		if nameCount > 0 then
-			-- The entries have names: only the one named like the playlist, and only when exactly one is.
-			if nameHits is not 1 then error "The Add to list has " & nameHits & " entries named \"" & my shortText(playlistName) & "\" (it has:" & my titlesOf(subMenu) & ")."
-		else
-			-- No names: by place, and only when the list is exactly as long as the playlists are many.
-			if subSize is not playlistCount then error "The Add to list has " & subSize & " entries but ProPresenter lists " & playlistCount & " playlists, so the playlist cannot be told from its place."
-			set chosen to playlistIndex + 1
+			set stepName to "choose Add to and the playlist"
+			-- Add to is the first entry; its list holds the libraries (the one shown now is greyed out and skipped by the arrow keys),
+			-- then the playlists in ProPresenter's order. First enabled entry + (other libraries) + (the playlist's place).
+			-- Every key is checked against the open menu by pressMenuKey, Return included: the check asks the remembered menu element
+			-- only (about 0.1 s), so a key still never goes anywhere without a menu that is open at that moment.
+			set my reached to "choosing Add to in the row's menu (menu level 1)"
+			my pressMenuKey(procName, 125)
+			delay 0.4
+			set my reached to "opening the Add to list (menu level 2)"
+			my pressMenuKey(procName, 124)
+			delay 0.7
+			set downsWanted to (libraryCount - 1) + playlistIndex
+			set downsPressed to 0
+			repeat ((libraryCount - 1) + playlistIndex) times
+				my checkTime()
+				set my reached to "pressing Down in the Add to list (menu level 2), key " & (downsPressed + 1) & " of " & downsWanted
+				my pressMenuKey(procName, 125)
+				set downsPressed to downsPressed + 1
+				delay 0.25
+			end repeat
+			-- Once more right before Return: the time, then the menu itself (pressMenuKey), so a late answer never presses it blind.
+			my checkTime()
+			set my reached to "waiting to press Return on the playlist's entry (menu level 2; Return was not pressed)"
+			my pressMenuKey(procName, 36)
+			set menuMayBeOpen to false
+			set my reached to "waiting after Return (the song may be in the playlist)"
+			delay 1.2
 		end if
-		tell application "System Events"
-			tell process procName
-				click menu item chosen of subMenu
-			end tell
-		end tell
-		delay 1.2
 
-		-- From here on the song IS in the playlist: nothing below is an error, it only says why it was not moved.
+		-- The song is in the playlist only when its row is in the playlist panel. Before that, nothing below can say the song was
+		-- added: a step that fails answers ERR (the caller reads the playlist back, and goes on with the next song when it is unchanged).
+		-- After that the song IS in the playlist: nothing below is an error, it only says why it was not moved.
 		set stepName to "find the song in the playlist"
 		try
+			-- The lower list of the sidebar shows ONE thing: the library or the playlist that is selected. Select the playlist.
+			-- The playlist's row is the one the first read of the window found (nothing is read again); only a move-only run, which
+			-- did not read the window yet, reads it now. Its text is checked again below before it is clicked.
+			set my reached to "looking for the playlist's row in the sidebar"
+			my assertFront(procName)
+			if moveOnly then
+				tell application "System Events"
+					tell process procName
+						set els to entire contents of window "ProPresenter"
+					end tell
+				end tell
+				set plRows to item 1 of (my rowsNamedMany(els, {playlistName}))
+				my needOnePlaylistRow(plRows, playlistName)
+			end if
+			set plIdx to item 1 of (item 1 of plRows)
+			set plf to my listFrameOf(els, plIdx)
+			if not (my bringIntoView(els, plIdx, plIdx, plf, scriptDir, procName)) then error "The playlist \"" & my shortText(playlistName) & "\" is not on screen (its list shows only part of the playlists and the row could not be scrolled into view), so it was not clicked."
+			if not (my nameMatches(my textOf(item plIdx of els), playlistName)) then error "The playlist's row changed while the list was scrolled, so it was not clicked."
+			set plFrame to my frameOf(item plIdx of els)
+			set plPoint to my clickPoint(plFrame)
+			if not (my pointInside((item 1 of plPoint), (item 2 of plPoint), plf)) then error "The playlist's row is not inside the visible list, so it was not clicked."
+			my assertFront(procName)
+			do shell script "/usr/bin/xcrun swift " & quoted form of (scriptDir & "click.swift") & " " & (item 1 of plPoint) & " " & (item 2 of plPoint)
+			delay 1.5
+			set my reached to "reading the playlist panel for the song's row (the song may be in the playlist)"
+			my assertFront(procName)
 			tell application "System Events"
 				tell process procName
 					set els to entire contents of window "ProPresenter"
 				end tell
 			end tell
-			set seen to my rowsNamed(els, itemName)
+			-- The song's row and the row it goes after are found in ONE read; the places of the second are read again after the scroll.
+			set wanted to {itemName}
+			if afterName is not "" then set end of wanted to afterName
+			set found to my rowsNamedMany(els, wanted)
+			set seen to item 1 of found
+			if (count of seen) is 0 then
+				if moveOnly then return "ADDED|The song's row is not in the playlist panel on screen, so it was not moved."
+				error "The song's row is not in the playlist on screen, so the song was not added; nothing was triggered."
+			end if
+			set verified to true
+			if afterName is "" then return "ADDED"
 			set playlistRow to missing value
 			repeat with r in seen
-				set dx to (item 2 of r) - (item 2 of libraryRow)
-				set dy to (item 3 of r) - (item 3 of libraryRow)
-				if dx < 0 then set dx to -dx
-				if dy < 0 then set dy to -dy
-				if dx > 4 or dy > 4 then set playlistRow to contents of r
+				if playlistRow is missing value then
+					set playlistRow to contents of r
+				else if (item 3 of r) > (item 3 of playlistRow) then
+					set playlistRow to contents of r
+				end if
 			end repeat
-			if afterName is "" then return "ADDED"
-			if playlistRow is missing value then return "ADDED|The song's row is not in the playlist panel on screen, so it was not moved."
-			set candidates to my rowsNamed(els, afterName)
+			-- A long playlist: its new row (the lowest) may be below the list's edge. Scroll it in first.
+			set songIdx to item 1 of playlistRow
+			set my reached to "scrolling the new row in the playlist panel (the song is in the playlist)"
+			set slf to my listFrameOf(els, songIdx)
+			if not (my bringIntoView(els, songIdx, songIdx, slf, scriptDir, procName)) then return "ADDED|The song's row is below the visible part of the playlist panel and could not be scrolled into view, so it was not moved."
+			-- Every place is read again now that the list has moved: the rows the one read found are asked for their frame again.
+			set songFrame to my frameOf(item songIdx of els)
+			set candidates to {}
+			set afterRows to item 2 of found
+			repeat with n from 1 to (count of afterRows)
+				try
+					set candIdx to item 1 of (item n of afterRows)
+					set cf to my frameOf(item candIdx of els)
+					set end of candidates to {candIdx, (item 1 of cf), (item 2 of cf), (item 3 of cf), (item 4 of cf)}
+				end try
+			end repeat
 			set afterRow to missing value
 			repeat with c in candidates
-				set cx to (item 2 of c) - (item 2 of playlistRow)
-				if cx < 0 then set cx to -cx
-				set aboveBy to (item 3 of playlistRow) - (item 3 of c)
-				if cx <= 8 and aboveBy > 0 then
+				-- A header and a song start at different x in the playlist panel: only "above the song" counts.
+				set aboveBy to (item 2 of songFrame) - (item 3 of c)
+				if aboveBy > 0 then
 					if afterRow is missing value then
 						set afterRow to contents of c
 					else if (item 3 of c) > (item 3 of afterRow) then
@@ -275,21 +545,32 @@ on run argv
 				end if
 			end repeat
 			if afterRow is missing value then return "ADDED|The item \"" & my shortText(afterName) & "\" is not above the song in the playlist panel, so it was not moved."
+			-- Both rows must be inside the list at once: the drag runs from one to the other.
+			set afterIdx to item 1 of afterRow
+			if not (my bringIntoView(els, afterIdx, songIdx, slf, scriptDir, procName)) then return "ADDED|The item \"" & my shortText(afterName) & "\" and the song's row do not fit on the playlist panel's screen together, so it was not moved."
+			set songFrame to my frameOf(item songIdx of els)
+			set afterFrame to my frameOf(item afterIdx of els)
 			-- Already right after it: nothing to drag.
-			set gap to (item 3 of playlistRow) - ((item 3 of afterRow) + (item 5 of afterRow))
-			if gap < (item 5 of afterRow) then return "ADDED"
+			set gap to (item 2 of songFrame) - ((item 2 of afterFrame) + (item 4 of afterFrame))
+			if gap < (item 4 of afterFrame) then return "ADDED"
+			set fromX to (item 1 of songFrame) + 10
+			set fromY to (item 2 of songFrame) + ((item 4 of songFrame) div 2)
+			set toY to (item 2 of afterFrame) + (item 4 of afterFrame) + 4
+			if not (my pointInside(fromX, fromY, slf)) or not (my pointInside(fromX, toY, slf)) then return "ADDED|The drag's places are not inside the visible playlist panel, so the song was not moved."
 			my assertFront(procName)
-			set fromX to (item 2 of playlistRow) + 10
-			set fromY to (item 3 of playlistRow) + ((item 5 of playlistRow) div 2)
-			set toY to (item 3 of afterRow) + (item 5 of afterRow) + 2
 			return "DRAG|" & fromX & "|" & fromY & "|" & fromX & "|" & toY
 		on error msg
-			return "ADDED|The song was added, but its place could not be worked out: " & my shortText(msg)
+			-- Out of time after the song was seen in the playlist: it is in; only its place was not worked out.
+			if msg starts with "SLOW|" and (moveOnly or verified) then return "ADDED|The song was added, but ProPresenter's screen was too slow to work out its place."
+			if moveOnly or verified then return "ADDED|The song was added, but its place could not be worked out: " & my shortText(msg)
+			error msg
 		end try
 	on error msg
 		try
-			my closeMenus(procName)
+			if menuMayBeOpen then my closeMenus(procName)
 		end try
+		-- Out of time (checkTime): the menu is closed above, and the answer says where the run was, so the caller can say it too.
+		if msg starts with "SLOW|" then return "ERR|slow|" & (text 6 thru -1 of msg)
 		return "ERR|" & stepName & "|" & msg
 	end try
 end run

@@ -9,7 +9,7 @@ use super::paths::{
 use super::protobuf::multitracks_id;
 use super::{
     HostInfo, ImportRequest, IndexEntry, LibraryFile, LinkError, ProPresenterHost, ScreenAdd,
-    SelectOutcome, MAX_FILE_BYTES, PLAYBACK_LIBRARY, SONGS_LIBRARY,
+    ScreenSelect, SelectOutcome, MAX_FILE_BYTES, PLAYBACK_LIBRARY, SONGS_LIBRARY,
 };
 use async_trait::async_trait;
 use sha2::{Digest, Sha256};
@@ -39,11 +39,31 @@ struct State {
     #[allow(clippy::type_complexity)]
     screen_add_effect:
         Option<std::sync::Arc<dyn Fn(&ScreenAdd) -> Result<(), LinkError> + Send + Sync>>,
+    /// What every screen add answers besides success: why the song was not moved (`None`: nothing).
+    screen_add_why: Option<String>,
+    /// Every move of a song that is already in the playlist, as asked, what it answers and what it does in the world of the test.
+    screen_moves: Vec<ScreenAdd>,
+    screen_move_error: Option<LinkError>,
+    #[allow(clippy::type_complexity)]
+    screen_move_effect:
+        Option<std::sync::Arc<dyn Fn(&ScreenAdd) -> Result<(), LinkError> + Send + Sync>>,
+    /// Every selection of a playlist row on screen as it was asked; what it answers; how many of the next clicks do not take (the row
+    /// stays unselected); and the row that is selected now.
+    item_selects: Vec<ScreenSelect>,
+    select_item_error: Option<LinkError>,
+    select_item_misses: u32,
+    /// What a selection does in the world of the test (BUILD-22D: e.g. something goes live), when a test says.
+    #[allow(clippy::type_complexity)]
+    select_item_effect: Option<std::sync::Arc<dyn Fn(&ScreenSelect) + Send + Sync>>,
+    focused: Option<ScreenSelect>,
     selected: Vec<String>,
     select_tries: bool,
+    select_detail: Option<String>,
     /// Every import fails with this (until it is cleared), the way a locked screen or a missing permission would.
     import_error: Option<LinkError>,
     locked: Option<bool>,
+    /// The screen locks (`screen_locked` answers `Some(true)`) once this many imports were made: the display sleeping in the middle of a job.
+    lock_after_imports: Option<usize>,
 }
 
 /// A ProPresenter computer in memory.
@@ -64,6 +84,7 @@ impl FakeHost {
             can_import: true,
             import_bytes: b"imported".to_vec(),
             select_tries: true,
+            select_detail: None,
             ..State::default()
         };
         state
@@ -131,9 +152,19 @@ impl FakeHost {
         self.lock().locked = locked;
     }
 
+    /// The screen locks once this many imports were made.
+    pub fn lock_after_imports(&self, imports: usize) {
+        self.lock().lock_after_imports = Some(imports);
+    }
+
     /// The next call (whatever it is) fails with this error.
     pub fn fail_next(&self, error: LinkError) {
         self.lock().fail_next = Some(error);
+    }
+
+    /// The reason `select_library` gives when it did not try (None: it gives none).
+    pub fn set_select_detail(&self, detail: Option<&str>) {
+        self.lock().select_detail = detail.map(str::to_string);
     }
 
     /// Whether `select_library` reports that it tried.
@@ -172,6 +203,59 @@ impl FakeHost {
         effect: impl Fn(&ScreenAdd) -> Result<(), LinkError> + Send + Sync + 'static,
     ) {
         self.lock().screen_add_effect = Some(std::sync::Arc::new(effect));
+    }
+
+    /// Every screen add answers that the song was added but not moved, for this reason (`None` clears it).
+    pub fn say_screen_adds_not_moved(&self, why: Option<&str>) {
+        self.lock().screen_add_why = why.map(str::to_string);
+    }
+
+    /// The moves of a song already in a playlist, as they were asked.
+    pub fn screen_moves(&self) -> Vec<ScreenAdd> {
+        self.lock().screen_moves.clone()
+    }
+
+    /// Every move on screen fails with this (`None` clears it).
+    pub fn fail_screen_moves(&self, error: Option<LinkError>) {
+        self.lock().screen_move_error = error;
+    }
+
+    /// What a move on screen does to the test's world. Without it nothing happens.
+    pub fn on_screen_move(
+        &self,
+        effect: impl Fn(&ScreenAdd) -> Result<(), LinkError> + Send + Sync + 'static,
+    ) {
+        self.lock().screen_move_effect = Some(std::sync::Arc::new(effect));
+    }
+
+    /// The playlist rows that were selected on screen, as they were asked.
+    pub fn item_selects(&self) -> Vec<ScreenSelect> {
+        self.lock().item_selects.clone()
+    }
+
+    /// Every selection of a playlist row fails with this (`None` clears it).
+    pub fn fail_item_selects(&self, error: Option<LinkError>) {
+        self.lock().select_item_error = error;
+    }
+
+    /// The next `times` clicks on a playlist row are made but do not take: the row is not selected afterwards.
+    pub fn miss_item_selects(&self, times: u32) {
+        self.lock().select_item_misses = times;
+    }
+
+    /// What every selection of a playlist row does in the world of the test, after it was made.
+    pub fn on_item_select(&self, effect: impl Fn(&ScreenSelect) + Send + Sync + 'static) {
+        self.lock().select_item_effect = Some(std::sync::Arc::new(effect));
+    }
+
+    /// The playlist row that is selected on screen now (what ProPresenter's `/v1/playlist/focused` says).
+    pub fn focused_row(&self) -> Option<ScreenSelect> {
+        self.lock().focused.clone()
+    }
+
+    /// A person (or a test) selects a row by hand.
+    pub fn focus_row(&self, row: Option<ScreenSelect>) {
+        self.lock().focused = row;
     }
 
     /// The libraries `select_library` was asked for.
@@ -378,10 +462,16 @@ impl ProPresenterHost for FakeHost {
         }
         songs.insert(file.clone(), bytes);
         s.imports.push((id, name, playlist));
+        if s.lock_after_imports.is_some_and(|n| s.imports.len() >= n) {
+            s.locked = Some(true);
+        }
         Ok(file)
     }
 
-    async fn playlist_add_by_screen(&self, request: &ScreenAdd) -> Result<(), LinkError> {
+    async fn playlist_add_by_screen(
+        &self,
+        request: &ScreenAdd,
+    ) -> Result<Option<String>, LinkError> {
         let mut s = self.begin(format!(
             "playlist_add_by_screen({},{},{})",
             request.library, request.item, request.playlist
@@ -399,15 +489,73 @@ impl ProPresenterHost for FakeHost {
         }
         s.screen_adds.push(request.clone());
         let effect = s.screen_add_effect.clone();
+        let why = s.screen_add_why.clone();
         drop(s);
         match effect {
-            Some(effect) => effect(request),
-            None => Ok(()),
+            Some(effect) => effect(request).map(|()| why),
+            None => Ok(why),
+        }
+    }
+
+    async fn playlist_move_by_screen(
+        &self,
+        request: &ScreenAdd,
+    ) -> Result<Option<String>, LinkError> {
+        let mut s = self.begin(format!(
+            "playlist_move_by_screen({},{},{})",
+            request.library, request.item, request.playlist
+        ))?;
+        library_name(&request.library)?;
+        screen_name(&request.item)?;
+        screen_name(&request.playlist)?;
+        if let Some(error) = s.screen_move_error.clone() {
+            return Err(error);
+        }
+        if !s.can_import {
+            return Err(LinkError::CannotImport(s.blocker.clone().unwrap_or_else(
+                || "StagePilot may not control ProPresenter on screen.".into(),
+            )));
+        }
+        s.screen_moves.push(request.clone());
+        let effect = s.screen_move_effect.clone();
+        drop(s);
+        match effect {
+            Some(effect) => effect(request).map(|()| None),
+            None => Ok(None),
         }
     }
 
     async fn screen_locked(&self) -> Option<bool> {
         self.lock().locked
+    }
+
+    async fn select_item_by_screen(&self, request: &ScreenSelect) -> Result<(), LinkError> {
+        let mut s = self.begin(format!(
+            "select_item_by_screen({},{})",
+            request.playlist, request.item
+        ))?;
+        screen_name(&request.item)?;
+        screen_name(&request.playlist)?;
+        if let Some(error) = s.select_item_error.clone() {
+            return Err(error);
+        }
+        if !s.can_import {
+            return Err(LinkError::CannotImport(s.blocker.clone().unwrap_or_else(
+                || "StagePilot may not control ProPresenter on screen.".into(),
+            )));
+        }
+        s.item_selects.push(request.clone());
+        if s.select_item_misses > 0 {
+            s.select_item_misses -= 1;
+        } else {
+            s.focused = Some(request.clone());
+        }
+        let effect = s.select_item_effect.clone();
+        drop(s);
+        if let Some(effect) = effect {
+            effect(request);
+        }
+        Ok(())
     }
 
     async fn select_library(&self, name: &str) -> Result<SelectOutcome, LinkError> {
@@ -416,7 +564,7 @@ impl ProPresenterHost for FakeHost {
         s.selected.push(name.to_string());
         Ok(SelectOutcome {
             tried: s.select_tries,
-            detail: None,
+            detail: s.select_detail.clone().filter(|_| !s.select_tries),
         })
     }
 }

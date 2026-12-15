@@ -93,6 +93,9 @@ jobs:
       - name: Privacy pages (well formed, no request to another host)
         run: node --test scripts/privacy_pages.test.mjs
 
+      - name: StagePilot MCP stdio bridge (loopback fakes only)
+        run: node --test scripts/stagepilot_mcp.test.mjs
+
       - name: Mac App Store listing (text limits, screenshot sizes, icon)
         run: node --test scripts/store_listing.test.mjs
 

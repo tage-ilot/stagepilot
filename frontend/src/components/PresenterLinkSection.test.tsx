@@ -944,7 +944,7 @@ describe("progress, the result and Try again, in the section", () => {
         { ref_id: REF[0]!, title: "Holy Forever", steps: [step("copy", "done", "Made \"Holy Forever (1)\".")], result: null },
         { ref_id: REF[2]!, title: "Gratitude", steps: [], result: null },
       ],
-      events: [{ song: null, step: "backup", state: "running", text: "Saving the playlist." }],
+      events: [{ song: null, step: "backup", state: "running", text: "Saving the playlist.", elapsed_ms: 0, took_ms: null }],
     }));
     await press(user);
     await tick(5);
@@ -975,7 +975,7 @@ describe("progress, the result and Try again, in the section", () => {
   it("announces a changed event on the next look, and finishes with a result that is announced and takes the focus", async () => {
     const user = await start();
     vi.mocked(api.getAddSongsJob)
-      .mockResolvedValueOnce(jobOf({ events: [{ song: REF[0]!, step: "copy", state: "running", text: "Making the copy." }], songs: [{ ref_id: REF[0]!, title: "Holy Forever", steps: [], result: null }] }))
+      .mockResolvedValueOnce(jobOf({ events: [{ song: REF[0]!, step: "copy", state: "running", text: "Making the copy.", elapsed_ms: 0, took_ms: null }], songs: [{ ref_id: REF[0]!, title: "Holy Forever", steps: [], result: null }] }))
       .mockResolvedValueOnce(jobOf({
         state: "done",
         songs: [{ ref_id: REF[0]!, title: "Holy Forever", steps: [], result: result(REF[0]!, "Holy Forever", "added") }],
@@ -1106,11 +1106,12 @@ describe("progress, the result and Try again, in the section", () => {
     ["stopped", "Stopped"],
     ["song_playing", "Song playing: wait"],
     ["live_on_screen", "Live on screen: clear it, then try again"],
+    ["screen_blocked", "Screen not usable: fix it, then try again"],
     ["playlist_refused", "ProPresenter refused it"],
     ["playlist_failed", "Playlist not changed"],
     ["backup_failed", "Stopped: no backup"],
     ["not_reachable", "ProPresenter not answering"],
-  ] as const)("%s: a short headline, the backend's sentence for screen readers only, and Try again", async (outcome, heading) => {
+  ] as const)("%s: a short headline, the backend's sentence, and Try again", async (outcome, heading) => {
     const user = await start();
     vi.mocked(api.getAddSongsJob).mockResolvedValue(jobOf({ state: "done", report: report({ outcome, message: `The backend's sentence for ${outcome}.`, playlist_changed: false, backup: null }) }));
     await press(user);
@@ -1119,11 +1120,24 @@ describe("progress, the result and Try again, in the section", () => {
     expect(within(done).getByRole("heading")).toHaveTextContent(heading);
     expect(screen.getByTestId("add-songs-result-message")).toHaveTextContent(`The backend's sentence for ${outcome}.`);
     expect(screen.getByTestId("add-songs-result-message")).toHaveClass("sr-only");
+    if (outcome === "playlist_refused" || outcome === "playlist_failed") {
+      expect(screen.getByTestId("add-songs-playlist-refused")).toBeVisible();
+    }
     expect(within(done).getByRole("heading").textContent!.split(/\s+/).length).toBeLessThanOrEqual(9);
     expect(screen.queryByTestId("add-songs-backup")).toBeNull();
     expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
     // Try again is under the result, in the section.
     expect(done.compareDocumentPosition(screen.getByRole("button", { name: "Try again" })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("a locked screen shows the job's own words in the result, not 'open the Playback library'", async () => {
+    const words = "The screen of the ProPresenter computer is locked. Unlock it, then press Try again.";
+    const user = await start();
+    vi.mocked(api.getAddSongsJob).mockResolvedValue(jobOf({ state: "done", report: report({ outcome: "screen_blocked", message: words, playlist_changed: false, backup: null }) }));
+    await press(user);
+    await tick(5);
+    expect(await screen.findByTestId("add-songs-screen-blocked")).toHaveTextContent(words);
+    expect(screen.queryByTestId("add-songs-open-library")).toBeNull();
   });
 
   it("a job that stopped without an answer says so and keeps the sentence it was given", async () => {

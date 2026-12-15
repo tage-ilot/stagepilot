@@ -49,11 +49,23 @@ pub struct SongClock {
     pub observed_at: DateTime<Utc>,
 }
 
+/// Where Playback's song stands right now: what the timer is brought back in line with when ProPresenter comes back after it
+/// left the timer in an error (BUILD-22C). Playback is only read.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlaybackNow {
+    pub playing: bool,
+    pub position_seconds: f64,
+}
+
+/// Reads Playback's song state (`None`: Playback is not in use, not connected or has no song).
+pub type PlaybackProbe = Arc<dyn Fn() -> Option<PlaybackNow> + Send + Sync>;
+
 /// A heartbeat older than this is not trusted to back-date a countdown (clock jump, stall).
 const MAX_CLOCK_AGE_MS: i64 = 10_000;
 
 struct Inner {
     song_clock: Mutex<Option<SongClock>>,
+    playback_probe: Mutex<Option<PlaybackProbe>>,
     bus: EventBus,
     store: StateStore,
     recent_event_limit: usize,
@@ -90,6 +102,7 @@ impl StateService {
         Self {
             inner: Arc::new(Inner {
                 song_clock: Mutex::new(None),
+                playback_probe: Mutex::new(None),
                 bus,
                 store,
                 recent_event_limit,
@@ -112,6 +125,15 @@ impl StateService {
             .song_clock
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = clock;
+    }
+
+    /// Tells the service where to read Playback's song state when ProPresenter comes back (see `recover_timer_after_reconnect`).
+    pub fn set_playback_probe(&self, probe: Option<PlaybackProbe>) {
+        *self
+            .inner
+            .playback_probe
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = probe;
     }
 
     /// The pending Playback clock, if it is plausible (not in the future, not stale).
@@ -959,7 +981,73 @@ impl StateService {
                 "integration_connection"
             );
         }
+        // ProPresenter is back and a timer was left in `error` while it was away (a stop or a start it could not answer):
+        // bring the timer in line, in its own task (it publishes events and the bus handler must return).
+        if matches!(integration, crate::events::Integration::Propresenter)
+            && *status == ConnectionStatus::Connected
+            && previous != ConnectionStatus::Connected
+            && self.inner.store.snapshot().timer.status == TimerStatus::Error
+        {
+            let svc = self.clone();
+            tokio::spawn(async move { svc.recover_timer_after_reconnect().await });
+        }
         Ok(())
+    }
+
+    /// ProPresenter reconnected while the timer is in `error` (BUILD-22C, rig: after a ProPresenter stall the timer stayed in
+    /// `error` until the person pressed Stop, though everything else was connected again). If the song is still playing in
+    /// Playback the timer is resumed at Playback's position; if nothing is playing it becomes `stopped` (and every consumer is
+    /// asked to stop, so a ProPresenter clock that kept running is stopped too). One INFO line says which.
+    async fn recover_timer_after_reconnect(&self) {
+        let _guard = self.inner.action_lock.lock().await;
+        if self.inner.store.snapshot().timer.status != TimerStatus::Error {
+            return;
+        }
+        let probe = self
+            .inner
+            .playback_probe
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let playing = probe.and_then(|read| read()).filter(|now| {
+            now.playing && now.position_seconds.is_finite() && now.position_seconds >= 0.0
+        });
+        if let Some(now) = playing {
+            // The error is cleared first: a timer in `error` refuses to be resumed.
+            self.inner.store.mutate(|s| {
+                s.timer = TimerState {
+                    status: TimerStatus::Stopped,
+                    ..Default::default()
+                };
+            });
+            let outcome = self
+                .apply_position(now.position_seconds, "propresenter_reconnect", true)
+                .await;
+            if outcome.accepted && self.inner.store.snapshot().timer.status == TimerStatus::Running
+            {
+                tracing::info!(
+                    position_seconds = now.position_seconds,
+                    "timer_recovered: ProPresenter is back and Playback is still playing, so the timer was resumed at Playback's position"
+                );
+                return;
+            }
+        }
+        self.inner.store.mutate(|s| {
+            s.timer = TimerState {
+                status: TimerStatus::Stopped,
+                ..Default::default()
+            };
+        });
+        self.inner
+            .bus
+            .publish(empty_event(
+                EventType::TimerStopRequested,
+                "propresenter_reconnect",
+            ))
+            .await;
+        tracing::info!(
+            "timer_recovered: ProPresenter is back and nothing is playing in Playback, so the timer was set to stopped"
+        );
     }
 
     async fn handle_plugin_status(&self, event: &StagePilotEvent) -> Result<(), String> {

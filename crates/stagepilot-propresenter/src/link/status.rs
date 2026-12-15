@@ -5,6 +5,7 @@ use super::companion::CompanionStatus;
 use super::folder_scope::FolderAccess;
 use serde::Serialize;
 use stagepilot_core::helper_update::HelperUpdateStatus;
+use stagepilot_core::permissions::AccessReport;
 use ts_rs::TS;
 
 /// How the ProPresenter computer is reached. The rule: the saved ProPresenter host is this computer (a loopback address or one of
@@ -139,6 +140,12 @@ pub struct LinkStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional, as = "Option<CompanionStatus>")]
     pub companion: Option<CompanionStatus>,
+
+    /// Where macOS's Accessibility permission stands for StagePilot itself (this computer only, inside the app; BUILD-18). Left out
+    /// otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional, as = "Option<AccessReport>")]
+    pub permission: Option<AccessReport>,
 }
 
 #[cfg(test)]

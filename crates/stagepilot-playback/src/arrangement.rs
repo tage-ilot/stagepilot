@@ -54,9 +54,8 @@ pub fn pair_songs(
 }
 
 /// The plan song a Playback song starts, or `None` when it must not drive the timer: a skipped
-/// Playback song, a song with no partner, an unknown song, and any arrangement that cannot be
-/// trusted (skips are saved but the loaded plan is missing or no longer contains every skipped
-/// plan song).
+/// Playback song, a song with no partner, an unknown song, or saved skips without a loaded plan.
+/// With a plan, skip IDs that don't belong to it cannot affect its pairing.
 pub fn plan_index_for(
     song_id: i64,
     plan_song_ids: Option<&[&str]>,
@@ -81,9 +80,6 @@ pub fn plan_index_for(
             .map(|(plan_index, _)| plan_index);
     }
     let plan = plan_song_ids?;
-    if !skipped_plan_song_ids.iter().all(|s| plan.contains(s)) {
-        return None;
-    }
     pair_songs(
         plan,
         song_order,

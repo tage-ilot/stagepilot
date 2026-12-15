@@ -29,6 +29,8 @@ on:
       - "generated/**"
       - "contract/**"
       - "scripts/contract/**"
+      - "bin/stagepilot-mcp.mjs"
+      - "tools/multitracks-cues/package-lock.json"
       - "scripts/diff_generated_types.mjs"
       - "scripts/ci/**"
       - ".config/**"
@@ -43,6 +45,8 @@ on:
       - "generated/**"
       - "contract/**"
       - "scripts/contract/**"
+      - "bin/stagepilot-mcp.mjs"
+      - "tools/multitracks-cues/package-lock.json"
       - "scripts/diff_generated_types.mjs"
       - "scripts/ci/**"
       - ".config/**"
@@ -223,7 +227,7 @@ jobs:
 
       - name: Generated TypeScript is current
         run: |
-          cargo test -p stagepilot-core -p stagepilot-playback -p stagepilot-lights export_bindings
+          cargo test -p stagepilot-core -p stagepilot-playback -p stagepilot-lights -p stagepilot-propresenter --lib export_bindings
           git diff --exit-code -- generated/ts
           test -z "$(git status --porcelain -- generated/ts)"
 
@@ -251,6 +255,11 @@ jobs:
         uses: actions/setup-node@v6
         with:
           node-version: "22"
+
+      # The MCP checks (local, and the OAuth flow of web AI apps over the remote listener) use the official SDK client
+      # already pinned for the MultiTracks tool.
+      - name: Install the pinned MCP SDK client
+        run: npm ci --prefix tools/multitracks-cues --ignore-scripts
 
       # The golden transcripts in contract/ were recorded once from the Python 2.41.1 app; the
       # Rust server must keep answering the same way.

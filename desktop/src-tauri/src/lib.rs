@@ -21,6 +21,7 @@ use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_updater::UpdaterExt;
 use tauri_plugin_window_state::{StateFlags, WindowExt};
 
+mod agent_admin;
 mod log_prune;
 
 #[cfg(target_os = "windows")]
@@ -40,6 +41,8 @@ compile_error!(
 
 #[cfg(not(feature = "mas"))]
 mod macos_install;
+#[cfg(target_os = "macos")]
+mod macos_permissions;
 
 #[cfg(feature = "mas")]
 mod mas;
@@ -720,6 +723,7 @@ fn spawn_backend(
         bind_host.to_string(),
         port,
         backend_log_path,
+        Some(app.state::<agent_admin::Credential>().verifier()),
     )
     .map_err(|error| format!("Unable to start the embedded StagePilot server: {error}"))?;
     *supervisor
@@ -1526,7 +1530,11 @@ pub fn run() {
     let port = configured_port();
     let supervisor = BackendSupervisor::new(port);
     let shutdown_supervisor = supervisor.clone();
-    let builder = tauri::Builder::default();
+    let builder = tauri::Builder::default()
+        .manage(
+            agent_admin::Credential::new().expect("could not generate the desktop AI credential"),
+        )
+        .plugin(agent_admin::plugin());
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     let builder = {
         let credential_broker =
@@ -1600,6 +1608,9 @@ pub fn run() {
             // writable) so macOS cannot translocate the next launch.
             #[cfg(not(feature = "mas"))]
             macos_install::clear_own_quarantine_if_possible();
+            // The Presenter Link and the loudness recording ask macOS for their permissions from this process (BUILD-18).
+            #[cfg(target_os = "macos")]
+            macos_permissions::install();
             #[cfg(target_os = "windows")]
             if let Err(message) = windows_jump_list::install() {
                 eprintln!("StagePilot could not install its Windows taskbar actions: {message}");

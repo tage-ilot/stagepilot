@@ -176,6 +176,13 @@ section does not warn about it. Planning Center names go in **as they are** in P
    never blocks, needs no tick and does not stop the button; if it is wrong the person fixes the arrangement in
    ProPresenter by hand. Every id inside the copy is new (consistently), its dates are now, its name is unchanged and everything StagePilot does not know about in the
    file is copied as it was, byte for byte.
+   **When the song has Playback lyric cues that fit the file, the `Playback` arrangement is built from the cues, not from the names**
+   (a name does not say which of several same-named groups is meant: The Christ And Cornerstone's two Bridge groups came out as the
+   first one twice, and 8 cues had no slide). A cue names its slide, a slide is in one group, so the arrangement is the groups in the
+   order the cues play them: a group cued again after another, or from its first slide again, is a repeat (an entry of its own), a
+   group no cue uses is left out, and so is a group no Playback section is named after (a cut Intro whose cues Playback kept). Count
+   Off is always the first entry. The preview says so (*The copy's arrangement is built from Playback's lyric cues, not from the
+   section names: N entries ...*). Without cues, or with cues that do not fit the file's slides, the names decide as before.
 4. If a copy that **already plays what Playback plays now, in the same key** is in the Playback library, it is used and nothing
    new is made. When several files in `Songs` carry the number, the one with a `Full` arrangement whose groups match is used;
    when more than one qualifies StagePilot first applies **one rule, no guessing**: if the song's title (Playback's title when
@@ -187,6 +194,16 @@ section does not warn about it. Planning Center names go in **as they are** in P
    Pick one.*), and the person **picks the file on the card** (below). A picked file is used when it is one of the song's files; if
    it cannot make the arrangement (a section has no group of that name) the song is `blocked` for THAT file in the usual words and
    no other file is used instead, so the person sees why and picks the other.
+4b. **Screen steps never run while the screen is locked, and a screen reason is said once.** Before the first screen step of a job
+   (the import, selecting the Playback library, adding a copy on screen) and again before every song, StagePilot asks the
+   ProPresenter computer whether its screen is locked (`CGSSessionScreenIsLocked`; a host that cannot tell never blocks). Locked:
+   nothing is tried on screen and the step, the job message, each waiting song (`code screen_locked`) and its `do_this` all say
+   *The screen of the ProPresenter computer is locked. Unlock it, then press Try again.* The outcome is `screen_blocked` (not
+   `needs_library_open`); copies already made are kept and songs done before the lock stay in the playlist. The same one
+   classification names *ProPresenter has no open window; open ProPresenter's main window (Window > ProPresenter) and press Try
+   again.* (`no_window`: the script's "main window did not open" while the screen is NOT locked) and a missing Accessibility
+   permission (`no_access`, the permission check's own words). `preview` carries a `screen_unlocked` check in `preflight` for every
+   song that needs a screen step (an import, a copy, a reused copy ProPresenter has not opened).
 5. **Screen steps never run while ProPresenter is showing something.** Before any step that types or clicks in ProPresenter (the
    import through Search, selecting the Playback library) and again right before each one, StagePilot asks ProPresenter's
    `GET /v1/status/layers`. If `slide`, `media`, `announcements`, `props` or `messages` is on, nothing is typed or clicked: the
@@ -219,9 +236,14 @@ preview says so.
 (only ProPresenter's own import adds one there); it touches only the Playback library folder, the Songs library (through
 ProPresenter's import) and **one** named playlist. It does not delete playlists (ProPresenter has no such call). When the
 playlist write is refused (a `404` makes ProPresenter drop the whole write), nothing in the playlist changed and the answer
-says so and names the backup.
-When that `404` happens StagePilot asks `GET /v1/presentation/<uuid>` for each copy of the run that was in the write (made or
-reused, not a song that goes in as it is). ProPresenter lists a fresh Playback file before it has opened it and answers `404` for
+says so and names the backup. The playlist step uses the same explanation as the result, including why the screen could not
+be used if the fallback was blocked. A refused write can also name older playlist entries with no usable presentation ID or
+whose presentation returns `404`; it does not try to add or remove those entries.
+When that `404` happens StagePilot asks `GET /v1/presentation/<uuid>` for each song of the run that was in the write (a copy made
+or reused, or a song that goes in as it is: its row is then looked for in the Songs library, not Playback). If none answers `404`
+but one answers `403` (MultiTracks has not authorised it yet), that song is left out, the others are written again, and its row says
+`not_authorised`: *open the song once in ProPresenter, then press Try again; the other songs were added.* StagePilot cannot make
+MultiTracks authorise a song. ProPresenter lists a fresh Playback file before it has opened it and answers `404` for
 it; such a copy is named in the answer as `not_opened` (its row shows `! Not opened`, the same warning look as `! Not loaded`) and
 the message becomes one sentence: *ProPresenter has "Alpha (1)" in its Playback library but has not opened it yet, so it cannot go
 in the playlist from here. In ProPresenter click the Playback library, right-click "Alpha (1)", choose Add to > "Sunday", then
@@ -234,14 +256,80 @@ to a playlist, triggering it and restarting ProPresenter register nothing; four 
 screen StagePilot may use (unlocked, Accessibility allowed, nothing live, no song playing, one screen job at a time) the run does
 this instead of stopping: (1) the songs ProPresenter HAS opened are written with one `PUT` (a playlist that holds an unopened copy
 can not be written any more, so this comes first); (2) each unopened copy is added through the screen (`playlist_add.applescript`:
-right-click the song's row in the library list, **Add to**, the playlist; ProPresenter puts it at the END of the playlist) and its row
+the song's row is first scrolled fully into its list with a real mouse wheel (`scroll.swift`; a list shows only part of its rows, and a click
+below its edge lands on another panel), then a REAL right click on it (`rclick.swift`; AppleScript's `AXShowMenu` opens nothing on 19.0.1), then
+the keyboard, **but only while a context menu is verified open** (BUILD-22D, below): Down (Add to), Right (its list), Down x ((libraries - 1) + the playlist's place), Return; ProPresenter puts the song at
+the END of the playlist; the library is selected again before EVERY song, and afterwards the script clicks the playlist's own sidebar
+row, because the lower sidebar list shows one thing at a time) and its row
 is dragged right after the item that comes before it in the plan (`drag.swift`: mouse down, 25 small steps over about 0.8 s, mouse
 up); (3) after every add the playlist is read through the API and the job stops with a plain sentence unless exactly one new item
 with that name appeared; (4) the whole playlist is read back and every difference from the plan is listed (`differences`). The Add to
-entries have no names on ProPresenter 19.0.1, so the entry is chosen by the playlist's place, and only when the submenu has
-exactly as many entries as ProPresenter lists playlists; any other count stops with nothing added. A copy that could not be added
+entries have no names on ProPresenter 19.0.1 (and `menu 1` does not exist), so the list is walked by arrow keys: it holds the
+LIBRARIES first (the open one is greyed out and skipped), then the playlists in ProPresenter's order. The script therefore gets the
+number of libraries (`GET /v1/libraries`) and the folder of the screen programs; playlists inside folders, no Playback library or
+odd counts stop with nothing added (a wrong count would choose a library). The playlist is always read back and a song is reported
+as added only when it is in the planned place. Measured on the iMac: about 25 s per song. A copy that could not be added
 keeps the `not_opened` status and its hand-written sentence, after the reason. Windows keeps the old message and no screen step is
-tried. The helper has the same steps as `POST /playlist-add` (helper 0.1.3).
+tried. The helper has the same steps as `POST /playlist-add` (helper 0.1.6 and later, which also takes `libraries` and answers `not_moved` with the reason a song was not moved).
+
+**No key without a menu (BUILD-22D).** On the rig (2026-12-09, a library of 24 rows of which the list showed 15) the right click landed below
+the list, no menu opened, and the Down/Right/Return keys that followed went to ProPresenter's main window and started a slide and a
+video on the live outputs. Now: (1) `playlist_add.applescript` sends a key ONLY through one handler (`pressMenuKey`) that first checks
+that ProPresenter is the front app and that its window holds an open context menu (`AXMenu` elements in its screen tree; 0 without a
+menu, 7 right after a right click on a visible row); Escape is sent the same way and only while a menu is open. With no menu the
+script presses nothing and answers `ERR|open the row's menu|The row's right-click menu did not open, so no key was pressed and nothing
+was triggered.` (2) Before every click, the row is scrolled fully into the list that holds it (the scroll area above it in the screen
+tree) with the mouse wheel, at most 10 turns, its place is read again and the click point must lie inside the list; else an error and
+nothing pressed. The same is done for the playlist's row in the sidebar and for the new row in a long playlist (the move says why it
+did not happen when the row and the item it follows do not fit on the screen together). `select_item.applescript` scrolls its two rows the
+same way and presses no key at all (its Escape is gone); `import_song.applescript` keeps its rule that every keystroke is preceded
+by a check that the field meant to get it has the keyboard. (3) `ADDED` means the song's row was found in the playlist panel; the
+playlist is still read back through the API after every add. (4) A song the screen could not add (the script's refusal, or a
+playlist that did not change) is reported for that song with "The song was not added; nothing was triggered." and the job goes on with
+the next song; a playlist that changed in another way, a timeout or a refusal by macOS ends the job because ProPresenter's state is
+not known. (5) After every screen step StagePilot reads `GET /v1/status/layers`: when a layer that shows something to the room
+(`slide`, `media`, `announcements`, `props`, `messages`) is live, the job stops, clears nothing (someone may be live) and says
+"ProPresenter put something on the output while StagePilot was adding songs" with the song's name. Every key is still checked
+against an open menu (see "The screen add's time budget" next).
+
+**Adding on this Mac (BUILD-26B).** The local script finds the needed song and playlist rows together instead of searching for
+each name separately. After right-clicking, it finds the first `AXMenu` and rechecks that element before each key, including Return
+and Escape. If it cannot verify that element, it looks for an open menu again. If ProPresenter is not in front or no menu is
+confirmed open, it does not send the key.
+
+Measured on one iMac running ProPresenter 19.0.1 on December 12, 2026 (598 elements in its window): **61 s** to add at the end,
+**62 s** for the script to add and return drag coordinates (the drag was then run separately), **38 s** for a move-only run to
+return coordinates, and **17 s** to refuse a song missing from the list. The earlier script had run past **300 s** on that iMac
+without answering. These are individual runs, not a time guarantee.
+
+**If the screen is too slow.** The job allows up to five minutes per screen add. On this Mac the script checks a four-minute work
+budget, then tries to close its menu and reports the stage it reached. The playlist is still read back: if the song did not go in,
+the job stops and the remaining songs wait. A script cut off at five minutes cannot report its stage; the job says that
+ProPresenter's screen was too slow and asks you to press Esc in ProPresenter if the right-click menu is still open.
+
+**A paired Mac keeps the previous, slower script until the Presenter Link helper is next signed.** The signed helper (0.1.7) has
+not changed. Its five-minute timeout gets the same operator message, but it cannot report a stage or attempt the local script's
+early cleanup. Tests keep the signed copy tied to its own fixture until the two copies can be brought back together and signed.
+
+**What the log says (BUILD-20).** Every screen step is written to the backend log at info level, so a run that left a song in the wrong
+place can be read afterwards (the 12/2 run left no line): `presenter_link_screen_step` with `step` (the script or program:
+`playlist_add.applescript`, `drag.swift`, `click.swift`, `select_library.applescript`, `import_song.applescript`), `answer` (what it
+printed, one line, at most 300 characters) and `elapsed_ms`; and `presenter_link_add_step` for every step of the job (`song`, `step`,
+`state`, `text`, `elapsed_ms`). The `ADDED|<why>` answers of `playlist_add.applescript` are in the line, so which of its five
+branches fired is known. The drag program prints where the pointer was when it let go (`dropped X Y`); a drop away from the asked-for
+point is told in the job (*The drag let go at X,Y, not at ...*). The program's exit code only says the mouse events were posted: whether
+the song is in its place is decided by reading the playlist back through the API, and a song found elsewhere is moved once more (the
+playlist selected again first) before it is reported with the reason.
+
+**Copies listed WITHOUT an id (BUILD-17).** On ProPresenter 19.0.1 a copy StagePilot made is listed in `GET /v1/library/<Playback>`
+by its plain file name with an EMPTY `uuid` (copies ProPresenter opened and saved are listed with a uuid and `- [ Playback ]`).
+After the Playback library was selected on screen once and `unopened_wait` (4 s) passed, such a copy is no longer waited for:
+it is "listed, not opened". No playlist write is tried for it (the API cannot name it): the copies that DO have an id are written
+with one `PUT` first, then each listed-without-id copy goes through the screen add above (macOS only; Windows, a locked screen or
+no permission keep `needs_library_open` — *ProPresenter has not loaded this song's copy yet.* — with the reason added), and the
+playlist is read back. A copy that is not listed at all keeps `needs_library_open` and is never sent to the screen. A song is
+reported as added only when the read-back shows its item where the plan put it with the arrangement `Playback`; otherwise its
+status is `failed` with code `not_in_place`, and a run in which no copy could be added ends as `needs_library_open`, not `done`.
 
 **Safety conditions** (checked again when the change is applied): the Presenter Link is Ready; no song is playing in
 StagePilot (Playback says playing, or StagePilot's countdown runs), checked before anything starts and again before every song
@@ -276,9 +364,32 @@ write route; a remote viewer cannot use them; ids are numbers or plain text, nev
 - `POST add-songs/apply {plan_id, skip: [ref_id, ...]}` → `202 {job_id}`. Refusals come at once, before anything is touched:
   `404 unknown_plan`, `409 plan_changed | songs_blocked | song_playing | busy | nothing_to_add | link_not_ready | place_blocked`.
 - `GET add-songs/jobs/<id>` → `{state: running | done | failed, steps, songs [{ref_id, title, steps, result}], events, report}`; the
+  every step is `{step, state: running | done | failed | skipped | note, text, notes, started_ms, took_ms}`: a step that started never stays
+  `running` once the job has a report (it ends `done`, `failed` or `skipped`), `started_ms` is the time since the job began and `took_ms`
+  what the step cost, so a slow step can be read from the job (every event also has `elapsed_ms`, and the backend log line of every
+  step has `elapsed_ms` and `took_ms`). The read-back after a write is polled: it reads at once, asks again every tenth of the
+  10 s limit and stops as soon as the playlist is as planned, so it waits the full 10 s only when the playlist is not as planned (a
+  screen add used to wait a fixed 10 s three or four times); the
   report has `outcome` (`done`, `done_with_differences`, `needs_library_open`, `stopped`, `song_playing`, `playlist_refused`,
-  `playlist_failed`, `backup_failed`, `not_reachable`, `nothing_to_do`, `live_on_screen`), `message`, `version`, `backup`,
+  `playlist_failed`, `backup_failed`, `not_reachable`, `nothing_to_do`, `live_on_screen`, `screen_blocked`), `message`, `version`, `backup`,
   `differences` and one result per song (with its `guesses`, also for a song that was imported first).
+
+### After the add: opening the songs
+
+After the last screen add and before checking the finished playlist, StagePilot single-clicks each song row it added through
+ProPresenter's screen. It leaves reused songs and songs added through the API alone. It doesn't double-click, press Return or Space,
+or show anything on the audience screens. The step runs only on a supported Mac, with ProPresenter in front, no dialog open, no song
+playing and all output layers off (including video input and audio). If the step can't run, the job adds a note and checks the playlist
+as usual.
+
+StagePilot checks the playlist, song name and planned item index with `GET /v1/playlist/focused`. If ProPresenter doesn't confirm the
+selection, StagePilot tries one more click, provided nothing has gone live. If it still can't confirm, the song gets a warning:
+`ProPresenter may refuse to show {title} until you click it once in the playlist, or restart ProPresenter.` The warning doesn't fail the
+song or the job. The log records the screen step, its answer and elapsed time.
+
+In a ProPresenter 19.0.1 test, several new songs answered `403` right after import. They answered `204` within a minute of a single
+playlist click; quitting and restarting ProPresenter also cleared the `403` without a click. We don't know why. A confirmed selection
+doesn't prove that ProPresenter will show the song: StagePilot never triggers a song just to check it.
 
 ### A song can never get stuck (item 12)
 
@@ -309,7 +420,8 @@ song` sends nothing at all and the song is left out of the apply by name (the ro
 used to be `blocked`. The copy now makes one: a new group with a blank name (the way every Count Off group is stored) and ONE blank
 slide made from the song's first slide with its elements removed, in front of the song's groups, so Count Off is slide 0 as
 Playback's lyric cues and the Auto-Presenter assume. The mapping line says `added`; every other section maps by name as before.
-Only the FIRST section may be a Count Off the file lacks. After an import the new file's MultiTracks number is read and a file
+An opening `Click` without lyric cues shares this same blank slide, including when `Count Off` follows it. Other sections still
+need their own matches. After an import the new file's MultiTracks number is read and a file
 with another number (ProPresenter showed the answer for the digit typed before) is never copied from: the row says
 `ProPresenter imported a different song (MultiTracks number 2870) than the one asked for (28708). That file was not used...`.
 
@@ -371,7 +483,7 @@ value stays in `settings.json` and is saved back as it was.
 | `ProPresenter API: Connected to ProPresenter at <host>` | the connection the timer and Looks use (the existing status) | nothing |
 | `Presenter Link: Ready, on this computer` | ProPresenter runs on the computer StagePilot runs on | nothing, there is nothing to set up |
 | `Presenter Link: Ready, version 0.1.3` | the helper on the other ProPresenter computer answers | nothing |
-| `Can add songs, cannot import missing songs (macOS Accessibility not allowed)` | the Link works, but cannot drive ProPresenter's own Search to load a missing song | the sentence under the lines says how: allow it in System Settings > Privacy & Security > Accessibility |
+| `Can add songs, cannot import missing songs (macOS Accessibility not allowed)` | the Link works, but cannot drive ProPresenter's own Search to load a missing song | the sentence under the lines says how. On this computer (inside the app) the Details have **Ask macOS to allow it** and **Check Accessibility again**: StagePilot raises the macOS prompt itself, the card waits (*Waiting for you: answer the macOS prompt, then switch StagePilot on in the pane that opens*) and turns to *Allowed* by itself. Without the app the button is **Open Accessibility settings** |
 | `Update available, version 0.0.9` | the helper works and is older than the one StagePilot carries | StagePilot updates it by itself when nothing is playing; if it says it cannot, press **Update the Presenter Link** and run the command |
 | `Needs the command again` | the helper does not know this StagePilot's key | press **Set up the ProPresenter computer** and run the command again |
 | `Waiting for macOS` | on this computer, macOS did not let StagePilot read ProPresenter's folder or check the Accessibility permission within 8 seconds, most likely because it is asking you for permission (a window such as "StagePilot would like to access files in your Documents folder", or "wants to control System Events") | answer the window, then press **Connect** again; nothing else is needed, StagePilot looks again at once |
@@ -454,6 +566,7 @@ word is the status: colour never carries it alone.
 | `? Pick one` | preview, cards | the file names, one per line (the card has the buttons) | more than one file in ProPresenter is this song and no file name is its title; pick one on the card |
 | `! Can't map` | preview, result | `Missing: Bridge 2` | these sections have no group of that name in the song |
 | `! No mtID` | preview | none | Playback gave no MultiTracks number for the song |
+| `− Other item` | preview, result | `Playback item: nothing to import` (the whole sentence, `Playback item, not a song: nothing to import`, is the chip's hover text and the result line) | Playback's content type for the item is not a MultiTracks song's (26): a soundbed (33), a click track (12), other items (13, 18, 44). Its id is Playback's own number, never a MultiTracks song number, so nothing is looked up, imported or copied for it (a soundbed with id 70 was once offered as MultiTracks song 70, "Our God Saves"). It is a plain row: no pick, no failure, the rest of the setlist still applies. `content_type_id` is in the plan (`songs[].content_type_id`) |
 | `? Check` | preview, cards, result | `Interlude (3rd use): 2nd group` | a section fit more than one group and one was picked: look at it in ProPresenter (never blocks) |
 | `− Skipped` | preview, result | none | left out on purpose (**Skip those and import the rest**) |
 | `✓ Added` | result | none | the song is in the playlist now |
@@ -487,6 +600,23 @@ Live Link** type the host and the API port, **Save configuration** (or press **C
 from ProPresenter, allow "ProPresenter Link" (the name macOS shows for the Presenter Link; or StagePilot, when it is the same Mac) in System Settings > Privacy & Security > Accessibility.
 In ProPresenter, Settings > Network must have the API on.
 
+**After the first update to the signed build (Accessibility, and Microphone for Lighting loudness).** The versions before 2.46.1 were self-signed; macOS ties an
+Accessibility grant to the app's signature, so after the first update to the Developer ID build System Settings still lists StagePilot with its switch on, but macOS
+does not honour it (the log says `Failed to match existing code requirement`). StagePilot now asks macOS for something only Accessibility allows
+(`check_access.applescript` reads a menu bar item of the Finder; the click and drag programs check `AXIsProcessTrusted`) and, when it says no, shows: *macOS does not
+trust StagePilot for Accessibility ... Press Ask macOS to allow it*, in the Presenter Link card and in the job row of every song the screen was needed for.
+**Ask macOS to allow it** (BUILD-18) calls `AXIsProcessTrustedWithOptions({kAXTrustedCheckOptionPrompt: true})` from StagePilot's own process (the desktop crate links
+ApplicationServices and installs it into `stagepilot_core::permissions`; a child such as `osascript` or `xcrun swift` never makes macOS show the prompt). The rules:
+the check (`AXIsProcessTrusted`) failed, so StagePilot first runs `/usr/bin/tccutil reset Accessibility org.stagepilot.desktop` (its own bundle id only, no administrator;
+a stale entry whose switch is on never prompts by itself), then raises the prompt, at most once a minute (a second press resets and asks nothing). A screen step asks once
+by itself the first time it is needed and the check fails; looking at the status never asks. The prompt reads *"StagePilot" would like to control this computer using accessibility
+features* with *Open System Settings* / *Deny*; the switch itself is macOS's and the person's. The card then says *Waiting for you: answer the macOS prompt, then switch StagePilot
+on in the pane that opens*, looks every 3 s for 5 minutes and turns to *Allowed.* by itself. When the reset did not work no prompt is promised, so StagePilot opens the Accessibility pane itself.
+`POST /api/v1/propresenter-link/permission` is the button (409 outside the app); `permission` in `GET propresenter-link/status` (this computer, inside the app) is the state.
+A refused Microphone entry is only reset (`tccutil reset Microphone org.stagepilot.desktop`, once per run): macOS asks again at the next recording. When ProPresenter's main window is closed (only a dialog is left, as
+after a relaunch) the screen steps reopen it with Window > ProPresenter before they look for a row. When selecting the Playback library on screen fails, the job
+row shows the reason the screen gave, not only that it failed.
+
 **Import the songs.** Configuration > Presentation > **Presenter Link** > choose the playlist and the section (the last one is the default; **End of Playlist** only for a playlist with no section) >
 leave the songs you want selected (they are Playback's when Playback has given them, else the plan's Planning Center names) > **Import
 songs to ProPresenter**. It imports songs, arrangements and keys into the playlist, at the end of the chosen section (names already in
@@ -515,33 +645,59 @@ To look at all of this without ProPresenter, see `docs/preview-live-link.md` ("T
 
 ## Following Playback
 
-StagePilot can show a song's lyrics in ProPresenter while Playback plays the song: when Playback reaches a verse, a chorus or a line,
-StagePilot triggers the matching slide in ProPresenter over its HTTP API. **It is off until the switch is turned on.** With the switch
-off, with no ProPresenter output or Presenter Link, with no Library Link or for a song with nothing to follow, StagePilot never
-triggers anything in ProPresenter, never reads it for this and behaves exactly as before. It never sends MIDI to ProPresenter and
-never writes anything in Playback. The feature is called the **Auto-Presenter**.
+StagePilot can show a song's lyrics in ProPresenter while Playback plays the song: at each usable Playback lyric cue it triggers the
+matching slide over ProPresenter's HTTP API. **Auto-Presenter is off until you turn it on.** It needs both the Presenter Link and
+Playback's Library Link. It never sends MIDI to ProPresenter or writes anything in Playback. **If a song cannot be followed,
+Auto-Presenter does not trigger its playlist item, show a slide or clear the screen.** The slide already on screen stays, and the
+next song with usable cues follows normally. You can still run any song by hand.
 
 ### What is followed
 
 Only a song that StagePilot put into the playlist itself (or finds there unchanged): its song file in the `Playback` library carries
-the `Playback` arrangement that Presenter Link wrote, one entry per Playback section, repeats separate, and that arrangement is the
-selected one. A song that was edited since, or whose arrangement is something else, is not followed and the screen says why.
+the selected `Playback` arrangement that Presenter Link wrote, with repeated groups in playing order. A song that was edited since,
+or whose arrangement is something else, is not followed and the screen says why.
 
 ### Where the timing comes from
 
-1. **Playback's lyric cues** (best). In Playback choose, for the song, Edit, the "..." on the song, MIDI OUT, Lyrics Bus, "ProPresenter 1 Line
-   Template" (or the 2 or 4 Line one that matches the lines per slide of the song file), then Update. Playback then holds one cue for each
-   lyric slide. A cue says the second it fires and the slide's number in the song file. Cues come a little before the lyric.
-2. **Bars** (when a song has no usable cues). The first slide of a section is shown when the section starts and the section's other text
-   slides are spread evenly over it. Blank and background-only slides are shown with the slide after them.
+**Playback's lyric cues are the only timing source.** In Playback choose, for the song, Edit, the "..." on the song, MIDI OUT,
+Lyrics Bus, and the ProPresenter 1, 2 or 4 Line Template that matches the lines per slide of the song file, then Update. A cue
+says the second it fires and the slide's number in the song file. Cues come a little before the lyric. At least three must be
+placeable and the slide numbers must fit the file. When there are no usable cues, StagePilot says why and does not guess.
 
-Cues are used only when they fit the file: at least three, every cue falls in a section, and the slide numbers fit the file's slides
-(next section). Otherwise StagePilot says which test failed (for example "Cues do not match the file (cues go to slide 30, file has 54
-cues)") and follows by bars.
+**A cue is placed by its slide and the arrangement's order, never by its time.** Playback sends a section's first slide up to a bar early
+and MultiTracks' section map and its lyric cues are authored apart, so a section found by time is not reliable; the cue already names its
+slide. ProPresenter's slide numbers count the slides of the SELECTED arrangement, so a chorus that is played twice has its slides twice.
+StagePilot sorts the cues by time and walks the arrangement with a pointer (the entry of the last placed cue, first the start): a cue whose
+slide the pointer's entry holds stays there; else it goes to the first later entry that holds it; else (a repeated lyric) to the nearest
+entry that holds it; else no entry of the arrangement shows that slide (the lyrics of a section the arrangement cut, like an Intro) and
+the cue is skipped and counted. Which play of a repeated group is meant never changes what the audience sees (the same group is the same
+text). Time only says WHEN to show the slide.
 
-ProPresenter's slide numbers count the slides of the SELECTED arrangement, so a chorus that is played twice has its slides twice.
-StagePilot turns a cue's number (which counts the slides of the file once each) into ProPresenter's number from the song file, taking the
-play of the group nearest the section Playback is in. That is why repeated sections and groups with the same name stay right.
+**Which clock the cues use.** Playback writes the lyric cues when the template is chosen and maps them through the song's arrangement (its
+cuts) only if that song is the loaded song at that moment. A list made while the song was not loaded is on the original recording's
+clock (the last cue of one real song was at 533 s on an arrangement 514 s long); the same list made while loaded is on the arranged one.
+An arrangement with nothing cut has one clock, and when the library gives the recording's range of EVERY section and each equals the range the section plays, that is proven: Playback stops at the end of the last section, so a cue at or after that end can never be reached. Those cues are left out and counted (`4 cues after the end of the arranged song were left out`; the real Holy: the arrangement ends at 309.2 s, the file's last Verse and Ending are cued at 314.7 to 336.2 s and are not in it), and the song is followed with the rest; fewer than 3 cues left is `too few`. The same holds after an opening Click when nothing else is cut. Where the ranges are not known, or the arrangement is cut, repeated or reordered, a cue past the end is not that proof and is handled as below (a cut: the original clock; otherwise `cue after the song end` and the song is not followed). With cuts: a cue later than the arrangement's end proves the original clock, and every time
+is mapped through the arrangement's own pieces (a cue inside a cut within 4 s of the next kept start goes that same distance before it;
+any other cue inside a cut is skipped). When no cue is past the end, the section names are compared with the slides' group names for
+both readings and, when they do not say, the tail (the last cue against the end of the song); one reading is used only when it is
+clearly better, otherwise the song is not followed and the status says `cannot tell which clock these cues use`. The status says what
+was done: `Following by Playback cues (the cues were made while this song was not loaded in Playback: times repaired; 1 cue of a cut
+section skipped)`.
+
+**An opening Click and the clock.** Playback puts a click track in front of some songs: a section named `Click`, borrowed from the END
+of the recording (Angels: the recording's 227.8 to 231.9 s played at 0 to 4.1 s). It is not part of the recording; it is time inserted
+at the front, so every section after it plays that many seconds later than it sits in the recording (Count Off, which is the
+recording's own start, is not inserted time). A list made while the song was not loaded is on the recording's clock, so its first cue
+(the first slide is sent a little before the first lyric section) can lie inside the Click's seconds while it is really inside the
+Count Off. StagePilot takes the Click off, reads the rest of the arrangement as above (cuts, then the section names, then the tail),
+and puts the Click's length back on every time; a list that is already on the played clock stays as it is. The cue check of the Click
+is made on the played clock, after that: a cue that really lies inside the Click still keeps the song out, a Click after the opening
+still does, and so does a song whose clock cannot be told (`cannot tell which clock these cues use`). Without the song file (the
+preview before anything is made) the names cannot be compared, so the preview refuses a Click only when it can prove a cue lies in it
+(the list cannot be the recording's clock because that would put a cue past the end of the song); otherwise it lets the song in and
+the Auto-Presenter verdict says whether it can be followed. When the library gives no recording times, the list is read as it is.
+Because moving a list by a few seconds changes the section of only a few cues, the names are compared by the cues that fall in the
+wrong section as well (a reading is refused when it has at least 3 of them and twice as many as the other).
 
 ### Extra slides in the song file
 
@@ -551,20 +707,20 @@ shows the right lyric slide.
 
 - **Nothing added** (the highest slide number plus one is the file's slide count): the slide number is the file's slide index, exactly as
   before.
-- **Up to 8 more slides in the file than Playback numbers**: the numbers are matched to the file group by group. A cue near the start of
-  the next section belongs to the section before it only when its slide number is the one after the cue before and that section's group
-  still has room (if that is not clear, the way that puts the most cues on slides with text wins). Within a group, the slides Playback
-  counts are taken to be the slides that have text: a blank slide is the likely extra one. The slide shown is therefore the lyric slide
-  Playback meant, whatever slides were added around it.
+- **Up to 8 more slides in the file than Playback numbers** (also the slides Playback's template never cues, like the last chorus
+  lines of a long song): the numbers are matched to the file. Each slide number may sit up to that many slides further on in the file,
+  never earlier than the slide before it; the way that puts the most slides on slides with text wins, then the smallest shifts. Within a
+  group, the slides Playback counts are taken to be the slides that have text: a blank slide is the likely extra one. The slide shown
+  is therefore the lyric slide Playback meant, whatever slides were added around it.
 - **Check.** Such a song is still followed by cues but says `Following by Playback cues, aligned with extra slides (check the first slide of
   <section>)`. Look at that section's first slide the first time: the section named is where a slide inside a group had to be guessed, else
   the first section that has a cue.
 - **More than 8 more slides, or numbers no way of adding slides explains** (a slide group longer than its file group, the same slide
-  in two groups) say `Cues do not match the file (cues go to slide N, file has M cues)`, name the Playback template that fits the file,
-  and the song is followed by bars. A 2 or 4 Line template against a 1 Line file is no longer one of these: see the next part.
+  in two groups) say `Not available: the cues do not match the file (cues go to slide N, file has M cues)`, name the Playback template that fits the file,
+  and the song is not followed. A 2 or 4 Line template against a 1 Line file is no longer one of these: see the next part.
 
 The usual lines of text per slide that has text (the commonest count of line breaks plus one; 1, 2 or 4 are Playback's templates) is read
-from the file. It is what the advice names: `No cues: in Playback choose the ProPresenter 2 Line Template for this song`, and the same
+from the file. It is what the advice names: `In Playback open the song, Lyrics Bus, and choose the ProPresenter 2 Line Template`, and the same
 template after a mismatch. A file whose slides have another number of lines says `a ProPresenter Line Template that matches the file`.
 
 ### Lines per slide
@@ -593,7 +749,7 @@ groups is Playback's. When no template stands out the song is treated as before 
   groups to follow each other in the file's order, no section to have more slides than the file's group, and no cue to stand for more
   than 4 file slides.
 - **Refused only when it really does not fit**: no template can be told from the cues, or a group's slides fit no template (even with
-  one slide more than its lines make). The song is then followed by bars and says `Cues do not match the file (...)`.
+  one slide more than its lines make). The song is not followed and says `Not available: the cues do not match the file (...)`.
 
 The song row shows both numbers, the file's `lines_per_slide` and Playback's `playback_lines` (null while there are no cues or they do not
 say), in the status below.
@@ -631,7 +787,15 @@ say), in the status below.
   it), when the song's slide for that moment is shown again. A new song, or turning the switch off and on, also ends it.
 - **Failures.** A trigger that fails is tried again no sooner than a second later. The first failure and then one a minute are written to the
   log. After five failed triggers in a row following is paused ("Paused: ProPresenter did not take 5 slide changes in a row ...") until the
-  next song or the **Try again** button (`POST /api/v1/propresenter-follow/try-again`). It never retries in a tight loop.
+  next song or the **Try again** button (`POST /api/v1/propresenter-follow/try-again`). It never retries in a tight loop. When the failed
+  trigger is the song's item and every try answered `403`, the pause names the song instead: "Paused: ProPresenter would not show Oh My
+  Soul. In ProPresenter click the song once in the playlist, or restart ProPresenter, then press Try again." (status code `not_shown`).
+- **Flips are logged.** When the presentation on screen after the item trigger is not the song's (it never became the song's within the
+  wait), a `warn` line `presenter_follow_presentation_not_the_one_asked` gives the song, the uuid and name asked for, the uuid and name
+  found, the milliseconds since the trigger and every presentation seen on the way (`seen`). When the poll finds a presentation that is
+  not the one StagePilot last triggered, an `info` line `presenter_follow_presentation_changed_by_someone_else` gives both UUIDs and
+  names, the slide, and the milliseconds since StagePilot's last trigger: once per change, at most five lines in ten seconds. They
+  change nothing about what the follower does.
 - **The numbers for the rig.** Every trigger is written down (the last 20 are in the status as `recent_triggers`): how late it left
   against the moment it was due, how long ProPresenter took to answer, and how long after it the status poll first saw the slide on
   screen. Together they split the delay between a slide's cue and the slide on the output into StagePilot, the beat of Playback's cues and
@@ -681,7 +845,8 @@ seconds while no song plays (never while one plays).
 
 ```
 {enabled, offset_ms, state, message, song: {key, title} | null, section: {index, name} | null, slide, hold_reason, can_try_again,
- songs: [{key, title, following: "cues" | "bars" | null, code, text, advice, lines_per_slide, playback_lines, template}],
+ songs: [{key, title, following: "cues" | null, code, text, advice, lines_per_slide, playback_lines, template}],
+ summary: {followable, total, not_available: [{key, title, code, text, advice}]},
  recent_triggers: [{seq, song, kind: "item" | "slide", why: "play" | "cue" | "catch_up", slide, ok, late_ms, answer_ms, seen_ms}]}
 ```
 
@@ -702,6 +867,11 @@ fits it (`ProPresenter 1 Line Template`, 2 or 4), both `null` until the file has
 `playback_lines` is the lines per slide of the template Playback used (1, 2 or 4), read from the song's cues; `null` when the song has no
 cues or they do not say.
 
+`summary` counts the same verdicts as `songs` and lists the unavailable songs in plan order with their reason and advice.
+The import preview and the finished report also show `auto_presenter: {works, code, text, advice}` per song. The preview
+checks the actual arrangement that would be copied. If ProPresenter does not have the source file yet, the preview cannot
+promise that its slides match; the report checks the copy once it exists. This advice does not block importing the lyrics.
+
 Each plan song says, in the words of the screen:
 
 | `code` | `text` |
@@ -710,17 +880,27 @@ Each plan song says, in the words of the screen:
 | `cues_aligned` | Following by Playback cues, aligned with extra slides (check the first slide of Intro) |
 | `cues_by_lines` | Aligned by lines (Playback 2 per slide, the file 1 per slide) (followed by cues; `advice`: Matching the template is still best: in Playback choose a ProPresenter 1 Line Template for this song) |
 | `cues_by_section` | Aligned by section (Playback has fewer slides than the file) (followed by cues; `advice`: Matching the template is still best: in Playback choose a ProPresenter 1 Line Template for this song) |
-| `bars` | Following by bars (no Playback cues) (`advice`: No cues: in Playback choose a ProPresenter 1 Line Template for this song; the 2 or 4 Line Template when the file's slides have 2 or 4 lines) |
-| `cues_do_not_match` | Cues do not match the file (cues go to slide N, file has M cues) (followed by bars; `advice`: In Playback choose the ProPresenter 2 Line Template for this song) |
-| `bars_cues_unusable` | Following by bars (cues not used: a cue after the song end / a cue is in no section / ...) |
+| `cues_skipping` | Following by Playback cues (4 cues of a cut section skipped) (followed by cues; also after the base words of an aligned song) |
+| `cues_skipping` | Following by Playback cues (4 cues after the end of the arranged song were left out) (the same code; the cues were beyond the end of an arrangement that is not cut, so Playback never gets there) |
+| `cues_repaired` | Following by Playback cues (the cues were made while this song was not loaded in Playback: times repaired; 1 cue of a cut section skipped) (followed by cues) |
+| `no_cues` | Not available: Playback has no lyric cues for this song (`advice`: In Playback open the song, Lyrics Bus, and choose {template}. If Playback only offers "Request Production Cues", MultiTracks has not made cues for this song yet.) |
+| `too_few_cues` | Not available: only N lyric cues (at least 3 are needed) (`advice`: In Playback choose {template} for this song) |
+| `cues_do_not_match` | Not available: the cues do not match the file (cues go to slide N, file has M cues) (`advice`: In Playback choose {template} for this song) |
+| `cues_unusable` | Not available: the cues cannot be placed (reason, e.g. cannot tell which clock these cues use) (`advice`: Open the song in Playback and check its Lyrics Bus cues) |
 | `arrangement_changed` | Arrangement was changed in ProPresenter |
 | `not_in_playlist` | Not in the ProPresenter playlist |
+| `checked_after_import` | Checked after the import (import preview only: the song is not in ProPresenter yet, so its copy and its verdict exist after the add; the preview line reads `Auto-Presenter: checked after the song is imported`) |
 | `link_not_ready` | ProPresenter Link not ready |
 | `switch_off` | Switch is off |
 | `not_in_playback` | Not in Playback's setlist |
-| `sections_changed` | The song's sections changed in Playback since it was added to ProPresenter |
+| `sections_changed` | The song's sections changed in Playback since it was added to ProPresenter | (only when the cues do not fit the copy and the copy has a different number of arrangement entries than the same rule makes for Playback's sections today; a copy made from the cues has fewer entries than Playback has sections by design, and a cue after the end, an unknown clock, a Click problem, too few cues or no cues is told as itself under `cues_unusable`, `too_few_cues` or `no_cues`) |
 | `no_sections` | Playback has not given this song's sections yet |
 | `library_not_ready` | Playback's Library Link not ready |
+| `not_shown` | ProPresenter would not show Oh My Soul (it answered 403) (`advice`: In ProPresenter click the song once in the playlist, or restart ProPresenter, then press Try again.) |
+
+`not_shown` replaces the verdict above while ProPresenter answers `403` to the song's item trigger after every try (the same three tries,
+3 s apart, as ever); the song is still followed the way the verdict said, and the next song is never held back by it. It is cleared the
+next time the song's item is shown.
 
 ### The window
 
@@ -730,7 +910,14 @@ Configuration → Presentation holds the **Auto-Presenter** as a card of its own
 - **One summary line** under the title, always a mark and words, never a colour alone: `Off`; `Following: Chorus, slide 3` (the section Playback is in, and ProPresenter's slide counted the way ProPresenter's window counts, from 1: its Count Off is slide 1); `Ready: ...` while a song is loaded and not playing; `Paused: someone changed the slide in ProPresenter` (a click in ProPresenter holds the song until the next section; there is nothing to press); `Paused: ProPresenter did not take 5 slide changes in a row` (the whole sentence, with the reason, is inside the card); `Not following: ...` with the reason when the song that plays cannot be followed; `Needs the Playback Library Link` while it is locked (below). It is the first thing a screen reader hears too.
 - **Fold.** The card opens and closes like the Presenter Link and remembers what you chose on this computer. With the switch off it starts folded. It opens by itself when it needs you (paused by failures, a song that cannot be followed, a switch that is on but locked) until you close it; a click in ProPresenter, which only holds one song, does not open it.
 - **Locked, not hidden.** The Auto-Presenter can be turned on only when **both** links work: the **Presenter Link** is ready, and Playback's **Library Link** is connected and answers with current data (not an old copy). Otherwise the switch cannot be pressed, everything inside is greyed and ONE reason says which link to set up and where: `Needs the Playback Library Link` (Configuration → Playback, Library Link setup), `Needs the Presenter Link` (Configuration → Presentation, Presenter Link setup), `Needs current data from the Playback Library Link` (the Library Link answers but has not lately), or both named in one line. A switch that was saved as on and then locked says `Waiting for the Playback Library Link` (or the Presenter Link): nothing on the card says it is following, no song row claims it, and the switch can still be turned off. It follows again by itself when the link is back.
-- **The songs.** One row for every plan song that has a Playback song behind it (matched by name or paired by hand), with its cover and title and one chip from `GET /api/v1/propresenter-follow/status` (`songs[].text`, the table above), each with a mark (`✓` followed by cues, `~` by bars, `!` something to look at, `−` nothing to follow now). While the card is locked the rows are only the cover and title, greyed, with no chip: the one reason box above them says which link is missing. A song followed by bars because Playback holds no cues has ONE chip, `~ No cues: following by bars` (the info look of the fallback chips, never red; the status's `Following by bars (no Playback cues)` is its hover text), and one sentence that names the template its song file needs: *In Playback: Edit, the "..." on the song, MIDI OUT, Lyrics Bus, ProPresenter 2 Line Template, Update.* (the 1, 2 or 4 Line Template by the lines per slide the song file has, as the status's `advice` and `template` say; a song followed by lines (Playback and the file count lines per slide differently) has the chip `! Aligned by lines (Playback 2 per slide, the file 1 per slide)` and the same sentence as the tip; a file with another number says to pick the Line Template that matches the file). A song whose cues do not fit the file says `Cues do not match the file (cues go to slide N, file has M cues)`, `Followed by bars` and the same sentence with the template that fits. A song followed by cues with extra slides in its file says `Following by Playback cues, aligned with extra slides (check the first slide of Intro)`. The song cards of the Presenter Link itself carry none of this. Plan songs with no Playback song (not in Playback's setlist, or not paired yet) get no row: one quiet sentence under the list names them (`Not followed: Oh My Soul, Give Thanks. They are not in Playback's setlist, or not paired with a Playback song yet. Pair a song by hand in the Song order section of Configuration → Playback.`).
+- **The songs.** With the switch on and both links ready, a quiet line above the rows says `Auto-Presenter will follow N of M songs.`
+  or `Auto-Presenter cannot follow any of these songs yet.` If none can be followed, the state line shows the first reason while
+  waiting for Playback; the switch still works. Each matched or hand-paired song has one chip with a mark and the verdict's words:
+  `✓` for Playback cues, `!` for a cue check or a song that cannot be followed. Advice appears below its chip, naming the Lyrics
+  Bus template when it applies. While locked, rows show only their cover and title; the card says which link is missing once.
+  An unpaired plan song is named in the quiet sentence below the list instead of getting a row. The Presenter Link's import preview
+  and finished report use a quiet line, not another chip: `Auto-Presenter: will follow this song` or `Auto-Presenter: not available.`
+  with the reason and any advice. You can still add a song without usable cues and run its lyrics by hand.
 - **Try again** appears only when following is paused by failures (`POST /api/v1/propresenter-follow/try-again`). It is the only button of the card.
 - **Timing** (folded). One small number box, **Offset (ms)**, from -2000 to 2000, saved when you leave the box or press Enter (`propresenter.presenter_follow.offset_ms`). Positive shows every slide earlier. Leave it at 0 until it has been tuned on the rig.
 
@@ -739,11 +926,10 @@ While the Presentation panel is open the window reads the status every 2 seconds
 ### What has not been tried on the real rig
 
 Everything above was tested against fakes (a fake ProPresenter that numbers slides like the real one, and the recorded numbers of one real
-song). Still to measure with a real ProPresenter and Playback: how far Playback's cues come before the lyric (the offset to set), the 2
-second lead used to place a cue in a section, ProPresenter's own answers to `/v1/presentation/active` and `/v1/presentation/slide_index`
+song). Still to measure with a real ProPresenter and Playback: how far Playback's cues come before the lyric (the offset to set), the
+repaired clock of a song that was not loaded when its template was chosen, ProPresenter's own answers to `/v1/presentation/active` and `/v1/presentation/slide_index`
 while a song is shown, how long a trigger takes, that `/trigger` really follows the selected arrangement for a repeated group in a Presenter
-Link copy, and how it behaves with a real operator clicking. Bars are spread evenly: snapping them to the song's bar lines needs the beat grid,
-which the plan does not carry yet.
+Link copy, how it behaves with a real operator clicking, and that the real screen stays unchanged when a song without usable cues starts.
 
 ## VerseVision
 

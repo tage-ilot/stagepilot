@@ -1,7 +1,7 @@
 import type { AddSongsController } from "../hooks/useAddSongs";
 import type { AddSongsGuess, AddSongsJob, AddSongsJobStep, AddSongsPlan, AddSongsReport } from "../propresenterLink";
 import { differenceLine, guessPhrase, NOT_AUTHORISED, resultHeading, resultWord, STATUS } from "./addSongsStatus";
-import { backupName, guessLine, guessNote, isStuck, OPEN_LIBRARY_ONCE, resultCounts, SONG_STATUS, STEP_STATE, STEP_WORDS, VIA_PHRASE } from "./addSongsWording";
+import { autoPresenterWords, backupName, guessLine, guessNote, isStuck, OPEN_LIBRARY_ONCE, resultCounts, SONG_STATUS, STEP_STATE, STEP_WORDS, VIA_PHRASE } from "./addSongsWording";
 import { SongChoice, SongSkipped } from "./SongChoice";
 import { StatusChip, StatusRow } from "./StatusChips";
 import { SectionNotice } from "./sections";
@@ -10,7 +10,7 @@ import type { Tone } from "./ui/types";
 
 // ---- the job and its result ---------------------------------------------------------------------------------------------------
 
-const STEP_TONE: Record<AddSongsJobStep["state"], Tone> = { running: "info", done: "success", failed: "danger", note: "idle" };
+const STEP_TONE: Record<AddSongsJobStep["state"], Tone> = { running: "info", done: "success", failed: "danger", skipped: "idle", note: "idle" };
 
 /** The steps of the job: one short word each in a chip, with a spinner, a check or a cross. What the step said is the hover text and the screen-reader text. */
 function StepChips({ steps, label }: { steps: AddSongsJobStep[]; label: string }) {
@@ -94,12 +94,14 @@ export function Result({ add, headingId }: { add: AddSongsController; headingId:
   const heading = resultHeading(report);
   const backup = backupName(report.backup);
   const counts = resultCounts(report);
+  const playlistRefused = report.outcome === "playlist_refused" || report.outcome === "playlist_failed";
   return (
     <section aria-labelledby={headingId} className="space-y-2" data-outcome={report.outcome} data-testid="add-songs-result">
       <h3 className={cx("font-semibold", HEADING_TONE[heading.tone] ?? "text-ink")} id={headingId} tabIndex={-1}><span aria-hidden="true">{heading.mark} </span>{heading.text}</h3>
-      <p className="sr-only" data-testid="add-songs-result-message">{report.message}</p>
+      <p aria-hidden={playlistRefused || undefined} className="sr-only" data-testid="add-songs-result-message">{report.message}</p>
       {report.outcome === "needs_library_open" && <SectionNotice tone="warning"><span data-testid="add-songs-open-library">{OPEN_LIBRARY_ONCE}</span></SectionNotice>}
-      {report.outcome === "playlist_refused" && report.songs.some((song) => song.code === "not_opened") && <SectionNotice tone="warning"><span data-testid="add-songs-not-opened">{report.message}</span></SectionNotice>}
+      {report.outcome === "screen_blocked" && <SectionNotice tone="warning"><span data-testid="add-songs-screen-blocked">{report.message}</span></SectionNotice>}
+      {playlistRefused && <SectionNotice tone="warning"><span data-testid={report.songs.some((song) => song.code === "not_opened") ? "add-songs-not-opened" : "add-songs-playlist-refused"}>{report.message}</span></SectionNotice>}
       {counts.includes("\u00B7") && <p className="text-sm tabular-nums text-ink-muted" data-testid="add-songs-counts">{counts}</p>}
       <ul aria-label="Result for each song" className="divide-y divide-dashed divide-edge-medium border-y border-edge-medium" data-testid="add-songs-result-songs">
         {report.songs.map((song) => {
@@ -113,6 +115,7 @@ export function Result({ add, headingId }: { add: AddSongsController; headingId:
             // ProPresenter says MultiTracks has not authorised the file: a warning beside the song, never a reason it was not added.
             song.warning ? <div className="flex flex-wrap items-start gap-x-3 gap-y-1" data-testid="add-songs-warning" key="warning"><StatusChip {...NOT_AUTHORISED} title={song.warning} /><span className="min-w-0 break-words text-sm text-ink-body">{song.warning}</span></div> : null,
             song.guesses.length > 0 ? <GuessNote guesses={song.guesses} key="guesses" title={song.title} /> : null,
+            <p className="break-words text-xs text-ink-muted" data-testid="add-songs-auto-presenter" key="auto-presenter">{autoPresenterWords(song.auto_presenter)}</p>,
           ].filter(Boolean);
           return (
             <StatusRow

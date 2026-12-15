@@ -442,6 +442,7 @@ const noSettings = () => undefined;
 
 export function Dashboard({
   capabilities = LOCAL_CAPABILITIES,
+  agentAccessEnabled = false,
   state,
   health,
   live,
@@ -505,6 +506,8 @@ export function Dashboard({
   updater,
 }: {
   capabilities?: AccessCapabilities;
+  /** Model context protocol access is drawn in the Backend configuration: LAN and desktop windows that may configure, never the phone. */
+  agentAccessEnabled?: boolean;
   state: ApplicationState;
   health: HealthResponse | null;
   live: boolean;
@@ -970,7 +973,6 @@ export function Dashboard({
         />
       </header>
 
-
       {canConfigure && updater && (
         <UpdateDialog
           onCancel={updater.cancelConfirmation}
@@ -1190,6 +1192,7 @@ export function Dashboard({
         )}
           {shown === "backend" && (
           <BackendSetupPanel
+            agentAccess={agentAccessEnabled && activeConnection === "backend"}
             onDirtyChange={setPanelDirty}
             error={settingsError}
             onRetryLoad={retryLoads}

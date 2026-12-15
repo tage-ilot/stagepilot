@@ -26,6 +26,8 @@ pub mod fake;
 pub mod folder_scope;
 pub mod helper;
 pub mod local;
+#[cfg(test)]
+pub(crate) mod log_capture;
 pub mod paths;
 pub mod protobuf;
 pub mod screen;
@@ -118,9 +120,22 @@ pub struct ScreenAdd {
     /// the Add to menu are chosen by this, and only when the menu has exactly that many.
     pub playlist_index: u32,
     pub playlists: u32,
+    /// How many libraries ProPresenter lists: Add to holds them before the playlists, so the playlist's entry is that many
+    /// arrow-key presses down (the library that is open is greyed out and skipped).
+    #[serde(default)]
+    pub libraries: u32,
     /// The item that stays just above the song once it is moved (the last item of the section it goes in); `None` leaves it at
     /// the end of the playlist, where ProPresenter puts it.
     pub after: Option<String>,
+}
+
+/// One row of a playlist that is selected on ProPresenter's screen with a single click (it is not shown, not triggered).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenSelect {
+    /// The playlist's name (its row in the sidebar is clicked first when the item's row is not on screen).
+    pub playlist: String,
+    /// The item's row, as ProPresenter lists it in the playlist (the file's name without `.pro`).
+    pub item: String,
 }
 
 /// What `select_library` did.
@@ -203,6 +218,10 @@ impl LinkError {
             Self::HashMismatch => {
                 "The file arrived changed (its checksum does not match). Nothing was added."
                     .to_string()
+            }
+            // The add that was too slow says so in its own sentence (see `screen::slow_words`), not as a step that stopped.
+            Self::Screen { message, .. } if message.starts_with(screen::SLOW_WORDS) => {
+                message.clone()
             }
             Self::Screen { step, message } => {
                 format!("The import stopped at the step \"{step}\": {message}")
@@ -300,11 +319,37 @@ pub trait ProPresenterHost: Send + Sync {
 
     /// Adds `request.item` of the library `request.library` to the playlist through ProPresenter's OWN screen (right-click, Add to,
     /// the playlist) and moves it after `request.after` by dragging its row. macOS only. For a copy ProPresenter lists but has
-    /// not opened, which its API refuses in a playlist. The caller reads the playlist back to see what happened.
-    async fn playlist_add_by_screen(&self, _request: &ScreenAdd) -> Result<(), LinkError> {
+    /// not opened, which its API refuses in a playlist. The caller reads the playlist back to see what happened. `Ok(Some(why))`:
+    /// the song was added but the screen script could not move it, and says why.
+    async fn playlist_add_by_screen(
+        &self,
+        _request: &ScreenAdd,
+    ) -> Result<Option<String>, LinkError> {
         Err(LinkError::CannotImport(
             "This ProPresenter computer cannot add a song to a playlist on screen from here."
                 .into(),
+        ))
+    }
+
+    /// Only the move of `playlist_add_by_screen`, for a song that is already in the playlist: the playlist is selected again and the
+    /// row dragged after `request.after`. Nothing is added. A computer that cannot do it (an older helper or Companion) refuses,
+    /// so a song is never added twice.
+    async fn playlist_move_by_screen(
+        &self,
+        _request: &ScreenAdd,
+    ) -> Result<Option<String>, LinkError> {
+        Err(LinkError::CannotImport(
+            "This ProPresenter computer cannot move a song in a playlist on screen from here."
+                .into(),
+        ))
+    }
+
+    /// Selects ONE row of a playlist on screen with a single mouse click (never a double click, never Return or Space: nothing is
+    /// shown or triggered). A computer that cannot (not a Mac, an older helper or Companion) refuses with `CannotImport`, and nothing
+    /// was clicked. The caller checks that the click took (`GET /v1/playlist/focused`).
+    async fn select_item_by_screen(&self, _request: &ScreenSelect) -> Result<(), LinkError> {
+        Err(LinkError::CannotImport(
+            "This ProPresenter computer cannot select a playlist row on screen from here.".into(),
         ))
     }
 

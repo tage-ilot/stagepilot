@@ -11,6 +11,28 @@ use tower::ServiceExt;
 use tracing::Level;
 
 #[tokio::test]
+async fn agent_error_log_omits_untrusted_tool_path() {
+    let logs = support::Capture::start();
+    let app = Router::new()
+        .route(
+            "/api/v1/agent/tools/{name}",
+            post(|| async { StatusCode::INTERNAL_SERVER_ERROR }),
+        )
+        .layer(middleware::from_fn(log_server_errors));
+    let canary = "fixture-only-path-canary";
+    let request = Request::post(format!("/api/v1/agent/tools/{canary}"))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        app.oneshot(request).await.unwrap().status(),
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    let warnings = logs.at(Level::WARN);
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains("/api/v1/agent/...") && !warnings[0].contains(canary));
+}
+
+#[tokio::test]
 async fn a_500_is_logged_with_method_and_path_only() {
     let logs = support::Capture::start();
     let app = Router::new()

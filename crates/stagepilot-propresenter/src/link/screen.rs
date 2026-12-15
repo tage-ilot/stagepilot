@@ -8,8 +8,9 @@
 //! Nothing here could be proven without a Mac running ProPresenter: the control names are those seen on ProPresenter 19.0.1
 //! (see `docs/propresenter.md`).
 
-use super::{ImportRequest, LinkError, ScreenAdd, SelectOutcome};
+use super::{ImportRequest, LinkError, ScreenAdd, ScreenSelect, SelectOutcome};
 use async_trait::async_trait;
+use stagepilot_core::permissions;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -18,20 +19,76 @@ pub const CHECK_ACCESS: &str = include_str!("../../assets/gui/check_access.apple
 pub const IMPORT_SONG: &str = include_str!("../../assets/gui/import_song.applescript");
 pub const SELECT_LIBRARY: &str = include_str!("../../assets/gui/select_library.applescript");
 pub const CLICK_SWIFT: &str = include_str!("../../assets/gui/click.swift");
-pub const PLAYLIST_ADD: &str = include_str!("../../assets/gui/playlist_add.applescript");
+pub const LOCAL_PLAYLIST_ADD: &str = include_str!("../../assets/gui/playlist_add.applescript");
+// The parity test in the untouched helper_assets.rs checks the signed helper's copy, not the local script.
+// Keep this reference in assets/gui so Git preserves its bytes on Windows. Remove it and check the app script
+// again when the helper is next signed.
+#[cfg(test)]
+pub(crate) const PLAYLIST_ADD: &str =
+    include_str!("../../assets/gui/playlist_add_helper_0_1_7.applescript");
 pub const DRAG_SWIFT: &str = include_str!("../../assets/gui/drag.swift");
+pub const RCLICK_SWIFT: &str = include_str!("../../assets/gui/rclick.swift");
+pub const SCROLL_SWIFT: &str = include_str!("../../assets/gui/scroll.swift");
+pub const SELECT_ITEM: &str = include_str!("../../assets/gui/select_item.applescript");
 
 /// Why a song cannot be imported on a computer that is not a Mac.
 pub const NOT_A_MAC: &str = "Importing a song needs a Mac; this computer is not one.";
-/// Why not, when macOS has not allowed StagePilot to control other programs.
-pub const NO_ACCESS: &str =
-    "Allow StagePilot in System Settings > Privacy & Security > Accessibility, then try again.";
+/// Why not, when macOS does not honour StagePilot's Accessibility grant. The first update to a Developer ID build leaves the old
+/// self-signed grant in the list with its switch on, but macOS no longer matches it to the app ("Failed to match existing code
+/// requirement"). StagePilot asks macOS itself (BUILD-18): the person answers the macOS prompt and switches StagePilot on.
+pub const NO_ACCESS: &str = "macOS does not trust StagePilot for Accessibility (after an update this happens even while its switch looks on). Press Ask macOS to allow it in the Presenter Link card, answer the macOS prompt, then switch StagePilot on in the pane that opens.";
+/// Why not, when macOS did not let StagePilot ask System Events anything.
+pub const NO_AUTOMATION: &str = "macOS did not let StagePilot control System Events. Open Privacy & Security > Automation, switch on System Events under StagePilot (if it is not there, remove StagePilot from Accessibility and add it again), then check again.";
+/// Why not, when the check got no answer: macOS is most likely asking the person.
+pub const ACCESS_ASKING: &str =
+    "macOS did not answer in time; it may be asking for permission. Answer it, then check again.";
+/// The page of System Settings where the Accessibility list is.
+pub const ACCESSIBILITY_SETTINGS_URL: &str =
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility";
 
 const OSASCRIPT: &str = "/usr/bin/osascript";
 const ACCESS_RECHECK: Duration = Duration::from_secs(30);
+/// A "no" is asked again after this, so Check again and a fixed setting are seen at once.
+const ACCESS_RECHECK_AFTER_NO: Duration = Duration::from_secs(2);
 /// The import types the number one digit at a time and may read the result again (up to 3 times 4 s), so it needs more than a few seconds.
 const IMPORT_TIMEOUT: Duration = Duration::from_secs(150);
-const PLAYLIST_ADD_TIMEOUT: Duration = Duration::from_secs(90);
+/// How long StagePilot waits for the local playlist script (and for the drag program), in seconds.
+pub const PLAYLIST_ADD_LIMIT_S: u64 = 300;
+/// The local script's cooperative work deadline. Before returning `ERR|slow|<stage>` it attempts guarded menu cleanup.
+pub const PLAYLIST_ADD_SELF_STOP_S: u64 = 240;
+const PLAYLIST_ADD_TIMEOUT: Duration = Duration::from_secs(PLAYLIST_ADD_LIMIT_S);
+/// The first words of every sentence that says the add was too slow (from the script's own stop, the limit, the helper or the
+/// Companion): the job and the song's result are told by them, and `is_slow` finds them.
+pub const SLOW_WORDS: &str = "ProPresenter's screen was too slow";
+/// What `ERR|slow|<where it was>` says in the job: the limit, the second the script stopped itself, and where it had got to (the
+/// script's own words, which never hold a name from the screen).
+pub fn slow_words(reached: &str) -> String {
+    let reached: String = reached
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(160)
+        .collect();
+    let reached = if reached.is_empty() {
+        "working".to_string()
+    } else {
+        reached
+    };
+    format!(
+        "{SLOW_WORDS}: the on-screen add may take up to {PLAYLIST_ADD_LIMIT_S} seconds, and it stopped itself after {PLAYLIST_ADD_SELF_STOP_S} seconds while {reached}. It tried to close any menu it had opened."
+    )
+}
+/// What the job says when the script did not answer at all within its limit (it was cut off).
+pub fn cut_off_words() -> String {
+    format!(
+        "{SLOW_WORDS}: the on-screen add did not finish within {PLAYLIST_ADD_LIMIT_S} seconds and was stopped. A right-click menu may still be open in ProPresenter; press Esc there before trying again."
+    )
+}
+/// Whether an error is the add being too slow (it is not a refusal: the playlist is read back to see whether the song went in).
+pub fn is_slow(error: &LinkError) -> bool {
+    matches!(error, LinkError::Screen { message, .. } | LinkError::Timeout(message) if message.starts_with(SLOW_WORDS))
+}
+const SELECT_ITEM_TIMEOUT: Duration = Duration::from_secs(150);
 
 /// What the screen can do. The product uses [`MacScreen`]; tests use a stand-in.
 #[async_trait]
@@ -55,9 +112,25 @@ pub trait Screen: Send + Sync {
         .await
     }
     /// Adds a song to a playlist through ProPresenter's own screen and moves its row (see `ProPresenterHost::playlist_add_by_screen`).
-    async fn playlist_add(&self, _request: &ScreenAdd) -> Result<(), LinkError> {
+    /// `Ok(None)`: it is in place; `Ok(Some(why))`: it was added but the script could not move it, and says why.
+    async fn playlist_add(&self, _request: &ScreenAdd) -> Result<Option<String>, LinkError> {
         Err(LinkError::CannotImport(
             "Adding a song to a playlist on screen is not possible from here.".into(),
+        ))
+    }
+    /// Only moves a song that is already in the playlist (the playlist is selected again first), the way `playlist_add` does after
+    /// it has added it. A separate job so that a Companion that does not know it refuses it instead of adding the song again.
+    async fn playlist_move(&self, _request: &ScreenAdd) -> Result<Option<String>, LinkError> {
+        Err(LinkError::CannotImport(
+            "Moving a song in a playlist on screen is not possible from here.".into(),
+        ))
+    }
+    /// Selects ONE row of a playlist with one single mouse click (nothing is shown or triggered). `Ok` means the click was made, not
+    /// that ProPresenter took it: the caller reads `GET /v1/playlist/focused` for that. A screen that cannot (not a Mac, a Companion
+    /// that does not know the job) refuses with `CannotImport` and nothing was clicked.
+    async fn select_item(&self, _request: &ScreenSelect) -> Result<(), LinkError> {
+        Err(LinkError::CannotImport(
+            "Selecting a playlist row on screen is not possible from here.".into(),
         ))
     }
     /// Best effort selection of a library row.
@@ -141,6 +214,129 @@ impl MacScreen {
         Ok(path)
     }
 
+    /// Before a screen step: when macOS does not honour StagePilot's Accessibility entry the step cannot work, so macOS is asked for
+    /// it once by itself (the first time in this run; the button asks whenever pressed) and the step says why it did not run.
+    async fn step_allowed(&self) -> Result<(), String> {
+        let Some(guard) = permissions::guard() else {
+            return Ok(());
+        };
+        if guard.trusted() {
+            return Ok(());
+        }
+        // The reset and the prompt are system calls that can take a moment: not on the async threads.
+        let _ = tokio::task::spawn_blocking(|| {
+            permissions::guard().and_then(|guard| guard.ask_for_screen_step())
+        })
+        .await;
+        Err(NO_ACCESS.to_string())
+    }
+
+    /// Brings ProPresenter to the front (best effort: the screen scripts check it again before every click).
+    async fn activate_propresenter(&self) {
+        let run = tokio::process::Command::new(OSASCRIPT)
+            // Also brings the window back when it was minimized (measured on the iMac: the window sat minimized, `activate` alone left
+            // it there, and every click landed on the desktop).
+            .args([
+                "-e",
+                "tell application \"ProPresenter\" to activate",
+                "-e",
+                "try",
+                "-e",
+                "tell application \"System Events\" to tell process \"ProPresenter\" to repeat with w in windows",
+                "-e",
+                "try",
+                "-e",
+                "set value of attribute \"AXMinimized\" of w to false",
+                "-e",
+                "end try",
+                "-e",
+                "end repeat",
+                "-e",
+                "end try",
+            ])
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .output();
+        let _ = tokio::time::timeout(Duration::from_secs(10), run).await;
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+    }
+
+    /// The playlist script (adds the song, or with `move_only` only moves it) and, when it asks for one, the drag.
+    async fn playlist_job(
+        &self,
+        request: &ScreenAdd,
+        move_only: bool,
+    ) -> Result<Option<String>, LinkError> {
+        if !cfg!(target_os = "macos") {
+            return Err(LinkError::CannotImport(NOT_A_MAC.to_string()));
+        }
+        self.step_allowed().await.map_err(LinkError::CannotImport)?;
+        // The script right-clicks, clicks and scrolls through these small programs, which sit beside it; it gets their folder.
+        self.script("rclick.swift", RCLICK_SWIFT)
+            .and_then(|_| self.script("click.swift", CLICK_SWIFT))
+            .and_then(|_| self.script("scroll.swift", SCROLL_SWIFT))
+            .map_err(|_| LinkError::Io("The screen programs could not be prepared.".into()))?;
+        let folder = format!("{}/", self.dir.display());
+        let args = playlist_add_args(request, &folder, move_only);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        // ProPresenter must be the front app before anything is clicked.
+        self.activate_propresenter().await;
+        let line = self
+            .run(
+                "playlist_add.applescript",
+                LOCAL_PLAYLIST_ADD,
+                &args,
+                PLAYLIST_ADD_TIMEOUT,
+            )
+            .await?;
+        match parse_playlist_add_answer(&line)? {
+            AddAnswer::Added(why) => Ok(why),
+            AddAnswer::Drag(drag) => {
+                let script = self
+                    .script("drag.swift", DRAG_SWIFT)
+                    .map_err(|_| LinkError::Io("The drag program could not be prepared.".into()))?;
+                let started = Instant::now();
+                let run = tokio::process::Command::new("/usr/bin/xcrun")
+                    .arg("swift")
+                    .arg(script)
+                    .args(drag.args())
+                    .stdin(std::process::Stdio::null())
+                    .kill_on_drop(true)
+                    .output();
+                match tokio::time::timeout(PLAYLIST_ADD_TIMEOUT, run).await {
+                    // A success exit only means the mouse events were posted: where the row ended up is the read-back's to say. The
+                    // program says where the pointer was when it let go; when that is not the place asked for, the job says so.
+                    Ok(Ok(output)) if output.status.success() => {
+                        let said = String::from_utf8_lossy(&output.stdout);
+                        let report = parse_drag_output(&said, drag.to);
+                        log_screen_step("drag.swift", &report.words(drag), started.elapsed());
+                        Ok(report.not_where_asked(drag))
+                    }
+                    Ok(Ok(output)) if output.status.code() == Some(NOT_TRUSTED_EXIT) => {
+                        log_screen_step(
+                            "drag.swift",
+                            "macOS does not trust StagePilot (exit 3)",
+                            started.elapsed(),
+                        );
+                        Err(LinkError::CannotImport(NO_ACCESS.to_string()))
+                    }
+                    other => {
+                        let why = match &other {
+                            Ok(Ok(output)) => format!("failed, exit {:?}", output.status.code()),
+                            Ok(Err(_)) => "could not be started".to_string(),
+                            Err(_) => "no answer in time (timeout)".to_string(),
+                        };
+                        log_screen_step("drag.swift", &why, started.elapsed());
+                        Err(LinkError::Screen {
+                            step: "move the song".into(),
+                            message: "The song's row could not be dragged to its place.".into(),
+                        })
+                    }
+                }
+            }
+        }
+    }
+
     /// The last line osascript printed.
     async fn run(
         &self,
@@ -149,6 +345,7 @@ impl MacScreen {
         args: &[&str],
         limit: Duration,
     ) -> Result<String, LinkError> {
+        let started = Instant::now();
         let path = self
             .script(name, text)
             .map_err(|_| LinkError::Io("The screen scripts could not be written.".into()))?;
@@ -160,29 +357,38 @@ impl MacScreen {
             .output();
         let output = match tokio::time::timeout(limit, child).await {
             Err(_) => {
-                return Err(LinkError::Timeout(
-                    "ProPresenter did not answer on screen in time.".into(),
-                ))
+                log_screen_step(name, "no answer in time (timeout)", started.elapsed());
+                // The add says how long it may take and that it was too slow; the other steps keep their words.
+                return Err(LinkError::Timeout(if name == "playlist_add.applescript" {
+                    cut_off_words()
+                } else {
+                    "ProPresenter did not answer on screen in time.".into()
+                }));
             }
             Ok(Err(_)) => {
+                log_screen_step(name, "could not be started", started.elapsed());
                 return Err(LinkError::Io(
                     "The screen scripts could not be started on this computer.".into(),
-                ))
+                ));
             }
             Ok(Ok(output)) => output,
         };
         let stdout = String::from_utf8_lossy(&output.stdout);
-        if let Some(line) = stdout.lines().rev().find(|line| !line.trim().is_empty()) {
-            return Ok(line.trim().to_string());
-        }
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if ["assistive", "not allowed", "-25211", "-1719"]
-            .iter()
-            .any(|needle| stderr.contains(needle))
-        {
-            return Ok(format!("ERR|check|{NO_ACCESS}"));
-        }
-        Ok("ERR|run|The screen script stopped without an answer.".to_string())
+        let answer = if let Some(line) = stdout.lines().rev().find(|line| !line.trim().is_empty()) {
+            line.trim().to_string()
+        } else {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            if ["assistive", "not allowed", "-25211", "-1719"]
+                .iter()
+                .any(|needle| stderr.contains(needle))
+            {
+                "ERR|accessibility|macOS refused the screen script.".to_string()
+            } else {
+                "ERR|run|The screen script stopped without an answer.".to_string()
+            }
+        };
+        log_screen_step(name, &answer, started.elapsed());
+        Ok(answer)
     }
 }
 
@@ -192,13 +398,23 @@ impl Screen for MacScreen {
         if !cfg!(target_os = "macos") {
             return (false, Some(NOT_A_MAC.to_string()));
         }
+        // StagePilot's own answer first (inside the app): macOS does not honour the entry, so no script can work, and it is not
+        // remembered below: the minute the person allows it, the next look says so.
+        if permissions::guard().is_some_and(|guard| !guard.trusted()) {
+            return (false, Some(NO_ACCESS.to_string()));
+        }
         if let Some((at, ok, why)) = self
             .access
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone()
         {
-            if at.elapsed() < ACCESS_RECHECK {
+            let keep = if ok {
+                ACCESS_RECHECK
+            } else {
+                ACCESS_RECHECK_AFTER_NO
+            };
+            if at.elapsed() < keep {
                 return (ok, why);
             }
         }
@@ -210,8 +426,12 @@ impl Screen for MacScreen {
                 Duration::from_secs(10),
             )
             .await;
-        let ok = asked.as_ref().is_ok_and(|line| line.starts_with("OK"));
-        let why = (!ok).then(|| NO_ACCESS.to_string());
+        let why = match &asked {
+            Ok(line) => access_problem(line),
+            Err(LinkError::Timeout(_)) => Some(ACCESS_ASKING.to_string()),
+            Err(_) => Some(NO_ACCESS.to_string()),
+        };
+        let ok = why.is_none();
         // A check that got no answer (macOS may be asking the person) is not remembered as "not allowed": it is asked again.
         if !matches!(asked, Err(LinkError::Timeout(_))) {
             *self.access.lock().unwrap_or_else(|p| p.into_inner()) =
@@ -237,8 +457,13 @@ impl Screen for MacScreen {
     }
 
     async fn import_request(&self, request: &ImportRequest) -> Result<(), LinkError> {
+        self.step_allowed().await.map_err(LinkError::CannotImport)?;
         let args = import_args(request);
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        // ProPresenter's Search panel only appears while ProPresenter is the active app (rig, 2026-12-08: the panel did not open with
+        // Finder in front). The add and the select steps bring it forward (BUILD-20, #449); the import did not, so it must too. The
+        // script makes it the front app itself again and says so when it cannot.
+        self.activate_propresenter().await;
         let line = self
             .run(
                 "import_song.applescript",
@@ -250,42 +475,37 @@ impl Screen for MacScreen {
         parse_import_answer(&line)
     }
 
-    async fn playlist_add(&self, request: &ScreenAdd) -> Result<(), LinkError> {
+    async fn playlist_add(&self, request: &ScreenAdd) -> Result<Option<String>, LinkError> {
+        self.playlist_job(request, false).await
+    }
+
+    async fn playlist_move(&self, request: &ScreenAdd) -> Result<Option<String>, LinkError> {
+        self.playlist_job(request, true).await
+    }
+
+    async fn select_item(&self, request: &ScreenSelect) -> Result<(), LinkError> {
         if !cfg!(target_os = "macos") {
             return Err(LinkError::CannotImport(NOT_A_MAC.to_string()));
         }
-        let args = playlist_add_args(request);
+        self.step_allowed().await.map_err(LinkError::CannotImport)?;
+        // The script makes its click through click.swift and scrolls lists through scroll.swift, which sit beside it.
+        self.script("click.swift", CLICK_SWIFT)
+            .and_then(|_| self.script("scroll.swift", SCROLL_SWIFT))
+            .map_err(|_| LinkError::Io("The screen programs could not be prepared.".into()))?;
+        let folder = format!("{}/", self.dir.display());
+        let args = select_item_args(request, &folder);
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        // ProPresenter must be the front app before anything is clicked.
+        self.activate_propresenter().await;
         let line = self
             .run(
-                "playlist_add.applescript",
-                PLAYLIST_ADD,
+                "select_item.applescript",
+                SELECT_ITEM,
                 &args,
-                PLAYLIST_ADD_TIMEOUT,
+                SELECT_ITEM_TIMEOUT,
             )
             .await?;
-        match parse_playlist_add_answer(&line)? {
-            None => Ok(()),
-            Some(drag) => {
-                let script = self
-                    .script("drag.swift", DRAG_SWIFT)
-                    .map_err(|_| LinkError::Io("The drag program could not be prepared.".into()))?;
-                let run = tokio::process::Command::new("/usr/bin/xcrun")
-                    .arg("swift")
-                    .arg(script)
-                    .args(drag.args())
-                    .stdin(std::process::Stdio::null())
-                    .kill_on_drop(true)
-                    .output();
-                match tokio::time::timeout(PLAYLIST_ADD_TIMEOUT, run).await {
-                    Ok(Ok(output)) if output.status.success() => Ok(()),
-                    _ => Err(LinkError::Screen {
-                        step: "move the song".into(),
-                        message: "The song's row could not be dragged to its place.".into(),
-                    }),
-                }
-            }
-        }
+        parse_select_answer(&line)
     }
 
     async fn locked(&self) -> Option<bool> {
@@ -312,11 +532,17 @@ impl Screen for MacScreen {
             tried: false,
             detail: Some(detail.to_string()),
         };
+        if let Err(why) = self.step_allowed().await {
+            return untried(&why);
+        }
         let (ok, why) = self.access().await;
         if !ok {
             return untried(&why.unwrap_or_default());
         }
-        let Ok(line) = self
+        // The click lands on whatever is on top of the library row: ProPresenter must be the front app first (measured on the
+        // iMac: with StagePilot's own window on top the click hit StagePilot and the library was never selected).
+        self.activate_propresenter().await;
+        let line = match self
             .run(
                 "select_library.applescript",
                 SELECT_LIBRARY,
@@ -324,15 +550,22 @@ impl Screen for MacScreen {
                 Duration::from_secs(30),
             )
             .await
-        else {
-            return untried("The library row could not be looked for.");
+        {
+            Ok(line) => line,
+            Err(error) => {
+                return untried(&format!(
+                    "The library row could not be looked for: {}",
+                    error.words()
+                ))
+            }
         };
         let Some((x, y)) = parse_found(&line) else {
-            return untried("The library row was not found on screen.");
+            return untried(&not_found_detail(&line));
         };
         let Ok(click) = self.script("click.swift", CLICK_SWIFT) else {
             return untried("The click could not be prepared.");
         };
+        let started = Instant::now();
         let run = tokio::process::Command::new("/usr/bin/xcrun")
             .arg("swift")
             .arg(click)
@@ -342,13 +575,80 @@ impl Screen for MacScreen {
             .kill_on_drop(true)
             .output();
         match tokio::time::timeout(Duration::from_secs(90), run).await {
-            Ok(Ok(output)) if output.status.success() => SelectOutcome {
-                tried: true,
-                detail: None,
-            },
-            _ => untried("The click could not be made."),
+            Ok(Ok(output)) if output.status.success() => {
+                log_screen_step(
+                    "click.swift",
+                    &format!("clicked the library row at {x},{y}"),
+                    started.elapsed(),
+                );
+                SelectOutcome {
+                    tried: true,
+                    detail: None,
+                }
+            }
+            Ok(Ok(output)) => {
+                log_screen_step(
+                    "click.swift",
+                    &format!("failed, exit {:?}", output.status.code()),
+                    started.elapsed(),
+                );
+                untried(&click_detail(output.status.code()))
+            }
+            _ => {
+                log_screen_step("click.swift", "could not be made", started.elapsed());
+                untried("The click could not be made.")
+            }
         }
     }
+}
+
+/// What `click.swift` and `drag.swift` exit with when macOS does not trust the app that runs them (`AXIsProcessTrusted` is false).
+pub const NOT_TRUSTED_EXIT: i32 = 3;
+
+/// Why the click could not be made, from the click program's exit code.
+pub fn click_detail(code: Option<i32>) -> String {
+    if code == Some(NOT_TRUSTED_EXIT) {
+        NO_ACCESS.to_string()
+    } else {
+        "The click could not be made.".to_string()
+    }
+}
+
+/// Why the library row was not found, from what `select_library.applescript` printed (`ERR|<step>|<why>`): the real reason, in
+/// words, never only "not found".
+pub fn not_found_detail(line: &str) -> String {
+    match line.strip_prefix("ERR|") {
+        Some(rest) => {
+            let (step, message) = rest.split_once('|').unwrap_or((rest, ""));
+            match step {
+                "check" | "accessibility" => NO_ACCESS.to_string(),
+                "automation" => NO_AUTOMATION.to_string(),
+                _ => format!(
+                    "The library row was not found on screen (step \"{}\": {}).",
+                    step.chars().take(80).collect::<String>(),
+                    message.trim().chars().take(300).collect::<String>()
+                ),
+            }
+        }
+        None => "The library row was not found on screen.".to_string(),
+    }
+}
+
+/// What `check_access.applescript` printed, as the reason the screen cannot be driven (`None`: it can).
+pub fn access_problem(line: &str) -> Option<String> {
+    if line == "OK" || line.starts_with("OK|") {
+        return None;
+    }
+    let step = line
+        .strip_prefix("ERR|")
+        .map(|rest| rest.split('|').next().unwrap_or_default());
+    Some(
+        match step {
+            Some("automation") => NO_AUTOMATION,
+            _ => NO_ACCESS,
+        }
+        .to_string(),
+    )
 }
 
 /// The arguments of `import_song.applescript`: the number, the name, the playlist (empty for none), the song's title (empty:
@@ -367,16 +667,75 @@ pub fn import_args(request: &ImportRequest) -> Vec<String> {
 }
 
 /// The arguments of `playlist_add.applescript`: the library, the song's row, the playlist, its place among the playlists, how many
-/// playlists there are, and the item the song goes after (empty: it stays at the end).
-pub fn playlist_add_args(request: &ScreenAdd) -> Vec<String> {
-    vec![
+/// playlists there are, the item the song goes after (empty: it stays at the end), the folder of the screen programs (with a
+/// trailing slash), how many libraries ProPresenter lists (the Add to list holds them before the playlists) and, for a song that is
+/// already in the playlist, `move`: only its place is worked out.
+pub fn playlist_add_args(request: &ScreenAdd, programs: &str, move_only: bool) -> Vec<String> {
+    let mut args = vec![
         request.library.clone(),
         request.item.clone(),
         request.playlist.clone(),
         request.playlist_index.to_string(),
         request.playlists.to_string(),
         request.after.clone().unwrap_or_default(),
+        programs.to_string(),
+        request.libraries.to_string(),
+    ];
+    if move_only {
+        args.push("move".to_string());
+    }
+    args
+}
+
+/// The arguments of `select_item.applescript`: the playlist, the song's row and the folder of the screen programs (with a trailing
+/// slash).
+pub fn select_item_args(request: &ScreenSelect, programs: &str) -> Vec<String> {
+    vec![
+        request.playlist.clone(),
+        request.item.clone(),
+        programs.to_string(),
     ]
+}
+
+/// `select_item.applescript`'s answer: `SELECTED|x|y` (the row was clicked once) or `ERR|<step>|<why>`. A refusal by macOS is
+/// `CannotImport` (nothing was clicked, and it will not work on a second try either); any other `ERR` is a screen error.
+pub fn parse_select_answer(line: &str) -> Result<(), LinkError> {
+    if let Some(rest) = line.strip_prefix("SELECTED|") {
+        let mut parts = rest.split('|');
+        let point = (
+            parts.next().and_then(|n| n.parse::<i64>().ok()),
+            parts.next().and_then(|n| n.parse::<i64>().ok()),
+        );
+        if parts.next().is_none()
+            && matches!(point, (Some(x), Some(y)) if (0..20_000).contains(&x) && (0..20_000).contains(&y))
+        {
+            return Ok(());
+        }
+    }
+    // A click program that macOS does not trust prints `not trusted` and exits 3: the script's error carries those words.
+    if line.starts_with("ERR|") && line.contains("not trusted") {
+        return Err(LinkError::CannotImport(NO_ACCESS.to_string()));
+    }
+    parse_import_answer(line)?;
+    Err(LinkError::Screen {
+        step: "answer".into(),
+        message: "The screen script gave an answer that was not understood.".into(),
+    })
+}
+
+/// What `select_item.applescript` says when it finds no standard window named "ProPresenter" (BUILD-22A). The same words are the
+/// script's own, so a change in one must show in the other (a test reads both).
+pub const NO_MAIN_WINDOW: &str = "ProPresenter's main window was not found";
+
+/// An extra, plain line for the note when the select step failed because the main window could not be found. It asks for nothing
+/// the note does not already ask for.
+pub fn main_window_words(error: &LinkError) -> Option<&'static str> {
+    match error {
+        LinkError::Screen { message, .. } if message.contains(NO_MAIN_WINDOW) => Some(
+            "StagePilot could not find ProPresenter's main window among its windows, so it clicked nothing.",
+        ),
+        _ => None,
+    }
 }
 
 /// The two points of the drag `playlist_add.applescript` asks for (`DRAG|x1|y1|x2|y2`).
@@ -398,22 +757,47 @@ impl Drag {
     }
 }
 
+/// What `playlist_add.applescript` answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AddAnswer {
+    /// The song is in the playlist and nothing is to be dragged; `Some` says why the script could not move it.
+    Added(Option<String>),
+    /// The song's row must now be dragged.
+    Drag(Drag),
+}
+
 /// `playlist_add.applescript`'s answer: `ADDED` (the song is where it should be), `DRAG|x1|y1|x2|y2` (the song's row must now be
 /// dragged from the first point to the second) or `ERR|<step>|<why>`.
-pub fn parse_playlist_add_answer(line: &str) -> Result<Option<Drag>, LinkError> {
-    if line == "ADDED" || line.starts_with("ADDED|") {
-        return Ok(None);
+pub fn parse_playlist_add_answer(line: &str) -> Result<AddAnswer, LinkError> {
+    if line == "ADDED" {
+        return Ok(AddAnswer::Added(None));
+    }
+    if let Some(why) = line.strip_prefix("ADDED|") {
+        // The song is in the playlist; the script says why it could not move it. Kept, never dropped.
+        let why: String = why.trim().chars().take(300).collect();
+        return Ok(AddAnswer::Added((!why.is_empty()).then_some(why)));
     }
     if let Some(rest) = line.strip_prefix("DRAG|") {
         let numbers: Option<Vec<i64>> = rest.split('|').map(|n| n.parse().ok()).collect();
         if let Some([x1, y1, x2, y2]) = numbers.as_deref() {
             if [x1, y1, x2, y2].iter().all(|n| (0..20_000).contains(*n)) {
-                return Ok(Some(Drag {
+                return Ok(AddAnswer::Drag(Drag {
                     from: (*x1, *y1),
                     to: (*x2, *y2),
                 }));
             }
         }
+    }
+    // The local script reached its work deadline. Keep the stage and describe cleanup as best effort.
+    if let Some(reached) = line.strip_prefix("ERR|slow|") {
+        return Err(LinkError::Screen {
+            step: "slow".into(),
+            message: slow_words(reached),
+        });
+    }
+    // The scroll program that sits beside the script prints `not trusted` and exits 3 when macOS does not trust the app: nothing was done.
+    if line.starts_with("ERR|") && line.contains("not trusted") {
+        return Err(LinkError::CannotImport(NO_ACCESS.to_string()));
     }
     parse_import_answer(line)?;
     Err(LinkError::Screen {
@@ -429,8 +813,11 @@ pub fn parse_import_answer(line: &str) -> Result<(), LinkError> {
     }
     if let Some(rest) = line.strip_prefix("ERR|") {
         let (step, message) = rest.split_once('|').unwrap_or((rest, ""));
-        if step == "check" {
+        if step == "check" || step == "accessibility" {
             return Err(LinkError::CannotImport(NO_ACCESS.to_string()));
+        }
+        if step == "automation" {
+            return Err(LinkError::CannotImport(NO_AUTOMATION.to_string()));
         }
         return Err(LinkError::Screen {
             step: step.chars().take(80).collect(),
@@ -451,6 +838,87 @@ pub fn screen_is_locked(ioreg: &str) -> bool {
         line.contains("\"CGSSessionScreenIsLocked\"=Yes")
             || line.contains("\"CGSSessionScreenIsLocked\"=true")
     })
+}
+
+/// The name the backend log gives every screen step.
+pub const SCREEN_STEP_LOG: &str = "presenter_link_screen_step";
+
+/// An answer as it goes in the log: one line of at most 300 characters, control characters shown as `?`. The arguments of a step (a
+/// song's name, a playlist) may be in an answer; nothing secret ever is (the helper's key is never an argument of a screen step).
+pub fn loggable(answer: &str) -> String {
+    let mut out: String = answer
+        .chars()
+        .take(300)
+        .map(|c| if c.is_control() { '?' } else { c })
+        .collect();
+    if answer.chars().count() > 300 {
+        out.push_str("...");
+    }
+    out
+}
+
+/// Writes one screen step to the backend log at info level: the step (the script or program), what it answered and how long it took.
+/// Every step of every screen job goes through here, so a failed run can be read afterwards (the 12/2 run left nothing).
+pub fn log_screen_step(step: &str, answer: &str, elapsed: Duration) {
+    let elapsed_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
+    tracing::info!(
+        step = %step,
+        answer = %loggable(answer),
+        elapsed_ms,
+        "{}",
+        SCREEN_STEP_LOG
+    );
+}
+
+/// What `drag.swift` printed: where the pointer was when it let go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DragReport {
+    /// The place the row was dropped, as the program reported it (`None`: it did not say).
+    pub dropped: Option<(i64, i64)>,
+}
+
+/// Pixels the pointer may differ from the asked-for point and still count as dropped there.
+const DROP_SLACK: i64 = 4;
+
+/// The `dropped X Y` the program ends its line with (`dragged X1 Y1 X2 Y2 dropped X Y`).
+pub fn parse_drag_output(output: &str, _asked: (i64, i64)) -> DragReport {
+    let dropped = output.lines().rev().find_map(|line| {
+        let mut words = line.split_whitespace().skip_while(|w| *w != "dropped");
+        words.next()?;
+        let x = words.next()?.parse::<f64>().ok()?;
+        let y = words.next()?.parse::<f64>().ok()?;
+        (x.is_finite() && y.is_finite()).then_some((x.round() as i64, y.round() as i64))
+    });
+    DragReport { dropped }
+}
+
+impl DragReport {
+    /// One line for the log: where the drag went and where it ended.
+    pub fn words(&self, asked: Drag) -> String {
+        match self.dropped {
+            Some((x, y)) => format!(
+                "dragged {},{} to {},{}; dropped at {x},{y}",
+                asked.from.0, asked.from.1, asked.to.0, asked.to.1
+            ),
+            None => format!(
+                "dragged {},{} to {},{}; the program did not say where it dropped",
+                asked.from.0, asked.from.1, asked.to.0, asked.to.1
+            ),
+        }
+    }
+
+    /// `Some` (to be told in the job) when the pointer let go somewhere other than the place asked for: the drag cannot have worked.
+    /// A drop where it was asked proves nothing either: only the playlist read back says where the song is.
+    pub fn not_where_asked(&self, asked: Drag) -> Option<String> {
+        let (x, y) = self.dropped?;
+        let near = |a: i64, b: i64| (a - b).abs() <= DROP_SLACK;
+        (!near(x, asked.to.0) || !near(y, asked.to.1)).then(|| {
+            format!(
+                "The drag let go at {x},{y}, not at {},{} where the song's row had to go.",
+                asked.to.0, asked.to.1
+            )
+        })
+    }
 }
 
 /// `FOUND|x|y` as two whole numbers.
@@ -483,6 +951,346 @@ mod tests {
         ));
         assert!(!screen.select_library("Playback").await.tried);
         assert_eq!(screen.locked().await, None);
+    }
+
+    /// The script's contract (BUILD-20): a Search panel left open after a refusal blocks the next import, so EVERY error exit of
+    /// `import_song.applescript` must run the cleanup first. The script has one handler for all of them, so this reads the script:
+    /// the whole of `run` after the argument check is inside one `try`, the only `ERR|` answer is the handler's, and that handler
+    /// closes the panel before it answers.
+    #[test]
+    fn every_error_exit_of_the_import_script_runs_the_cleanup() {
+        let script = IMPORT_SONG;
+        let run_at = script
+            .find("on run argv")
+            .expect("the script has a run handler");
+        let run = &script[run_at..script.find("end run").expect("run ends")];
+        // The try opens before anything can fail (the argument check is the first thing in it).
+        let try_at = run.find("\ttry\n").expect("run has a try");
+        let first_error = run.find("error \"").expect("run can stop with an error");
+        assert!(try_at < first_error, "an error is raised outside the try");
+        assert!(
+            run[..try_at].lines().all(|l| l.trim().is_empty()
+                || l.trim_start().starts_with("on run")
+                || l.trim_start().starts_with("set ")),
+            "something other than two variables comes before the try"
+        );
+        // One handler, at the end, answering ERR.
+        assert_eq!(run.matches("\ton error msg").count(), 1);
+        assert_eq!(
+            run.matches("ERR|").count(),
+            1,
+            "an error answer outside the handler skips the cleanup"
+        );
+        let handler = &run[run.find("\ton error msg").unwrap()..];
+        let close_at = handler
+            .find("closeEverything(procName)")
+            .expect("the handler closes the panel");
+        let answer_at = handler
+            .find("return \"ERR|")
+            .expect("the handler answers ERR");
+        assert!(
+            close_at < answer_at,
+            "the handler answers before it closes the panel"
+        );
+        // The handler has no way out before the cleanup: no return, no error above it.
+        assert!(!handler[..close_at].contains("return "));
+        assert!(!handler[..close_at].contains("error \""));
+        // Nothing else in the script answers ERR (the helpers raise errors, they never answer).
+        assert_eq!(script.matches("\"ERR|").count(), 1);
+        // The cleanup is also what a success runs, before OK.
+        assert!(run
+            .find("my closeEverything(procName)\n\t\treturn \"OK|")
+            .is_some());
+    }
+
+    /// BUILD-21B / BUILD-22D: the select script only selects. Every error exit goes through the one handler that answers ERR (it presses
+    /// nothing), and nothing in it can show or trigger a song: one real mouse click through `click.swift` (after the row was scrolled
+    /// into its list with `scroll.swift`), no key at all, no typing, no double click.
+    #[test]
+    fn the_select_script_has_one_error_exit_presses_no_key_and_can_only_select() {
+        let script = SELECT_ITEM;
+        let run_at = script
+            .find("on run argv")
+            .expect("the script has a run handler");
+        let run = &script[run_at..script.find("end run").expect("run ends")];
+        // The try opens before anything can fail; only variables come before it.
+        let try_at = run.find("\ttry\n").expect("run has a try");
+        let first_error = run.find("error \"").expect("run can stop with an error");
+        assert!(try_at < first_error, "an error is raised outside the try");
+        assert!(run[..try_at].lines().all(|l| l.trim().is_empty()
+            || l.trim_start().starts_with("on run")
+            || l.trim_start().starts_with("set ")));
+        // One handler, the only ERR answer. It presses nothing: the Window menu is never closed by a key (BUILD-22D: no key without a
+        // verified open menu, and the Window menu cannot be verified), so a failed step only says what stopped.
+        assert_eq!(run.matches("\ton error msg").count(), 1);
+        assert_eq!(script.matches("\"ERR|").count(), 1);
+        let handler = &run[run.find("\ton error msg").unwrap()..];
+        assert!(handler.contains("return \"ERR|\""));
+        assert!(!handler.contains("key code"));
+        // The script presses NO key at all: not Return, not Space, not even Escape.
+        assert_eq!(script.matches("key code").count(), 0);
+        let code: String = script
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("--"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        for banned in [
+            "key code 36",
+            "key code 49",
+            "key code 76",
+            "keystroke",
+            "key down",
+            "AXPress",
+            "AXOpen",
+            "perform action",
+            "click at",
+            "click count",
+            "double",
+            "rclick",
+            "drag.swift",
+        ] {
+            assert!(!code.contains(banned), "{banned}");
+        }
+        // The only programs it runs are the click and the mouse wheel, with the numbers it read off the screen.
+        assert_eq!(script.matches("do shell script").count(), 2);
+        assert!(script.contains("quoted form of (scriptDir & \"click.swift\")"));
+        assert!(script.contains("quoted form of (scriptDir & \"scroll.swift\")"));
+        // The row is clicked in one step of its own, after the check that ProPresenter is in front, and that is the last thing it does.
+        let click = run
+            .find("my clickAt(scriptDir, cx, cy)")
+            .expect("the row is clicked");
+        assert!(
+            run[..click].rfind("my assertMainWindow(procName)").unwrap()
+                > run
+                    .find("set stepName to \"click the song's row\"")
+                    .unwrap()
+        );
+        assert!(run[click..].contains("return \"SELECTED|\""));
+        assert!(script.contains("exists sheet 1 of w"));
+        assert!(script.contains("dialogRole is \"AXDialog\""));
+        assert_eq!(run.matches("my clickAt(scriptDir, cx, cy)").count(), 1);
+        assert!(
+            run.find("my ensureMainWindow(procName)").unwrap()
+                < run.find("my windowElements(procName)").unwrap()
+        );
+        assert!(script.contains("It touches only:"));
+        // BUILD-22D: each of the two rows is scrolled fully into its own list and read again BEFORE it is clicked, and the click point
+        // is checked to lie inside that list.
+        let playlist_scroll = run
+            .find("my bringIntoView(els, plIdx, plIdx, plf, scriptDir, procName)")
+            .expect("the playlist's row is scrolled into view");
+        let playlist_click = run
+            .find("my clickAt(scriptDir, (item 1 of plPoint), (item 2 of plPoint))")
+            .expect("the playlist's row is clicked");
+        assert!(playlist_scroll < playlist_click);
+        assert!(run[playlist_scroll..playlist_click]
+            .contains("my nameMatches(my textOf(item plIdx of els), playlistName)"));
+        assert!(run[playlist_scroll..playlist_click].contains("my pointInside("));
+        let song_scroll = run
+            .find("my bringIntoView(els, songIdx, songIdx, slf, scriptDir, procName)")
+            .expect("the song's row is scrolled into view");
+        assert!(playlist_click < song_scroll && song_scroll < click);
+        assert!(run[song_scroll..click]
+            .contains("my nameMatches(my textOf(item songIdx of els), itemName)"));
+        assert!(run[song_scroll..click].contains("my pointInside("));
+        assert!(run[song_scroll..click].contains("is not on screen"));
+    }
+
+    /// BUILD-22A (rig, ProPresenter 19.1): ProPresenter can keep a stray invisible window (no name, subrole AXUnknown) that System
+    /// Events reports as the `front window`, so a check on the front window's name failed although the real main window was fine.
+    /// No script may choose a window by being in front; the select script finds the standard window named "ProPresenter".
+    #[test]
+    fn no_screen_script_picks_the_main_window_by_being_the_front_window() {
+        for (name, text) in [
+            ("check_access", CHECK_ACCESS),
+            ("import_song", IMPORT_SONG),
+            ("select_library", SELECT_LIBRARY),
+            ("playlist_add", LOCAL_PLAYLIST_ADD),
+            ("select_item", SELECT_ITEM),
+        ] {
+            let code: String = text
+                .lines()
+                .map(|l| l.split("--").next().unwrap_or(""))
+                .collect::<Vec<_>>()
+                .join("\n");
+            for banned in ["front window", "window 1 of", "window 1\n", "window 1)"] {
+                assert!(!code.contains(banned), "{name}: {banned}");
+            }
+        }
+        let assert_main = SELECT_ITEM
+            .find("on assertMainWindow")
+            .expect("the main window check");
+        let check = &SELECT_ITEM[assert_main..SELECT_ITEM.find("end assertMainWindow").unwrap()];
+        assert!(check.contains(
+            "exists (first window of process procName whose name is \"ProPresenter\" and subrole is \"AXStandardWindow\")"
+        ));
+        // The other guards stay: ProPresenter is the front app, and no window of it is a dialog or sheet.
+        assert!(check.contains("my assertFront(procName)"));
+        assert!(check.contains("my assertNoDialog(procName)"));
+        // The words the Rust side recognises are the script's own.
+        assert!(SELECT_ITEM.contains(NO_MAIN_WINDOW));
+    }
+
+    #[test]
+    fn the_missing_main_window_gets_its_own_plain_line_and_nothing_else_does() {
+        let answer = parse_select_answer(
+            "ERR|open the main window|ProPresenter's main window was not found, so nothing was clicked.",
+        )
+        .unwrap_err();
+        let words = main_window_words(&answer).expect("a line for the missing window");
+        assert!(!words.contains('|') && words.len() < 120);
+        for other in [
+            "ERR|find the playlist|The playlist \"A\" is not exactly once on screen.",
+            "ERR|select the playlist|Close the open dialog in ProPresenter before selecting a song.",
+            "ERR|find ProPresenter|ProPresenter is not the front app, so nothing was clicked.",
+        ] {
+            assert_eq!(
+                main_window_words(&parse_select_answer(other).unwrap_err()),
+                None,
+                "{other}"
+            );
+        }
+        assert_eq!(main_window_words(&LinkError::NoAnswer), None);
+    }
+
+    #[test]
+    fn the_select_script_gets_its_values_in_a_fixed_order_and_its_answers_are_read_by_their_first_word(
+    ) {
+        let ask = ScreenSelect {
+            playlist: "Sunday".into(),
+            item: "Song (1)".into(),
+        };
+        assert_eq!(
+            select_item_args(&ask, "/Users/x/propresenter-link/"),
+            ["Sunday", "Song (1)", "/Users/x/propresenter-link/"]
+        );
+        assert_eq!(parse_select_answer("SELECTED|120|340"), Ok(()));
+        for bad in [
+            "SELECTED",
+            "SELECTED|1",
+            "SELECTED|1|x",
+            "SELECTED|1|2|3",
+            "SELECTED|-1|2",
+            "SELECTED|1|99999",
+            "",
+            "ADDED",
+            "OK",
+        ] {
+            assert!(
+                matches!(parse_select_answer(bad), Err(LinkError::Screen { .. })),
+                "{bad:?}"
+            );
+        }
+        let stopped = parse_select_answer("ERR|find the song's row|The song's row \"Song (1)\" is not in the playlist panel on screen.");
+        assert_eq!(
+            stopped,
+            Err(LinkError::Screen {
+                step: "find the song's row".into(),
+                message: "The song's row \"Song (1)\" is not in the playlist panel on screen."
+                    .into(),
+            })
+        );
+        // macOS not trusting the click program is the same refusal as everywhere else.
+        for refused in [
+            "ERR|click the song's row|not trusted",
+            "ERR|accessibility|macOS refused the screen script.",
+        ] {
+            assert_eq!(
+                parse_select_answer(refused),
+                Err(LinkError::CannotImport(NO_ACCESS.to_string())),
+                "{refused}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_screen_that_is_not_a_mac_or_not_the_companion_cannot_select_a_row() {
+        let ask = ScreenSelect {
+            playlist: "Sunday".into(),
+            item: "Song (1)".into(),
+        };
+        // The App Store edition has no screen of its own: the default answers that nothing was clicked.
+        assert!(matches!(
+            CompanionScreen.select_item(&ask).await,
+            Err(LinkError::CannotImport(_))
+        ));
+        if !cfg!(target_os = "macos") {
+            let dir = tempfile::tempdir().unwrap();
+            let screen = MacScreen::new(dir.path().to_path_buf());
+            assert_eq!(
+                screen.select_item(&ask).await,
+                Err(LinkError::CannotImport(NOT_A_MAC.to_string()))
+            );
+        }
+    }
+
+    #[test]
+    fn every_screen_step_is_written_to_the_log_with_its_answer_and_its_time() {
+        let lines = crate::link::log_capture::capture(|| {
+            log_screen_step(
+                "playlist_add.applescript",
+                "ADDED|The playlist \"Sunday\" was not found.",
+                Duration::from_millis(1234),
+            );
+            log_screen_step(
+                "drag.swift",
+                "line one\nline\ttwo",
+                Duration::from_millis(5),
+            );
+        });
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].level, "INFO");
+        assert_eq!(lines[0].message, SCREEN_STEP_LOG);
+        assert_eq!(lines[0].field("step"), Some("playlist_add.applescript"));
+        assert_eq!(
+            lines[0].field("answer"),
+            Some("ADDED|The playlist \"Sunday\" was not found.")
+        );
+        assert_eq!(lines[0].field("elapsed_ms"), Some("1234"));
+        // One line, no control characters.
+        assert_eq!(lines[1].field("answer"), Some("line one?line?two"));
+        assert_eq!(lines[1].field("elapsed_ms"), Some("5"));
+        // A long answer is cut.
+        let long = "x".repeat(500);
+        assert_eq!(loggable(&long).len(), 303);
+        assert!(loggable(&long).ends_with("..."));
+    }
+
+    #[test]
+    fn the_drag_says_where_it_dropped_and_a_wrong_place_is_told() {
+        let asked = Drag {
+            from: (130, 841),
+            to: (130, 781),
+        };
+        // Where it was asked: nothing to tell (only the playlist read back says where the song is).
+        let there = parse_drag_output(
+            "dragged 130.0 841.0 130.0 781.0 dropped 130 781\n",
+            asked.to,
+        );
+        assert_eq!(there.dropped, Some((130, 781)));
+        assert_eq!(there.not_where_asked(asked), None);
+        assert_eq!(
+            there.words(asked),
+            "dragged 130,841 to 130,781; dropped at 130,781"
+        );
+        // A pixel or two off is still there.
+        let near = parse_drag_output("dragged 1 2 3 4 dropped 132 779", asked.to);
+        assert_eq!(near.not_where_asked(asked), None);
+        // Elsewhere: said.
+        let elsewhere =
+            parse_drag_output("dragged 130.0 841.0 130.0 781.0 dropped 640 200", asked.to);
+        assert_eq!(
+            elsewhere.not_where_asked(asked).as_deref(),
+            Some("The drag let go at 640,200, not at 130,781 where the song's row had to go.")
+        );
+        // An older program (or one that did not say) gives no place: the log says so, the job says nothing.
+        let silent = parse_drag_output("dragged 130.0 841.0 130.0 781.0", asked.to);
+        assert_eq!(silent.dropped, None);
+        assert_eq!(silent.not_where_asked(asked), None);
+        assert!(silent.words(asked).contains("did not say where it dropped"));
+        // The program prints it.
+        assert!(DRAG_SWIFT.contains("\"dropped\""));
+        assert!(DRAG_SWIFT.contains("CGEvent(source: nil)?.location"));
     }
 
     #[test]
@@ -524,10 +1332,16 @@ mod tests {
         }
         assert!(IMPORT_SONG.contains("not exactly one"));
         assert!(IMPORT_SONG.contains("button \"Cancel\" of dlg"));
-        // Values come in as arguments only; no shell is built.
-        for text in [IMPORT_SONG, SELECT_LIBRARY, CHECK_ACCESS, PLAYLIST_ADD] {
+        // Values come in as arguments only; no shell is built. The playlist script runs only the two bundled click programs, with
+        // numbers it read off the screen, and nothing else.
+        for text in [IMPORT_SONG, SELECT_LIBRARY, CHECK_ACCESS] {
             assert!(!text.contains("do shell script"));
         }
+        assert_eq!(LOCAL_PLAYLIST_ADD.matches("do shell script").count(), 3);
+        assert!(LOCAL_PLAYLIST_ADD.contains("quoted form of (scriptDir & \"rclick.swift\")"));
+        assert!(LOCAL_PLAYLIST_ADD.contains("quoted form of (scriptDir & \"click.swift\")"));
+        assert!(LOCAL_PLAYLIST_ADD.contains("quoted form of (scriptDir & \"scroll.swift\")"));
+        assert_eq!(SELECT_ITEM.matches("do shell script").count(), 2);
     }
 
     /// The iMac run (macOS 15.7.9, ProPresenter 19.0.1, 2026-11-29): each thing that stopped the Search import there stays fixed.
@@ -568,37 +1382,479 @@ mod tests {
         for step in [
             "find the song's row",
             "open the row's menu",
-            "choose Add to",
-            "choose the playlist",
+            "choose Add to and the playlist",
             "find the song in the playlist",
         ] {
-            assert!(PLAYLIST_ADD.contains(step), "{step}");
+            assert!(LOCAL_PLAYLIST_ADD.contains(step), "{step}");
         }
-        assert!(!PLAYLIST_ADD.contains("do shell script"));
-        assert!(!PLAYLIST_ADD.contains("keystroke"));
-        // The only key it sends is Escape (to close the menu it opened), and only while ProPresenter is the front app.
-        assert_eq!(PLAYLIST_ADD.matches("key code").count(), 1);
-        assert!(PLAYLIST_ADD.contains("key code 53"));
-        assert!(PLAYLIST_ADD.contains("on assertFront(procName)"));
-        // The unnamed entries are chosen by place, and only when the list is exactly as long as there are playlists.
-        assert!(PLAYLIST_ADD.contains("subSize is not playlistCount"));
-        assert!(PLAYLIST_ADD.contains("There are \" & (count of libraryRows) & \" rows named"));
-        assert!(!PLAYLIST_ADD.contains("repeat with e in"));
-        assert!(PLAYLIST_ADD.contains("set els to entire contents of"));
+        assert!(!LOCAL_PLAYLIST_ADD.contains("keystroke"));
+        // The iMac run: no AXShowMenu (it opens nothing), no `menu 1`; a real right click, then Down, Right, Down x N, Return, and
+        // Escape (to close a menu after an error). Every key is sent by `pressMenuKey` (BUILD-22D), only while ProPresenter is the front
+        // app and a context menu is verified open.
+        assert!(
+            !LOCAL_PLAYLIST_ADD.contains("perform action")
+                && !LOCAL_PLAYLIST_ADD.contains("menu 1 of")
+        );
+        assert_eq!(code_of(LOCAL_PLAYLIST_ADD).matches("key code").count(), 1);
+        for key in [
+            "my pressMenuKey(procName, 53)",
+            "my pressMenuKey(procName, 125)",
+            "my pressMenuKey(procName, 124)",
+            "my pressMenuKey(procName, 36)",
+        ] {
+            assert!(LOCAL_PLAYLIST_ADD.contains(key), "{key}");
+        }
+        assert!(LOCAL_PLAYLIST_ADD.contains("repeat ((libraryCount - 1) + playlistIndex) times"));
+        assert!(LOCAL_PLAYLIST_ADD.contains("(count of argv) is not 8"));
+        assert!(LOCAL_PLAYLIST_ADD.contains("on assertFront(procName)"));
+        // The row text becomes `<name> - [ Playback ]` once ProPresenter has an id for the copy.
+        assert!(LOCAL_PLAYLIST_ADD.contains("on nameMatches(shown, wanted)"));
+        // The right click is the swift program's, from two numbers.
+        assert!(RCLICK_SWIFT.contains("rightMouseDown") && RCLICK_SWIFT.contains("rightMouseUp"));
+        assert!(
+            LOCAL_PLAYLIST_ADD.contains("There are \" & (count of libraryRows) & \" rows named")
+        );
+        assert!(!LOCAL_PLAYLIST_ADD.contains("repeat with e in"));
+        assert!(LOCAL_PLAYLIST_ADD.contains("set els to entire contents of"));
         // The drag is the swift program's, from two numbers.
         assert!(DRAG_SWIFT.contains("leftMouseDragged") && DRAG_SWIFT.contains("let steps = 25"));
     }
 
+    /// The script's code lines: no comment lines and no trailing `--` comments.
+    fn code_of(text: &str) -> String {
+        text.lines()
+            .map(|l| l.split("--").next().unwrap_or(""))
+            .filter(|l| !l.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// BUILD-22D (rig, 2026-12-09): the right click landed below the library list (a list shows 15 of 24 rows), no menu opened, and the
+    /// keys that followed started a slide and a video on the live outputs. The ONLY place that sends a key is `pressMenuKey`, which
+    /// checks that a context menu is open (an AXMenu in the window) right before the key; there is no other `key code` in the script.
+    #[test]
+    fn the_playlist_script_sends_no_key_unless_a_context_menu_is_verified_open_right_before_it() {
+        let code = code_of(LOCAL_PLAYLIST_ADD);
+        let lines: Vec<&str> = code.lines().collect();
+        let keys: Vec<usize> = lines
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.contains("key code"))
+            .map(|(n, _)| n)
+            .collect();
+        assert_eq!(keys.len(), 1, "{keys:?}");
+        let key = keys[0];
+        assert!(
+            lines[key - 1].contains("if not (my menuIsOpen(procName)) then error"),
+            "the line before the key: {}",
+            lines[key - 1]
+        );
+        assert!(lines[key - 2].contains("my assertFront(procName)"));
+        // The check is a look for an AXMenu element in the main window (BUILD-26A: it stops at the first one and remembers it), and any
+        // trouble reading counts as no menu.
+        let find = &LOCAL_PLAYLIST_ADD[LOCAL_PLAYLIST_ADD.find("on findMenu").unwrap()
+            ..LOCAL_PLAYLIST_ADD.find("end findMenu").unwrap()];
+        assert!(find.contains("entire contents of window \"ProPresenter\""));
+        assert!(find.contains("(role of e) is \"AXMenu\""));
+        assert!(
+            find.contains("set my knownMenu to e") && find.trim_end().ends_with("return false")
+        );
+        assert!(find.contains("try") && find.contains("on findMenu(procName)"));
+        // The remembered menu is asked at its own place; a menu that cannot be read, or says anything but AXMenu, is closed.
+        let kept = &LOCAL_PLAYLIST_ADD[LOCAL_PLAYLIST_ADD.find("on rememberedMenuIsOpen").unwrap()
+            ..LOCAL_PLAYLIST_ADD.find("end rememberedMenuIsOpen").unwrap()];
+        assert!(kept.contains("(my knownMenu) is missing value then return false"));
+        assert!(kept.contains("role of theMenu") && kept.contains("(theRole is \"AXMenu\")"));
+        assert!(kept.contains("on error") && kept.contains("return false"));
+        assert!(!kept.contains("entire contents"));
+        // A remembered menu that is gone is looked for again, never taken as open.
+        let any = &LOCAL_PLAYLIST_ADD[LOCAL_PLAYLIST_ADD.find("on menuIsOpen").unwrap()
+            ..LOCAL_PLAYLIST_ADD.find("end menuIsOpen").unwrap()];
+        assert!(
+            any.find("my rememberedMenuIsOpen()").unwrap()
+                < any.find("my findMenu(procName)").unwrap()
+        );
+        // A key is checked by that handler and by nothing cheaper.
+        let key = &LOCAL_PLAYLIST_ADD[LOCAL_PLAYLIST_ADD.find("on pressMenuKey").unwrap()
+            ..LOCAL_PLAYLIST_ADD.find("end pressMenuKey").unwrap()];
+        assert!(
+            key.find("my assertFront(procName)").unwrap()
+                < key
+                    .find("if not (my menuIsOpen(procName)) then error")
+                    .unwrap()
+        );
+        assert!(
+            key.find("if not (my menuIsOpen(procName)) then error")
+                .unwrap()
+                < key.find("key code theCode").unwrap()
+        );
+        // Every use of the key handler is in `run` after the check that the right click opened a menu, or in the Escape cleanup (which
+        // counts the menus again before every Escape).
+        let run_at = code.find("on run argv").unwrap();
+        let run = &code[run_at..];
+        let menu_check = run
+            .find("if not (my menuIsOpen(procName)) then error \"The row's right-click menu did not open, so no key was pressed")
+            .expect("run checks that the menu opened");
+        let first_key = run.find("my pressMenuKey(").expect("run sends keys");
+        assert!(menu_check < first_key);
+        assert!(
+            run[..menu_check].contains("do shell script")
+                && run[..menu_check].contains("rclick.swift")
+        );
+        assert_eq!(run.matches("my pressMenuKey(").count(), 4);
+        assert!(run.find("my pressMenuKey(procName, 36)").unwrap() > first_key);
+        let close =
+            &code[code.find("on closeMenus").unwrap()..code.find("end closeMenus").unwrap()];
+        assert!(
+            close
+                .find("if not (my menuIsOpen(procName)) then return")
+                .unwrap()
+                < close.find("my pressMenuKey(procName, 53)").unwrap()
+        );
+        // The error handler closes a menu only when one may be open, and never blind.
+        let handler = &run[run.rfind("\ton error msg").unwrap()..];
+        assert!(handler.contains("if menuMayBeOpen then my closeMenus(procName)"));
+        assert!(!handler.contains("key code") && !handler.contains("pressMenuKey"));
+        // No menu: the answer says what happened and that nothing was pressed or triggered.
+        assert!(LOCAL_PLAYLIST_ADD.contains(
+            "right-click menu did not open, so no key was pressed and nothing was triggered"
+        ));
+        assert!(LOCAL_PLAYLIST_ADD
+            .contains("ProPresenter's right-click menu is not open, so no key was pressed."));
+    }
+
+    /// BUILD-26A (iMac, ProPresenter 19.0.1, 2026-12-12): one add ran past its 300 s. System Events answers about 64 ms per element of
+    /// the window (598 elements: 38 s for one read of every role). The script read the whole window before EVERY key (`openMenuCount`:
+    /// Down, Right, Down x N, Return) and four more times for rows (`rowsNamed`): 8 + N reads, 304 s and more, and the run was cut off
+    /// with the right-click menu open. This pins the BUDGET, counted in the script's text, so a "check before every key" can never again
+    /// mean "read the whole window before every key".
+    #[test]
+    fn a_run_of_the_playlist_script_reads_the_whole_window_at_most_twice_and_looks_for_the_menu_once(
+    ) {
+        // The numbers behind the bound (measured on the iMac, see the card): one full read, and what the old script needed.
+        const FULL_READ_S: u64 = 38;
+        const OLD_READS_AT_LEAST: u64 = 8;
+        const { assert!(OLD_READS_AT_LEAST * FULL_READ_S > PLAYLIST_ADD_LIMIT_S) };
+        // The new bound: 2 reads of every element's role (the rows, found in one pass each) and 1 look for the menu that stops at the
+        // first AXMenu (place 170 of 598). Even if that look had to read everything, 3 reads are less than half of the self-stop.
+        const MAX_FULL_READS_PER_RUN: u64 = 2;
+        const MAX_MENU_LOOKS_PER_RUN: u64 = 1;
+        const {
+            assert!(
+                (MAX_FULL_READS_PER_RUN + MAX_MENU_LOOKS_PER_RUN) * FULL_READ_S * 2
+                    <= PLAYLIST_ADD_SELF_STOP_S
+            )
+        };
+
+        let code = code_of(LOCAL_PLAYLIST_ADD);
+        let run = &code[code.find("on run argv").unwrap()..];
+        // The tree is read at 4 places in the text: the menu look, the first read, the move-only read (instead of the first one) and
+        // the read after the playlist was selected. A run goes through the menu look and two of the three others, never more.
+        assert_eq!(code.matches("entire contents of").count(), 4, "{code}");
+        assert_eq!(run.matches("entire contents of").count(), 3);
+        // Every row search is the one-pass `rowsNamedMany` (the old `rowsNamed` read the whole window again for each name); it has three
+        // call sites in `run` (the first read, the move-only read, the read after the click), the move-only one only under `if moveOnly`.
+        assert!(!code.contains("rowsNamed("));
+        assert_eq!(run.matches("my rowsNamedMany(").count(), 3);
+        let move_only_read = run
+            .find("set plRows to item 1 of (my rowsNamedMany(els, {playlistName}))")
+            .unwrap();
+        assert!(
+            run[..move_only_read].rfind("if moveOnly then").unwrap()
+                > run
+                    .find("set stepName to \"find the song in the playlist\"")
+                    .unwrap()
+        );
+        // The names of one run are looked for together: the song and the playlist in the first read, the song and the item it goes
+        // after in the last one.
+        assert!(run.contains("my rowsNamedMany(els, {itemName, playlistName})"));
+        assert!(
+            run.contains("set wanted to {itemName}")
+                && run.contains("set end of wanted to afterName")
+        );
+        assert!(run.contains("my rowsNamedMany(els, wanted)"));
+        // The menu is looked for ONCE, after the right click; every key afterwards asks only the remembered menu (pressMenuKey ->
+        // menuIsOpen -> rememberedMenuIsOpen), which reads the whole window only when that menu is gone.
+        assert_eq!(run.matches("my menuIsOpen(").count(), 1);
+        assert_eq!(
+            code.matches("my findMenu(").count(),
+            1,
+            "findMenu is called by menuIsOpen only"
+        );
+        assert!(!run.contains("my findMenu("));
+        // Nothing that reads the window is inside a loop of `run` (the keys' loop, the candidates' loop), and the key loop only presses.
+        let key_loop = &run[run
+            .find("repeat ((libraryCount - 1) + playlistIndex) times")
+            .unwrap()..];
+        let key_loop = &key_loop[..key_loop.find("end repeat").unwrap()];
+        for scan in [
+            "entire contents",
+            "rowsNamedMany",
+            "findMenu",
+            "menuIsOpen(",
+            "bringIntoView",
+        ] {
+            assert!(
+                !key_loop.contains(scan),
+                "the keys' loop reads the window: {scan}"
+            );
+        }
+        assert!(key_loop.contains("my pressMenuKey(procName, 125)"));
+        // The old name is gone: nothing counts the menus of the whole window any more.
+        assert!(!code.contains("openMenuCount"));
+        // The drag's candidates are asked for their frame again, one element each, not read again from the whole window.
+        assert!(run.contains("set cf to my frameOf(item candIdx of els)"));
+    }
+
+    /// BUILD-26A: the guard before Return (and before every other key) is still there: the key is sent by one handler that checks that
+    /// ProPresenter is in front and a menu is open at that moment; Return is that handler's call, after the time check; and a run that
+    /// has no time left stops BEFORE Return with the menu closed again, never with a key sent blind.
+    #[test]
+    fn the_guard_before_return_is_still_there_and_the_script_stops_itself_before_the_limit() {
+        let code = code_of(LOCAL_PLAYLIST_ADD);
+        let run = &code[code.find("on run argv").unwrap()..];
+        assert_eq!(run.matches("key code").count(), 0);
+        let ret = run.find("my pressMenuKey(procName, 36)").unwrap();
+        let before = &run[..ret];
+        assert!(
+            before.trim_end().ends_with("my checkTime()")
+                || before
+                    .trim_end()
+                    .lines()
+                    .rev()
+                    .take(2)
+                    .any(|l| l.trim() == "my checkTime()"),
+            "the time is checked right before Return"
+        );
+        // Return is pressed once, after every other key, and only inside the add (never in the move-only run).
+        assert_eq!(run.matches("my pressMenuKey(procName, 36)").count(), 1);
+        assert!(run.find("my pressMenuKey(procName, 125)").unwrap() < ret);
+        assert!(run.find("my pressMenuKey(procName, 124)").unwrap() < ret);
+        assert!(run[..ret].rfind("if not moveOnly then").is_some());
+        // The self-stop: the script's `slowAfter` is the Rust constant, and it is below the limit StagePilot waits.
+        assert!(
+            LOCAL_PLAYLIST_ADD
+                .contains(&format!("property slowAfter : {PLAYLIST_ADD_SELF_STOP_S}")),
+            "slowAfter must equal PLAYLIST_ADD_SELF_STOP_S"
+        );
+        const { assert!(PLAYLIST_ADD_SELF_STOP_S < PLAYLIST_ADD_LIMIT_S) };
+        const { assert!(PLAYLIST_ADD_LIMIT_S - PLAYLIST_ADD_SELF_STOP_S >= 30) }; // time to close a menu
+        let check = handler(&code, "checkTime()", "checkTime");
+        assert!(check.contains("((current date) - (my startedAt)) > (my slowAfter)"));
+        assert!(check.contains("error \"SLOW|\" & (my reached)"));
+        // It is called before the right click, in the keys' loop, before Return, in every scroll turn and every 20 elements of a read.
+        assert!(run.find("my checkTime()").unwrap() < run.find("rclick.swift").unwrap());
+        let key_loop = &run[run
+            .find("repeat ((libraryCount - 1) + playlistIndex) times")
+            .unwrap()..];
+        assert!(key_loop[..key_loop.find("end repeat").unwrap()].contains("my checkTime()"));
+        assert!(handler(&code, "bringIntoView(", "bringIntoView").contains("my checkTime()"));
+        let many = handler(&code, "rowsNamedMany(", "rowsNamedMany");
+        assert!(many.contains("if idx mod 20 is 0 then my checkTime()"));
+        // ... and never inside a `try` that would swallow it (the check comes before the element's own `try`).
+        assert!(many.find("my checkTime()").unwrap() < many.find("\t\t\ttry").unwrap());
+        // The answer says it is slow and where, after the menu was closed; a song already seen in the playlist is still ADDED.
+        let on_error = &run[run.rfind("\ton error msg").unwrap()..];
+        assert!(
+            on_error
+                .find("if menuMayBeOpen then my closeMenus(procName)")
+                .unwrap()
+                < on_error
+                    .find("return \"ERR|slow|\" & (text 6 thru -1 of msg)")
+                    .unwrap()
+        );
+        assert!(run.contains(
+            "if msg starts with \"SLOW|\" and (moveOnly or verified) then return \"ADDED|"
+        ));
+        // The script's own words about where it was never carry a name from the screen.
+        for line in code.lines().filter(|l| l.contains("set my reached to")) {
+            assert!(
+                !line.contains("itemName")
+                    && !line.contains("playlistName")
+                    && !line.contains("afterName"),
+                "{line}"
+            );
+        }
+    }
+
+    /// BUILD-26A: the slow answer is told in one set of words everywhere: the limit, when the script stopped itself, and where it was;
+    /// a cut-off run says it was cut off. None of it is taken for a locked screen or a missing permission.
+    #[test]
+    fn a_slow_add_says_how_long_it_may_take_and_where_it_was() {
+        let said =
+            parse_playlist_add_answer("ERR|slow|the Add to list (menu level 2), Down key 3 of 5")
+                .unwrap_err();
+        let words = said.words();
+        assert!(words.starts_with(SLOW_WORDS), "{words}");
+        assert!(
+            words.contains("300 seconds") && words.contains("240 seconds"),
+            "{words}"
+        );
+        assert!(
+            words.contains("Down key 3 of 5") && words.contains("menu level 2"),
+            "{words}"
+        );
+        assert!(
+            !words.contains("did not answer") && !words.contains("The import stopped"),
+            "{words}"
+        );
+        assert!(is_slow(&said));
+        assert_eq!(said.code(), "screen");
+        let cut = LinkError::Timeout(cut_off_words());
+        assert!(
+            is_slow(&cut) && cut.words().contains("300 seconds"),
+            "{}",
+            cut.words()
+        );
+        assert!(cut.words().contains("Esc"), "{}", cut.words());
+        // Not slow: any other refusal, and the old words of the other steps.
+        assert!(!is_slow(&LinkError::Timeout(
+            "ProPresenter did not answer on screen in time.".into()
+        )));
+        assert!(!is_slow(&LinkError::Screen {
+            step: "x".into(),
+            message: "y".into()
+        }));
+        // An answer with no place still reads, and control characters never reach the job's text.
+        assert!(slow_words("").contains("while working"));
+        assert!(!slow_words("a\u{7}b\nc").contains(['\u{7}', '\n']));
+    }
+
+    /// BUILD-22D: the row is scrolled fully into its list with the mouse wheel (bounded), read again, and the click point checked to be
+    /// inside the list BEFORE the right click; a list that cannot show it stops the script with nothing pressed.
+    #[test]
+    fn the_playlist_script_scrolls_the_row_into_its_list_before_it_right_clicks_it() {
+        let code = code_of(LOCAL_PLAYLIST_ADD);
+        let run = &code[code.find("on run argv").unwrap()..];
+        let list = run.find("my listFrameOf(els, rowIdx)").unwrap();
+        let scroll = run
+            .find("my bringIntoView(els, rowIdx, rowIdx, lf, scriptDir, procName)")
+            .unwrap();
+        let same_row = run
+            .find("my nameMatches(my textOf(item rowIdx of els), itemName)")
+            .unwrap();
+        let read_again = run.find("my frameOf(item rowIdx of els)").unwrap();
+        let inside = run.find("my pointInside(rx, ry, lf)").unwrap();
+        let right_click = run.find("rclick.swift").unwrap();
+        assert!(list < scroll && scroll < same_row && same_row < read_again);
+        assert!(read_again < inside && inside < right_click);
+        assert!(run[scroll..right_click].contains("was not on screen"));
+        assert!(run[inside..right_click].contains("so it was not clicked and nothing was pressed"));
+        // The scroll is the wheel (a real event), bounded, and re-reads the row's place after every turn.
+        let body =
+            &code[code.find("on bringIntoView").unwrap()..code.find("end bringIntoView").unwrap()];
+        assert!(body.contains("repeat with attempt from 0 to 10"));
+        assert!(body.contains("scroll.swift"));
+        assert!(body.contains("my frameOf(item idxTop of els)"));
+        assert!(body.contains("if attempt is 10 then return false"));
+        assert!(body.trim_end().ends_with("return false"));
+        // The list is the scroll area that holds the row (found by walking up from it), never guessed from a position.
+        let list_of =
+            &code[code.find("on listFrameOf").unwrap()..code.find("end listFrameOf").unwrap()];
+        assert!(list_of.contains("value of attribute \"AXParent\""));
+        assert!(list_of.contains("\"AXScrollArea\""));
+        // The playlist's row in the sidebar and the new row in a long playlist are scrolled in the same way, and the move says why not.
+        assert!(run.contains("my bringIntoView(els, plIdx, plIdx, plf, scriptDir, procName)"));
+        assert!(run.contains("my bringIntoView(els, songIdx, songIdx, slf, scriptDir, procName)"));
+        assert!(run.contains("my bringIntoView(els, afterIdx, songIdx, slf, scriptDir, procName)"));
+        let sidebar_scroll = run.find("my bringIntoView(els, plIdx, plIdx").unwrap();
+        let sidebar_click = run
+            .find("quoted form of (scriptDir & \"click.swift\")")
+            .unwrap();
+        assert!(sidebar_scroll < sidebar_click);
+        // The scroll program only scrolls: a real wheel event, 1 to 30 lines, no click and no key.
+        assert!(SCROLL_SWIFT.contains("scrollWheelEvent2Source"));
+        assert!(SCROLL_SWIFT.contains("lines >= -30, lines <= 30"));
+        let swift = code_of_swift(SCROLL_SWIFT);
+        for banned in [
+            "leftMouseDown",
+            "rightMouseDown",
+            "keyboardEventSource",
+            "keyDown",
+        ] {
+            assert!(!swift.contains(banned), "{banned}");
+        }
+    }
+
+    fn code_of_swift(text: &str) -> String {
+        text.lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// BUILD-22D: `ADDED` means the song's row was found in the playlist panel. When it was not, or the playlist could not be looked at,
+    /// the answer is an ERR that says the song was not added and nothing was triggered, never an `ADDED|...` that is not true.
+    #[test]
+    fn the_playlist_script_answers_added_only_when_the_songs_row_is_in_the_playlist_panel() {
+        let code = code_of(LOCAL_PLAYLIST_ADD);
+        let run = &code[code.find("on run argv").unwrap()..];
+        let verified = run
+            .find("set verified to true")
+            .expect("the check is there");
+        let not_found = run
+            .find("The song's row is not in the playlist on screen, so the song was not added; nothing was triggered.")
+            .expect("the not-added answer");
+        assert!(not_found < verified);
+        // Every ADDED answer comes after the row was seen in the playlist panel, except the one of a move-only run (the song is already
+        // in the playlist then and the answer says nothing was moved).
+        for (at, _) in run.match_indices("return \"ADDED") {
+            let line_start = run[..at].rfind('\n').map_or(0, |n| n + 1);
+            assert!(
+                at > verified || run[line_start..at].contains("if moveOnly then"),
+                "an ADDED answer before the row was found: {}",
+                &run[line_start..at + 60]
+            );
+        }
+        // A failed step before that is an error (the handler re-raises unless the song was verified or only a move was asked).
+        assert!(run.contains("if moveOnly or verified then return \"ADDED|"));
+        assert!(run.contains("error msg\n\t\tend try"));
+    }
+
+    /// BUILD-22D: "Holy Forever" is a prefix of "Holy Forever (1)". A row counts only when its text is the name itself or the name followed
+    /// by ProPresenter's ` - [ library ]` suffix; never when the name merely starts or contains it. More than one such row is refused.
+    #[test]
+    fn a_song_name_that_is_the_start_of_another_is_never_taken_for_it() {
+        for (name, text) in [
+            ("playlist_add", LOCAL_PLAYLIST_ADD),
+            ("select_item", SELECT_ITEM),
+        ] {
+            let code = code_of(text);
+            let body =
+                &code[code.find("on nameMatches").unwrap()..code.find("end nameMatches").unwrap()];
+            assert!(body.contains("my sameText(shown, wanted)"), "{name}");
+            assert!(
+                body.contains("shown starts with (wanted & \" - [ \")"),
+                "{name}"
+            );
+            assert!(!body.contains("contains"), "{name}");
+            assert!(!body.contains("shown starts with wanted"), "{name}");
+            assert!(!body.contains("ignoring case"), "{name}");
+            let same = &code[code.find("on sameText").unwrap()..code.find("end sameText").unwrap()];
+            assert!(same.contains("considering case"), "{name}");
+        }
+        assert!(LOCAL_PLAYLIST_ADD.contains("is not exactly once in the sidebar"));
+        assert!(LOCAL_PLAYLIST_ADD.contains("(count of libraryRows) is not 1"));
+    }
+
     #[test]
     fn the_answers_of_the_playlist_script_are_read_by_their_first_word() {
-        assert_eq!(parse_playlist_add_answer("ADDED"), Ok(None));
+        assert_eq!(
+            parse_playlist_add_answer("ADDED"),
+            Ok(AddAnswer::Added(None))
+        );
+        // The reason the song was not moved is kept, not dropped.
         assert_eq!(
             parse_playlist_add_answer("ADDED|It was not moved."),
-            Ok(None)
+            Ok(AddAnswer::Added(Some("It was not moved.".into())))
+        );
+        assert_eq!(
+            parse_playlist_add_answer("ADDED|"),
+            Ok(AddAnswer::Added(None))
         );
         assert_eq!(
             parse_playlist_add_answer("DRAG|130|841|130|781"),
-            Ok(Some(Drag {
+            Ok(AddAnswer::Drag(Drag {
                 from: (130, 841),
                 to: (130, 781)
             }))
@@ -631,6 +1887,272 @@ mod tests {
         );
     }
 
+    /// BUILD-16 (the iMac, macOS 15.7.9): the first update to a Developer ID build leaves StagePilot listed in Accessibility with its
+    /// switch on, but macOS ("Failed to match existing code requirement") does not honour it. The check must ask for something only
+    /// Accessibility allows, and say what to press.
+    #[test]
+    fn a_grant_macos_no_longer_honours_is_told_in_words_with_the_buttons_to_press() {
+        assert_eq!(access_problem("OK|212"), None);
+        assert_eq!(access_problem("OK"), None);
+        for line in [
+            "ERR|accessibility|osascript is not allowed assistive access. (-25211)",
+            "ERR|check|something else",
+            "whatever",
+            "",
+        ] {
+            assert_eq!(access_problem(line).as_deref(), Some(NO_ACCESS), "{line:?}");
+        }
+        assert_eq!(
+            access_problem(
+                "ERR|automation|Not authorized to send Apple events to System Events. (-1743)"
+            )
+            .as_deref(),
+            Some(NO_AUTOMATION)
+        );
+        for words in [NO_ACCESS, NO_AUTOMATION, ACCESS_ASKING] {
+            assert!(!words.contains('\n'));
+        }
+        // BUILD-18: StagePilot asks macOS itself, so the words point at the button and the prompt, not at System Settings by hand.
+        assert!(NO_ACCESS.starts_with("macOS does not trust StagePilot for Accessibility"));
+        assert!(NO_ACCESS.contains("Press Ask macOS to allow it"));
+        assert!(NO_ACCESS
+            .contains("answer the macOS prompt, then switch StagePilot on in the pane that opens"));
+        assert!(!NO_ACCESS.contains("minus button"));
+        assert_eq!(
+            ACCESSIBILITY_SETTINGS_URL,
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+        );
+        // The same words come out of every screen answer that says "not allowed".
+        for step in ["check", "accessibility"] {
+            assert_eq!(
+                parse_import_answer(&format!("ERR|{step}|x")),
+                Err(LinkError::CannotImport(NO_ACCESS.into()))
+            );
+        }
+        assert_eq!(
+            parse_import_answer("ERR|automation|x"),
+            Err(LinkError::CannotImport(NO_AUTOMATION.into()))
+        );
+        // The check script asks for something that needs Accessibility, and names which of the two failed.
+        assert!(CHECK_ACCESS.contains("menu bar item 1 of menu bar 1"));
+        assert!(
+            CHECK_ACCESS.contains("ERR|accessibility|") && CHECK_ACCESS.contains("ERR|automation|")
+        );
+        assert!(CHECK_ACCESS.contains("-25211") && CHECK_ACCESS.contains("-1743"));
+        // The click and the drag programs refuse to run when macOS does not trust the app, and say so with their own exit code.
+        for program in [CLICK_SWIFT, DRAG_SWIFT, SCROLL_SWIFT] {
+            assert!(program.contains("AXIsProcessTrusted()"));
+            assert!(program.contains(&format!("exit({NOT_TRUSTED_EXIT})")));
+        }
+        assert_eq!(click_detail(Some(NOT_TRUSTED_EXIT)), NO_ACCESS);
+        assert_eq!(click_detail(Some(1)), "The click could not be made.");
+        assert_eq!(click_detail(None), "The click could not be made.");
+    }
+
+    #[test]
+    fn the_real_reason_the_row_was_not_found_is_kept() {
+        assert_eq!(not_found_detail("ERR|accessibility|x"), NO_ACCESS);
+        assert_eq!(not_found_detail("ERR|check|x"), NO_ACCESS);
+        assert_eq!(not_found_detail("ERR|automation|x"), NO_AUTOMATION);
+        let said = not_found_detail(
+            "ERR|open the main window|ProPresenter's main window is closed and the Window menu could not open it.",
+        );
+        assert!(
+            said.contains("open the main window") && said.contains("Window menu"),
+            "{said}"
+        );
+        assert_eq!(
+            not_found_detail("ERR|find the library row|The library Playback is not in ProPresenter's list."),
+            "The library row was not found on screen (step \"find the library row\": The library Playback is not in ProPresenter's list.)."
+        );
+        assert_eq!(
+            not_found_detail("what"),
+            "The library row was not found on screen."
+        );
+    }
+
+    /// BUILD-16: ProPresenter's main window can be closed with only an AXDialog left (after a relaunch); the screen steps reopen it
+    /// with Window > ProPresenter before they look for a row.
+    #[test]
+    fn the_screen_steps_reopen_a_closed_main_window_first() {
+        for (name, text) in [
+            ("select_library", SELECT_LIBRARY),
+            ("import_song", IMPORT_SONG),
+            ("playlist_add", LOCAL_PLAYLIST_ADD),
+        ] {
+            assert!(text.contains("on ensureMainWindow(procName)"), "{name}");
+            assert!(
+                text.contains("click menu item \"ProPresenter\" of menu \"Window\" of menu bar 1"),
+                "{name}"
+            );
+            assert!(
+                text.contains("set stepName to \"open the main window\""),
+                "{name}"
+            );
+            assert!(text.contains("my ensureMainWindow("), "{name}");
+            // The call comes before the first time the script reads the window's elements.
+            let run_at = text.find("on run argv").unwrap();
+            let call = text.find("my ensureMainWindow(").unwrap();
+            assert!(call > run_at, "{name}");
+            let first_read = run_at + text[run_at..].find("entire contents of").unwrap();
+            assert!(call < first_read, "{name}");
+        }
+    }
+
+    /// The text of one handler of a script, from `on <head>` to `end <name>`.
+    fn handler<'a>(text: &'a str, head: &str, name: &str) -> &'a str {
+        let start = text
+            .find(&format!("on {head}"))
+            .unwrap_or_else(|| panic!("no handler {head}"));
+        let end = text[start..]
+            .find(&format!("end {name}"))
+            .unwrap_or_else(|| panic!("handler {name} does not end"));
+        &text[start..start + end]
+    }
+
+    /// BUILD-22C (rig, 2026-12-08): ProPresenter's Search panel only appears while ProPresenter is the ACTIVE app, and the old
+    /// `ensureMainWindow` returned at once when the window existed, so a click with Finder in front "succeeded" and no panel came.
+    /// Every script that clicks or types makes ProPresenter the front process and waits for it (also when the window exists) before
+    /// its first click, keystroke or click program, and says so in one clear error when it cannot.
+    #[test]
+    fn every_screen_script_makes_propresenter_the_front_app_before_its_first_click() {
+        for (name, text) in [
+            ("import_song", IMPORT_SONG),
+            ("select_library", SELECT_LIBRARY),
+            ("playlist_add", LOCAL_PLAYLIST_ADD),
+            ("select_item", SELECT_ITEM),
+        ] {
+            let bring = handler(text, "bringToFront(procName)", "bringToFront");
+            assert!(
+                bring.contains("set frontmost of process procName to true"),
+                "{name}"
+            );
+            assert!(
+                bring.contains("frontmost of process procName)"),
+                "{name}: it must read the front state"
+            );
+            assert!(
+                bring.contains("delay 0.25") && bring.contains("repeat"),
+                "{name}: it must wait for it"
+            );
+            assert!(
+                bring.contains("error \"ProPresenter could not be brought to the front.\""),
+                "{name}"
+            );
+            // Also when the main window already exists: the first thing the handler does, before it looks for the window.
+            let ensure = handler(text, "ensureMainWindow(procName)", "ensureMainWindow");
+            let front = ensure
+                .find("my bringToFront(procName)")
+                .unwrap_or_else(|| panic!("{name}"));
+            assert!(front < ensure.find("exists window").unwrap(), "{name}");
+            assert!(front < ensure.find("click").unwrap(), "{name}");
+            // In `run`, nothing is clicked, typed or run before that.
+            let run = &text[text.find("on run argv").unwrap()..text.find("end run").unwrap()];
+            let mut fronted = false;
+            for line in run.lines() {
+                let line = line.trim();
+                if line.starts_with("my ensureMainWindow(") || line.starts_with("my bringToFront(")
+                {
+                    fronted = true;
+                }
+                let acts = [
+                    "click ",
+                    "keystroke",
+                    "key code",
+                    "my clickAt(",
+                    "do shell script",
+                    "my openSearchPanel(",
+                    "my closeMenus(",
+                ]
+                .iter()
+                .any(|word| line.starts_with(word));
+                assert!(
+                    !acts || fronted,
+                    "{name}: `{line}` comes before ProPresenter is made the front app"
+                );
+            }
+            assert!(fronted, "{name}");
+        }
+    }
+
+    /// BUILD-22C: the Search button TOGGLES the panel, so the step presses it once, and when no panel appeared it reads the front
+    /// state and counts the floating windows before it presses once more; a failed attempt leaves no panel open.
+    #[test]
+    fn the_search_step_does_not_press_the_toggle_blindly_and_says_when_propresenter_was_not_in_front(
+    ) {
+        let script = IMPORT_SONG;
+        let press = handler(script, "pressSearch(procName)", "pressSearch");
+        assert!(
+            press.find("my bringToFront(procName)").unwrap()
+                < press.find("click button \"Search\"").unwrap(),
+            "ProPresenter is made the front app right before the button is pressed"
+        );
+        let open = handler(script, "openSearchPanel(procName)", "openSearchPanel");
+        assert_eq!(
+            open.matches("my pressSearch(procName)").count(),
+            2,
+            "one press, and at most one more"
+        );
+        let second = open.rfind("my pressSearch(procName)").unwrap();
+        let front = open
+            .find("my isFrontApp(procName)")
+            .expect("the front state is read again");
+        let count = open
+            .find("my countWindows(procName, \"AXFloatingWindow\")")
+            .expect("the floating windows are counted");
+        assert!(
+            front < second && count < second,
+            "the second press comes after both checks"
+        );
+        assert!(
+            open.contains("is 0 then"),
+            "the second press is only made when there is no floating window"
+        );
+        assert!(open.contains(
+            "error \"The Search panel did not open because ProPresenter was not in front.\""
+        ));
+        assert!(
+            open.contains("error \"The Search panel did not open.\""),
+            "the generic words stay for the other case"
+        );
+        // `run` goes through it and never presses the Search button itself.
+        let run = &script[script.find("on run argv").unwrap()..script.find("end run").unwrap()];
+        assert!(run.contains("my openSearchPanel(procName)"));
+        assert!(!run.contains("button \"Search\""));
+        // A panel left open is closed only when one exists, with ProPresenter in front again (best effort).
+        let close = handler(script, "closeEverything(procName)", "closeEverything");
+        let exists = close
+            .find("if fw is missing value then return true")
+            .unwrap();
+        assert!(exists < close.find("click button \"Search\"").unwrap());
+        assert!(close.find("my bringToFront(procName)").unwrap() > exists);
+    }
+
+    /// BUILD-22C: the import step must bring ProPresenter forward itself, like the add (#449) and the select step do. The import was
+    /// the one job that did not, so the Search panel stayed away when another app was in front. The jobs run osascript, so this reads
+    /// the source: in each job's function the call comes before the script is run.
+    #[test]
+    fn every_screen_job_brings_propresenter_forward_before_its_script_runs() {
+        let source = include_str!("screen.rs");
+        let production = &source[..source.find("\nmod tests {").unwrap()];
+        for script in [
+            "import_song",
+            "select_item",
+            "playlist_add",
+            "select_library",
+        ] {
+            let call = format!("\"{script}.applescript\",");
+            let at = production
+                .find(&call)
+                .unwrap_or_else(|| panic!("{script} is never run"));
+            let function = production[..at].rfind("    async fn ").unwrap();
+            assert!(
+                production[function..at].contains("self.activate_propresenter().await"),
+                "{script}: ProPresenter is not brought forward before its script runs"
+            );
+        }
+    }
+
     #[test]
     fn the_scripts_get_their_values_as_arguments_in_a_fixed_order() {
         let import = import_args(&ImportRequest {
@@ -652,15 +2174,33 @@ mod tests {
             lines_per_slide: None,
         });
         assert_eq!(bare, ["1", "A", "Sunday", "", ""]);
-        let add = playlist_add_args(&ScreenAdd {
+        let add = ScreenAdd {
             library: "Playback".into(),
             item: "Song (1)".into(),
             playlist: "Sunday".into(),
             playlist_index: 2,
             playlists: 5,
+            libraries: 3,
             after: None,
-        });
-        assert_eq!(add, ["Playback", "Song (1)", "Sunday", "2", "5", ""]);
+        };
+        let folder = "/Users/x/Library/Application Support/StagePilot/propresenter-link/";
+        let moving = playlist_add_args(&add, folder, true);
+        assert_eq!(moving.len(), 9);
+        assert_eq!(moving[8], "move");
+        let add = playlist_add_args(&add, folder, false);
+        assert_eq!(
+            add,
+            [
+                "Playback",
+                "Song (1)",
+                "Sunday",
+                "2",
+                "5",
+                "",
+                "/Users/x/Library/Application Support/StagePilot/propresenter-link/",
+                "3"
+            ]
+        );
     }
 
     /// Where macOS has them, the real compilers read the bundled scripts: `osacompile` for the AppleScripts, `swiftc -parse` for the
@@ -673,7 +2213,8 @@ mod tests {
             ("check_access.applescript", CHECK_ACCESS),
             ("import_song.applescript", IMPORT_SONG),
             ("select_library.applescript", SELECT_LIBRARY),
-            ("playlist_add.applescript", PLAYLIST_ADD),
+            ("playlist_add.applescript", LOCAL_PLAYLIST_ADD),
+            ("select_item.applescript", SELECT_ITEM),
         ] {
             let source = dir.path().join(name);
             std::fs::write(&source, text).unwrap();
@@ -689,7 +2230,12 @@ mod tests {
                 String::from_utf8_lossy(&out.stderr)
             );
         }
-        for (name, text) in [("click.swift", CLICK_SWIFT), ("drag.swift", DRAG_SWIFT)] {
+        for (name, text) in [
+            ("click.swift", CLICK_SWIFT),
+            ("drag.swift", DRAG_SWIFT),
+            ("rclick.swift", RCLICK_SWIFT),
+            ("scroll.swift", SCROLL_SWIFT),
+        ] {
             let source = dir.path().join(name);
             std::fs::write(&source, text).unwrap();
             let Ok(out) = std::process::Command::new("/usr/bin/xcrun")
@@ -719,7 +2265,7 @@ mod tests {
         for (name, text) in [
             ("select_library", SELECT_LIBRARY),
             ("import_song", IMPORT_SONG),
-            ("playlist_add", PLAYLIST_ADD),
+            ("playlist_add", LOCAL_PLAYLIST_ADD),
         ] {
             assert!(
                 !text.contains("repeat with e in"),
@@ -728,6 +2274,55 @@ mod tests {
             assert!(text.contains("set els to entire contents of"), "{name}");
             assert!(text.contains("set e to item idx of els"), "{name}");
         }
+    }
+
+    /// BUILD-23B: System Events does not answer one property for a whole list of element references (measured on the rig:
+    /// `role of els` and `value of subList` fail every time with "Can't get class role of {...}"), so a list-wide question is dead code
+    /// that only looks like a speed-up. The scripts ask per element, as in 2.46.3; this pins that nothing asks for a whole list again.
+    #[test]
+    fn the_scripts_never_ask_system_events_for_a_property_of_a_whole_list() {
+        // The names the scripts give to lists of element references.
+        let lists = [
+            "els", "refs", "menuEls", "subList", "bulk", "cands", "elements", "items", "kids",
+        ];
+        for (name, text) in [
+            ("playlist_add", LOCAL_PLAYLIST_ADD),
+            ("select_item", SELECT_ITEM),
+        ] {
+            for helper in ["on rolesOf", "on textsOf", "set bulk"] {
+                assert!(
+                    !text.contains(helper),
+                    "{name}: `{helper}` is the list-wide attempt that never works"
+                );
+            }
+            for (n, line) in text.lines().enumerate() {
+                let code = line.split("--").next().unwrap_or("");
+                for property in ["role", "value", "position", "size", "name"] {
+                    for list in lists {
+                        let question = format!("{property} of {list}");
+                        let found = code.match_indices(&question).any(|(at, _)| {
+                            // `value of els` is a list question, `value of elsewhere` is not.
+                            let rest = &code[at + question.len()..];
+                            !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_')
+                                && !code[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_')
+                        });
+                        assert!(
+                            !found,
+                            "{name} line {}: `{question}` asks for a property of a whole list",
+                            n + 1
+                        );
+                    }
+                }
+            }
+            // The per-element questions the row search and the menu count rely on are still there.
+            assert!(
+                text.contains("role of e"),
+                "{name}: asks the role per element"
+            );
+        }
+        let count = &LOCAL_PLAYLIST_ADD[LOCAL_PLAYLIST_ADD.find("on findMenu").unwrap()
+            ..LOCAL_PLAYLIST_ADD.find("end findMenu").unwrap()];
+        assert!(count.contains("(role of e) is \"AXMenu\""));
     }
 
     #[tokio::test]

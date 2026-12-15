@@ -1,0 +1,29 @@
+name Jesus Be The Name (feat
+selected 2A710E88-E57F-4736-8591-19DBA00BDD12
+GROUPS in file order (raw slide ranges):
+  7656E584 '' slides 0 - 0 (1)
+  59B9D481 'Intro' slides 1 - 1 (1)
+  BCF4F5B7 'Verse 1' slides 2 - 9 (8)
+  003A3922 'Chorus 1' slides 10 - 20 (11)
+  98933746 'Verse 2' slides 21 - 28 (8)
+  AC34A0BB 'Chorus 1' slides 29 - 39 (11)
+  99D474CB 'Instrumental' slides 40 - 40 (1)
+  3D8E3E8F 'Bridge 1' slides 41 - 45 (5)
+  2E4A9D31 'Bridge 2' slides 46 - 51 (6)
+  0E3233D5 'Bridge 3' slides 52 - 56 (5)
+  FFD937A2 'Bridge 4' slides 57 - 61 (5)
+  2D9BC9CC 'Chorus 2' slides 62 - 65 (4)
+  46AFA68E 'Refrain' slides 66 - 69 (4)
+  513C8FDC 'Refrain' slides 70 - 73 (4)
+  6E536208 'Instrumental' slides 74 - 74 (1)
+  A4440A2B 'Chorus 2' slides 75 - 78 (4)
+  1681FAFE 'Chorus 3' slides 79 - 82 (4)
+  90D50198 'Chorus 4' slides 83 - 86 (4)
+  5D932BB1 'Chorus 5' slides 87 - 90 (4)
+  70C7FBFE 'Ending' slides 91 - 91 (1)
+total raw slides 92
+ARRANGEMENT 'Full' 287DF237
+   ['@0', 'Intro@1', 'Verse 1@2', 'Chorus 1@10', 'Verse 2@21', 'Chorus 1@29', 'Chorus 1@29', 'Instrumental@40', 'Instrumental@40', 'Bridge 1@41', 'Bridge 2@46', 'Bridge 3@52', 'Bridge 4@57', 'Chorus 2@62', 'Chorus 2@62', 'Chorus 2@62', 'Chorus 2@62', 'Refrain@66', 'Refrain@66', 'Chorus 2@62', 'Chorus 2@62', 'Refrain@70', 'Refrain@70', 'Instrumental@74', 'Chorus 2@75', 'Chorus 2@75', 'Chorus 2@75', 'Chorus 3@79', 'Chorus 4@83', 'Chorus 5@87', 'Chorus 2@75', 'Ending@91']
+ARRANGEMENT 'Playback' 2A710E88
+   ['@0', 'Verse 1@2', 'Chorus 1@10', 'Verse 2@21', 'Chorus 1@29', 'Chorus 1@29', 'Instrumental@40', 'Bridge 1@41', 'Bridge 2@46', 'Bridge 3@52', 'Bridge 4@57', 'Chorus 2@62', 'Chorus 2@62', 'Chorus 2@62', 'Chorus 2@62', 'Refrain@66', 'Refrain@66', 'Chorus 2@62', 'Chorus 2@62', 'Refrain@70', 'Refrain@70', 'Instrumental@74', 'Chorus 2@75', 'Chorus 2@75', 'Chorus 2@75', 'Chorus 3@79', 'Chorus 4@83', 'Chorus 5@87', 'Chorus 2@75', 'Ending@91']
+

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import * as api from "../api";
 import { helperStatus, linkController, localStatus, noComputerStatus, presentation } from "../test/propresenterLinkFixtures";
 import type { LinkStatus } from "../propresenterLink";
+import { ACCESSIBILITY_SETTINGS_URL } from "./proPresenterLinkState";
 import { ProPresenterLinkBlock, type ProPresenterConnectionFields } from "./ProPresenterLinkBlock";
 import { NO_SCAN, type ScanState } from "./sections";
 
@@ -85,6 +86,70 @@ describe("ProPresenterLinkBlock: this computer or another one", () => {
     expect(screen.queryByTestId("propresenter-install")).toBeNull();
     expect(screen.getByTestId("propresenter-link-local")).toHaveTextContent("ProPresenter runs on this computer, so there is nothing to set up.");
     expect(screen.getByTestId("propresenter-link-note")).toHaveTextContent(/cannot load a missing song.*Allow StagePilot in System Settings > Privacy & Security > Accessibility, then try again\./);
+  });
+
+  it("this computer, macOS stopped trusting StagePilot: the sentence, a button to open the Accessibility pane and Check Accessibility again", async () => {
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    const blocker = "macOS stopped trusting StagePilot (this happens after an update, even while its switch looks on). Open Privacy & Security > Accessibility, select StagePilot, press the minus button, then the plus button and add StagePilot again, and switch it on.";
+    const link = linkController(localStatus({ can_import: false, import_blocker: blocker }));
+    render(<ProPresenterLinkBlock link={link} propresenter={presentation()} />);
+    expect(screen.getByTestId("propresenter-link-note")).toHaveTextContent(blocker);
+    const actions = screen.getByTestId("propresenter-link-access-actions");
+    await userEvent.click(within(actions).getByRole("button", { name: "Check Accessibility again" }));
+    expect(link.check).toHaveBeenCalledTimes(1);
+    await userEvent.click(within(actions).getByRole("button", { name: "Open Accessibility settings" }));
+    expect(open).toHaveBeenCalledWith("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility", "_blank", "noopener,noreferrer");
+    expect(ACCESSIBILITY_SETTINGS_URL).toBe("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility");
+    open.mockRestore();
+  });
+
+  describe("BUILD-18: StagePilot raises the macOS prompt itself", () => {
+    const stale = "macOS does not trust StagePilot for Accessibility (after an update this happens even while its switch looks on). Press Ask macOS to allow it in the Presenter Link card, answer the macOS prompt, then switch StagePilot on in the pane that opens.";
+    const permission = (state: "allowed" | "not_allowed" | "waiting", over: Partial<NonNullable<LinkStatus["permission"]>> = {}): NonNullable<LinkStatus["permission"]> =>
+      ({ state, asked: state !== "not_allowed", prompt_raised: false, pane_opened: false, message: "", ...over });
+
+    it("inside the app the button is Ask macOS to allow it, not a path through System Settings", async () => {
+      const open = vi.spyOn(window, "open").mockReturnValue(null);
+      const link = linkController(localStatus({ can_import: false, import_blocker: stale, permission: permission("not_allowed") }));
+      render(<ProPresenterLinkBlock link={link} propresenter={presentation()} />);
+      const actions = screen.getByTestId("propresenter-link-access-actions");
+      expect(within(actions).queryByRole("button", { name: "Open Accessibility settings" })).toBeNull();
+      await userEvent.click(within(actions).getByRole("button", { name: "Ask macOS to allow it" }));
+      expect(link.ask).toHaveBeenCalledTimes(1);
+      expect(open).not.toHaveBeenCalled();
+      expect(within(actions).getByRole("button", { name: "Check Accessibility again" })).toBeEnabled();
+      open.mockRestore();
+    });
+
+    it("while asking the button says so and cannot be pressed twice", () => {
+      render(<ProPresenterLinkBlock link={linkController(localStatus({ can_import: false, import_blocker: stale, permission: permission("not_allowed") }), { asking: true })} propresenter={presentation()} />);
+      expect(screen.getByRole("button", { name: "Asking macOS…" })).toBeDisabled();
+    });
+
+    it("waiting: says what to do, and turns to Allowed by itself once macOS honours the entry", () => {
+      const waitingWords = "Waiting for you: answer the macOS prompt, then switch StagePilot on in the pane that opens.";
+      const { unmount } = render(<ProPresenterLinkBlock link={linkController(localStatus({ can_import: false, import_blocker: stale, permission: permission("waiting", { prompt_raised: true, message: waitingWords }) }))} propresenter={presentation()} />);
+      expect(screen.getByTestId("propresenter-link-permission")).toHaveTextContent(waitingWords);
+      unmount();
+      render(<ProPresenterLinkBlock link={linkController(localStatus({ permission: permission("allowed", { message: "Allowed." }) }))} propresenter={presentation()} />);
+      expect(screen.getByTestId("propresenter-link-permission")).toHaveTextContent("Allowed.");
+      expect(screen.queryByTestId("propresenter-link-access-actions")).toBeNull();
+    });
+
+    it("an app that was never asked says nothing extra when it is allowed", () => {
+      block(localStatus({ permission: permission("allowed", { asked: false }) }));
+      expect(screen.queryByTestId("propresenter-link-permission")).toBeNull();
+    });
+  });
+
+  it("the Accessibility buttons are only drawn for this computer and for an Accessibility blocker", () => {
+    block(localStatus());
+    expect(screen.queryByTestId("propresenter-link-access-actions")).toBeNull();
+  });
+
+  it("another computer: its Accessibility blocker has no buttons (they would open this computer's settings)", () => {
+    block(helperStatus("ready", { can_import: false, import_blocker: "Allow the Presenter Link in System Settings > Privacy & Security > Accessibility, then try again." }));
+    expect(screen.queryByTestId("propresenter-link-access-actions")).toBeNull();
   });
 
   it("this computer, nothing blocked: no note at all", () => {

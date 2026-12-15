@@ -2,7 +2,7 @@ import { render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as api from "../api";
-import { AUTO_PRESENTER_OPEN_KEY, templateFix } from "../presenterFollow";
+import { AUTO_PRESENTER_OPEN_KEY } from "../presenterFollow";
 import { libraryController, libraryPlan, librarySong, librarySongOf } from "../test/libraryFixtures";
 import { followController, followSongs, followStatus, NO_CUES_SONG } from "../test/presenterFollowFixtures";
 import { helperStatus, linkController, playlists } from "../test/propresenterLinkFixtures";
@@ -33,42 +33,60 @@ beforeEach(() => {
 afterEach(() => { vi.clearAllMocks(); window.localStorage.clear(); });
 
 describe("the song list of the Auto-Presenter", () => {
+  it.each([
+    [3, 4, "Auto-Presenter will follow 3 of 4 songs."],
+    [0, 4, "Auto-Presenter cannot follow any of these songs yet."],
+    [0, 0, null],
+  ])("shows the supplied summary for %i of %i", (followable, total, expected) => {
+    const status = { ...followStatus(), summary: { followable, total, not_available: [] } };
+    draw(followController({ status }), total ? {} : { library: libraryController("ready", { plan: libraryPlan([]) }) });
+    if (expected) expect(screen.getByTestId("auto-presenter-song-summary")).toHaveTextContent(expected);
+    else {
+      expect(screen.queryByTestId("auto-presenter-song-summary")).toBeNull();
+      expect(screen.getByTestId("auto-presenter-empty")).toBeVisible();
+    }
+  });
+  it("shows the first unavailable reason without disabling the master switch", () => {
+    draw(followController({ status: followStatus({ state: "ready", songs: followSongs(NO_CUES_SONG) }) }));
+    expect(screen.getByTestId("auto-presenter-summary")).toHaveTextContent("Not available: Playback has no lyric cues for this song");
+    expect(screen.getByRole("switch", { name: "Auto-Presenter" })).toBeEnabled();
+  });
+
   it("is one row per plan song, in Playback's order, each with a readiness chip; no chips without a status yet", () => {
     draw(followController({ status: null }));
     expect(screen.getAllByTestId("auto-presenter-song").map((item) => within(item).getByTitle(/./).textContent)).toEqual(TITLES);
     for (const title of TITLES) expect(chip(title)).toHaveTextContent("Checking");
   });
 
-  it("says in the backend's words whether each song is followed, by cues, by bars, or why not, each with a mark", () => {
+  it("says in the backend's words whether each song is followed, by cues or why not, each with a mark", () => {
     draw(followController({
       status: followStatus({
         songs: followSongs(
           {},
-          { code: "cues_do_not_match", text: "Cues do not match the file (cues go to slide 30, file has 54 cues)", following: "bars", advice: "In Playback choose the ProPresenter 2 Line Template for this song", template: "ProPresenter 2 Line Template" },
+          { code: "cues_do_not_match", text: "Not available: the cues do not match the file (cues go to slide 30, file has 54 cues)", following: null, advice: "In Playback choose the ProPresenter 2 Line Template for this song", template: "ProPresenter 2 Line Template" },
           { code: "arrangement_changed", text: "Arrangement was changed in ProPresenter", following: null },
           { code: "not_in_playlist", text: "Not in the ProPresenter playlist", following: null },
         ),
       }),
     }));
     expect(chip("Holy Forever")).toHaveTextContent("Following by Playback cues");
-    expect(chip("Battle Belongs")).toHaveTextContent("Cues do not match the file (cues go to slide 30, file has 54 cues)");
-    expect(within(row("Battle Belongs")).getByTestId("follow-song-phrase")).toHaveTextContent("Followed by bars");
-    expect(within(row("Battle Belongs")).getByTestId("follow-song-fix")).toHaveTextContent("Lyrics Bus, ProPresenter 2 Line Template, Update.");
+    expect(chip("Battle Belongs")).toHaveTextContent("Not available: the cues do not match the file (cues go to slide 30, file has 54 cues)");
+    expect(within(row("Battle Belongs")).getByTestId("follow-song-fix")).toHaveTextContent("In Playback choose the ProPresenter 2 Line Template for this song");
     expect(chip("Gratitude")).toHaveTextContent("Arrangement was changed in ProPresenter");
     expect(chip("Firm Foundation")).toHaveTextContent("Not in the ProPresenter playlist");
     for (const item of screen.getAllByTestId("follow-song-chip")) expect(item.querySelector("[aria-hidden=true]")?.textContent).toMatch(/\S/);
   });
 
-  it("says ONE chip, No cues: following by bars, with the one sentence that names the template that fits the file", () => {
-    const twoLine = { ...NO_CUES_SONG, lines_per_slide: 2, template: "ProPresenter 2 Line Template", advice: "No cues: in Playback choose the ProPresenter 2 Line Template for this song" };
+  it("says ONE chip, Not available: Playback has no lyric cues for this song, with the one sentence that names the template that fits the file", () => {
+    const twoLine = { ...NO_CUES_SONG, lines_per_slide: 2, template: "ProPresenter 2 Line Template", advice: "In Playback open the song, Lyrics Bus, and choose the ProPresenter 2 Line Template. If Playback only offers \"Request Production Cues\", MultiTracks has not made cues for this song yet." };
     draw(followController({ status: followStatus({ songs: followSongs({}, twoLine) }) }));
     expect(within(row("Battle Belongs")).getAllByTestId("follow-song-chip")).toHaveLength(1);
-    expect(chip("Battle Belongs")).toHaveTextContent("No cues: following by bars");
-    expect(chip("Battle Belongs")).toHaveAttribute("data-tone", "info");
-    expect(chip("Battle Belongs").getAttribute("title")).toContain("Following by bars (no Playback cues)");
+    expect(chip("Battle Belongs")).toHaveTextContent("Not available: Playback has no lyric cues for this song");
+    expect(chip("Battle Belongs")).toHaveAttribute("data-tone", "warning");
+    expect(chip("Battle Belongs").querySelector("[aria-hidden=true]")).toHaveTextContent("!");
+    expect(chip("Battle Belongs").getAttribute("title")).toContain("Not available: Playback has no lyric cues for this song");
     const fix = within(row("Battle Belongs")).getByTestId("follow-song-fix");
-    expect(fix).toHaveTextContent(templateFix(twoLine));
-    for (const word of ["Edit", "MIDI OUT", "Lyrics Bus", "ProPresenter 2 Line Template", "Update"]) expect(fix.textContent).toContain(word);
+    expect(fix).toHaveTextContent(twoLine.advice);
     expect(within(row("Holy Forever")).queryByTestId("follow-song-no-cues")).toBeNull();
     expect(chip("Holy Forever")).toHaveTextContent("Following by Playback cues");
   });
@@ -86,7 +104,6 @@ describe("the song list of the Auto-Presenter", () => {
     expect(chip("Holy Forever")).toHaveAttribute("data-tone", "warning");
     expect(chip("Holy Forever").getAttribute("title")).toContain("Matching the template is still best");
     expect(within(row("Holy Forever")).getByTestId("follow-song-fix")).toHaveTextContent("Lyrics Bus, ProPresenter 1 Line Template, Update.");
-    // It is followed (by cues), so nothing says bars.
     expect(within(row("Holy Forever")).queryByTestId("follow-song-phrase")).toBeNull();
   });
 
@@ -132,10 +149,11 @@ describe("the Presenter Link's song cards", () => {
 });
 
 describe("a song ProPresenter says MultiTracks has not authorised", () => {
-  it("has a warning chip and one sentence on its row, and is still followed", () => {
+  it("has a warning line on its row, and is still followed", () => {
     draw(followController({ status: followStatus({ songs: followSongs({ not_authorised: true }, {}, {}, {}) }) }));
     const warned = within(row("Holy Forever")).getByTestId("follow-song-not-authorised");
-    expect(warned).toHaveTextContent("Not authorised");
+    expect(warned.querySelector("[aria-hidden=true]")).toHaveTextContent("!");
+    expect(within(row("Holy Forever")).getAllByTestId("follow-song-chip")).toHaveLength(1);
     expect(warned).toHaveTextContent("ProPresenter says this song is not authorised by MultiTracks; it may refuse to show.");
     expect(chip("Holy Forever")).not.toHaveTextContent(/Not authorised/);
     expect(within(row("Battle Belongs")).queryByTestId("follow-song-not-authorised")).toBeNull();

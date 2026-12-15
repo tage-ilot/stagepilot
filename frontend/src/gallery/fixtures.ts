@@ -22,7 +22,7 @@ export const localLink = (over: Partial<LinkStatus> = {}): LinkStatus => linkOf(
 export const waitingLink = (): LinkStatus => localLink({ state: "waiting", message: "macOS may be asking for permission on this computer. Answer the prompt, then press Connect again.", can_import: false, libraries: [], playback_library_exists: false, version: undefined });
 export const noComputerLink = (): LinkStatus => linkOf("not_installed", { mode: null, can_import: false, paired: false, updater: false });
 export const updateOf = (mode: HelperUpdateStatus["mode"], message: string): HelperUpdateStatus => ({ mode, version: BUNDLED, message });
-export const linkController = (status: LinkStatus | null): ProPresenterLinkController => ({ status, error: null, pending: null, check: none, watch: none });
+export const linkController = (status: LinkStatus | null): ProPresenterLinkController => ({ status, error: null, pending: null, check: none, watch: none, ask: none, asking: false });
 export const presenterApi = (over: Partial<ProPresenterStatusResponse> = {}): ProPresenterStatusResponse => ({
   enabled: true, host: "192.0.2.10", port: 1025, timer_name: "Song Countdown", look_id: null, request_timeout_seconds: 3, connection_status: "connected", detail: null,
   timers: [], selected_timer_id: null, timer_found: true, looks: [], current_look_id: null, look_found: true, last_checked_at: null, ...over,

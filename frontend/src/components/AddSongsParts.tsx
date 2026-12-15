@@ -4,7 +4,7 @@ import type { AddSongsController } from "../hooks/useAddSongs";
 import { hasSections, PLACE_END } from "../hooks/useAddSongs";
 import type { AddSongsPlan } from "../propresenterLink";
 import { placeHeading, songStatus, summaryParts } from "./addSongsStatus";
-import { END_OF_PLAYLIST, isStuck, neighbours, playlistLabel, PREFLIGHT_GOES_ON, PREFLIGHT_STATE, PREFLIGHT_TITLE, PREFLIGHT_TITLES, STALE_WORDS, twoHeadersLine } from "./addSongsWording";
+import { autoPresenterWords, END_OF_PLAYLIST, isStuck, neighbours, playlistLabel, PREFLIGHT_GOES_ON, PREFLIGHT_STATE, PREFLIGHT_TITLE, PREFLIGHT_TITLES, STALE_WORDS, twoHeadersLine } from "./addSongsWording";
 import { StatusChip, StatusRow } from "./StatusChips";
 import { ReasonPill, SectionNotice, SettingsSection } from "./sections";
 import { Field } from "./ui/Field";
@@ -62,6 +62,7 @@ export function PreviewSong({ song, skipped = false }: { song: AddSongsPlan["son
       attrs={{ "data-action": song.action, "data-status": status.key }}
       chip={<StatusChip column mark={status.mark} testId="add-songs-status" title={status.detail} tone={status.tone} word={status.word} />}
       detail={status.detail}
+      extra={<p className="break-words text-xs text-ink-muted" data-testid="add-songs-auto-presenter">{autoPresenterWords(song.auto_presenter)}</p>}
       files={status.files}
       phrase={status.phrase}
       testId="add-songs-preview-song"

@@ -405,13 +405,25 @@ class ScreenTests(Base):
             out = out(argv)
         return type("Done", (), {"stdout": out + "\n", "stderr": "", "returncode": 0})()
 
-    def test_the_scripts_inside_the_helper_are_the_bundled_files_byte_for_byte(self):
-        for name in ("check_access.applescript", "import_song.applescript", "select_library.applescript", "click.swift"):
-            with open(os.path.join(GUI, name), encoding="utf-8") as f:
+    def test_the_helper_scripts_match_the_app_except_playlist_add_until_the_helper_is_next_signed(self):
+        for name in ("check_access.applescript", "import_song.applescript", "select_library.applescript", "click.swift", "scroll.swift"):
+            with open(os.path.join(GUI, name), encoding="utf-8", newline="") as f:
                 self.assertEqual(ppl.SCRIPTS[name], f.read(), name)
+        fixture = os.path.join(GUI, "playlist_add_helper_0_1_7.applescript")
+        with open(fixture, encoding="utf-8", newline="") as f:
+            self.assertEqual(ppl.SCRIPTS["playlist_add.applescript"], f.read())
+        with open(os.path.join(GUI, "playlist_add.applescript"), encoding="utf-8", newline="") as f:
+            self.assertNotEqual(ppl.SCRIPTS["playlist_add.applescript"], f.read())
 
     def test_nothing_is_built_into_a_script_or_a_shell_line(self):
         for name, text in ppl.SCRIPTS.items():
+            if name == "playlist_add.applescript":
+                # Only the three bundled programs (right click, click, mouse wheel), from the folder it is given, with numbers read off the screen.
+                shells = [line.strip() for line in text.splitlines() if line.strip().startswith("do shell script")]
+                self.assertEqual(len(shells), 3, shells)
+                for line in shells:
+                    self.assertIn('quoted form of (scriptDir & "', line)
+                continue
             self.assertNotIn("do shell script", text, name)
         self.rig.json("GET", "/health")
         self.answers["import_song.applescript"] = lambda argv: self.make_song(argv, "OK|Evil.pro")
@@ -558,6 +570,28 @@ class UpdateTests(Base):
         with open(os.path.join(self.app, "update-failed"), "w") as f:
             json.dump({"version": "0.2.0", "message": "Version 0.2.0 would not start, so version 0.1.0 was put back."}, f)
         self.assertEqual(self.rig.json("GET", "/health")[1]["last_update_error"], "Version 0.2.0 would not start, so version 0.1.0 was put back.")
+
+
+class PlaylistAddAnswer(unittest.TestCase):
+    """`playlist_add` keeps the reason the script gives when it could not move a song (`ADDED|<why>`), and answers nothing extra
+    when there is none. The script itself is a stand-in: no Mac."""
+
+    def ask(self, line):
+        from unittest import mock
+        request = {"library": "Playback", "item": "Song (1)", "playlist": "Sunday", "playlist_index": 0, "playlists": 2,
+                   "libraries": 2, "after": "Worship"}
+        with mock.patch.object(ppl, "is_mac", return_value=True), mock.patch.object(ppl, "accessibility", return_value=(True, None)), \
+                mock.patch.object(ppl, "script_path", return_value="/x/script"), mock.patch.object(ppl, "run_script", return_value=line), \
+                mock.patch.object(ppl.subprocess, "run"), mock.patch.object(ppl.time, "sleep"):
+            return ppl.playlist_add(request)
+
+    def test_the_reason_a_song_was_not_moved_is_kept(self):
+        why = "The playlist \"Sunday\" is not exactly once in the sidebar, so the song was not moved."
+        self.assertEqual(self.ask("ADDED|" + why), {"moved": False, "not_moved": why})
+
+    def test_a_song_that_is_where_it_belongs_has_no_reason(self):
+        self.assertEqual(self.ask("ADDED"), {"moved": False})
+        self.assertEqual(self.ask("ADDED|"), {"moved": False})
 
 
 if __name__ == "__main__":

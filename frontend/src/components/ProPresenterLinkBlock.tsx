@@ -8,7 +8,9 @@ import { AddressBox, ConnectionRow, ConnectionSection, HelperSetupBox, LiveLinkF
 import { PROPRESENTER_SCAN_WORDS } from "./proPresenterScan";
 import { useRecheckNote } from "./useRecheckNote";
 import { CONTROL_40 } from "./liveLink";
-import { PRESENTER_LINK_NAME, apiWords, companionWaiting, importBlocked, linkLine, linkNote, linkPill, linkWords, proPresenterLine, proPresenterPill } from "./proPresenterLinkState";
+import { ACCESSIBILITY_SETTINGS_URL, PRESENTER_LINK_NAME, accessibilityBlocked, apiWords, companionWaiting, importBlocked, linkLine, linkNote, linkPill, linkWords, proPresenterLine, proPresenterPill } from "./proPresenterLinkState";
+import { openExternalUrl } from "../desktop";
+import { Button } from "./ui/Button";
 import { Input } from "./ui/Input";
 import { CompanionCard } from "./CompanionCard";
 
@@ -92,6 +94,10 @@ export function ProPresenterLinkBlock({ propresenter, link, connection }: { prop
   const note = link ? linkNote(status) : null;
   // The Mac App Store edition: the Companion does the screen's work; its card is the setup box of this computer.
   const companion = local ? status?.companion ?? null : null;
+  // macOS does not honour StagePilot's Accessibility entry (after an update it stays listed, switched on): the fix is two buttons away.
+  const accessProblem = local && accessibilityBlocked(status);
+  // Where StagePilot's own ask of macOS stands (inside the app, this computer): waiting for the person, then Allowed by itself.
+  const permission = status?.permission ?? null;
 
   const fields = connection;
   const recheck = useRecheckNote();
@@ -115,7 +121,7 @@ export function ProPresenterLinkBlock({ propresenter, link, connection }: { prop
 
   return (
     <ConnectionSection
-      attention={needsSetup || companionWaiting(status) !== null || (Boolean(note) && !importBlocked(status))}
+      attention={needsSetup || accessProblem || companionWaiting(status) !== null || (Boolean(note) && !importBlocked(status))}
       className="!mt-0"
       connection={fields && (
         <>
@@ -182,6 +188,20 @@ export function ProPresenterLinkBlock({ propresenter, link, connection }: { prop
           {local && !companion && <SectionNotice className="mt-2" quiet size="xs" testId="propresenter-link-local" tone="info" variant="line">ProPresenter runs on this computer, so there is nothing to set up. StagePilot uses its folder directly.</SectionNotice>}
           {companion && <CompanionCard companion={companion} onChanged={link.check} />}
           {note && <SectionNotice className="mt-2" role="status" size="xs" testId="propresenter-link-note" tone={importBlocked(status) ? "info" : "warning"} variant="line">{note}</SectionNotice>}
+          {permission && local && (permission.state === "waiting" || (permission.state === "allowed" && permission.asked)) && (
+            <SectionNotice className="mt-2" role="status" size="xs" testId="propresenter-link-permission" tone={permission.state === "allowed" ? "success" : permission.state === "waiting" ? "info" : "warning"} variant="line">{permission.message}</SectionNotice>
+          )}
+          {accessProblem && link && (
+            <div className="mt-2 flex flex-wrap gap-2" data-testid="propresenter-link-access-actions">
+              {/* StagePilot raises the macOS prompt itself; the pane is a button only where it cannot (no app, no prompt). */}
+              {permission && permission.state !== "allowed" ? (
+                <Button disabled={link.asking} onClick={link.ask} size="touch" variant="secondary">{link.asking ? "Asking macOS…" : "Ask macOS to allow it"}</Button>
+              ) : (
+                <Button onClick={() => void openExternalUrl(ACCESSIBILITY_SETTINGS_URL)} size="touch" variant="secondary">Open Accessibility settings</Button>
+              )}
+              <Button disabled={link.pending === "check"} onClick={link.check} size="touch" variant="secondary">{link.pending === "check" ? "Checking…" : "Check Accessibility again"}</Button>
+            </div>
+          )}
           {updateLine && <SectionNotice className="mt-2" quiet role="status" size="xs" testId="propresenter-link-update" tone="info" variant="line">{updateLine}</SectionNotice>}
           {helper && <HelperSetupBox {...proPresenterBoxProps(link, hasComputer)} autoStart={byChoice} />}
         </>
