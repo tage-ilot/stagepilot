@@ -19,7 +19,7 @@
 - **Which AIs work from the internet.** An access made by **Copy prompt** while Remote Access is on works from the internet; one made while it is off does not. The server still accepts a signed-in Operator's approvals from the phone, but no screen uses that yet.
 
 - **The Allow screen for Claude and ChatGPT on the web.** When an app sends you to StagePilot, an **Allow** screen says who is asking, the address it will send you back to, and what it can do; **Allow** and **Don't allow** are the only things that answer it. The app's name is shown as plain text, and a Viewer is told to ask the owner.
-- **One line to connect an AI.** In the Backend configuration, under Connection Access, **Model context protocol access** is now one line with a **Copy prompt** button. Press it and StagePilot makes a fresh access (it can look and, while **Allow MCP actions** is on, change your setup, it lasts 90 days) and copies a ready prompt for your AI: paste it into Claude Code, Codex or another AI that can add an MCP server. The access code goes straight to your clipboard and is never shown on the page. While Remote Access is off the line says "Remote Access needs to be turned on to use this over the internet."; the note goes away as soon as Remote Access is on. With Remote Access on, the prompt uses the Remote Access address, and the first time you press it while apps on the web are switched off, StagePilot asks before opening that door. **MCP Preferences** (folded under the line) has three controls: **Revoke MCP Access**, **Allow persistent local context** and **Allow agentic routines**.
+- **One line to connect an AI.** In the Backend configuration, under Connection Access, **Model context protocol access** is now one line with a **Copy prompt** button. Press it and StagePilot makes a fresh access (it can look and, while **Allow MCP actions** is on, change your setup, it lasts 90 days) and copies a ready prompt for your AI: paste it into Claude Code, Codex or another AI that can add an MCP server. The access code goes straight to your clipboard and is never shown on the page. While Remote Access is off the line says "Internet Connection Access needs to be turned on above to use this over the internet."; the note goes away as soon as Remote Access is on. With Remote Access on, the prompt uses the Remote Access address, and the first time you press it while apps on the web are switched off, StagePilot asks before opening that door. **MCP Preferences** (folded under the line) has three controls: **Revoke MCP Access**, **Allow persistent local context** and **Allow agentic routines**.
 
 ### Changed
 
@@ -31,7 +31,7 @@
 
 ### Fixed
 
-- The note "Remote Access needs to be turned on to use this over the internet." now also shows when StagePilot cannot read Remote Access (for example on a server that has no Remote Access set up).
+- The note "Internet Connection Access needs to be turned on above to use this over the internet." now also shows when StagePilot cannot read Remote Access (for example on a server that has no Remote Access set up).
 - Web AI apps: one app can no longer hold all ten places in the waiting list (its new question replaces its old one), a flood of wrong codes can no longer stop a real app from renewing its access (the limit now only caps what failures write down, plus a fair share for each source behind the tunnel), and an app that sends the same renewal again right after a lost answer is turned away without being cut off.
 
 ## [2.47.2-rc.1] - 2026-12-14
