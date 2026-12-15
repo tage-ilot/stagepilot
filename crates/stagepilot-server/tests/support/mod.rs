@@ -59,6 +59,17 @@ impl Capture {
         }
     }
 
+    /// Every event logged by any thread since `start()`, whatever its level (for "this secret was never logged").
+    pub fn everything(&self) -> Vec<String> {
+        EVENTS
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .skip(self.from)
+            .map(|(_, _, text)| text.clone())
+            .collect()
+    }
+
     pub fn at(&self, level: Level) -> Vec<String> {
         EVENTS
             .lock()

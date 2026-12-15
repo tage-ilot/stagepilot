@@ -1,5 +1,6 @@
-import { isDesktopShell } from "./desktop";
+import { desktopAgentCredential, isDesktopShell } from "./desktop";
 import { accessGeneration, apiAccess, invalidateAccess } from "./access/accessState";
+import { OPEN_ON_COMPUTER, remoteAdminAllowed } from "./access/remoteAdmin";
 import type {
   ActionName,
   ActionResponse,
@@ -65,6 +66,8 @@ import type {
 } from "./propresenterLink";
 import type { ProPresenterScan } from "./propresenterScan";
 import type { FollowStatus } from "./presenterFollow";
+import type { AgentToken, AgentScope, AgentSummary, AgentAudit, AgentProposalRow, AgentProposal, AgentResult, AgentHabits, AgentPreference, AgentPreferences, AgentRoutine, AgentRoutines, OauthSummary } from "./agentAccess";
+import type { ConnectRequest } from "./connectConsent";
 
 const SERVER_PORT_KEY = "stagepilot.server-port";
 const configuredOrigin = import.meta.env.VITE_STAGEPILOT_API_URL as string | undefined;
@@ -118,7 +121,9 @@ const viewerReads = new Set([
   "/api/v1/state", "/api/v1/health", "/api/v1/health/live", "/api/v1/health/ready",
 ]);
 
-async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+const AGENT_ADMIN = "/api/v1/agent-admin/";
+
+async function request(path: string, init?: RequestInit): Promise<Response> {
   const access = apiAccess();
   const generation = accessGeneration();
   const mutation = !["GET", "HEAD", "OPTIONS"].includes(init?.method ?? "GET");
@@ -129,9 +134,22 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
       throw new ApiError("This session has read-only access.", 403);
     }
   }
+  const admin = path.startsWith(AGENT_ADMIN);
+  // The phone may only ask for what the server's phone allow-list answers: never a path outside it.
+  if (admin && access?.mode === "remote" && !remoteAdminAllowed(init?.method ?? "GET", path)) {
+    throw new ApiError(OPEN_ON_COMPUTER, 403, "remote_not_allowed");
+  }
+  const desktopAdmin = admin && isDesktopShell() && access?.mode !== "remote";
+  let secret: string | undefined;
+  if (desktopAdmin) {
+    const credential = await desktopAgentCredential().catch(() => null);
+    if (credential && apiOrigin === `http://127.0.0.1:${credential.port}`) secret = credential.secret;
+    else throw new ApiError("AI access needs the engine in this StagePilot window.", 401);
+  }
   const response = await fetch(`${apiOrigin}${path}`, {
     ...init,
     credentials: "include",
+    ...(admin ? { cache: "no-store", redirect: "error" } as const : {}),
     headers: {
       Accept: "application/json",
       ...(mutation && access?.mode === "remote" && !path.startsWith("/api/v1/remote-")
@@ -139,6 +157,7 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
       ...(mutation && access?.mode === "remote" && access.csrf_token
         ? { "X-CSRF-Token": access.csrf_token } : {}),
       ...init?.headers,
+      ...(secret ? { "X-StagePilot-Agent-Admin": secret } : {}),
     },
   });
   if (!response.ok) {
@@ -151,13 +170,86 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       // Fall back to the status-only message when the server did not return JSON.
     }
-    if ((response.status === 401 || response.status === 403) && !accessEndpoints.has(path)) {
+    if ((response.status === 401 || response.status === 403) && !accessEndpoints.has(path) && !admin) {
       invalidateAccess(generation);
     }
     throw new ApiError(detail ?? `StagePilot API returned ${response.status}.`, response.status, code);
   }
+  return response;
+}
+
+async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await request(path, init);
   return response.status === 204 ? undefined as T : (await response.json()) as T;
 }
+
+const agentPost = <T>(path: string, body: object) => requestJson<T>(AGENT_ADMIN + path, {
+  method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+});
+const agentPut = <T>(path: string, body: object) => requestJson<T>(AGENT_ADMIN + path, {
+  method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+});
+const agentPatch = <T>(path: string, body: object) => requestJson<T>(AGENT_ADMIN + path, {
+  method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+});
+const routinePath = (id: string) => `routines/${encodeURIComponent(id)}`;
+const proposalPath = (id: string) => `proposals/${encodeURIComponent(id)}`;
+
+export const agentAdmin = {
+  tokens: (signal?: AbortSignal) => requestJson<AgentToken[]>(AGENT_ADMIN + "tokens", { signal }),
+  create: (name: string, scope: AgentScope, remoteOk = false, expiresAt?: number) =>
+    agentPost<AgentToken & { secret: string }>("tokens", { name, scope, ...(remoteOk ? { remote_ok: true } : {}), ...(expiresAt === undefined ? {} : { expires_at: expiresAt }) }),
+  revoke: (id: number) => requestJson<void>(AGENT_ADMIN + `tokens/${id}`, { method: "DELETE" }),
+  audit: (signal?: AbortSignal) => requestJson<AgentAudit[]>(AGENT_ADMIN + "audit?limit=50", { signal }),
+  summary: (signal?: AbortSignal) => requestJson<AgentSummary>(AGENT_ADMIN + "proposals/summary", { signal }),
+  proposals: async (signal?: AbortSignal) => {
+    const [waiting, recent] = await Promise.all([
+      requestJson<AgentProposalRow[]>(AGENT_ADMIN + "proposals?status=pending&limit=50", { signal }),
+      requestJson<AgentProposalRow[]>(AGENT_ADMIN + "proposals?limit=50", { signal }),
+    ]);
+    return [...waiting, ...recent.filter((row) => !waiting.some(({ id }) => id === row.id))];
+  },
+  proposal: (id: string, signal?: AbortSignal) => requestJson<AgentProposal>(AGENT_ADMIN + proposalPath(id), { signal }),
+  approve: (id: string, digest: string, remove_steps: number[]) => agentPost<void>(`${proposalPath(id)}/approve`, { digest, remove_steps }),
+  reject: (id: string) => agentPost<void>(`${proposalPath(id)}/reject`, {}),
+  pause: (paused: boolean) => agentPost<void>("pause", { paused }),
+  /**
+   * Revoke MCP Access: every access code and every web connection ends and, in the same step, ONE new access is made and returned once.
+   * `remoteOk`: the new access may also be used over the internet (only when Remote Access and the web switch are both on).
+   * Human credential only; never on the phone's allow-list.
+   */
+  revokeAll: (remoteOk = false) => agentPost<{ revoked: number; id: number; secret: string }>("revoke-all", remoteOk ? { remote_ok: true } : {}),
+  /** Allow MCP actions: the person's switch (default off). When on, what an AI asks for happens at once. Human credential only. */
+  mcpActions: (signal?: AbortSignal) => requestJson<{ enabled: boolean }>(AGENT_ADMIN + "mcp-actions", { signal }),
+  setMcpActions: (enabled: boolean) => agentPut<{ enabled: boolean }>("mcp-actions", { enabled }),
+  undo: (id: string) => agentPost<AgentResult>(`${proposalPath(id)}/undo`, {}),
+  bridge: async () => (await request(AGENT_ADMIN + "bridge.mjs")).blob(),
+  habits: (signal?: AbortSignal) => requestJson<AgentHabits>(AGENT_ADMIN + "habits", { signal }),
+  forgetHabit: (id: string) => requestJson<void>(AGENT_ADMIN + `habits/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  forgetAllHabits: () => requestJson<void>(AGENT_ADMIN + "habits", { method: "DELETE" }),
+  setLearning: (enabled: boolean) => agentPut<{ learning: boolean }>("habits/learning", { enabled }),
+  preferences: (signal?: AbortSignal) => requestJson<AgentPreferences>(AGENT_ADMIN + "preferences", { signal }),
+  savePreference: (key: string, value: string | boolean) => agentPut<AgentPreference>(`preferences/${encodeURIComponent(key)}`, { value }),
+  deletePreference: (key: string) => requestJson<void>(AGENT_ADMIN + `preferences/${encodeURIComponent(key)}`, { method: "DELETE" }),
+  routines: (signal?: AbortSignal) => requestJson<AgentRoutines>(AGENT_ADMIN + "routines", { signal }),
+  createRoutine: (proposal_id: string, name: string, variable: string[]) => agentPost<AgentRoutine>("routines", { proposal_id, name, variable }),
+  updateRoutine: (id: string, changes: { name?: string; enabled?: boolean }) => agentPatch<void>(routinePath(id), changes),
+  setRoutineVariable: (id: string, variable: string[]) => agentPut<void>(`${routinePath(id)}/variable`, { variable }),
+  /** Turning it on sends the digest of the list the person was shown; turning it off needs nothing. */
+  setRoutineAutoRun: (id: string, enabled: boolean, confirm_digest?: string) =>
+    agentPut<void>(`${routinePath(id)}/auto-run`, confirm_digest === undefined ? { enabled } : { enabled, confirm_digest }),
+  deleteRoutine: (id: string) => requestJson<void>(AGENT_ADMIN + routinePath(id), { method: "DELETE" }),
+  setRoutinesGlobal: (enabled: boolean) => agentPut<{ global: boolean }>("routines/global", { enabled }),
+  markAutoSeen: () => agentPost<void>("routines/seen", {}),
+  // Claude and ChatGPT in a browser. The switch, the extra return addresses and the summary are LAN/desktop only;
+  // reading and deciding one connection request is on the phone's allow-list (access/remoteAdmin.ts).
+  oauth: (signal?: AbortSignal) => requestJson<OauthSummary>(AGENT_ADMIN + "oauth", { signal }),
+  setOauthSwitch: (enabled: boolean) => agentPut<{ enabled: boolean }>("oauth/switch", { enabled }),
+  setRedirectAllow: (uris: string[]) => agentPut<{ redirect_allow: string[] }>("oauth/redirect-allow", { uris }),
+  oauthRequest: (id: string, signal?: AbortSignal) => requestJson<ConnectRequest>(AGENT_ADMIN + `oauth/requests/${encodeURIComponent(id)}`, { signal }),
+  oauthDecide: (id: string, allow: boolean, scope?: AgentScope) =>
+    agentPost<{ redirect: string }>(`oauth/requests/${encodeURIComponent(id)}/decision`, scope ? { allow, scope } : { allow }),
+};
 
 export const getAccess = () => requestJson<DashboardAccess>("/api/v1/access", { cache: "no-store" });
 export const loginRemote = (email: string, password: string) =>

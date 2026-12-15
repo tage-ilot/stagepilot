@@ -1,0 +1,275 @@
+#!/usr/bin/env python3
+"""Rust-only HTTP contract for Agent Access; the Python golden has no agent API."""
+
+import json
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+
+BASE = sys.argv[1]
+assert urllib.parse.urlsplit(BASE).hostname == "127.0.0.1", "loopback demo only"
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+AGENT = "/api/v1/agent"
+ADMIN = "/api/v1/agent-admin"
+COUNT = 0
+
+
+def call(method, path, expected, *, body=None, auth=None, cookie=None):
+    global COUNT
+    headers = {}
+    if auth:
+        headers["Authorization"] = f"Bearer {auth}"
+    if cookie:
+        headers["Cookie"] = cookie
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(
+        BASE + path, headers=headers, method=method,
+        data=None if body is None else json.dumps(body).encode(),
+    )
+    try:
+        result = OPENER.open(req, timeout=7)
+    except urllib.error.HTTPError as error:
+        result = error
+    with result:
+        assert result.code == expected, f"{method} {path}: {result.code}, expected {expected}"
+        data = result.read(256 * 1024 + 1)
+        if path.startswith(AGENT) or path == "/mcp":
+            assert len(data) <= 256 * 1024
+            assert result.headers.get("Set-Cookie") is None
+            assert result.headers.get("Cache-Control") == "no-store"
+        if expected >= 400 and expected != 405:
+            assert isinstance(json.loads(data)["detail"], str)
+        COUNT += 1
+        return (json.loads(data) if data else None), result.headers
+
+
+def call_text(method, path, expected, *, cookie):
+    global COUNT
+    req = urllib.request.Request(BASE + path, headers={"Cookie": cookie}, method=method)
+    try:
+        result = OPENER.open(req, timeout=7)
+    except urllib.error.HTTPError as error:
+        result = error
+    with result:
+        assert result.code == expected, f"{method} {path}: {result.code}, expected {expected}"
+        assert result.headers.get("Cache-Control") == "no-store"
+        COUNT += 1
+        return result.read(256 * 1024).decode(), result.headers
+
+
+def proposals(cookie):
+    """A propose token asks, the person's Allow MCP actions switch decides: off creates nothing, on runs at once."""
+    created, _ = call("POST", f"{ADMIN}/tokens", 201, body={"name": "Proposer", "scope": "propose"}, cookie=cookie)
+    secret = created["secret"]
+    names = {t["name"] for t in call("GET", f"{AGENT}/tools", 200, auth=secret)[0]}
+    assert {"propose_setup", "get_proposal", "list_proposals", "cancel_proposal", "find_propresenter_songs", "get_planning_center_lengths_status"} <= names and len(names) == 24
+    reader, _ = call("POST", f"{ADMIN}/tokens", 201, body={"name": "Reader", "scope": "read"}, cookie=cookie)
+    call("POST", f"{AGENT}/tools/propose_setup", 403, auth=reader["secret"], body={"arguments": {}})
+    call("DELETE", f"{ADMIN}/tokens/{reader['id']}", 204, cookie=cookie)
+    # The service that is already loaded: a real approved run that leaves the demo state (and the replay after this) untouched.
+    plans, _ = call("POST", f"{AGENT}/tools/list_planning_center_service_types_and_plans", 200, auth=secret, body={"arguments": {}})
+    loaded = plans["upcoming_id"]
+    steps = [{"tool": "select_planning_center_plan", "args": {"plan_id": loaded}, "why": "This is the Sunday service."}]
+    request = {"title": "Sunday", "reason": "The usual setup.", "steps": steps,
+               "sources": [{"label": "Email: Sunday order", "kind": "email", "when": "Dec 10"}]}
+    # Off (the default): a plain answer, not an error, and nothing is made. An AI can neither read nor flip the switch.
+    assert call("GET", f"{ADMIN}/mcp-actions", 200, cookie=cookie)[0] == {"enabled": False}
+    off, _ = call("POST", f"{AGENT}/tools/propose_setup", 200, auth=secret, body={"arguments": request})
+    assert off["started"] is False and off["mcp_actions"] == "off" and "Allow MCP actions" in off["message"], off
+    assert call("GET", f"{ADMIN}/proposals/summary", 200, cookie=cookie)[0] == {"pending": 0, "running": 0, "paused": False, "auto_unseen": 0}
+    assert call("GET", f"{ADMIN}/proposals", 200, cookie=cookie)[0] == []
+    caps, _ = call("POST", f"{AGENT}/tools/list_capabilities", 200, auth=secret, body={"arguments": {}})
+    assert caps["mcp_actions"] == "off"
+    call("GET", f"{ADMIN}/mcp-actions", 401, auth=secret, cookie=cookie)
+    call("PUT", f"{ADMIN}/mcp-actions", 401, auth=secret, cookie=cookie, body={"enabled": True})
+    call("PUT", f"{ADMIN}/mcp-actions", 401, body={"enabled": True})
+    call("PUT", f"{ADMIN}/mcp-actions", 400, cookie=cookie, body={"enabled": "yes"})
+    assert call("GET", f"{ADMIN}/mcp-actions", 200, cookie=cookie)[0] == {"enabled": False}
+    # A person switches it on: the same request now runs at once, approved by the switch.
+    assert call("PUT", f"{ADMIN}/mcp-actions", 200, cookie=cookie, body={"enabled": True})[0] == {"enabled": True}
+    refused = {"title": "Sunday", "reason": "Usual.", "steps": [{"tool": "start_timer", "args": {}, "why": "x"}]}
+    detail, _ = call("POST", f"{AGENT}/tools/propose_setup", 422, auth=secret, body={"arguments": refused})
+    assert "not a setup tool" in detail["detail"]
+    made, _ = call("POST", f"{AGENT}/tools/propose_setup", 200, auth=secret, body={"arguments": request})
+    pid, digest = made["proposal_id"], made["digest"]
+    assert made["status"] == "approved" and made["ran_automatically"] is True and "how_to_approve" not in made, made
+    call("POST", f"{ADMIN}/proposals/{pid}/approve", 401, auth=secret, cookie=cookie, body={"digest": digest})
+    call("POST", f"{ADMIN}/pause", 401, auth=secret, cookie=cookie, body={"paused": True})
+    for _ in range(100):
+        shown, _ = call("GET", f"{ADMIN}/proposals/{pid}", 200, cookie=cookie)
+        if shown["status"] not in ("approved", "running"):
+            break
+        time.sleep(0.1)
+    assert shown["digest"] == digest and shown["sources"][0]["kind"] == "email"
+    assert shown["status"] == "done" and shown["steps"][0]["status"] == "done", shown
+    assert any(e["detail"] == "Approved automatically because Allow MCP actions was on." for e in shown["events"]), shown["events"]
+    audit, _ = call("GET", f"{ADMIN}/audit?limit=50", 200, cookie=cookie)
+    assert {"mcp_actions_on", "mcp_auto_run"} <= {row["tool"] for row in audit}
+    mine, _ = call("POST", f"{AGENT}/tools/get_proposal", 200, auth=secret, body={"arguments": {"id": pid}})
+    assert mine["status"] == "done" and "args" not in mine["steps"][0]
+    call("POST", f"{ADMIN}/proposals/{pid}/undo", 401, cookie=cookie, auth=secret)
+    call("POST", f"{ADMIN}/proposals/{pid}/undo", 409, cookie=cookie)
+    listed, _ = call("GET", f"{ADMIN}/proposals?status=done&limit=5", 200, cookie=cookie)
+    assert [row["id"] for row in listed] == [pid]
+    assert secret not in json.dumps((made, shown, mine, listed))
+    routines(cookie, secret, pid, loaded)
+    # Back to the default, as the SDK client after this profile and the replay expect.
+    assert call("PUT", f"{ADMIN}/mcp-actions", 200, cookie=cookie, body={"enabled": False})[0] == {"enabled": False}
+    call("DELETE", f"{ADMIN}/tokens/{created['id']}", 204, cookie=cookie)
+
+
+def revoke_all(cookie):
+    """Revoke MCP Access: a person ends every AI's access in one step and gets ONE new access; an AI can never do it."""
+    first, _ = call("POST", f"{ADMIN}/tokens", 201, body={"name": "Cut off A", "scope": "propose"}, cookie=cookie)
+    second, _ = call("POST", f"{ADMIN}/tokens", 201, body={"name": "Cut off B", "scope": "read"}, cookie=cookie)
+    for bearer in (first["secret"], second["secret"]):
+        call("GET", f"{AGENT}/tools", 200, auth=bearer)
+        call("POST", f"{ADMIN}/revoke-all", 401, auth=bearer, cookie=cookie, body={})
+        call("POST", f"{ADMIN}/revoke-all", 401, auth=bearer, body={})
+    call("POST", f"{ADMIN}/revoke-all", 401, body={})
+    call("POST", f"{ADMIN}/revoke-all", 400, cookie=cookie, body={"remote_ok": "yes"})
+    call("GET", f"{AGENT}/tools", 200, auth=first["secret"])
+    done, headers = call("POST", f"{ADMIN}/revoke-all", 200, cookie=cookie, body={})
+    assert done["revoked"] == 2 and set(done) == {"revoked", "id", "secret"}, done
+    assert headers["Cache-Control"] == "no-store"
+    fresh = done["secret"]
+    assert fresh.startswith("spa_") and fresh not in (first["secret"], second["secret"])
+    # Each refused bearer counts against the per-address failure budget (5 a minute) that the SDK client after this
+    # profile shares, so only two are replayed over HTTP; the list shows that every access is ended.
+    call("GET", f"{AGENT}/tools", 401, auth=first["secret"])
+    call("POST", "/mcp", 401, auth=second["secret"], body={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
+    # The new access works with the propose scope, and exactly one access is live.
+    tools, _ = call("GET", f"{AGENT}/tools", 200, auth=fresh)
+    assert "propose_setup" in {t["name"] for t in tools}
+    listed, _ = call("GET", f"{ADMIN}/tokens", 200, cookie=cookie)
+    live = [row for row in listed if row["revoked_at"] is None]
+    assert [row["id"] for row in live] == [done["id"]] and live[0]["name"].startswith("MCP access "), listed
+    assert all(row["revoked_at"] is not None for row in listed if row["id"] != done["id"]), listed
+    assert fresh not in json.dumps(listed) and fresh not in json.dumps(call("GET", f"{ADMIN}/audit?limit=50", 200, cookie=cookie)[0])
+    # The next one ends the one that was made, and nothing about the switch moves.
+    again, _ = call("POST", f"{ADMIN}/revoke-all", 200, cookie=cookie, body={"remote_ok": False})
+    assert again["revoked"] == 1 and again["secret"] != fresh, again
+    assert call("GET", f"{ADMIN}/mcp-actions", 200, cookie=cookie)[0] == {"enabled": False}
+    call("DELETE", f"{ADMIN}/tokens/{again['id']}", 204, cookie=cookie)
+
+
+def routines(cookie, secret, pid, loaded):
+    """A routine is saved by a person from a finished request; an AI can only look and ask for one run."""
+    zero = "0" * 32
+    for method, path, body in [
+        ("GET", "/routines", None), ("POST", "/routines", {}), ("PUT", "/routines/global", {}), ("POST", "/routines/seen", None),
+        ("PATCH", f"/routines/{zero}", {}), ("DELETE", f"/routines/{zero}", None),
+        ("PUT", f"/routines/{zero}/variable", {}), ("PUT", f"/routines/{zero}/auto-run", {}),
+    ]:
+        call(method, ADMIN + path, 401, auth=secret, cookie=cookie, body=body)
+        call(method, ADMIN + path, 401, auth=secret, body=body)
+    empty, _ = call("GET", f"{ADMIN}/routines", 200, cookie=cookie)
+    assert empty["global"] is False and empty["routines"] == [] and [g["name"] for g in empty["groups"]] == ["plan", "songs", "setlist"]
+    none, _ = call("POST", f"{AGENT}/tools/list_routines", 200, auth=secret, body={"arguments": {}})
+    assert none["routines"] == []
+    made, _ = call("POST", f"{ADMIN}/routines", 201, cookie=cookie, body={"proposal_id": pid, "name": "Sunday service", "variable": ["plan"]})
+    assert made["auto_run"] is False and made["variable"][0]["name"] == "plan" and len(made["confirm"]["digest"]) == 64
+    call("PUT", f"{ADMIN}/routines/{made['id']}/auto-run", 409, cookie=cookie, body={"enabled": True})
+    seen, _ = call("POST", f"{AGENT}/tools/list_routines", 200, auth=secret, body={"arguments": {}})
+    assert seen["routines"][0]["needs"][0]["name"] == "plan" and seen["routines"][0]["auto_run"] is False
+    # The person turns on Allow agentic routines (it is off by default); the checks below are about what a run does then.
+    call("PUT", f"{ADMIN}/routines/global", 200, cookie=cookie, body={"enabled": True})
+    call("POST", f"{AGENT}/tools/run_routine", 422, auth=secret, body={"arguments": {"routine_id": made["id"], "values": {"playlist_id": "x"}}})
+    caps0, _ = call("POST", f"{AGENT}/tools/list_capabilities", 200, auth=secret, body={"arguments": {}})
+    assert caps0["mcp_actions"] == "on" and caps0["habits"]["learning"] == "on" and isinstance(caps0["turn_on_hints"], list) and caps0["routines"]["agentic"] in ("on", "off"), caps0
+    unknown, _ = call("POST", f"{AGENT}/tools/run_routine", 200, auth=secret, body={"arguments": {"routine_id": zero, "values": {}}})
+    assert unknown["started"] is False
+    # A run needs BOTH switches: Allow MCP actions (on here) and Allow agentic routines.
+    call("PUT", f"{ADMIN}/routines/global", 200, cookie=cookie, body={"enabled": False})
+    off, _ = call("POST", f"{AGENT}/tools/run_routine", 200, auth=secret, body={"arguments": {"routine_id": made["id"], "values": {"plan_id": loaded}}})
+    assert off["started"] is False and off["agentic_routines"] == "off" and "Allow agentic routines" in off["message"], off
+    call("PUT", f"{ADMIN}/routines/global", 200, cookie=cookie, body={"enabled": True})
+    ran, _ = call("POST", f"{AGENT}/tools/run_routine", 200, auth=secret, body={"arguments": {"routine_id": made["id"], "values": {"plan_id": loaded}}})
+    assert ran["status"] == "approved" and ran["ran_automatically"] is True and "how_to_approve" not in ran, ran
+    for _ in range(100):
+        shown, _ = call("GET", f"{ADMIN}/proposals/{ran['proposal_id']}", 200, cookie=cookie)
+        if shown["status"] not in ("approved", "running"):
+            break
+        time.sleep(0.1)
+    assert shown["status"] == "done", shown
+    call("DELETE", f"{ADMIN}/routines/{made['id']}", 204, cookie=cookie)
+
+
+def main():
+    spec = json.loads((Path(__file__).resolve().parents[2] / "contract/openapi.json").read_text())
+    documented = {path: set(methods) for path, methods in spec["paths"].items() if path.startswith(AGENT)}
+    assert documented == {
+        f"{AGENT}/tools": {"get"}, f"{AGENT}/tools/{{name}}": {"post"}, f"{AGENT}/whoami": {"get"},
+        f"{ADMIN}/tokens": {"get", "post"}, f"{ADMIN}/tokens/{{id}}": {"delete"}, f"{ADMIN}/audit": {"get"},
+        f"{ADMIN}/bridge.mjs": {"get"},
+        f"{ADMIN}/proposals": {"get"}, f"{ADMIN}/proposals/summary": {"get"}, f"{ADMIN}/proposals/{{id}}": {"get"},
+        f"{ADMIN}/proposals/{{id}}/approve": {"post"}, f"{ADMIN}/proposals/{{id}}/reject": {"post"},
+        f"{ADMIN}/proposals/{{id}}/undo": {"post"}, f"{ADMIN}/pause": {"post"}, f"{ADMIN}/revoke-all": {"post"},
+        f"{ADMIN}/mcp-actions": {"get", "put"},
+        f"{ADMIN}/habits": {"get", "delete"}, f"{ADMIN}/habits/learning": {"put"}, f"{ADMIN}/habits/{{id}}": {"delete"},
+        f"{ADMIN}/preferences": {"get"}, f"{ADMIN}/preferences/{{key}}": {"put", "delete"},
+        f"{ADMIN}/routines": {"get", "post"}, f"{ADMIN}/routines/global": {"put"}, f"{ADMIN}/routines/seen": {"post"},
+        f"{ADMIN}/routines/{{id}}": {"patch", "delete"}, f"{ADMIN}/routines/{{id}}/variable": {"put"},
+        f"{ADMIN}/routines/{{id}}/auto-run": {"put"},
+        f"{ADMIN}/oauth": {"get"}, f"{ADMIN}/oauth/switch": {"put"}, f"{ADMIN}/oauth/redirect-allow": {"put"},
+        f"{ADMIN}/oauth/requests/{{id}}": {"get"}, f"{ADMIN}/oauth/requests/{{id}}/decision": {"post"},
+    }
+    assert set(spec["paths"]["/mcp"]) == {"post", "get", "delete"}
+    call("GET", f"{AGENT}/tools", 401)
+    _, headers = call("POST", "/api/v1/dashboard-auth/login", 200, body={"pin": "1234"})
+    cookie = headers["Set-Cookie"].split(";", 1)[0]
+    created, _ = call("POST", f"{ADMIN}/tokens", 201, body={"name": "Contract", "scope": "read"}, cookie=cookie)
+    secret = created["secret"]
+    assert secret.startswith("spa_") and len(secret) == 47
+    tools, _ = call("GET", f"{AGENT}/tools", 200, auth=secret)
+    assert len(tools) == 18 and len({t["name"] for t in tools}) == len(tools)
+    assert all(t["risk"] == "read" and t["input_schema"]["type"] == "object" for t in tools)
+    identity, _ = call("GET", f"{AGENT}/whoami", 200, auth=secret)
+    assert identity == {"name": "Contract", "scopes": ["read"]}
+    answer, _ = call("POST", f"{AGENT}/tools/get_service_plan", 200, auth=secret, body={"arguments": {}})
+    assert answer["configured"] and answer["songs"][0]["title"] == "Battle Belongs"
+    call("GET", "/api/v1/state", 401, cookie=cookie, auth=secret)
+    call("GET", f"{ADMIN}/tokens", 401, cookie=cookie, auth=secret)
+    tokens, _ = call("GET", f"{ADMIN}/tokens", 200, cookie=cookie)
+    assert len(tokens) == 1 and tokens[0]["id"] == created["id"]
+    assert {"secret", "hash"}.isdisjoint(tokens[0])
+    audit, _ = call("GET", f"{ADMIN}/audit?limit=1", 200, cookie=cookie)
+    assert len(audit) == 1 and audit[0]["tool"] == "get_service_plan" and audit[0]["ok"]
+    assert secret not in json.dumps((answer, tokens, audit))
+    # Habits: a read token may ask what is usual (thin history is a normal answer) and list preferences, never write one.
+    suggested, _ = call("POST", f"{AGENT}/tools/suggest_setup", 200, auth=secret, body={"arguments": {}})
+    assert suggested["learning"] == "on" and suggested["candidates"] == [] and "Fewer than 3" in suggested["not_enough_history"]
+    prefs, _ = call("POST", f"{AGENT}/tools/list_preferences", 200, auth=secret, body={"arguments": {}})
+    assert prefs["preferences"] == []
+    call("POST", f"{AGENT}/tools/remember_preference", 403, auth=secret, body={"arguments": {"key": "notes", "value": "x"}})
+    call("GET", f"{ADMIN}/habits", 401, auth=secret)
+    habits, _ = call("GET", f"{ADMIN}/habits", 200, cookie=cookie)
+    assert habits["learning"] is True and habits["habits"] == []
+    found, _ = call("POST", f"{AGENT}/tools/find_propresenter_songs", 200, auth=secret, body={"arguments": {"titles": ["Battle Belongs"]}})
+    assert found["available"] is False and found["titles"] == []
+    lengths, _ = call("POST", f"{AGENT}/tools/get_planning_center_lengths_status", 200, auth=secret, body={"arguments": {}})
+    assert lengths["available"] is False and lengths["change_count"] == 0
+    hello = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "contract", "version": "1"}}}
+    call("POST", "/mcp", 401, body=hello)
+    call("POST", "/mcp", 401, body=hello, cookie=cookie)
+    call("GET", "/mcp", 405, auth=secret)
+    answer, _ = call("POST", "/mcp", 200, body=hello, auth=secret)
+    assert answer["result"]["serverInfo"]["name"] == "stagepilot" and secret not in json.dumps(answer)
+    bridge, headers = call_text("GET", f"{ADMIN}/bridge.mjs", 200, cookie=cookie)
+    assert bridge.startswith("#!/usr/bin/env node") and secret not in bridge
+    assert headers["Content-Disposition"] == 'attachment; filename="stagepilot-mcp.mjs"'
+    call("DELETE", f"{ADMIN}/tokens/{created['id']}", 204, cookie=cookie)
+    call("GET", f"{AGENT}/whoami", 401, auth=secret)
+    proposals(cookie)
+    revoke_all(cookie)
+    print(f"agent: {COUNT} HTTP checks passed")
+
+
+if __name__ == "__main__":
+    main()

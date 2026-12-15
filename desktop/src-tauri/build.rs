@@ -24,12 +24,15 @@ fn main() {
     // The Mac App Store edition is built without the updater plugin, so its window may not be granted the updater's permissions:
     // it reads its own copy of the capabilities (the same list without `updater:default`; a test keeps the two in step).
     println!("cargo:rerun-if-changed=capabilities-mas");
-    if std::env::var_os("CARGO_FEATURE_MAS").is_some() {
-        tauri_build::try_build(
-            tauri_build::Attributes::new().capabilities_path_pattern("./capabilities-mas/**/*"),
-        )
-        .expect("error running tauri_build");
+    // Give just this one command its own ACL; do not change the legacy app commands.
+    let attributes = tauri_build::Attributes::new().plugin(
+        "agent-admin",
+        tauri_build::InlinedPlugin::new().commands(&["agent_admin_credential"]),
+    );
+    let attributes = if std::env::var_os("CARGO_FEATURE_MAS").is_some() {
+        attributes.capabilities_path_pattern("./capabilities-mas/**/*")
     } else {
-        tauri_build::build()
-    }
+        attributes
+    };
+    tauri_build::try_build(attributes).expect("error running tauri_build");
 }

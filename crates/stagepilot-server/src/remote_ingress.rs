@@ -5,7 +5,10 @@
 //! remote listener. Origin is an additional browser CSRF check, never authentication. Wrapping
 //! does not start a second runtime: the owning LAN app alone starts and stops the plugins.
 
-use crate::remote_types::{RemoteAccess, RemoteContext, ACCESS_PATH, AUTH_PREFIX, COOKIE_NAME};
+use crate::oauth_routes::{self, Door, Kind};
+use crate::remote_types::{
+    RemoteAccess, RemoteContext, RemoteOpen, ACCESS_PATH, AUTH_PREFIX, COOKIE_NAME,
+};
 use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
@@ -15,8 +18,10 @@ use axum::Router;
 use serde_json::json;
 use stagepilot_core::auth::{csrf_token, RemoteAuthError, RemoteRole};
 use std::sync::Arc;
+use std::time::Duration;
 use subtle::ConstantTimeEq;
 use tokio::sync::Semaphore;
+use tokio::time::timeout;
 use url::Url;
 
 const VIEWER_READ_PATHS: [&str; 5] = [
@@ -113,9 +118,65 @@ async fn ingress(State(ing): State<Arc<RemoteIngress>>, request: Request, next: 
     let Ok(_permit) = ing.connections.clone().try_acquire_owned() else {
         return deny(503, "Remote access is busy.", websocket);
     };
+    if !websocket && ing.access.web_ai_on() {
+        match oauth_routes::door(request.method(), request.uri().path()) {
+            Door::Open(kind) => return open_door(&ing, request, next, kind).await,
+            Door::WrongMethod(allow) => return wrong_method(allow),
+            Door::Closed => {}
+        }
+    }
     match authorise(&ing, request, websocket).await {
         Ok(request) => next.run(request).await,
         Err(error) => deny(error.status, &error.detail, websocket),
+    }
+}
+
+fn wrong_method(allow: &'static str) -> Response {
+    let mut response = deny(405, "Method Not Allowed", false);
+    response
+        .headers_mut()
+        .insert(header::ALLOW, HeaderValue::from_static(allow));
+    response
+}
+
+/// The doors of web AI apps: exact paths and methods from `oauth_routes::door`, only while the switch is on.
+/// No session is looked up and the cookie is removed, so a browser carrying the remote session cookie gains
+/// nothing here (no ambient authority). Each door has its own body cap, read here before any handler runs,
+/// and a hard time limit. Origin is not required (these callers are not browsers); credentials are checked by
+/// the handler (`/oauth/token`: code or refresh token, `/mcp`: bearer) or are not needed (public metadata).
+async fn open_door(ing: &RemoteIngress, request: Request, next: Next, kind: Kind) -> Response {
+    if request
+        .uri()
+        .query()
+        .is_some_and(|query| query.len() > oauth_routes::QUERY_CAP)
+    {
+        return deny(414, "Request address is too long.", false);
+    }
+    let (mut parts, body) = request.into_parts();
+    parts.headers.remove(header::COOKIE);
+    let cap = oauth_routes::body_cap(kind);
+    let body = if cap == 0 {
+        parts.headers.remove(header::CONTENT_LENGTH);
+        Body::empty()
+    } else {
+        match timeout(Duration::from_secs(5), axum::body::to_bytes(body, cap)).await {
+            Ok(Ok(bytes)) => Body::from(bytes),
+            Ok(Err(_)) => return deny(413, "Request body is too large.", false),
+            Err(_) => return deny(408, "Request timed out.", false),
+        }
+    };
+    let mut request = Request::from_parts(parts, body);
+    request.extensions_mut().insert(RemoteContext {
+        access: ing.access.clone(),
+        token: None,
+        session: None,
+    });
+    request.extensions_mut().insert(RemoteOpen {
+        public_origin: ing.public_origin.as_str().into(),
+    });
+    match timeout(oauth_routes::OPEN_TIMEOUT, next.run(request)).await {
+        Ok(response) => response,
+        Err(_) => deny(504, "Request timed out.", false),
     }
 }
 
@@ -148,7 +209,16 @@ async fn authorise(
     // The Lighting and Playback computers' installers are LAN only, whoever is logged in remotely (the
     // Playback and ProPresenter ones carry the helper's key).
     // VerseVision is for this computer and the local network behind the PIN (docs/versevision.md).
-    if crate::versevision_addon::is_versevision_path(&path) {
+    // With the switch on, a few phone approval paths of the agent namespace are reachable for a signed-in
+    // Operator (the checks below still apply: session, CSRF, Origin, Viewer refused). Everything else in it,
+    // `/mcp` included, is still a 404 here.
+    let phone_approval =
+        ing.access.web_ai_on() && crate::agent_routes::remote_admin_allowed(&method, &path);
+    if crate::versevision_addon::is_versevision_path(&path)
+        || (crate::agent_routes::is_agent_namespace(&path) && !phone_approval)
+        || path == "/mcp"
+        || path.starts_with("/mcp/")
+    {
         return Err(denial(404, "Not Found"));
     }
     if [

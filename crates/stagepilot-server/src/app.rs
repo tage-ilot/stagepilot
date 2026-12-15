@@ -1,6 +1,7 @@
 //! The axum application: the `/api/v1/*` routes, the `/ws` state stream and static dashboard
 //! serving. Response bodies and status codes follow the Python backend.
 
+use crate::agent_habits::Source;
 use crate::demo::today;
 use crate::remote_types::RemoteContext;
 use crate::runtime::Runtime;
@@ -69,6 +70,7 @@ pub fn default_web_root() -> Option<PathBuf> {
 
 pub fn build_app(runtime: Rt, options: AppOptions) -> Router {
     let api = Router::new()
+        .merge(crate::agent_routes::routes())
         .route("/api/v1/access", get(access))
         .route("/api/v1/health", get(health))
         .route("/api/v1/health/live", get(liveness))
@@ -140,11 +142,26 @@ pub fn build_app(runtime: Rt, options: AppOptions) -> Router {
         .method_not_allowed_fallback(method_not_allowed)
         // Keyed retries of remote one-shot requests (`RemoteRetryRoute`); inside the PIN guard.
         .layer(middleware::from_fn(crate::remote_routes::remote_retry))
-        .layer(middleware::from_fn_with_state(runtime, dashboard_guard))
+        .layer(middleware::from_fn_with_state(
+            runtime.clone(),
+            dashboard_guard,
+        ))
+        .layer(middleware::from_fn_with_state(
+            runtime.clone(),
+            crate::agent_routes::guard,
+        ))
+        // Web AI apps' doors (OAuth, metadata): only for a request the remote ingress admitted; otherwise absent.
+        .layer(middleware::from_fn_with_state(
+            runtime,
+            crate::oauth_routes::open_doors,
+        ))
         // m15: a browser on another origin cannot make the dashboard change anything, and every
         // response (including CORS preflights) carries the security headers.
         .layer(middleware::from_fn(crate::security::origin_guard))
         .layer(cors())
+        .layer(middleware::from_fn(
+            crate::agent_routes::reject_misplaced_bearer,
+        ))
         .layer(middleware::from_fn(crate::security::security_headers))
         .layer(middleware::from_fn(crate::security::log_server_errors))
 }
@@ -171,6 +188,7 @@ fn cors() -> CorsLayer {
         .allow_headers([
             header::CONTENT_TYPE,
             header::HeaderName::from_static("x-stagepilot-remote"),
+            header::HeaderName::from_static(crate::agent_routes::DESKTOP_HEADER),
             header::HeaderName::from_static("x-csrf-token"),
             header::HeaderName::from_static("idempotency-key"),
         ])
@@ -186,7 +204,7 @@ async fn method_not_allowed() -> Json {
 
 // ---- dashboard PIN guard ----------------------------------------------------------------------
 
-fn loopback(peer: Option<SocketAddr>) -> bool {
+pub(crate) fn loopback(peer: Option<SocketAddr>) -> bool {
     peer.is_some_and(|p| p.ip().is_loopback())
 }
 
@@ -198,7 +216,7 @@ fn desktop_origin(headers: &HeaderMap, peer: Option<SocketAddr>) -> bool {
         && loopback(peer)
 }
 
-fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
+pub(crate) fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
     headers
         .get_all(header::COOKIE)
         .iter()
@@ -209,7 +227,7 @@ fn cookie_value(headers: &HeaderMap, name: &str) -> Option<String> {
         .map(|(_, v)| v.to_string())
 }
 
-fn peer_of(request: &Request) -> Option<SocketAddr> {
+pub(crate) fn peer_of(request: &Request) -> Option<SocketAddr> {
     request
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
@@ -217,8 +235,10 @@ fn peer_of(request: &Request) -> Option<SocketAddr> {
 }
 
 async fn dashboard_guard(State(rt): State<Rt>, request: Request, next: Next) -> Response {
-    if request.extensions().get::<RemoteContext>().is_some() {
-        // Only the trusted remote wrapper sets this, after remote authorisation.
+    if request.extensions().get::<RemoteContext>().is_some()
+        || crate::agent_routes::is_agent_namespace(request.uri().path())
+    {
+        // Already covered by the remote/Agent Access guards, not the dashboard exemption.
         return next.run(request).await;
     }
     let path = request.uri().path().to_string();
@@ -292,11 +312,32 @@ async fn health(
     };
     let state = rt.store.snapshot();
     let plugins = rt.plugins.health().await;
+    if rt.settings.integration_modes.midi_source == MidiSource::PlaybackApi {
+        rt.playback.publish_connection().await;
+    }
+    let healthy = backend_healthy(&rt, &state, &plugins);
+    let mut body = json!({
+        "status": if healthy { "healthy" } else { "degraded" },
+        "version": rt.settings.version,
+        "application_status": state.application_status,
+    });
+    if detailed {
+        body["plugins"] = json!(plugins);
+        body["started_at"] = json!(rt.started_at);
+    }
+    ok(body)
+}
+
+pub(crate) fn backend_healthy(
+    rt: &Runtime,
+    state: &ApplicationState,
+    plugins: &[stagepilot_core::state::PluginHealth],
+) -> bool {
     let service_ready = if rt.settings.uses_demo_service() {
         state.service_load.status != ServiceLoadStatus::Error
     } else {
         production_service_ready(
-            &state,
+            state,
             // The pco contract profile pins the clock (Python patches `routes._current_local_date`);
             // `PcoOptions::today` is only ever set by tests and that profile.
             rt.pco
@@ -313,24 +354,13 @@ async fn health(
         MidiSource::Simulated => true,
         MidiSource::Real => rt.outputs.link.connected(),
         MidiSource::PlaybackApi => {
-            rt.playback.publish_connection().await;
             !rt.playback.config().enabled || rt.playback.connection().connected
         }
     };
-    let healthy = state.application_status == ApplicationStatus::Running
+    state.application_status == ApplicationStatus::Running
         && plugins.iter().all(|p| p.status == PluginStatus::Running)
         && service_ready
-        && playback_ready;
-    let mut body = json!({
-        "status": if healthy { "healthy" } else { "degraded" },
-        "version": rt.settings.version,
-        "application_status": state.application_status,
-    });
-    if detailed {
-        body["plugins"] = json!(plugins);
-        body["started_at"] = json!(rt.started_at);
-    }
-    ok(body)
+        && playback_ready
 }
 
 async fn state(State(rt): State<Rt>) -> Json {
@@ -411,7 +441,7 @@ async fn put_settings(State(rt): State<Rt>, body: Bytes) -> Json {
     let Some(value @ Value::Object(_)) = parsed.clone() else {
         return unprocessable(validation::invalid_body(&body, parsed.as_ref()));
     };
-    let mut requested = match PersistentSettings::from_value(value) {
+    let requested = match PersistentSettings::from_value(value) {
         Ok((settings, _migration)) => settings,
         Err(errors) => {
             let detail = errors
@@ -427,7 +457,6 @@ async fn put_settings(State(rt): State<Rt>, body: Bytes) -> Json {
             return unprocessable(detail);
         }
     };
-    let _serialised = rt.pco.lock.lock().await;
     // The ProPresenter Link's folder (`propresenter.link`) is kept when the window did not send it, so an older window or a save of
     // anything else never clears it.
     let sent_link = parsed
@@ -435,9 +464,6 @@ async fn put_settings(State(rt): State<Rt>, body: Bytes) -> Json {
         .and_then(|v| v.get("propresenter"))
         .and_then(|p| p.get("link"))
         .is_some();
-    if !sent_link {
-        requested.propresenter.link = rt.settings_service.snapshot().propresenter.link;
-    }
     // The same for the follow-Playback switch (`propresenter.presenter_follow`): an older window never sends it, and a save of
     // anything else must not switch it off.
     let sent_follow = parsed
@@ -445,6 +471,43 @@ async fn put_settings(State(rt): State<Rt>, body: Bytes) -> Json {
         .and_then(|v| v.get("propresenter"))
         .and_then(|p| p.get("presenter_follow"))
         .is_some();
+    apply_settings(&rt, requested, sent_link, sent_follow, Source::Dashboard).await
+}
+
+/// Everything `PUT /api/v1/settings` does once the body is parsed: the caller holds `rt.reconcile`. Shared with the
+/// approved Auto-Presenter step, which changes only that one setting through exactly this path.
+pub(crate) async fn apply_settings(
+    rt: &Rt,
+    requested: PersistentSettings,
+    sent_link: bool,
+    sent_follow: bool,
+    source: Source,
+) -> Json {
+    let before = rt
+        .settings_service
+        .snapshot()
+        .propresenter
+        .presenter_follow
+        .enabled;
+    let enabled = requested.propresenter.presenter_follow.enabled;
+    let answer = apply_settings_now(rt, requested, sent_link, sent_follow).await;
+    // A person switching Auto-Presenter on or off is noticed; an approved request doing it is not.
+    if source == Source::Dashboard && sent_follow && answer.0.is_success() && enabled != before {
+        crate::agent_habits::manual_auto_presenter(rt, enabled);
+    }
+    answer
+}
+
+async fn apply_settings_now(
+    rt: &Rt,
+    mut requested: PersistentSettings,
+    sent_link: bool,
+    sent_follow: bool,
+) -> Json {
+    let _serialised = rt.pco.lock.lock().await;
+    if !sent_link {
+        requested.propresenter.link = rt.settings_service.snapshot().propresenter.link;
+    }
     if !sent_follow {
         requested.propresenter.presenter_follow =
             rt.settings_service.snapshot().propresenter.presenter_follow;
@@ -524,11 +587,11 @@ async fn put_settings(State(rt): State<Rt>, body: Bytes) -> Json {
     // than MIDI, Playback, the Services source and the Presentation output changed.
     let restart_required = restart_relevant(&previous_effective) != restart_relevant(&updated);
     // The Services source is applied live (as Python does), so it never needs a restart.
-    let service_warning = match crate::pco_routes::apply_service_source(&rt).await {
+    let service_warning = match crate::pco_routes::apply_service_source(rt).await {
         Ok(warning) => warning,
         Err(message) => return http_error(409, message),
     };
-    let mut response = settings_response(&rt, false, restart_required);
+    let mut response = settings_response(rt, false, restart_required);
     if let Some(warning) = service_warning {
         let existing = response["warning"].as_str().unwrap_or_default().to_string();
         response["warning"] = json!(format!("{existing} {warning}").trim().to_string());
@@ -757,7 +820,7 @@ fn bad_action(input: &str) -> Json {
     })])
 }
 
-async fn run_action(rt: &Runtime, action: ActionName) -> Json {
+pub(crate) async fn run_action(rt: &Runtime, action: ActionName) -> Json {
     let outcome = rt.state_service.dispatch(action, "api").await;
     ok(json!({
         "action": action,

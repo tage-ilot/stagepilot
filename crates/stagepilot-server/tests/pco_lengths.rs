@@ -27,6 +27,10 @@ use std::time::Duration;
 use tower::ServiceExt;
 use url::Url;
 
+#[path = "support/agent.rs"]
+mod agent;
+
+const PCO_CANARY: &str = "CANARY_AGENT_LENGTHS_PCO_SECRET";
 const BASE: &str = "/api/v1/playback-api/planning-center-lengths";
 /// Measured Playback lengths and the lengths Planning Center holds now, per song.
 /// 279.53 -> 280, 265.85 -> 266 (already 266), 260.17 -> 260, 410.83 -> 411.
@@ -44,12 +48,14 @@ struct Fake {
     log: Arc<Mutex<Vec<(String, String)>>>,
     /// Status every request answers with instead of normal service when set.
     fail: Arc<Mutex<Option<u16>>>,
+    /// A console edit visible to the per-item GET, but not the earlier plan preview.
+    conflict_on_item_read: Arc<Mutex<Option<(&'static str, i64)>>>,
     /// Starts of the plan: tomorrow at noon UTC (so it is always inside the look-ahead window).
     starts_at: String,
 }
 
 fn item(id: &str, title: &str, sequence: i64, length: i64) -> Value {
-    json!({"type": "Item", "id": id,
+    json!({"type": "Item", "id": id, "vendor_private": PCO_CANARY,
         "attributes": {"title": title, "item_type": "song", "sequence": sequence, "length": length},
         "relationships": {"song": {"data": {"type": "Song", "id": format!("s-{id}")}}}})
 }
@@ -120,6 +126,13 @@ async fn fake_handler(State(fake): State<Fake>, request: AxumRequest) -> Respons
             let body: Value = serde_json::from_slice(&bytes).unwrap();
             let length = body["data"]["attributes"]["length"].as_i64().unwrap();
             fake.lengths.lock().unwrap().insert(id.clone(), length);
+        }
+        if method == "GET" {
+            let mut conflict = fake.conflict_on_item_read.lock().unwrap();
+            if conflict.as_ref().is_some_and(|(target, _)| *target == id) {
+                let (_, edited) = conflict.take().unwrap();
+                fake.lengths.lock().unwrap().insert(id.clone(), edited);
+            }
         }
         let length = fake.lengths.lock().unwrap()[&id];
         let n = IDS.iter().position(|i| *i == id).unwrap();
@@ -195,7 +208,7 @@ async fn rig_with(tune: impl FnOnce(&mut stagepilot_core::config::PlaybackApiSet
     tune(&mut persistent.playback_api);
     let service = Arc::new(SettingsService::ephemeral_with_secret(
         persistent,
-        Some("test-secret".into()),
+        Some(PCO_CANARY.into()),
     ));
     let options = PcoOptions {
         memory_tokens: true,
@@ -653,4 +666,225 @@ async fn a_preview_made_before_a_pair_changed_is_refused() {
         .await;
     assert_eq!(code, StatusCode::CONFLICT, "{body}");
     assert_eq!(r.patches(), 0);
+}
+
+const LENGTHS_STEP: &str = "update_planning_center_song_lengths";
+
+#[tokio::test]
+async fn agent_lengths_preview_writes_only_its_items_and_undo_restores_exactly_once() {
+    let r = rig().await;
+    let (cookie, bearer) = agent::token(&r.router, &r.runtime, "propose").await;
+    let mut settings = r.runtime.settings_service.snapshot();
+    // One older write to a different item, and an older write to a target item. Agent undo
+    // restores the value this proposal saw, and never consumes either older dashboard record.
+    for (id, old, new) in [("i1", 269, 275), ("i2", 255, 266)] {
+        settings.planning_center_length_undo.push(
+            stagepilot_core::settings::PlanningCenterLengthUndo {
+                service_type_id: "42".into(),
+                plan_id: "plan-1".into(),
+                item_id: id.into(),
+                title: id.into(),
+                old_length: old,
+                new_length: new,
+                written_at: Utc::now() - ChronoDuration::days(1),
+                pending_from_length: None,
+            },
+        );
+    }
+    let initial_undo = settings.planning_center_length_undo.clone();
+    r.runtime.settings_service.save(settings).unwrap();
+    let (code, preview) = agent::tool(
+        &r.router,
+        &bearer,
+        "get_planning_center_lengths_status",
+        json!({}),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{preview}");
+    assert_eq!(preview["change_count"], 3);
+    assert_eq!(preview["items"][0]["old_seconds"], 275);
+    assert_eq!(preview["items"][0]["new_seconds"], 280);
+    // Off: nothing is made and nothing is written to Planning Center.
+    agent::allow(&r.router, &cookie, false).await;
+    let (code, off) = agent::propose(
+        &r.router,
+        &bearer,
+        LENGTHS_STEP,
+        json!({"category_id":"42"}),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{off}");
+    assert_eq!(
+        (off["started"].clone(), off["mcp_actions"].clone()),
+        (json!(false), json!("off"))
+    );
+    assert_eq!(r.patches(), 0);
+    agent::allow(&r.router, &cookie, true).await;
+    let (code, made) = agent::propose(
+        &r.router,
+        &bearer,
+        LENGTHS_STEP,
+        json!({"category_id":"42"}),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{made}");
+    // The song-length write is part of what the switch allows: it runs at once, with the same checked preview.
+    assert_eq!(made["ran_automatically"], true);
+    assert!(made["steps"][0]["summary"]
+        .as_str()
+        .unwrap()
+        .contains("This changes the lengths saved in Planning Center"));
+    assert_eq!(made["steps"][0]["changes"].as_array().unwrap().len(), 3);
+    let id = agent::approve(&r.router, &cookie, &made).await;
+    let view = agent::finish(&r.router, &cookie, &id).await;
+    assert_eq!(view["status"], "done", "{view}");
+    assert_eq!(view["steps"][0]["result"]["undo_available"], true);
+    assert_eq!(
+        [
+            r.remote("i1"),
+            r.remote("i2"),
+            r.remote("i3"),
+            r.remote("i4")
+        ],
+        [280, 266, 260, 411]
+    );
+    assert_eq!(r.patches(), 3);
+    let path = format!("{}/proposals/{id}/undo", agent::ADMIN);
+    let (code, refused) = agent::request(
+        &r.router,
+        "POST",
+        &path,
+        Some(&cookie),
+        Some(&bearer),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(code, StatusCode::UNAUTHORIZED);
+    assert_eq!(r.patches(), 3);
+    let undo = || agent::request(&r.router, "POST", &path, Some(&cookie), None, Value::Null);
+    let (code, restored) = undo().await;
+    assert_eq!(code, StatusCode::OK, "{restored}");
+    assert_eq!(restored["items"].as_array().unwrap().len(), 3);
+    assert_eq!(undo().await.0, StatusCode::CONFLICT);
+    assert_eq!(
+        [
+            r.remote("i1"),
+            r.remote("i2"),
+            r.remote("i3"),
+            r.remote("i4")
+        ],
+        PLAN_LENGTHS
+    );
+    assert_eq!(r.patches(), 6);
+    let undo_left = r
+        .runtime
+        .settings_service
+        .snapshot()
+        .planning_center_length_undo;
+    assert_eq!(undo_left.len(), 2);
+    assert!(initial_undo.iter().all(|item| undo_left.contains(item)));
+    let final_view = agent::tool(&r.router, &bearer, "get_proposal", json!({"id":id}))
+        .await
+        .1;
+    assert_eq!(final_view["steps"][0]["result"]["undo_available"], false);
+    let audit = agent::request(
+        &r.router,
+        "GET",
+        &format!("{}/audit", agent::ADMIN),
+        Some(&cookie),
+        None,
+        Value::Null,
+    )
+    .await
+    .1;
+    let all = json!([preview, made, view, restored, refused, final_view, audit]).to_string();
+    assert!(!all.contains(PCO_CANARY) && !all.contains(bearer.trim_start_matches("Bearer ")));
+    // The approved request is journaled as the person's decision (then as changed afterwards, as
+    // they undid it) and never as something they did by hand.
+    let mut journal = r.runtime.agent_journal_for_test();
+    for _ in 0..100 {
+        if !journal.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        journal = r.runtime.agent_journal_for_test();
+    }
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(
+        r.runtime.agent_journal_for_test(),
+        [(
+            "agent_proposal".to_string(),
+            "update_planning_center_song_lengths".to_string(),
+            "undone".to_string()
+        )]
+    );
+}
+
+#[tokio::test]
+async fn agent_lengths_conflict_at_the_per_item_check_does_not_overwrite_the_edit() {
+    let r = rig_with(|config| config.song_lengths[1..].fill(None)).await;
+    let (cookie, bearer) = agent::token(&r.router, &r.runtime, "propose").await;
+    // The edit lands at the per-item check, which happens only when the step runs (the preview does not read items).
+    *r.fake.conflict_on_item_read.lock().unwrap() = Some(("i1", 289));
+    let (code, made) = agent::propose(&r.router, &bearer, LENGTHS_STEP, json!({})).await;
+    assert_eq!(code, StatusCode::OK, "{made}");
+    let id = agent::approve(&r.router, &cookie, &made).await;
+    let view = agent::finish(&r.router, &cookie, &id).await;
+    assert_eq!(view["status"], "failed", "{view}");
+    let shown = &view["steps"][0]["result"];
+    assert_eq!(shown["undo_available"], false);
+    assert!(
+        shown["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["title"] == "Song 0"
+                && i["status"] == "skipped"
+                && i["reason"].as_str().unwrap().contains("Someone changed")),
+        "{view}"
+    );
+    assert_eq!(r.remote("i1"), 289);
+    assert_eq!(r.patches(), 0);
+}
+
+#[tokio::test]
+async fn agent_length_reads_do_not_invalidate_the_dashboards_preview_token() {
+    let r = rig().await;
+    let before = r.preview().await;
+    let (_, reader) = agent::token(&r.router, &r.runtime, "read").await;
+    let (code, preview) = agent::tool(
+        &r.router,
+        &reader,
+        "get_planning_center_lengths_status",
+        json!({}),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{preview}");
+    assert_eq!(preview["change_count"], 3);
+    assert_eq!(r.patches(), 0);
+    let (code, dashboard) = r
+        .call(
+            "POST",
+            &format!("{BASE}/confirm"),
+            Some(json!({"token":before["token"], "confirm":true})),
+        )
+        .await;
+    assert_eq!(code, StatusCode::OK, "{dashboard}");
+    assert_eq!(r.patches(), 3);
+    // A person confirming the lengths on the dashboard is one journal row.
+    for _ in 0..100 {
+        if !r.runtime.agent_journal_for_test().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(
+        r.runtime.agent_journal_for_test(),
+        [(
+            "dashboard".to_string(),
+            "update_planning_center_song_lengths".to_string(),
+            "manual".to_string()
+        )]
+    );
 }

@@ -21,6 +21,7 @@ use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_updater::UpdaterExt;
 use tauri_plugin_window_state::{StateFlags, WindowExt};
 
+mod agent_admin;
 mod log_prune;
 
 #[cfg(target_os = "windows")]
@@ -722,6 +723,7 @@ fn spawn_backend(
         bind_host.to_string(),
         port,
         backend_log_path,
+        Some(app.state::<agent_admin::Credential>().verifier()),
     )
     .map_err(|error| format!("Unable to start the embedded StagePilot server: {error}"))?;
     *supervisor
@@ -1528,7 +1530,11 @@ pub fn run() {
     let port = configured_port();
     let supervisor = BackendSupervisor::new(port);
     let shutdown_supervisor = supervisor.clone();
-    let builder = tauri::Builder::default();
+    let builder = tauri::Builder::default()
+        .manage(
+            agent_admin::Credential::new().expect("could not generate the desktop AI credential"),
+        )
+        .plugin(agent_admin::plugin());
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     let builder = {
         let credential_broker =

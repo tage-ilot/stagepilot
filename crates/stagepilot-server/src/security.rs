@@ -245,13 +245,15 @@ pub async fn log_server_errors(request: Request, next: Next) -> Response {
     let path = request.uri().path().to_string();
     let response = next.run(request).await;
     if response.status() == StatusCode::INTERNAL_SERVER_ERROR {
-        // The installer path carries a one-time token: never log it.
+        // Installer paths carry one-time tokens, and agent paths can contain untrusted names.
         let path = if path.starts_with("/lightkey-helper") {
             "/lightkey-helper/...".to_string()
         } else if path.starts_with("/playback-helper") {
             "/playback-helper/...".to_string()
         } else if path.starts_with("/propresenter-helper") {
             "/propresenter-helper/...".to_string()
+        } else if crate::agent_routes::is_agent_namespace(&path) {
+            "/api/v1/agent/...".to_string()
         } else {
             path
         };

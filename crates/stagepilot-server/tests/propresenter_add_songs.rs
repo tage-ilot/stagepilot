@@ -223,6 +223,9 @@ async fn raw(
     )
 }
 
+#[path = "support/agent.rs"]
+mod agent;
+
 const PREVIEW: &str = "/api/v1/propresenter-link/add-songs/preview";
 const APPLY: &str = "/api/v1/propresenter-link/add-songs/apply";
 
@@ -1327,7 +1330,15 @@ async fn the_title_inputs_are_checked_too() {
     bad(TITLES, json!({"titles": [5]})).await;
     bad(TITLES, json!({"titles": ["bell\u{7}"]})).await;
     bad(TITLES, json!({"titles": ["x".repeat(121)]})).await;
-    bad(TITLES, json!({"titles": vec!["x"; 61]})).await;
+    let (code, too_many) = call(
+        &w.app,
+        "POST",
+        TITLES,
+        Some(json!({"titles": vec!["x"; 61]})),
+    )
+    .await;
+    assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(too_many["detail"], "titles must have 1 to 60 song titles.");
     bad(TITLES, json!({"titles": ["A"], "path": "/etc"})).await;
     bad(
         PREVIEW,
@@ -1532,5 +1543,550 @@ async fn a_song_that_needs_a_choice_is_continued_through_a_second_preview_and_ap
     assert!(
         files.contains(&"Songs / Alpha.pro") && files.iter().all(|f| f.starts_with("Songs / ")),
         "{files:?}"
+    );
+}
+
+const AGENT_ADD: &str = "add_songs_to_propresenter_playlist";
+
+fn load_service(w: &World) {
+    w.rt.store.mutate(|s| {
+        s.plan = Some(stagepilot_core::state::ServicePlan {
+            id: "plan-1".into(),
+            title: "Sunday Worship".into(),
+            date: chrono::NaiveDate::from_ymd_opt(2026, 12, 20).unwrap(),
+            service_type: "Weekend".into(),
+            service_type_id: Some("T1".into()),
+            service_times: vec!["10:00".into()],
+            duration_source: "Scheduled item length".into(),
+            songs: vec![],
+        });
+    });
+}
+
+async fn journal_settles(w: &World, n: usize) -> Vec<(String, String, String)> {
+    for _ in 0..150 {
+        if w.rt.agent_journal_for_test().len() >= n {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let rows = w.rt.agent_journal_for_test();
+    assert_eq!(rows.len(), n, "{rows:?}");
+    rows
+}
+
+#[tokio::test]
+async fn a_dashboard_add_is_journaled_once_when_it_finishes_well() {
+    let w = world(Loading::AfterReads(1)).await;
+    let _ = agent::token(&w.app, &w.rt, "read").await;
+    load_service(&w);
+    let (status, plan) = call(&w.app, "POST", PREVIEW, Some(ask(&w, &[11], worship()))).await;
+    assert_eq!(status, StatusCode::OK, "{plan}");
+    let (status, started) = call(
+        &w.app,
+        "POST",
+        APPLY,
+        Some(json!({"plan_id": plan["plan_id"], "skip": []})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{started}");
+    let job = finished(&w.app, started["job_id"].as_str().unwrap()).await;
+    assert_eq!(job["report"]["outcome"], "done", "{job}");
+    assert_eq!(
+        journal_settles(&w, 1).await,
+        [(
+            "dashboard".to_string(),
+            "add_songs_to_propresenter_playlist".to_string(),
+            "manual".to_string()
+        )]
+    );
+}
+
+#[tokio::test]
+async fn an_approved_add_is_journaled_as_a_decision_and_never_as_the_persons_own_add() {
+    let w = world(Loading::AfterReads(1)).await;
+    let (cookie, bearer) = agent::token(&w.app, &w.rt, "propose").await;
+    load_service(&w);
+    let (code, made) = agent::propose(&w.app, &bearer, AGENT_ADD, ask(&w, &[11], worship())).await;
+    assert_eq!(code, StatusCode::OK, "{made}");
+    let id = agent::approve(&w.app, &cookie, &made).await;
+    let view = agent::finish(&w.app, &cookie, &id).await;
+    assert_eq!(view["status"], "done", "{view}");
+    assert_eq!(
+        journal_settles(&w, 1).await,
+        [(
+            "agent_proposal".to_string(),
+            "add_songs_to_propresenter_playlist".to_string(),
+            "approved".to_string()
+        )]
+    );
+}
+
+#[tokio::test]
+async fn agent_add_songs_approves_the_worship_section_and_reports_each_song() {
+    let w = world(Loading::AfterReads(1)).await;
+    let (cookie, bearer) = agent::token(&w.app, &w.rt, "propose").await;
+    let helper_canary = "CANARY_AGENT_ADD_HELPER_KEY";
+    w.rt.playback_library.set_key_for_test(helper_canary);
+    let mut args = ask(&w, &[11, 12, 13], worship());
+    // Unknown source picks never affect the job; even their human view must redact credentials.
+    args["sources"] = json!({"unused": format!("Bearer {helper_canary}")});
+    let (code, made) = agent::propose(&w.app, &bearer, AGENT_ADD, args).await;
+    assert_eq!(code, StatusCode::OK, "{made}");
+    assert!(made["steps"][0]["summary"]
+        .as_str()
+        .unwrap()
+        .contains("Worship"));
+    assert_eq!(made["steps"][0]["changes"].as_array().unwrap().len(), 3);
+    assert!(made["steps"][0]["warnings"]
+        .to_string()
+        .contains("45 seconds"));
+    let id = agent::approve(&w.app, &cookie, &made).await;
+    let human = agent::finish(&w.app, &cookie, &id).await;
+    let (code, seen) = agent::tool(&w.app, &bearer, "get_proposal", json!({"id": id})).await;
+    assert_eq!(code, StatusCode::OK, "{seen}");
+    assert_eq!(seen["status"], "done", "{seen}");
+    assert_eq!(seen["steps"][0]["result"], human["steps"][0]["result"]);
+    let report = &seen["steps"][0]["result"];
+    assert!(report["undo"].as_str().unwrap().contains("cannot undo"));
+    assert_eq!(
+        report["songs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["status"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["added", "added", "added"]
+    );
+    let stored = w.api.stored(&w.playlist);
+    let names: Vec<_> = stored
+        .iter()
+        .map(|i| i["id"]["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "Welcome",
+            "Alpha",
+            "Worship",
+            "Alpha (1)",
+            "Delta (1)",
+            "Beta (1)",
+            "Message"
+        ]
+    );
+    let (undo, _) = agent::request(
+        &w.app,
+        "POST",
+        &format!("{}/proposals/{id}/undo", agent::ADMIN),
+        Some(&cookie),
+        None,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(undo, StatusCode::CONFLICT);
+    assert!(!json!([made, human, seen])
+        .to_string()
+        .contains(helper_canary));
+}
+
+#[tokio::test]
+async fn agent_add_songs_refuses_a_missing_header_or_blocked_song_before_approval() {
+    let w = world(Loading::Immediately).await;
+    let (cookie, bearer) = agent::token(&w.app, &w.rt, "propose").await;
+    for (args, why) in [
+        (
+            ask(&w, &[11], json!({"after_header":"Missing Header"})),
+            "Missing Header",
+        ),
+        (
+            json!({"playlist_id":w.playlist, "titles":["Beta", "Missing Song"], "place":"end"}),
+            "Missing Song",
+        ),
+    ] {
+        let (code, result) = agent::propose(&w.app, &bearer, AGENT_ADD, args).await;
+        assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY, "{result}");
+        assert!(result["detail"].as_str().unwrap().contains(why), "{result}");
+    }
+    let (_, summary) = agent::request(
+        &w.app,
+        "GET",
+        &format!("{}/proposals/summary", agent::ADMIN),
+        Some(&cookie),
+        None,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(summary["pending"], 0);
+    assert!(w.api.puts().is_empty() && w.host.imports().is_empty());
+}
+
+#[tokio::test]
+async fn agent_add_songs_stales_on_removed_song_renamed_playlist_and_live_layer() {
+    for change in ["song", "rename", "layer"] {
+        let w = world(Loading::Immediately).await;
+        let (cookie, _bearer) = agent::token(&w.app, &w.rt, "propose").await;
+        // A request that waits holds still while the world changes (one the switch approved would already be
+        // running; its Stale stop is proved in `stagepilot-agent`'s engine tests with the same executor).
+        let made =
+            agent::waiting(&w.app, &w.rt, &cookie, AGENT_ADD, ask(&w, &[11], worship())).await;
+        let renamed_api = Arc::new(FakeApi::new(w.host.clone(), Loading::Immediately));
+        let reason = match change {
+            "song" => {
+                w.rt.propresenter_add_songs
+                    .set_plan_for_test(Some(lib_plan(vec![lib_song(
+                        12,
+                        Some(2002),
+                        1,
+                        "Delta",
+                        &["Intro", "Chorus"],
+                    )])));
+                "not in Playback"
+            }
+            "rename" => {
+                let id =
+                    renamed_api.add_playlist("Sunday renamed", None, w.api.stored(&w.playlist));
+                assert_eq!(id, w.playlist);
+                w.rt.propresenter_add_songs
+                    .set_api_for_test(Some(renamed_api.clone()));
+                "changed"
+            }
+            _ => {
+                w.api.set_layers(Layers {
+                    slide: true,
+                    ..Layers::default()
+                });
+                "showing slides"
+            }
+        };
+        let id = agent::approve(&w.app, &cookie, &made).await;
+        let view = agent::finish(&w.app, &cookie, &id).await;
+        assert_eq!(view["steps"][0]["status"], "stale", "{change}: {view}");
+        assert!(
+            view["steps"][0]["result"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(reason),
+            "{change}: {view}"
+        );
+        assert!(
+            w.api.puts().is_empty() && renamed_api.puts().is_empty() && w.host.imports().is_empty()
+        );
+        assert!(w.host.file("Playback", "Alpha (1).pro").is_none());
+    }
+}
+
+#[tokio::test]
+async fn agent_finds_titles_with_a_read_token_but_cannot_see_or_propose_either_write_step() {
+    let w = world(Loading::Immediately).await;
+    let host = FakeHost::new()
+        .with_file("Songs", "Alpha.pro", &song_file("Alpha", 1001, 0xA1000000))
+        .with_file("Songs", "Beta.pro", &song_file("Beta", 1002, 0xB2000000))
+        .with_file("Songs", "B.eta.pro", &song_file("Beta", 2222, 0xB6000000));
+    w.rt.propresenter_link
+        .set_local_host_for_test(Arc::new(host));
+    let (_, reader) = agent::token(&w.app, &w.rt, "read").await;
+    let (code, titles) = agent::tool(
+        &w.app,
+        &reader,
+        "find_propresenter_songs",
+        json!({"titles":["Beta","Alpha","Nowhere"]}),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{titles}");
+    assert_eq!(
+        titles["titles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["state"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["several", "found", "missing"]
+    );
+    let (code, _) = agent::tool(
+        &w.app,
+        &reader,
+        "find_propresenter_songs",
+        json!({"titles": vec!["A"; 26]}),
+    )
+    .await;
+    assert!(code.is_client_error());
+    let (_, tools) = agent::request(
+        &w.app,
+        "GET",
+        agent::TOOLS,
+        None,
+        Some(&reader),
+        Value::Null,
+    )
+    .await;
+    let (_, capabilities) = agent::tool(&w.app, &reader, "list_capabilities", json!({})).await;
+    for step in [AGENT_ADD, "update_planning_center_song_lengths"] {
+        assert!(!tools.to_string().contains(step) && !capabilities.to_string().contains(step));
+        assert_eq!(
+            agent::propose(&w.app, &reader, step, json!({})).await.0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            agent::tool(&w.app, &reader, step, json!({})).await.0,
+            StatusCode::NOT_FOUND
+        );
+    }
+    assert!(!tools.to_string().contains("propose_setup"));
+    assert!(w.api.puts().is_empty());
+}
+
+#[tokio::test]
+async fn agent_get_proposal_shows_job_progress_and_the_actual_final_refusal() {
+    let w = world(Loading::AfterReads(12)).await;
+    w.rt.propresenter_add_songs.set_timing_for_test(Timing {
+        poll: Duration::from_millis(750),
+        select_after: Duration::from_secs(15),
+        give_up: Duration::from_secs(25),
+        ..Timing::quick()
+    });
+    w.api.fail_put(Some(ApiError::NotFound));
+    let before = w.api.stored(&w.playlist);
+    let (cookie, bearer) = agent::token(&w.app, &w.rt, "propose").await;
+    let (code, made) = agent::propose(&w.app, &bearer, AGENT_ADD, ask(&w, &[11], worship())).await;
+    assert_eq!(code, StatusCode::OK, "{made}");
+    let id = agent::approve(&w.app, &cookie, &made).await;
+    let progress = tokio::time::timeout(Duration::from_secs(9), async {
+        loop {
+            let (code, seen) = agent::tool(&w.app, &bearer, "get_proposal", json!({"id":id})).await;
+            assert_eq!(code, StatusCode::OK, "{seen}");
+            let message = seen["steps"][0]["result"]["message"]
+                .as_str()
+                .unwrap_or_default();
+            if seen["status"] == "running" && !message.is_empty() && message != "Still running." {
+                break message.to_owned();
+            }
+            assert!(
+                matches!(seen["status"].as_str(), Some("approved" | "running")),
+                "{seen}"
+            );
+            tokio::time::sleep(Duration::from_millis(125)).await;
+        }
+    })
+    .await
+    .expect("the proposal did not receive progress from the ProPresenter job");
+    assert!(
+        progress.to_lowercase().contains("read") || progress.to_lowercase().contains("load"),
+        "{progress}"
+    );
+    let view = agent::finish(&w.app, &cookie, &id).await;
+    assert_eq!(view["status"], "failed", "{view}");
+    let result = &view["steps"][0]["result"];
+    assert!(
+        result["message"]
+            .as_str()
+            .unwrap()
+            .contains("ProPresenter refused the new playlist (404)"),
+        "{result}"
+    );
+    assert_eq!(result["songs"][0]["status"], "failed");
+    assert_eq!(w.api.stored(&w.playlist), before);
+}
+
+/// Two identical requests at the same moment: the playlist is written once. The second is a different request by
+/// then (the first's Playback copy already changed what it would do), waits behind it and is stopped as stale.
+#[tokio::test]
+async fn two_identical_requests_at_the_same_moment_write_the_playlist_once() {
+    let w = world(Loading::AfterReads(1)).await;
+    let (cookie, bearer) = agent::token(&w.app, &w.rt, "propose").await;
+    let (a, b) = tokio::join!(
+        agent::propose(&w.app, &bearer, AGENT_ADD, ask(&w, &[11], worship())),
+        agent::propose(&w.app, &bearer, AGENT_ADD, ask(&w, &[11], worship())),
+    );
+    assert_eq!(
+        (a.0, b.0),
+        (StatusCode::OK, StatusCode::OK),
+        "{} {}",
+        a.1,
+        b.1
+    );
+    let ids = [
+        a.1["proposal_id"].as_str().unwrap(),
+        b.1["proposal_id"].as_str().unwrap(),
+    ];
+    let mut ended = Vec::new();
+    for id in ids {
+        ended.push(
+            agent::finish(&w.app, &cookie, id).await["status"]
+                .as_str()
+                .unwrap()
+                .to_string(),
+        );
+    }
+    ended.sort();
+    // The invariant is that the playlist is written once. Both requests are approved the moment they are made now, and the
+    // executor runs them one after the other: whether the second one is stopped as stale or finds nothing left to do
+    // depends on how fast the first finishes, so only the playlist itself is pinned exactly.
+    let added = w
+        .api
+        .stored(&w.playlist)
+        .iter()
+        .filter(|i| i["id"]["name"].as_str() == Some("Alpha (1)"))
+        .count();
+    assert_eq!(added, 1, "the song was added once; ended {ended:?}");
+    assert!(
+        ended.iter().any(|s| s == "done"),
+        "at least one request ran: {ended:?}"
+    );
+    assert!(
+        ended
+            .iter()
+            .all(|s| s == "done" || s == "stale" || s == "failed"),
+        "{ended:?}"
+    );
+}
+
+/// A saved add-songs routine adds that week's songs at once, and only while BOTH switches are on: its check still
+/// carries the same standing notices (and no others).
+#[tokio::test]
+async fn a_saved_add_songs_routine_adds_that_weeks_songs_at_once_only_while_both_switches_are_on() {
+    let w = world(Loading::AfterReads(1)).await;
+    let (cookie, bearer) = agent::token(&w.app, &w.rt, "propose").await;
+    load_service(&w);
+    // Six more songs ProPresenter can import: one for the approved run and one for each run after it.
+    let mut songs = vec![
+        lib_song(11, Some(1001), 1, "Alpha", &["Intro", "Verse 1", "Chorus"]),
+        lib_song(12, Some(2002), 2, "Delta", &["Intro", "Chorus"]),
+    ];
+    for n in 0..5u64 {
+        w.host.set_import_song(
+            2100 + n,
+            &song_file(&format!("Week {n}"), 2100 + n, 0xC0000000 + n as u32),
+        );
+        songs.push(lib_song(
+            21 + n as i64,
+            Some(2100 + n),
+            3 + n as u32,
+            &format!("Week {n}"),
+            &["Intro", "Chorus"],
+        ));
+    }
+    w.rt.propresenter_add_songs
+        .set_plan_for_test(Some(lib_plan(songs)));
+    let admin = |method: &'static str, path: String, body: Value| {
+        let (app, cookie) = (w.app.clone(), cookie.clone());
+        async move { agent::request(&app, method, &path, Some(&cookie), None, body).await }
+    };
+    // One run (it runs at once: the switch is on), then the person saves it as a routine where the AI picks the songs.
+    let (code, made) = agent::propose(&w.app, &bearer, AGENT_ADD, ask(&w, &[21], worship())).await;
+    assert_eq!(code, StatusCode::OK, "{made}");
+    let id = agent::approve(&w.app, &cookie, &made).await;
+    assert_eq!(agent::finish(&w.app, &cookie, &id).await["status"], "done");
+    let (code, routine) = admin(
+        "POST",
+        format!("{}/routines", agent::ADMIN),
+        json!({"proposal_id": id, "name": "Sunday songs", "variable": ["songs"]}),
+    )
+    .await;
+    assert_eq!(code, StatusCode::CREATED, "{routine}");
+    let rid = routine["id"].as_str().unwrap().to_string();
+    assert!(routine["steps"][0]
+        .as_str()
+        .unwrap()
+        .contains("after \"Worship\""));
+    let run = |n: i64| {
+        let (app, bearer, rid) = (w.app.clone(), bearer.clone(), rid.clone());
+        async move {
+            agent::tool(
+                &app,
+                &bearer,
+                "run_routine",
+                json!({"routine_id": rid, "values": {"setlist_song_ids": [n]}}),
+            )
+            .await
+        }
+    };
+    let puts_before = w.api.puts().len();
+    // Allow agentic routines off: a plain answer that names it, and nothing is added.
+    let (code, _) = admin(
+        "PUT",
+        format!("{}/routines/global", agent::ADMIN),
+        json!({"enabled": false}),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK);
+    let (code, answer) = run(22).await;
+    assert_eq!(code, StatusCode::OK, "{answer}");
+    assert_eq!(
+        (
+            answer["started"].clone(),
+            answer["agentic_routines"].clone()
+        ),
+        (json!(false), json!("off"))
+    );
+    assert!(answer["message"]
+        .as_str()
+        .unwrap()
+        .contains("Allow agentic routines"));
+    // Allow MCP actions off (routines on): the plain answer names that one.
+    admin(
+        "PUT",
+        format!("{}/routines/global", agent::ADMIN),
+        json!({"enabled": true}),
+    )
+    .await;
+    agent::allow(&w.app, &cookie, false).await;
+    let (code, answer) = run(22).await;
+    assert_eq!(code, StatusCode::OK, "{answer}");
+    assert_eq!(
+        (answer["started"].clone(), answer["mcp_actions"].clone()),
+        (json!(false), json!("off"))
+    );
+    assert_eq!(
+        w.api.puts().len(),
+        puts_before,
+        "nothing was added while a switch was off"
+    );
+    assert_eq!(
+        admin("GET", format!("{}/proposals", agent::ADMIN), Value::Null)
+            .await
+            .1
+            .as_array()
+            .unwrap()
+            .len(),
+        1,
+        "and no request was made"
+    );
+    agent::allow(&w.app, &cookie, true).await;
+    // Both on: the next week's songs are added without anyone approving.
+    let (code, made) = run(25).await;
+    assert_eq!(code, StatusCode::OK, "{made}");
+    assert_eq!(made["ran_automatically"], true, "{made}");
+    let id = made["proposal_id"].as_str().unwrap();
+    let view = agent::finish(&w.app, &cookie, id).await;
+    assert_eq!(view["status"], "done", "{view}");
+    let approved = view["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["kind"] == "approved")
+        .unwrap();
+    assert_eq!(
+        approved["detail"],
+        "Approved automatically because Allow MCP actions was on."
+    );
+    let names: Vec<String> = w
+        .api
+        .stored(&w.playlist)
+        .iter()
+        .map(|i| i["id"]["name"].as_str().unwrap().to_string())
+        .collect();
+    assert!(names.iter().any(|n| n.starts_with("Week 4")), "{names:?}");
+    // The journal counts it as approved as shown (decision: auto).
+    assert!(w.rt.agent_journal_auto_for_test() > 0);
+    // Only the notices every add-songs check carries were on it: nothing else was waved through.
+    let warnings = view["steps"][0]["preview"]["warnings"].as_array().unwrap();
+    assert!(
+        warnings.iter().all(|t| {
+            let t = t.as_str().unwrap();
+            t.contains("cannot undo") || t.contains("45 seconds")
+        }),
+        "{warnings:?}"
     );
 }

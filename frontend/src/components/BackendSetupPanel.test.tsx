@@ -4,7 +4,11 @@ import * as api from "../api";
 import * as desktop from "../desktop";
 import * as diagnostics from "../diagnostics";
 import type { ApplicationState, SettingsResponse } from "../types";
+import { AccessContext } from "../access/AccessContext";
+import { REMOTE_OFF_NOTE } from "../connectAiPrompt";
+import type { DashboardAccess } from "../types";
 import { BackendSetupPanel } from "./BackendSetupPanel";
+import { expectNoRemovedWords } from "../test/removedWords";
 
 vi.mock("../api", async (original) => ({
   ...await original<typeof import("../api")>(),
@@ -898,3 +902,91 @@ describe("StagePilot hold-until-saved conformance (guard)", () => {
   });
 });
 
+describe("Model context protocol access in the Backend page", () => {
+  const on: api.RemoteStatus = { ...off, enabled: true, state: "connected", needs_operator: false, url: "https://test.trycloudflare.com" };
+  const agentAccess = true;
+  const remoteOperator: DashboardAccess = {
+    mode: "remote", authentication: "password", authenticated: true, user: { email: "o@example.test", role: "Operator" }, expires_at: null, csrf_token: "csrf",
+    capabilities: { canRead: true, canOperate: true, canConfigure: true, canActivateServices: false },
+  };
+
+  it("is in the Connection Access part, with the note while Remote Access is off, and the note follows the live status both ways", async () => {
+    renderPanel({ agentAccess, settings: settingsResponse });
+    const line = await screen.findByTestId("connect-ai-line");
+    expect(line.closest("[data-connection-access]")).not.toBeNull();
+    expect(await within(line).findByText(REMOTE_OFF_NOTE)).toBeInTheDocument();
+    vi.mocked(api.getRemoteStatus).mockResolvedValue(on);
+    await waitFor(() => expect(screen.queryByText(REMOTE_OFF_NOTE)).not.toBeInTheDocument(), { timeout: 6000 });
+    vi.mocked(api.getRemoteStatus).mockResolvedValue(off);
+    expect(await screen.findByText(REMOTE_OFF_NOTE, {}, { timeout: 6000 })).toBeInTheDocument();
+  }, 20000);
+
+  it("has no note while Remote Access is on from the start", async () => {
+    vi.mocked(api.getRemoteStatus).mockResolvedValue(on);
+    vi.mocked(api.getRemoteUsers).mockResolvedValue([operator]);
+    renderPanel({ agentAccess, settings: settingsResponse });
+    await screen.findByTestId("connect-ai-line");
+    // The page has heard that Remote Access is on (its own section is drawn): the note is not.
+    await screen.findByRole("button", { name: /^Remote access/ });
+    expect(screen.queryByText(REMOTE_OFF_NOTE)).not.toBeInTheDocument();
+  });
+
+  it("is not drawn for a phone (a remote session), nor without the feature", async () => {
+    const view = render(<AccessContext.Provider value={remoteOperator}><BackendSetupPanel agentAccess={agentAccess} error={null} health={null} live={false} message={null} onClose={vi.fn()} onSave={vi.fn()} pending={false} settings={settingsResponse} state={state} /></AccessContext.Provider>);
+    await screen.findByLabelText("Status");
+    expect(screen.queryByTestId("connect-ai-line")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Copy prompt" })).not.toBeInTheDocument();
+    view.unmount();
+    renderPanel({ settings: settingsResponse });
+    await screen.findByLabelText("Status");
+    expect(screen.queryByTestId("connect-ai-line")).not.toBeInTheDocument();
+  });
+
+  it("shows the note when Remote Access cannot be read (a headless server answers 503), and says nothing before the first answer", async () => {
+    // Before any answer: nothing is known, so nothing is said.
+    vi.mocked(api.getRemoteStatus).mockReturnValue(new Promise(() => undefined));
+    vi.mocked(api.getRemoteUsers).mockReturnValue(new Promise(() => undefined));
+    const waiting = renderPanel({ agentAccess, settings: settingsResponse });
+    await screen.findByTestId("connect-ai-line");
+    expect(screen.queryByText(REMOTE_OFF_NOTE)).not.toBeInTheDocument();
+    waiting.unmount();
+    // The page could not read it: Remote Access is not on, and the note says what the internet needs.
+    vi.mocked(api.getRemoteStatus).mockRejectedValue(new api.ApiError("Remote Access is not configured.", 503));
+    vi.mocked(api.getRemoteUsers).mockRejectedValue(new api.ApiError("Remote Access is not configured.", 503));
+    renderPanel({ agentAccess, settings: settingsResponse });
+    expect(await screen.findByText(REMOTE_OFF_NOTE)).toBeInTheDocument();
+  });
+
+  it("is titled Model context protocol access, with MCP Preferences folded and unmounted until opened", async () => {
+    const habits = vi.spyOn(api.agentAdmin, "habits").mockResolvedValue({ learning: true, setups: 0, habits: [] });
+    vi.spyOn(api.agentAdmin, "routines").mockResolvedValue({ global: true, groups: [], routines: [] });
+    renderPanel({ agentAccess, settings: settingsResponse });
+    const line = await screen.findByTestId("connect-ai-line");
+    expect(within(line).getByText("Model context protocol access")).toBeInTheDocument();
+    const fold = screen.getByRole("button", { name: "MCP Preferences" });
+    expect(fold).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByTestId("mcp-preferences")).not.toBeInTheDocument();
+    expect(habits).not.toHaveBeenCalled();
+    fireEvent.click(fold);
+    expect(await screen.findByRole("switch", { name: "Allow persistent local context" })).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Allow agentic routines" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Revoke MCP Access" })).toBeInTheDocument();
+  });
+
+  it("with every section open, none of the removed words appears anywhere on the page", async () => {
+    vi.spyOn(api.agentAdmin, "habits").mockResolvedValue({ learning: true, setups: 0, habits: [] });
+    vi.spyOn(api.agentAdmin, "routines").mockResolvedValue({ global: true, groups: [], routines: [] });
+    vi.mocked(api.getRemoteStatus).mockResolvedValue(on);
+    vi.mocked(api.getRemoteUsers).mockResolvedValue([operator]);
+    renderPanel({ agentAccess, settings: settingsResponse });
+    await screen.findByTestId("connect-ai-line");
+    for (const name of [/^Advanced/, /^Remote access/, "MCP Preferences"]) {
+      const opener = screen.queryAllByRole("button", { name }).find((button) => button.getAttribute("aria-expanded") === "false");
+      if (opener) fireEvent.click(opener);
+    }
+    await screen.findByRole("switch", { name: "Allow agentic routines" });
+    expectNoRemovedWords(document.body.textContent ?? "");
+    expect(document.querySelector("[aria-label]")).not.toBeNull();
+    for (const label of document.querySelectorAll("[aria-label]")) expectNoRemovedWords(label.getAttribute("aria-label") ?? "");
+  });
+});

@@ -45,6 +45,7 @@ pub struct Runtime {
     pub sessions: DashboardSessionStore,
     /// Lockout for wrong dashboard PINs (m13).
     pub login_throttle: crate::security::LoginThrottle,
+    pub(crate) agent: crate::agent_routes::AgentAccess,
     pub dashboard_auth_enforced: bool,
     pub started_at: DateTime<Utc>,
     /// `app.state.remote_access` / `remote_feature` / `remote_manager`: all optional, settable
@@ -222,6 +223,24 @@ impl Runtime {
         options: PcoOptions,
         backends: OutputBackends,
     ) -> Arc<Self> {
+        Self::with_agent_admin(
+            settings_service,
+            dashboard_auth_enforced,
+            playback_options,
+            options,
+            backends,
+            None,
+        )
+    }
+
+    pub(crate) fn with_agent_admin(
+        settings_service: Arc<SettingsService>,
+        dashboard_auth_enforced: bool,
+        playback_options: PluginOptions,
+        options: PcoOptions,
+        backends: OutputBackends,
+        launch_secret: Option<stagepilot_agent::tokens::LaunchSecret>,
+    ) -> Arc<Self> {
         let settings = settings_service.effective_runtime_settings();
         let settings_source = settings.integration_modes.service_source;
         let bus = EventBus::new();
@@ -396,6 +415,7 @@ impl Runtime {
             )
             .with_propresenter_link(propresenter_link.clone()),
         );
+        let agent = crate::agent_routes::AgentAccess::new(&settings_service, launch_secret);
         let runtime = Arc::new(Self {
             settings,
             bus,
@@ -412,6 +432,7 @@ impl Runtime {
             reconcile: tokio::sync::Mutex::new(()),
             sessions: DashboardSessionStore::new(),
             login_throttle: crate::security::LoginThrottle::default(),
+            agent,
             dashboard_auth_enforced,
             started_at: Utc::now(),
             remote: RwLock::new(RemoteWiring::default()),
@@ -568,6 +589,14 @@ impl Runtime {
     }
 
     pub fn set_remote_access(&self, access: Option<Arc<RemoteAccess>>) {
+        // The switch for web AI apps is remembered across restarts (off when nothing was ever saved).
+        if let Some(access) = &access {
+            let on = self
+                .agent
+                .store_if_present()
+                .is_some_and(|db| db.web_ai().unwrap_or(false));
+            access.set_web_ai(on);
+        }
         self.update_remote(|w| w.access = access);
     }
 
@@ -633,6 +662,8 @@ impl Runtime {
         // Following Playback: two tasks of their own (the 100 ms follower and the slow reader of ProPresenter), idle while the
         // switch is off. Nothing here is a plugin and nothing here is part of the verdict.
         self.propresenter_follow.spawn(Arc::downgrade(self));
+        // Agent Access: lets requests nobody decided lapse on time (a database that does not exist is not created).
+        crate::agent_routes::spawn_maintenance(self);
         self.plugins.start_all().await;
         // Proactive OAuth refresh: one lifespan-owned task polling a stop signal.
         let _ = self.oauth_stop.send(false);

@@ -1,6 +1,20 @@
 {
  "components": {
+  "securitySchemes": {
+   "AgentBearer": {"type": "http","scheme": "bearer","bearerFormat": "StagePilot spa_ token"},
+   "DashboardPinSession": {"type": "apiKey","in": "cookie","name": "stagepilot_dashboard_session","description": "A valid human dashboard session when the PIN is enabled."},
+   "DesktopLaunchCredential": {"type": "apiKey","in": "header","name": "x-stagepilot-agent-admin","description": "Loopback only, when the PIN is off."}
+  },
+  "responses": {
+   "AgentError": {"description": "Request refused; no credentials or input are echoed.","content": {"application/json": {"schema": {"type": "object","required": ["detail"],"properties": {"detail": {"type": "string"}}}}}}
+  },
   "schemas": {
+   "AgentIdentity": {"type": "object","required": ["name","scopes"],"properties": {"name": {"type": "string"},"scopes": {"type": "array","items": {"type": "string","enum": ["read","propose"]}}}},
+   "AgentTokenMetadata": {"allOf": [{"$ref": "#/components/schemas/AgentIdentity"},{"type": "object","required": ["id","created_at","expires_at","revoked_at","last_used_at","source","client_name","remote_ok"],"properties": {"id": {"type": "integer"},"created_at": {"type": "integer"},"expires_at": {"type": ["integer","null"]},"revoked_at": {"type": ["integer","null"]},"last_used_at": {"type": ["integer","null"]},"source": {"enum": ["manual","oauth"],"description": "oauth: a web AI app (claude.ai, ChatGPT) connected through Remote Access."},"client_name": {"type": ["string","null"],"description": "The app's own name for itself: untrusted text, show it as text."},"remote_ok": {"type": "boolean","description": "May this token be used through Remote Access? Always true for source oauth; false for older tokens."}}}]},
+   "AgentTool": {"type": "object","required": ["name","title","description","scope","risk","input_schema"],"properties": {"name": {"type": "string"},"title": {"type": "string"},"description": {"type": "string"},"scope": {"enum": ["read","propose"]},"risk": {"enum": ["read","setup"]},"input_schema": {"type": "object"}}},
+   "AgentAuditEntry": {"type": "object","required": ["id","ts","token_id","tool","ok","status","bytes"],"properties": {"id": {"type": "integer"},"ts": {"type": "integer"},"token_id": {"type": ["integer","null"]},"tool": {"type": "string"},"ok": {"type": "boolean"},"status": {"type": "integer"},"bytes": {"type": "integer","minimum": 0}}},
+   "AgentProposalRow": {"type": "object","required": ["id","agent_name","title","status","created_at","expires_at","decided_at","finished_at","summary","steps","routine","auto"],"properties": {"id": {"type": "string"},"agent_name": {"type": "string"},"title": {"type": "string"},"status": {"type": "string"},"created_at": {"type": "integer"},"expires_at": {"type": "integer"},"decided_at": {"type": ["integer","null"]},"finished_at": {"type": ["integer","null"]},"summary": {"type": ["string","null"]},"steps": {"type": "integer"},"routine": {"type": ["string","null"],"description": "The routine this request came from, when it came from one."},"auto": {"type": "boolean","description": "True when a routine approved it by itself."}}},
+   "AgentProposal": {"type": "object","required": ["id","token_id","agent_name","title","reason","sources","created_at","expires_at","status","digest","decided_at","finished_at","summary","steps"],"properties": {"id": {"type": "string"},"token_id": {"type": "integer"},"agent_name": {"type": "string"},"title": {"type": "string","maxLength": 120},"reason": {"type": "string","maxLength": 1000},"sources": {"type": "array","maxItems": 10,"items": {"type": "object","required": ["label","kind"],"properties": {"label": {"type": "string"},"kind": {"type": "string","enum": ["email","document","chat","other"]},"when": {"type": "string"},"excerpt": {"type": "string","maxLength": 300}}}},"created_at": {"type": "integer"},"expires_at": {"type": "integer"},"status": {"type": "string"},"digest": {"type": "string","pattern": "^[0-9a-f]{64}$"},"decided_at": {"type": ["integer","null"]},"finished_at": {"type": ["integer","null"]},"summary": {"type": ["string","null"]},"steps": {"type": "array","items": {"type": "object","required": ["idx","tool","args","why","preview","status","result","started_at","finished_at"],"properties": {"idx": {"type": "integer"},"tool": {"type": "string","enum": ["select_planning_center_plan","reload_service_plan","set_auto_presenter","choose_playback_setlist"]},"args": {"type": "object"},"why": {"type": "string"},"preview": {"type": "object","required": ["summary","changes","warnings","writes_external"],"properties": {"summary": {"type": "string"},"changes": {"type": "array","items": {"type": "string"}},"warnings": {"type": "array","items": {"type": "string"}},"writes_external": {"type": "boolean"}}},"status": {"type": "string","enum": ["pending","removed","running","done","failed","stale","not_run"]},"result": {"type": ["object","null"]},"started_at": {"type": ["integer","null"]},"finished_at": {"type": ["integer","null"]}}}},"routine": {"type": "object","required": ["id","name","version","auto"],"properties": {"id": {"type": "string"},"name": {"type": "string"},"version": {"type": "integer"},"auto": {"type": "boolean"},"waiting": {"type": "string","description": "Why it waits for a person although it came from a routine."}}},"events": {"type": "array","items": {"type": "object","required": ["ts","kind","detail"],"properties": {"ts": {"type": "integer"},"kind": {"type": "string"},"detail": {"type": "string"}}}}}},
    "ActionName": {
     "enum": [
      "start_next",
@@ -5245,6 +5259,3153 @@
  },
  "openapi": "3.1.0",
  "paths": {
+  "/mcp": {
+   "post": {
+    "operationId": "callAgentMcp",
+    "summary": "MCP Streamable HTTP endpoint (JSON response mode; read tools, and propose tools for propose tokens)",
+    "description": "Protocol versions 2025-06-18 and 2025-03-26. Responses are always application/json; there is no SSE stream and no session. Notifications return 202 with no body. A JSON array batch is accepted only for 2025-03-26 clients. Bearer only: cookies and the desktop exemption are refused. Through Remote Access the path is a 404 unless a person switched on web AI apps; then it answers 401 with WWW-Authenticate: Bearer resource_metadata=\"<public origin>/.well-known/oauth-protected-resource\" (error=\"invalid_token\" when a token was sent) for a missing, bad, expired, revoked or not-remote token, and accepts only tokens with remote_ok. Request body limit 64 KiB.",
+    "security": [
+     {
+      "AgentBearer": []
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "oneOf": [
+         {
+          "type": "object"
+         },
+         {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "items": {
+           "type": "object"
+          }
+         }
+        ]
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "A JSON-RPC response, or an array of responses for a 2025-03-26 batch. Protocol errors are JSON-RPC errors; a tool failure is a result with isError true; a connection that is not set up is a normal result (isError false, configured false).",
+      "content": {
+       "application/json": {
+        "schema": {
+         "oneOf": [
+          {
+           "type": "object"
+          },
+          {
+           "type": "array",
+           "items": {
+            "type": "object"
+           }
+          }
+         ]
+        }
+       }
+      }
+     },
+     "202": {
+      "description": "The message was only notifications."
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   },
+   "get": {
+    "operationId": "rejectAgentMcpGet",
+    "summary": "Not supported (no SSE stream)",
+    "security": [
+     {
+      "AgentBearer": []
+     }
+    ],
+    "responses": {
+     "405": {
+      "description": "Method not allowed.",
+      "headers": {
+       "Allow": {
+        "schema": {
+         "type": "string",
+         "enum": [
+          "POST"
+         ]
+        }
+       }
+      }
+     }
+    }
+   },
+   "delete": {
+    "operationId": "rejectAgentMcpDelete",
+    "summary": "Not supported (no sessions)",
+    "security": [
+     {
+      "AgentBearer": []
+     }
+    ],
+    "responses": {
+     "405": {
+      "description": "Method not allowed.",
+      "headers": {
+       "Allow": {
+        "schema": {
+         "type": "string",
+         "enum": [
+          "POST"
+         ]
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/agent/tools": {
+   "get": {
+    "operationId": "listAgentTools",
+    "summary": "List tools and input schemas",
+    "security": [
+     {
+      "AgentBearer": []
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Tools available to this credential.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "$ref": "#/components/schemas/AgentTool"
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent/tools/{name}": {
+   "post": {
+    "operationId": "callAgentTool",
+    "summary": "Call a tool (read, or propose with a propose token)",
+    "security": [
+     {
+      "AgentBearer": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "name",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "arguments"
+        ],
+        "properties": {
+         "arguments": {
+          "type": "object",
+          "description": "find_propresenter_songs takes a list of 1 to 25 titles; other read tools take no arguments. propose_setup, get_proposal, list_proposals and cancel_proposal (propose tokens only) take the arguments in their input_schema; refused arguments answer 400, or 422 with a reason for a refused proposal."
+         }
+        },
+        "additionalProperties": false
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Tool-specific output (256 KiB maximum). Not set up: configured:false with a reason. Incomplete output: truncated:true.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent/whoami": {
+   "get": {
+    "operationId": "agentIdentity",
+    "summary": "Read the current agent name and scopes",
+    "security": [
+     {
+      "AgentBearer": []
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The agent name and scopes.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/AgentIdentity"
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/tokens": {
+   "get": {
+    "operationId": "listAgentTokens",
+    "summary": "List token metadata (human only)",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "At most 256 records; active credentials first. No secrets or hashes.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "$ref": "#/components/schemas/AgentTokenMetadata"
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   },
+   "post": {
+    "operationId": "createAgentToken",
+    "summary": "Create and reveal a token once (human only)",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "name",
+         "scope"
+        ],
+        "additionalProperties": false,
+        "properties": {
+         "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "At most 120 UTF-8 bytes."
+         },
+         "scope": {
+          "type": "string",
+          "enum": [
+           "read",
+           "propose"
+          ]
+         },
+         "expires_at": {
+          "type": [
+           "integer",
+           "null"
+          ],
+          "description": "Future Unix time in seconds, or null for no expiry."
+         },
+         "remote_ok": {
+          "type": "boolean",
+          "description": "Also allow this token from the internet (through Remote Access, while web AI apps are switched on). Default false."
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "New credential. Keep the secret securely; it cannot be retrieved later.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "allOf": [
+          {
+           "$ref": "#/components/schemas/AgentTokenMetadata"
+          },
+          {
+           "type": "object",
+           "required": [
+            "secret"
+           ],
+           "properties": {
+            "secret": {
+             "type": "string",
+             "pattern": "^spa_[A-Za-z0-9_-]{43}$"
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/tokens/{id}": {
+   "delete": {
+    "operationId": "revokeAgentToken",
+    "summary": "Revoke a token (human only)",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "204": {
+      "description": "Revoked."
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/audit": {
+   "get": {
+    "operationId": "readAgentAudit",
+    "summary": "Read recent Agent Access activity (human only)",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "limit",
+      "in": "query",
+      "schema": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 100,
+       "default": 50
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Recent attempts, newest first. No arguments or response bodies.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "$ref": "#/components/schemas/AgentAuditEntry"
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/proposals": {
+   "get": {
+    "operationId": "listAgentProposals",
+    "summary": "List AI requests (human only)",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "status",
+      "in": "query",
+      "schema": {
+       "type": "string",
+       "enum": [
+        "pending",
+        "approved",
+        "running",
+        "done",
+        "partial",
+        "failed",
+        "rejected",
+        "expired",
+        "cancelled",
+        "interrupted"
+       ]
+      }
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "schema": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 100,
+       "default": 50
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Newest first. Lapsed requests are shown as expired.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "$ref": "#/components/schemas/AgentProposalRow"
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/proposals/summary": {
+   "get": {
+    "operationId": "readAgentProposalSummary",
+    "summary": "Counts for the header badge (human only)",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "How many requests wait, how many are approved or running, and whether AI actions are paused.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "pending",
+          "running",
+          "paused",
+          "auto_unseen"
+         ],
+         "properties": {
+          "pending": {
+           "type": "integer"
+          },
+          "running": {
+           "type": "integer"
+          },
+          "paused": {
+           "type": "boolean"
+          },
+          "auto_unseen": {
+           "type": "integer"
+          }
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/proposals/{id}": {
+   "get": {
+    "operationId": "readAgentProposal",
+    "summary": "Everything the person sees about one request (human only)",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{32}$"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The reason, sources, every step with its plain-words preview, the digest to approve, and the event log.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/AgentProposal"
+        }
+       }
+      }
+     },
+     "404": {
+      "description": "No such request."
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/proposals/{id}/approve": {
+   "post": {
+    "operationId": "approveAgentProposal",
+    "summary": "Approve exactly what was shown (human only)",
+    "description": "The digest must be the one of the request as the person saw it. A missing or different digest, a request that changed, one that has lapsed or was decided otherwise, a paused queue, or a revoked token is 409 and nothing runs. Removed steps never run and one must remain. Approving again after approval is answered with repeated:true and runs nothing more.",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{32}$"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+         "digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+         },
+         "remove_steps": {
+          "type": "array",
+          "items": {
+           "type": "integer",
+           "minimum": 0
+          },
+          "maxItems": 12
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Approved; the steps run in the background.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "id",
+          "status",
+          "repeated"
+         ],
+         "properties": {
+          "id": {
+           "type": "string"
+          },
+          "status": {
+           "type": "string"
+          },
+          "repeated": {
+           "type": "boolean"
+          }
+         }
+        }
+       }
+      }
+     },
+     "409": {
+      "description": "Refused; nothing ran."
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/proposals/{id}/undo": {
+   "post": {
+    "operationId": "undoAgentProposal",
+    "summary": "Restore the Planning Center lengths changed by one finished proposal (human only)",
+    "description": "No request body. A proposal can be undone once. Changed or superseded items are left alone. Does not undo ProPresenter add-songs.",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{32}$"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Restore report with per-item results; inspect status and reasons.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "message",
+          "status",
+          "reload",
+          "items",
+          "undo_available"
+         ],
+         "properties": {
+          "message": {
+           "type": "string"
+          },
+          "status": {
+           "type": "string"
+          },
+          "reload": {
+           "type": "string"
+          },
+          "items": {
+           "type": "array",
+           "maxItems": 60,
+           "items": {
+            "type": "object"
+           }
+          },
+          "undo_available": {
+           "type": "boolean"
+          }
+         }
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "Human dashboard credential required; agent bearers are not accepted."
+     },
+     "409": {
+      "description": "Undo is not available, was used, or cannot safely restore right now."
+     },
+     "503": {
+      "description": "Agent Access unavailable."
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/proposals/{id}/reject": {
+   "post": {
+    "operationId": "rejectAgentProposal",
+    "summary": "Say no (human only)",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{32}$"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+         "note": {
+          "type": "string",
+          "maxLength": 300
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Rejected. The AI can read the note.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "id",
+          "status",
+          "repeated"
+         ],
+         "properties": {
+          "id": {
+           "type": "string"
+          },
+          "status": {
+           "type": "string"
+          },
+          "repeated": {
+           "type": "boolean"
+          }
+         }
+        }
+       }
+      }
+     },
+     "409": {
+      "description": "It was no longer waiting."
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/habits": {
+   "get": {
+    "operationId": "readAgentHabits",
+    "summary": "What StagePilot has learned about how this person sets up a service (human only)",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Habits as plain words with the evidence, and whether learning is on. Nothing here is sent anywhere.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "learning",
+          "setups",
+          "habits"
+         ],
+         "properties": {
+          "learning": {
+           "type": "boolean"
+          },
+          "setups": {
+           "type": "integer"
+          },
+          "habits": {
+           "type": "array",
+           "items": {
+            "type": "object",
+            "required": [
+             "id",
+             "step",
+             "context",
+             "service_type_id",
+             "evidence",
+             "confirmed",
+             "opportunities",
+             "edited",
+             "rejected",
+             "last_done",
+             "status"
+            ],
+            "properties": {
+             "id": {
+              "type": "string"
+             },
+             "step": {
+              "type": "string"
+             },
+             "context": {
+              "type": "string"
+             },
+             "service_type_id": {
+              "type": "string"
+             },
+             "evidence": {
+              "type": "string"
+             },
+             "confirmed": {
+              "type": "integer"
+             },
+             "opportunities": {
+              "type": "integer"
+             },
+             "edited": {
+              "type": "integer"
+             },
+             "rejected": {
+              "type": "integer"
+             },
+             "last_done": {
+              "type": [
+               "string",
+               "null"
+              ]
+             },
+             "status": {
+              "type": "string",
+              "enum": [
+               "suggested",
+               "learning",
+               "stopped"
+              ]
+             }
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   },
+   "delete": {
+    "operationId": "forgetAllAgentHabits",
+    "summary": "Forget everything learned, including the journal (human only)",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "responses": {
+     "204": {
+      "description": "Forgotten. Preferences are kept."
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/habits/learning": {
+   "put": {
+    "operationId": "setAgentLearning",
+    "summary": "Switch learning from setups on or off (human only)",
+    "description": "Off: nothing more is journaled; what exists is kept until forgotten.",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "enabled"
+        ],
+        "additionalProperties": false,
+        "properties": {
+         "enabled": {
+          "type": "boolean"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "The new state.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "learning"
+         ],
+         "properties": {
+          "learning": {
+           "type": "boolean"
+          }
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/habits/{id}": {
+   "delete": {
+    "operationId": "forgetAgentHabit",
+    "summary": "Forget one habit: its journal rows are deleted and it is not suggested until new evidence (human only)",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{24}$"
+      }
+     }
+    ],
+    "responses": {
+     "204": {
+      "description": "Forgotten."
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/preferences": {
+   "get": {
+    "operationId": "listAgentPreferences",
+    "summary": "Preferences a person or an AI saved (human only)",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Each preference with who wrote it.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "preferences",
+          "allowed_keys"
+         ],
+         "properties": {
+          "preferences": {
+           "type": "array",
+           "items": {
+            "type": "object",
+            "required": [
+             "key",
+             "value",
+             "source",
+             "updated_at"
+            ],
+            "properties": {
+             "key": {
+              "type": "string"
+             },
+             "value": {
+              "type": [
+               "string",
+               "boolean",
+               "null"
+              ]
+             },
+             "source": {
+              "type": "string",
+              "description": "`you`, or `ai:<token name>`."
+             },
+             "updated_at": {
+              "type": "integer"
+             },
+             "tag": {
+              "type": "string",
+              "description": "`from your AI` when an AI wrote it."
+             }
+            }
+           }
+          },
+          "allowed_keys": {
+           "type": "array",
+           "items": {
+            "type": "string"
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/preferences/{key}": {
+   "put": {
+    "operationId": "saveAgentPreference",
+    "summary": "Write a preference as the person (human only)",
+    "description": "The value is type-checked for its key and an id must exist right now. An AI can never overwrite a preference written here.",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "key",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "enum": [
+        "songs.after_header",
+        "songs.playlist",
+        "service.default_type",
+        "auto_presenter.default",
+        "notes"
+       ]
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "value"
+        ],
+        "additionalProperties": false,
+        "properties": {
+         "value": {
+          "type": [
+           "string",
+           "boolean"
+          ]
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Saved.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "key",
+          "value",
+          "source",
+          "updated_at"
+         ],
+         "properties": {
+          "key": {
+           "type": "string"
+          },
+          "value": {
+           "type": [
+            "string",
+            "boolean",
+            "null"
+           ]
+          },
+          "source": {
+           "type": "string",
+           "description": "`you`, or `ai:<token name>`."
+          },
+          "updated_at": {
+           "type": "integer"
+          },
+          "tag": {
+           "type": "string",
+           "description": "`from your AI` when an AI wrote it."
+          }
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   },
+   "delete": {
+    "operationId": "deleteAgentPreference",
+    "summary": "Delete a preference (human only)",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "key",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "enum": [
+        "songs.after_header",
+        "songs.playlist",
+        "service.default_type",
+        "auto_presenter.default",
+        "notes"
+       ]
+      }
+     }
+    ],
+    "responses": {
+     "204": {
+      "description": "Deleted."
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/routines": {
+   "get": {
+    "operationId": "listAgentRoutines",
+    "summary": "Saved routines, what runs without asking, and the run history (human only)",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Every routine (at most 20), the parts a person may let an AI fill in, and the global switch.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "global",
+          "groups",
+          "routines"
+         ],
+         "properties": {
+          "global": {
+           "type": "boolean"
+          },
+          "groups": {
+           "type": "array",
+           "items": {
+            "type": "object",
+            "required": [
+             "name",
+             "tool",
+             "words"
+            ],
+            "properties": {
+             "name": {
+              "type": "string"
+             },
+             "tool": {
+              "type": "string"
+             },
+             "words": {
+              "type": "string"
+             }
+            }
+           }
+          },
+          "routines": {
+           "type": "array",
+           "items": {
+            "type": "object",
+            "required": [
+             "id",
+             "name",
+             "version",
+             "enabled",
+             "auto_run",
+             "auto_by",
+             "auto_at",
+             "notice",
+             "summary",
+             "steps",
+             "variable",
+             "fillable",
+             "runs",
+             "confirm",
+             "created_at",
+             "updated_at"
+            ],
+            "properties": {
+             "id": {
+              "type": "string"
+             },
+             "name": {
+              "type": "string"
+             },
+             "version": {
+              "type": "integer"
+             },
+             "enabled": {
+              "type": "boolean"
+             },
+             "auto_run": {
+              "type": "boolean"
+             },
+             "auto_by": {
+              "type": [
+               "string",
+               "null"
+              ]
+             },
+             "auto_at": {
+              "type": [
+               "integer",
+               "null"
+              ]
+             },
+             "notice": {
+              "type": [
+               "string",
+               "null"
+              ]
+             },
+             "summary": {
+              "type": "string"
+             },
+             "steps": {
+              "type": "array",
+              "items": {
+               "type": "string"
+              }
+             },
+             "variable": {
+              "type": "array",
+              "items": {
+               "type": "object",
+               "required": [
+                "name",
+                "tool",
+                "words"
+               ],
+               "properties": {
+                "name": {
+                 "type": "string",
+                 "enum": [
+                  "plan",
+                  "songs",
+                  "setlist"
+                 ]
+                },
+                "tool": {
+                 "type": "string"
+                },
+                "words": {
+                 "type": "string"
+                }
+               }
+              }
+             },
+             "fillable": {
+              "type": "array",
+              "items": {
+               "type": "object",
+               "required": [
+                "name",
+                "words",
+                "chosen"
+               ],
+               "properties": {
+                "name": {
+                 "type": "string",
+                 "enum": [
+                  "plan",
+                  "songs",
+                  "setlist"
+                 ]
+                },
+                "words": {
+                 "type": "string"
+                },
+                "chosen": {
+                 "type": "boolean"
+                }
+               }
+              }
+             },
+             "runs": {
+              "type": "array",
+              "maxItems": 8,
+              "items": {
+               "type": "object",
+               "required": [
+                "proposal_id",
+                "at",
+                "auto",
+                "result"
+               ],
+               "properties": {
+                "proposal_id": {
+                 "type": "string"
+                },
+                "at": {
+                 "type": "integer"
+                },
+                "auto": {
+                 "type": "boolean"
+                },
+                "result": {
+                 "type": "string",
+                 "enum": [
+                  "as_shown",
+                  "changed",
+                  "not_now",
+                  "failed",
+                  "waiting",
+                  "withdrawn"
+                 ]
+                }
+               }
+              }
+             },
+             "confirm": {
+              "type": "object",
+              "required": [
+               "digest",
+               "runs_without_asking",
+               "still_waits"
+              ],
+              "properties": {
+               "digest": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+               },
+               "runs_without_asking": {
+                "type": "array",
+                "items": {
+                 "type": "string"
+                }
+               },
+               "still_waits": {
+                "type": "array",
+                "items": {
+                 "type": "string"
+                }
+               }
+              }
+             },
+             "created_at": {
+              "type": "integer"
+             },
+             "updated_at": {
+              "type": "integer"
+             }
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   },
+   "post": {
+    "operationId": "createAgentRoutine",
+    "summary": "Save a finished request you approved as a routine (human only)",
+    "description": "Copies the steps exactly as approved. Only a request that finished (done) can be saved. `variable` names the parts an AI may fill in: plan, songs, setlist.",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "proposal_id",
+         "name"
+        ],
+        "additionalProperties": false,
+        "properties": {
+         "proposal_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$"
+         },
+         "name": {
+          "type": "string",
+          "maxLength": 60
+         },
+         "variable": {
+          "type": "array",
+          "maxItems": 3,
+          "items": {
+           "type": "string",
+           "enum": [
+            "plan",
+            "songs",
+            "setlist"
+           ]
+          }
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "The saved routine. Running it without asking is off.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "id",
+          "name",
+          "version",
+          "enabled",
+          "auto_run",
+          "auto_by",
+          "auto_at",
+          "notice",
+          "summary",
+          "steps",
+          "variable",
+          "fillable",
+          "runs",
+          "confirm",
+          "created_at",
+          "updated_at"
+         ],
+         "properties": {
+          "id": {
+           "type": "string"
+          },
+          "name": {
+           "type": "string"
+          },
+          "version": {
+           "type": "integer"
+          },
+          "enabled": {
+           "type": "boolean"
+          },
+          "auto_run": {
+           "type": "boolean"
+          },
+          "auto_by": {
+           "type": [
+            "string",
+            "null"
+           ]
+          },
+          "auto_at": {
+           "type": [
+            "integer",
+            "null"
+           ]
+          },
+          "notice": {
+           "type": [
+            "string",
+            "null"
+           ]
+          },
+          "summary": {
+           "type": "string"
+          },
+          "steps": {
+           "type": "array",
+           "items": {
+            "type": "string"
+           }
+          },
+          "variable": {
+           "type": "array",
+           "items": {
+            "type": "object",
+            "required": [
+             "name",
+             "tool",
+             "words"
+            ],
+            "properties": {
+             "name": {
+              "type": "string",
+              "enum": [
+               "plan",
+               "songs",
+               "setlist"
+              ]
+             },
+             "tool": {
+              "type": "string"
+             },
+             "words": {
+              "type": "string"
+             }
+            }
+           }
+          },
+          "fillable": {
+           "type": "array",
+           "items": {
+            "type": "object",
+            "required": [
+             "name",
+             "words",
+             "chosen"
+            ],
+            "properties": {
+             "name": {
+              "type": "string",
+              "enum": [
+               "plan",
+               "songs",
+               "setlist"
+              ]
+             },
+             "words": {
+              "type": "string"
+             },
+             "chosen": {
+              "type": "boolean"
+             }
+            }
+           }
+          },
+          "runs": {
+           "type": "array",
+           "maxItems": 8,
+           "items": {
+            "type": "object",
+            "required": [
+             "proposal_id",
+             "at",
+             "auto",
+             "result"
+            ],
+            "properties": {
+             "proposal_id": {
+              "type": "string"
+             },
+             "at": {
+              "type": "integer"
+             },
+             "auto": {
+              "type": "boolean"
+             },
+             "result": {
+              "type": "string",
+              "enum": [
+               "as_shown",
+               "changed",
+               "not_now",
+               "failed",
+               "waiting",
+               "withdrawn"
+              ]
+             }
+            }
+           }
+          },
+          "confirm": {
+           "type": "object",
+           "required": [
+            "digest",
+            "runs_without_asking",
+            "still_waits"
+           ],
+           "properties": {
+            "digest": {
+             "type": "string",
+             "pattern": "^[0-9a-f]{64}$"
+            },
+            "runs_without_asking": {
+             "type": "array",
+             "items": {
+              "type": "string"
+             }
+            },
+            "still_waits": {
+             "type": "array",
+             "items": {
+              "type": "string"
+             }
+            }
+           }
+          },
+          "created_at": {
+           "type": "integer"
+          },
+          "updated_at": {
+           "type": "integer"
+          }
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/routines/global": {
+   "put": {
+    "operationId": "setAgentRoutinesGlobal",
+    "summary": "Allow routines to run without asking, for all routines at once (human only)",
+    "description": "Off: every routine waits for a person, including a run already queued.",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "enabled"
+        ],
+        "additionalProperties": false,
+        "properties": {
+         "enabled": {
+          "type": "boolean"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "The new state.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "global"
+         ],
+         "properties": {
+          "global": {
+           "type": "boolean"
+          }
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/routines/seen": {
+   "post": {
+    "operationId": "markAgentAutoRunsSeen",
+    "summary": "Say that the automatic runs so far were seen (human only)",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "responses": {
+     "204": {
+      "description": "Noted."
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/routines/{id}": {
+   "patch": {
+    "operationId": "updateAgentRoutine",
+    "summary": "Rename a routine, or turn it off or on (human only)",
+    "description": "Turning a routine off also stops running it without asking.",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{32}$"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [],
+        "additionalProperties": false,
+        "properties": {
+         "name": {
+          "type": "string",
+          "maxLength": 60
+         },
+         "enabled": {
+          "type": "boolean"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "204": {
+      "description": "Done."
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   },
+   "delete": {
+    "operationId": "deleteAgentRoutine",
+    "summary": "Delete a routine (human only)",
+    "description": "A run it approved that has not started goes back to waiting.",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{32}$"
+      }
+     }
+    ],
+    "responses": {
+     "204": {
+      "description": "Deleted."
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/routines/{id}/variable": {
+   "put": {
+    "operationId": "setAgentRoutineVariable",
+    "summary": "Choose which parts an AI may fill in (human only)",
+    "description": "A new version: running without asking goes back to off and earlier runs no longer count.",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{32}$"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "variable"
+        ],
+        "additionalProperties": false,
+        "properties": {
+         "variable": {
+          "type": "array",
+          "maxItems": 3,
+          "items": {
+           "type": "string",
+           "enum": [
+            "plan",
+            "songs",
+            "setlist"
+           ]
+          }
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "204": {
+      "description": "Saved."
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/routines/{id}/auto-run": {
+   "put": {
+    "operationId": "setAgentRoutineAutoRun",
+    "summary": "Let a routine run without asking, or stop that (human only)",
+    "description": "Turning it on needs the `confirm.digest` of the list the person was shown; the server records who and when. Turning it off is immediate.",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{32}$"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "enabled"
+        ],
+        "additionalProperties": false,
+        "properties": {
+         "enabled": {
+          "type": "boolean"
+         },
+         "confirm_digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "204": {
+      "description": "Saved."
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/pause": {
+   "post": {
+    "operationId": "pauseAgentActions",
+    "summary": "Pause or resume AI actions (human only)",
+    "description": "While paused, approving is refused and no new step starts.",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "paused"
+        ],
+        "additionalProperties": false,
+        "properties": {
+         "paused": {
+          "type": "boolean"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "The new state.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "paused"
+         ],
+         "properties": {
+          "paused": {
+           "type": "boolean"
+          }
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/mcp-actions": {
+   "get": {
+    "operationId": "getMcpActions",
+    "summary": "Read Allow MCP actions (human only)",
+    "description": "Off until a person switches it on. An agent Bearer is refused, and Remote Access never reaches this path.",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The saved value.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "enabled"
+         ],
+         "properties": {
+          "enabled": {
+           "type": "boolean"
+          }
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   },
+   "put": {
+    "operationId": "setMcpActions",
+    "summary": "Switch Allow MCP actions on or off (human only)",
+    "description": "On: what an AI asks for with propose_setup or run_routine is checked, approved by the switch itself in the same step and run at once. Off (the default): they create nothing. Turning it on never approves anything that already exists; turning it off stops running work before its next step. Each change writes an audit row. An agent Bearer is refused, and Remote Access never reaches this path.",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "enabled"
+        ],
+        "additionalProperties": false,
+        "properties": {
+         "enabled": {
+          "type": "boolean"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "The new state.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "enabled"
+         ],
+         "properties": {
+          "enabled": {
+           "type": "boolean"
+          }
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/revoke-all": {
+   "post": {
+    "operationId": "revokeAllAgentAccess",
+    "summary": "Revoke MCP Access: end every AI's access and make one new one (human only)",
+    "description": "In ONE step every access code and every web connection (its grant and its whole refresh family) stops working, unredeemed authorization codes are burned, and ONE new access is made (propose scope, 90 days, named \"MCP access <date and time>\"; internet use only when remote_ok is true). One audit row records it. If anything fails nothing changes and the old accesses stay valid. Allow MCP actions, the paused flag, the habit journal, routines and requests are not touched. The new secret is returned once, never stored in the clear, logged or audited. An agent Bearer is refused, and Remote Access never reaches this path.",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+         "remote_ok": {
+          "type": "boolean",
+          "default": false,
+          "description": "May the new access also be used through Remote Access (only while web AI apps are on)?"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "How many accesses were ended (0 when nothing was connected) and the new access, shown once.",
+      "headers": {
+       "Cache-Control": {
+        "schema": {
+         "type": "string",
+         "enum": [
+          "no-store"
+         ]
+        }
+       }
+      },
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "revoked",
+          "id",
+          "secret"
+         ],
+         "properties": {
+          "revoked": {
+           "type": "integer",
+           "minimum": 0
+          },
+          "id": {
+           "type": "integer"
+          },
+          "secret": {
+           "type": "string",
+           "description": "The new access code (spa_...): shown once."
+          }
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/.well-known/oauth-protected-resource": {
+   "get": {
+    "operationId": "oauthProtectedResource",
+    "summary": "Protected-resource metadata (RFC 9728), remote only",
+    "description": "Reachable only through the Remote Access address, only while a person switched on web AI apps (default off; otherwise the path answers as before this feature existed). No cookie is ever read. Body cap 0, query cap 4 KiB, 120 per minute.",
+    "security": [],
+    "responses": {
+     "200": {
+      "description": "Static JSON built from the configured public origin; no request value is used.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "resource",
+          "authorization_servers"
+         ],
+         "properties": {
+          "resource": {
+           "type": "string",
+           "description": "<public origin>/mcp"
+          },
+          "authorization_servers": {
+           "type": "array",
+           "items": {
+            "type": "string"
+           }
+          },
+          "scopes_supported": {
+           "type": "array",
+           "items": {
+            "type": "string"
+           }
+          },
+          "bearer_methods_supported": {
+           "type": "array",
+           "items": {
+            "type": "string"
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "405": {
+      "description": "Another method."
+     },
+     "429": {
+      "description": "More than 120 requests a minute."
+     }
+    }
+   }
+  },
+  "/.well-known/oauth-protected-resource/mcp": {
+   "get": {
+    "operationId": "oauthProtectedResourceMcp",
+    "summary": "The same document, with the /mcp suffix form",
+    "description": "The same answer as the path without the suffix.",
+    "security": [],
+    "responses": {
+     "200": {
+      "description": "Static JSON built from the configured public origin; no request value is used.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     },
+     "405": {
+      "description": "Another method."
+     },
+     "429": {
+      "description": "More than 120 requests a minute."
+     }
+    }
+   }
+  },
+  "/.well-known/oauth-authorization-server": {
+   "get": {
+    "operationId": "oauthAuthorizationServer",
+    "summary": "Authorization-server metadata (RFC 8414), remote only",
+    "description": "Reachable only through the Remote Access address, only while a person switched on web AI apps (default off; otherwise the path answers as before this feature existed). No cookie is ever read. Advertises S256 only, public clients (token_endpoint_auth_methods_supported none), dynamic registration and authorization_response_iss_parameter_supported (RFC 9207).",
+    "security": [],
+    "responses": {
+     "200": {
+      "description": "Static JSON built from the configured public origin; no request value is used.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "issuer",
+          "authorization_endpoint",
+          "token_endpoint",
+          "registration_endpoint",
+          "code_challenge_methods_supported"
+         ],
+         "properties": {
+          "issuer": {
+           "type": "string"
+          },
+          "authorization_endpoint": {
+           "type": "string"
+          },
+          "token_endpoint": {
+           "type": "string"
+          },
+          "registration_endpoint": {
+           "type": "string"
+          },
+          "code_challenge_methods_supported": {
+           "type": "array",
+           "items": {
+            "enum": [
+             "S256"
+            ]
+           }
+          },
+          "token_endpoint_auth_methods_supported": {
+           "type": "array",
+           "items": {
+            "enum": [
+             "none"
+            ]
+           }
+          },
+          "authorization_response_iss_parameter_supported": {
+           "type": "boolean"
+          }
+         }
+        }
+       }
+      }
+     },
+     "405": {
+      "description": "Another method."
+     },
+     "429": {
+      "description": "More than 120 requests a minute."
+     }
+    }
+   }
+  },
+  "/oauth/register": {
+   "post": {
+    "operationId": "oauthRegisterClient",
+    "summary": "Dynamic client registration (RFC 7591), remote only",
+    "description": "Reachable only through the Remote Access address, only while a person switched on web AI apps (default off; otherwise the path answers as before this feature existed). No cookie is ever read. Public clients only. Body cap 4 KiB. At most 10 a minute and 50 clients (never-used ones older than an hour are purged first; a client with a grant is never evicted; a full table answers 503 temporarily_unavailable). Redirect addresses: 1 to 3, each exactly https://claude.ai/api/mcp/auth_callback, https://chatgpt.com/connector_platform_oauth_redirect, https://chatgpt.com/connector/oauth/{id}, a loopback http://localhost|127.0.0.1[:port]/path, or an exact https address a person added. client_name is untrusted text capped at 80.",
+    "security": [],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "redirect_uris"
+        ],
+        "properties": {
+         "redirect_uris": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 3,
+          "items": {
+           "type": "string"
+          }
+         },
+         "client_name": {
+          "type": "string"
+         },
+         "token_endpoint_auth_method": {
+          "enum": [
+           "none"
+          ]
+         },
+         "grant_types": {
+          "type": "array",
+          "items": {
+           "enum": [
+            "authorization_code",
+            "refresh_token"
+           ]
+          }
+         },
+         "response_types": {
+          "type": "array",
+          "items": {
+           "enum": [
+            "code"
+           ]
+          }
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "The new client. No secret is ever issued.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "client_id",
+          "client_id_issued_at",
+          "redirect_uris"
+         ],
+         "properties": {
+          "client_id": {
+           "type": "string"
+          },
+          "client_id_issued_at": {
+           "type": "integer"
+          },
+          "client_name": {
+           "type": "string"
+          },
+          "redirect_uris": {
+           "type": "array",
+           "items": {
+            "type": "string"
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "RFC 6749 error body; fixed text, nothing echoed. Cache-Control no-store.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "error",
+          "error_description"
+         ],
+         "properties": {
+          "error": {
+           "type": "string"
+          },
+          "error_description": {
+           "type": "string"
+          }
+         }
+        }
+       }
+      }
+     },
+     "413": {
+      "description": "Body over 4 KiB."
+     },
+     "429": {
+      "description": "RFC 6749 error body; fixed text, nothing echoed. Cache-Control no-store.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "error",
+          "error_description"
+         ],
+         "properties": {
+          "error": {
+           "type": "string"
+          },
+          "error_description": {
+           "type": "string"
+          }
+         }
+        }
+       }
+      }
+     },
+     "503": {
+      "description": "RFC 6749 error body; fixed text, nothing echoed. Cache-Control no-store.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "error",
+          "error_description"
+         ],
+         "properties": {
+          "error": {
+           "type": "string"
+          },
+          "error_description": {
+           "type": "string"
+          }
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/oauth/authorize": {
+   "get": {
+    "operationId": "oauthAuthorize",
+    "summary": "Authorization request (browser), remote only",
+    "description": "Reachable only through the Remote Access address, only while a person switched on web AI apps (default off; otherwise the path answers as before this feature existed). No cookie is ever read. Query cap 4 KiB, 30 a minute, at most 10 requests waiting (ten minutes each). An unknown client or a redirect address that is not one of the client's registered ones gets a plain error page and NEVER a redirect. Any other error is sent to the validated redirect address with error, state and iss. PKCE method S256 only; resource, if sent, must be <public origin>/mcp. A valid request answers 302 to /?connect=<id>, where a signed-in Operator decides.",
+    "security": [],
+    "parameters": [
+     {
+      "name": "response_type",
+      "in": "query",
+      "required": true,
+      "schema": {
+       "enum": [
+        "code"
+       ]
+      }
+     },
+     {
+      "name": "client_id",
+      "in": "query",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "redirect_uri",
+      "in": "query",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "code_challenge",
+      "in": "query",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "code_challenge_method",
+      "in": "query",
+      "required": true,
+      "schema": {
+       "enum": [
+        "S256"
+       ]
+      }
+     },
+     {
+      "name": "state",
+      "in": "query",
+      "schema": {
+       "type": "string",
+       "maxLength": 512
+      }
+     },
+     {
+      "name": "scope",
+      "in": "query",
+      "schema": {
+       "type": "string",
+       "description": "read, propose, or both."
+      }
+     },
+     {
+      "name": "resource",
+      "in": "query",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "302": {
+      "description": "To /?connect=<id>, or to the redirect address with an error."
+     },
+     "400": {
+      "description": "A plain HTML error page, no redirect."
+     },
+     "414": {
+      "description": "Query over 4 KiB."
+     },
+     "429": {
+      "description": "More than 30 a minute."
+     }
+    }
+   }
+  },
+  "/oauth/token": {
+   "post": {
+    "operationId": "oauthToken",
+    "summary": "Token endpoint (RFC 6749), remote only",
+    "description": "Reachable only through the Remote Access address, only while a person switched on web AI apps (default off; otherwise the path answers as before this feature existed). No cookie is ever read. application/x-www-form-urlencoded only. Body cap 8 KiB, 60 a minute, and a tighter budget of 10 failed attempts a minute (then 429). authorization_code (PKCE S256, exact redirect_uri, single use, 60 seconds; a second use ends the connection it produced) and refresh_token (rotated on every use; presenting an old one ends the whole connection). Access tokens last one hour; refresh tokens 30 days from the person's yes.",
+    "security": [],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/x-www-form-urlencoded": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "grant_type",
+         "client_id"
+        ],
+        "properties": {
+         "grant_type": {
+          "enum": [
+           "authorization_code",
+           "refresh_token"
+          ]
+         },
+         "client_id": {
+          "type": "string"
+         },
+         "code": {
+          "type": "string"
+         },
+         "redirect_uri": {
+          "type": "string"
+         },
+         "code_verifier": {
+          "type": "string"
+         },
+         "refresh_token": {
+          "type": "string"
+         },
+         "resource": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Cache-Control no-store.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "access_token",
+          "token_type",
+          "expires_in",
+          "refresh_token",
+          "scope"
+         ],
+         "properties": {
+          "access_token": {
+           "type": "string",
+           "pattern": "^spa_[A-Za-z0-9_-]{43}$"
+          },
+          "token_type": {
+           "enum": [
+            "Bearer"
+           ]
+          },
+          "expires_in": {
+           "type": "integer"
+          },
+          "refresh_token": {
+           "type": "string"
+          },
+          "scope": {
+           "type": "string"
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "RFC 6749 error body; fixed text, nothing echoed. Cache-Control no-store.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "error",
+          "error_description"
+         ],
+         "properties": {
+          "error": {
+           "type": "string"
+          },
+          "error_description": {
+           "type": "string"
+          }
+         }
+        }
+       }
+      }
+     },
+     "401": {
+      "description": "RFC 6749 error body; fixed text, nothing echoed. Cache-Control no-store.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "error",
+          "error_description"
+         ],
+         "properties": {
+          "error": {
+           "type": "string"
+          },
+          "error_description": {
+           "type": "string"
+          }
+         }
+        }
+       }
+      }
+     },
+     "413": {
+      "description": "Body over 8 KiB."
+     },
+     "429": {
+      "description": "RFC 6749 error body; fixed text, nothing echoed. Cache-Control no-store.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "error",
+          "error_description"
+         ],
+         "properties": {
+          "error": {
+           "type": "string"
+          },
+          "error_description": {
+           "type": "string"
+          }
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/oauth": {
+   "get": {
+    "operationId": "agentOauthSummary",
+    "summary": "Web AI apps: the switch, extra redirect addresses and counts (human only, LAN or desktop)",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "enabled is the live switch; remote_enabled whether Remote Access is on.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "enabled",
+          "remote_enabled",
+          "redirect_allow",
+          "clients",
+          "pending_requests",
+          "connections"
+         ],
+         "properties": {
+          "enabled": {
+           "type": "boolean"
+          },
+          "remote_enabled": {
+           "type": "boolean"
+          },
+          "redirect_allow": {
+           "type": "array",
+           "items": {
+            "type": "string"
+           }
+          },
+          "clients": {
+           "type": "integer"
+          },
+          "pending_requests": {
+           "type": "integer"
+          },
+          "connections": {
+           "type": "integer"
+          }
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/oauth/switch": {
+   "put": {
+    "operationId": "setAgentOauthSwitch",
+    "summary": "Turn web AI apps (claude.ai, ChatGPT) on or off (human only, LAN or desktop, never remote)",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "description": "On only while Remote Access is set up and on (409 otherwise). Off at any time and at once; connections stay listed but unusable. Turning Remote Access off also turns this off.",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "enabled"
+        ],
+        "additionalProperties": false,
+        "properties": {
+         "enabled": {
+          "type": "boolean"
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "The new state."
+     },
+     "409": {
+      "description": "Remote Access is not on."
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/oauth/redirect-allow": {
+   "put": {
+    "operationId": "setAgentOauthRedirectAllow",
+    "summary": "Allow up to five more exact https redirect addresses (human only, LAN or desktop, never remote)",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "uris"
+        ],
+        "additionalProperties": false,
+        "properties": {
+         "uris": {
+          "type": "array",
+          "maxItems": 5,
+          "items": {
+           "type": "string"
+          }
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "The saved list."
+     },
+     "422": {
+      "description": "An address is not allowed (not https, query, fragment, user name, wildcard, duplicate, or more than five)."
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/oauth/requests/{id}": {
+   "get": {
+    "operationId": "readAgentOauthRequest",
+    "summary": "What the consent screen shows (human only)",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "description": "Client name is untrusted text. Also available to a signed-in remote Operator. A signed-in remote Operator (never a Viewer) may also use this through Remote Access while web AI apps are switched on (same-origin, CSRF token).",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{32}$"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Request details.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "id",
+          "client_name",
+          "redirect_host",
+          "known_app",
+          "unfamiliar",
+          "scope_requested",
+          "expires_at"
+         ],
+         "properties": {
+          "id": {
+           "type": "string"
+          },
+          "client_name": {
+           "type": "string"
+          },
+          "redirect_host": {
+           "type": [
+            "string",
+            "null"
+           ]
+          },
+          "known_app": {
+           "enum": [
+            "Claude",
+            "ChatGPT",
+            null
+           ]
+          },
+          "unfamiliar": {
+           "type": "boolean"
+          },
+          "loopback": {
+           "type": "boolean"
+          },
+          "scope_requested": {
+           "enum": [
+            "read",
+            "propose"
+           ]
+          },
+          "expires_at": {
+           "type": "integer"
+          }
+         }
+        }
+       }
+      }
+     },
+     "404": {
+      "description": "Unknown, lapsed or already decided."
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/oauth/requests/{id}/decision": {
+   "post": {
+    "operationId": "decideAgentOauthRequest",
+    "summary": "Allow or refuse a web app's connection, once (human only)",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "description": "The chosen scope may be lower than asked, never higher. Allow answers a redirect address carrying a single-use code (60 seconds), state and iss; refuse answers access_denied. A signed-in remote Operator (never a Viewer) may also use this through Remote Access while web AI apps are switched on (same-origin, CSRF token).",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "pattern": "^[0-9a-f]{32}$"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "allow"
+        ],
+        "additionalProperties": false,
+        "properties": {
+         "allow": {
+          "type": "boolean"
+         },
+         "scope": {
+          "enum": [
+           "read",
+           "propose"
+          ]
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Where to send the browser.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "redirect"
+         ],
+         "properties": {
+          "redirect": {
+           "type": "string"
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "More scope than asked."
+     },
+     "404": {
+      "description": "Unknown request."
+     },
+     "409": {
+      "description": "Already decided, or too many apps connected."
+     },
+     "410": {
+      "description": "The request lapsed (ten minutes)."
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent-admin/bridge.mjs": {
+   "get": {
+    "operationId": "downloadAgentBridge",
+    "summary": "Download the Node stdio bridge for stdio-only MCP clients (human only)",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The bridge script, as an attachment named stagepilot-mcp.mjs. It contains no credential.",
+      "content": {
+       "text/javascript": {
+        "schema": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
   "/api/v1/access": {
    "get": {
     "operationId": "access_api_v1_access_get",

@@ -3,6 +3,7 @@
 //! pending selection and plan selection), plus the live Services-source switch
 //! (`services/service_source.py`). Status codes and JSON bodies follow the Python backend.
 
+use crate::agent_habits::Source;
 use crate::demo::DemoPlugin;
 use crate::runtime::Runtime;
 use crate::validation::{http_error, invalid_body, ok, unprocessable, Json};
@@ -762,7 +763,7 @@ pub async fn select_plan(State(rt): State<Rt>, body: Bytes) -> Response {
 // ---- the service date picker (arrows, calendar, pin) ----------------------------------------------------------------
 
 /// The running Services source that can offer a picker (Demo or Planning Center).
-fn picker_plugin(rt: &Rt) -> Option<Arc<dyn stagepilot_core::plugin::Plugin>> {
+pub(crate) fn picker_plugin(rt: &Runtime) -> Option<Arc<dyn stagepilot_core::plugin::Plugin>> {
     rt.plugins
         .get("demo")
         .or_else(|| rt.plugins.get(PLUGIN_NAME))
@@ -798,27 +799,37 @@ pub async fn pin_plan(State(rt): State<Rt>, body: Bytes) -> Response {
         Err(response) => return respond(response),
     };
     let _serialised = rt.pco.lock.lock().await;
-    change_selection(&rt, Some(plan_id)).await
+    respond(change_selection(&rt, Some(plan_id), Source::Dashboard).await)
 }
 
 /// `DELETE /planning-center/plans/pin`: back to the upcoming service.
 pub async fn unpin_plan(State(rt): State<Rt>) -> Response {
     let _serialised = rt.pco.lock.lock().await;
-    change_selection(&rt, None).await
+    respond(change_selection(&rt, None, Source::Dashboard).await)
 }
 
 /// Pin `wanted` (or clear the pin) and load what the pin now says, through the same
 /// `ServicePlanSelectionRequested` event `select_plan` uses. A change that cannot be loaded
 /// leaves the pin and the loaded plan as they were.
-async fn change_selection(rt: &Rt, wanted: Option<String>) -> Response {
+pub(crate) async fn change_selection(rt: &Rt, wanted: Option<String>, source: Source) -> Json {
+    let chose = wanted.is_some();
+    let answer = change_selection_now(rt, wanted).await;
+    // A person's own choice is noticed (a plan chosen by an approved request is not, again).
+    if chose && source == Source::Dashboard && answer.0.is_success() {
+        crate::agent_habits::manual_select_plan(rt);
+    }
+    answer
+}
+
+async fn change_selection_now(rt: &Rt, wanted: Option<String>) -> Json {
     let Some(plugin) = picker_plugin(rt) else {
-        return respond(http_error(503, NO_SOURCE_MESSAGE));
+        return http_error(503, NO_SOURCE_MESSAGE);
     };
     let Some(picker) = plugin.plan_picker() else {
-        return respond(http_error(503, NO_SOURCE_MESSAGE));
+        return http_error(503, NO_SOURCE_MESSAGE);
     };
     if rt.store.snapshot().timer.status == TimerStatus::Running {
-        return respond(http_error(409, TIMER_RUNNING_MESSAGE));
+        return http_error(409, TIMER_RUNNING_MESSAGE);
     }
     let today = picker.today();
     let previous = picker.pin();
@@ -829,14 +840,14 @@ async fn change_selection(rt: &Rt, wanted: Option<String>) -> Response {
     if let Some(id) = &wanted {
         let list = match picker.upcoming_plans().await {
             Ok(list) => list,
-            Err(message) => return respond(http_error(503, &message)),
+            Err(message) => return http_error(503, &message),
         };
         let Some(plan) = list.plans.iter().find(|p| &p.id == id) else {
-            return respond(http_error(409, NOT_LISTED_MESSAGE));
+            return http_error(409, NOT_LISTED_MESSAGE);
         };
         // The list reaches back `PICKER_PAST_DAYS` days, to review a service that has gone by.
         if plan.date < today - chrono::Duration::days(PICKER_PAST_DAYS) {
-            return respond(http_error(409, PASSED_MESSAGE));
+            return http_error(409, PASSED_MESSAGE);
         }
         // Picking the upcoming service is the same as going back to it.
         if list.upcoming_id.as_deref() != Some(id.as_str()) {
@@ -854,21 +865,21 @@ async fn change_selection(rt: &Rt, wanted: Option<String>) -> Response {
         None => previous_active.is_none() && state.plan.is_some(),
     };
     if unchanged {
-        return respond(ok(json!({
+        return ok(json!({
             "accepted": true,
             "message": match &pin_target {
                 Some(plan) => format!("Loaded \"{}\".", plan.title),
                 None => BACK_MESSAGE.to_string(),
             },
             "state": state,
-        })));
+        }));
     }
     let saved = match &pin_target {
         Some(plan) => picker.set_pin(plan),
         None => picker.clear_pin(),
     };
     if let Err(message) = saved {
-        return respond(http_error(503, &message));
+        return http_error(503, &message);
     }
     let event_id = pin_target.as_ref().map_or(String::new(), |p| p.id.clone());
     let report = rt
@@ -894,18 +905,18 @@ async fn change_selection(rt: &Rt, wanted: Option<String>) -> Response {
     };
     if !report.failures.is_empty() {
         let _ = picker.restore_pin(previous);
-        return respond(http_error(503, CHANGE_FAILED_MESSAGE));
+        return http_error(503, CHANGE_FAILED_MESSAGE);
     }
     match &pin_target {
         Some(plan) => {
             let is_loaded = loaded == ServiceLoadStatus::Loaded
                 && updated.plan.as_ref().is_some_and(|p| p.id == plan.id);
             if is_loaded {
-                return respond(ok(json!({
+                return ok(json!({
                     "accepted": true,
                     "message": format!("Loaded \"{}\".", plan.title),
                     "state": updated,
-                })));
+                }));
             }
             let still_pinned = picker.pin().is_some_and(|p| p.plan_id == plan.id);
             if !still_pinned {
@@ -916,28 +927,28 @@ async fn change_selection(rt: &Rt, wanted: Option<String>) -> Response {
                     .as_ref()
                     .and_then(|s| s.notice.clone())
                     .unwrap_or_else(|| NOTICE_PIN_VANISHED.to_string());
-                return respond(http_error(409, &notice));
+                return http_error(409, &notice);
             }
             // A load that failed leaves the old plan; the old pin stays too.
             let _ = picker.restore_pin(previous);
-            respond(http_error(
+            http_error(
                 503,
                 &failure("Planning Center could not load the selected service."),
-            ))
+            )
         }
         None => {
             if loaded == ServiceLoadStatus::Error {
                 let _ = picker.restore_pin(previous);
-                return respond(http_error(
+                return http_error(
                     503,
                     &failure("Planning Center could not load the upcoming service."),
-                ));
+                );
             }
-            respond(ok(json!({
+            ok(json!({
                 "accepted": true,
                 "message": BACK_MESSAGE,
                 "state": updated,
-            })))
+            }))
         }
     }
 }

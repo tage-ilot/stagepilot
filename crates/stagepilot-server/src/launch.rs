@@ -321,7 +321,7 @@ pub async fn run_production(
     host: Option<String>,
     port: Option<u16>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    run_production_until(host, port, shutdown_signal()).await
+    run_production_until(host, port, shutdown_signal(), None).await
 }
 
 /// [`run_production`] with a caller-supplied stop trigger instead of the process signals.
@@ -331,16 +331,20 @@ pub async fn run_production_until<F>(
     host: Option<String>,
     port: Option<u16>,
     stop: F,
+    agent_admin: Option<crate::embedded::AgentAdminSecret>,
 ) -> Result<(), Box<dyn std::error::Error>>
 where
     F: std::future::Future<Output = ()> + Send + 'static,
 {
     let service = stagepilot_core::settings::SettingsService::default_service();
     service.load();
-    let runtime = Runtime::with_pco(
+    let runtime = Runtime::with_agent_admin(
         Arc::new(service),
         true,
+        Default::default(),
         stagepilot_pco::runtime::PcoOptions::default(),
+        Default::default(),
+        agent_admin,
     );
     if let Some(problem) = midi_build_problem(&runtime.settings, stagepilot_midi::HARDWARE_SUPPORT)
     {
