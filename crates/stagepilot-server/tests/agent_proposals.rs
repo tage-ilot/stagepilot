@@ -1619,42 +1619,104 @@ async fn the_three_switches_have_their_defaults_and_list_capabilities_tells_the_
         .map(|h| h.as_str().unwrap())
         .collect();
     assert_eq!(hints.len(), 2, "{hints:?}");
-    assert!(hints[0].contains("'Allow MCP actions'") && hints[0].contains("Model context protocol access"));
+    assert!(
+        hints[0].contains("'Allow MCP actions'")
+            && hints[0].contains("Model context protocol access")
+    );
     assert!(hints[1].contains("'Allow agentic routines'") && hints[1].contains("MCP Preferences"));
     // The same answers over the person's own routes.
-    assert_eq!(env.human("GET", &format!("{ADMIN}/mcp-actions"), None).await.json()["enabled"], false);
-    assert_eq!(env.human("GET", &format!("{ADMIN}/habits"), None).await.json()["learning"], true);
-    assert_eq!(env.human("GET", &format!("{ADMIN}/routines"), None).await.json()["global"], false);
+    assert_eq!(
+        env.human("GET", &format!("{ADMIN}/mcp-actions"), None)
+            .await
+            .json()["enabled"],
+        false
+    );
+    assert_eq!(
+        env.human("GET", &format!("{ADMIN}/habits"), None)
+            .await
+            .json()["learning"],
+        true
+    );
+    assert_eq!(
+        env.human("GET", &format!("{ADMIN}/routines"), None)
+            .await
+            .json()["global"],
+        false
+    );
     // A person flips them and the AI sees it at once; a switch that is on has no hint.
     env.allow(true).await;
     let on = env
-        .human("PUT", &format!("{ADMIN}/routines/global"), Some(json!({"enabled": true})))
+        .human(
+            "PUT",
+            &format!("{ADMIN}/routines/global"),
+            Some(json!({"enabled": true})),
+        )
         .await;
     assert_eq!(on.status, 200, "{}", on.raw);
     let off = env
-        .human("PUT", &format!("{ADMIN}/habits/learning"), Some(json!({"enabled": false})))
+        .human(
+            "PUT",
+            &format!("{ADMIN}/habits/learning"),
+            Some(json!({"enabled": false})),
+        )
         .await;
     assert_eq!(off.status, 200, "{}", off.raw);
     let (_, caps) = env.tool(&bearer, "list_capabilities", json!({})).await;
     assert_eq!(
-        (caps["mcp_actions"].clone(), caps["habits"]["learning"].clone(), caps["routines"]["agentic"].clone()),
+        (
+            caps["mcp_actions"].clone(),
+            caps["habits"]["learning"].clone(),
+            caps["routines"]["agentic"].clone()
+        ),
         (json!("on"), json!("off"), json!("on"))
     );
     let hints = caps["turn_on_hints"].as_array().unwrap();
     assert_eq!(hints.len(), 1);
-    assert!(hints[0].as_str().unwrap().contains("'Allow persistent local context'"));
+    assert!(hints[0]
+        .as_str()
+        .unwrap()
+        .contains("'Allow persistent local context'"));
     // The AI cannot flip any of them.
-    for (path, body) in [("habits/learning", json!({"enabled": true})), ("routines/global", json!({"enabled": false})), ("mcp-actions", json!({"enabled": false}))] {
-        let refused = send(&env.app, "PUT", &format!("{ADMIN}/{path}"), Some(body), &[("authorization", &bearer)]).await;
-        assert!(refused.status == 401 || refused.status == 403, "{path}: {}", refused.status);
+    for (path, body) in [
+        ("habits/learning", json!({"enabled": true})),
+        ("routines/global", json!({"enabled": false})),
+        ("mcp-actions", json!({"enabled": false})),
+    ] {
+        let refused = send(
+            &env.app,
+            "PUT",
+            &format!("{ADMIN}/{path}"),
+            Some(body),
+            &[("authorization", &bearer)],
+        )
+        .await;
+        assert!(
+            refused.status == 401 || refused.status == 403,
+            "{path}: {}",
+            refused.status
+        );
     }
     // run_routine with both switches off asks for both at once.
     env.allow(false).await;
-    env.human("PUT", &format!("{ADMIN}/routines/global"), Some(json!({"enabled": false}))).await;
-    let (error, answer) = env.tool(&bearer, "run_routine", json!({"routine_id": "0123456789abcdef0123456789abcdef", "values": {}})).await;
+    env.human(
+        "PUT",
+        &format!("{ADMIN}/routines/global"),
+        Some(json!({"enabled": false})),
+    )
+    .await;
+    let (error, answer) = env
+        .tool(
+            &bearer,
+            "run_routine",
+            json!({"routine_id": "0123456789abcdef0123456789abcdef", "values": {}}),
+        )
+        .await;
     assert!(!error, "{answer}");
     assert_eq!(answer["started"], false);
     let message = answer["message"].as_str().unwrap();
-    assert!(message.contains("'Allow MCP actions'") && message.contains("'Allow agentic routines'"), "{message}");
+    assert!(
+        message.contains("'Allow MCP actions'") && message.contains("'Allow agentic routines'"),
+        "{message}"
+    );
     env.stop().await;
 }

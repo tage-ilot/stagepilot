@@ -118,7 +118,11 @@ pub(crate) async fn act(
             }
             if !store.mcp_actions().map_err(unavailable)? {
                 // Say every switch that is missing at once, so the user is asked once.
-                return Ok(if store.routines_global() { off_answer() } else { both_off_answer() });
+                return Ok(if store.routines_global() {
+                    off_answer()
+                } else {
+                    both_off_answer()
+                });
             }
             if !store.routines_global() {
                 return Ok(routines_off_answer());
