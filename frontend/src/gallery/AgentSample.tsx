@@ -10,7 +10,8 @@ import { AiRequestsChip } from "../components/AiRequestsChip";
 import { AiRequestsSetupPanel } from "../components/AiRequestsSetupPanel";
 import type { HabitsApi } from "../components/AiHabitsSection";
 import type { RoutinesApi } from "../components/AiRoutinesSection";
-import { ConnectAiSetupPanel } from "../components/ConnectAiSetupPanel";
+import { ConnectAiEntry } from "../components/ConnectAiEntry";
+import { Switch } from "../components/ui/Switch";
 import { Panel } from "../components/ui/Panel";
 
 const now = 1797186600;
@@ -114,41 +115,53 @@ function useHabitsApi(kind: "empty" | "learned" | "off"): HabitsApi {
 }
 
 /** The switch and the extra return addresses for the gallery: made up, kept in memory. */
-function useWebApi(kind: "off" | "on" | "no-remote"): WebAiApi {
+function useWebApi(kind: "off" | "on" | "no-remote", remoteOn: boolean): WebAiApi {
   const [enabled, setEnabled] = useState(kind === "on");
   const [allow, setAllow] = useState<string[]>(kind === "on" ? ["https://apps.example.test/oauth/callback"] : []);
   return useMemo<WebAiApi>(() => ({
-    oauth: async (): Promise<OauthSummary> => ({ enabled, remote_enabled: kind !== "no-remote", redirect_allow: allow, clients: 2, pending_requests: 0, connections: enabled && kind === "on" ? 2 : 0 }),
+    oauth: async (): Promise<OauthSummary> => ({ enabled, remote_enabled: remoteOn, redirect_allow: allow, clients: 2, pending_requests: 0, connections: enabled && kind === "on" ? 2 : 0 }),
     setOauthSwitch: async (next) => {
-      if (kind === "no-remote" && next) throw new ApiError("Turn Remote Access on first.", 409);
+      if (!remoteOn && next) throw new ApiError("Turn Remote Access on first.", 409);
       setEnabled(next); return { enabled: next };
     },
     setRedirectAllow: async (uris) => { setAllow(uris); return { redirect_allow: uris }; },
-  }), [enabled, allow, kind]);
+  }), [enabled, allow, kind, remoteOn]);
 }
 
-export function ConnectSample({ connected, habits = connected ? "learned" : "empty", routines = "none", web = "off" }: { connected: boolean; habits?: "empty" | "learned" | "off"; routines?: "none" | "some"; web?: "off" | "on" | "no-remote" }) {
+/** What the prompt line's sample does when its button is pressed: copies, has its clipboard refused, or fails to make the access. */
+export type PromptKind = "copies" | "blocked" | "error";
+
+export function ConnectSample({ connected, habits = connected ? "learned" : "empty", routines = "none", web = "off", prompt }: { connected: boolean; habits?: "empty" | "learned" | "off"; routines?: "none" | "some"; web?: "off" | "on" | "no-remote"; /** Only the prompt line, with a made-up Remote Access switch above it: the note follows it live. */ prompt?: PromptKind }) {
   const habitsApi = useHabitsApi(habits);
   const routinesApi = useRoutinesApi(routines);
-  const webApi = useWebApi(web);
+  const [remoteOn, setRemoteOn] = useState(web !== "no-remote");
+  const webApi = useWebApi(web, remoteOn);
   const [paused, setPaused] = useState(false);
-  const remote = useMemo<RemoteFacts>(() => web === "no-remote" ? { on: false, url: null } : { on: true, url: GALLERY_ADDRESS }, [web]);
+  const [copied, setCopied] = useState("");
+  const remote = useMemo<RemoteFacts>(() => remoteOn ? { on: true, url: GALLERY_ADDRESS } : { on: false, url: null }, [remoteOn]);
   const api = useMemo<Pick<typeof agentAdmin, "tokens" | "audit" | "create" | "revoke" | "pause" | "bridge">>(() => {
     let tokens = connected ? (web === "on" ? [token, webToken, hostileToken] : [token]) : [];
     return {
       tokens: async () => tokens,
       audit: async () => connected ? [{ id: 1, ts: now, token_id: token.id, tool: "propose_setup", ok: true }] : [],
       create: async (name, scope, remoteOk = false) => {
+        if (prompt === "error") throw new ApiError("Too many active agent tokens.", 409);
         const next: AgentToken = { ...token, id: tokens.length + 20, name, scopes: scope === "propose" ? ["read", "propose"] : ["read"], last_used_at: null, source: "manual", remote_ok: remoteOk };
         tokens = [...tokens, next];
-        return { ...next, secret: "SAMPLE-ACCESS-CODE-NOT-A-CREDENTIAL" };
+        return { ...next, secret: "spa_GALLERYSAMPLE" + "0".repeat(30) };
       },
       revoke: async (id) => { tokens = tokens.filter((item) => item.id !== id); },
       pause: async (value) => setPaused(value),
       bridge: async () => new Blob(["Gallery sample. No connection file."]),
     };
-  }, [connected, web]);
-  return <Panel variant="setup" tone="backend"><ConnectAiSetupPanel api={api} habitsApi={habitsApi} remote={remote} routinesApi={routinesApi} webApi={webApi} summary={{ ...summary, pending: connected ? 1 : 0, paused }} onChange={() => undefined} /></Panel>;
+  }, [connected, web, prompt]);
+  // The gallery has no clipboard of its own to show: it keeps the last copy in the page, and a "blocked" sample refuses like a browser that says no.
+  const writeText = useMemo(() => async (text: string) => { if (prompt === "blocked") throw new Error("blocked"); setCopied(text.length + " characters copied (made up: nothing reached a real clipboard)"); }, [prompt]);
+  return <Panel variant="setup" tone="backend">
+    {prompt && <div className="mb-3"><Switch checked={remoteOn} label="Remote Access (made up: switch it to watch the note)" onChange={(event) => setRemoteOn(event.target.checked)} /></div>}
+    <ConnectAiEntry api={api} defaultManageOpen={!prompt} defaultMoreOpen={!prompt} habitsApi={habitsApi} remote={remote} routinesApi={routinesApi} summary={{ ...summary, pending: connected ? 1 : 0, paused }} webApi={webApi} writeText={writeText} onChange={() => undefined} />
+    {prompt && copied && <p className="mt-2 text-xs text-ink-muted" data-testid="sample-clipboard">{copied}</p>}
+  </Panel>;
 }
 
 const consentRequest = (over: Partial<ConnectRequest> = {}): ConnectRequest => ({

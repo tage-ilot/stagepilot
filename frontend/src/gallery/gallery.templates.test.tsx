@@ -21,10 +21,10 @@ describe("the section gallery: configuration pages", () => {
     render(<Frame />);
     expect(ids("page-presentation")).toEqual(["clean", "held", "look-chosen", "unavailable", "timer-none", "not-connected", "error", "busy-refresh", "busy-save", "disabled", "failed", "loading"]);
     expect(ids("page-services")).toEqual(["signed-out", "signed-in", "expired", "manual-held", "busy", "no-types", "error", "past-calendar", "upcoming-calendar"]);
-    expect(ids("page-backend")).toEqual(["clean", "advanced-open", "error", "disconnected", "failure"]);
+    expect(ids("page-backend")).toEqual(["clean", "connect-ai-line", "advanced-open", "error", "disconnected", "failure"]);
     expect(ids("page-playback")).toEqual(["api-open", "api-closed", "midi", "midi-held"]);
     expect(ids("page-lighting")).toEqual(["osc", "midi", "midi-held", "midi-busy", "clean-button", "clean-ask", "clean-done", "timeline-closed"]);
-    expect(ids("page-connect-ai")).toEqual(["empty", "connected", "nothing-learned", "routines", "learning-off", "web-off", "web-on", "web-needs-remote"]);
+    expect(ids("page-connect-ai")).toEqual(["prompt-remote-off", "prompt-remote-on", "prompt-confirm", "prompt-blocked", "prompt-error", "empty", "connected", "nothing-learned", "routines", "learning-off", "web-off", "web-on", "web-needs-remote"]);
     expect(ids("page-ai-requests")).toEqual(["waiting", "ran-automatically", "phone"]);
     expect(ids("page-connect-consent")).toEqual(["loading", "known", "known-read", "unfamiliar", "loopback", "hostile", "expired", "late", "answered", "viewer"]);
     expect(ids("page-remote")).toEqual(["connected", "persisted-open", "persisted-closed", "bootstrap", "confirm-disable", "confirm-regenerate", "error", "read-only"]);

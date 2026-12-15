@@ -94,7 +94,8 @@ export const servicesPages: SampleState[] = [
 
 // ---- Backend (StagePilot) ---------------------------------------------------------------------------------------------
 
-const backend = (over: { live?: boolean; error?: string | null; message?: string | null } = {}) => (
+const noop = () => undefined;
+const backend = (over: { live?: boolean; error?: string | null; message?: string | null; agent?: boolean } = {}) => (
   <BackendSetupPanel
     error={over.error ?? null}
     health={madeUpHealth()}
@@ -105,11 +106,13 @@ const backend = (over: { live?: boolean; error?: string | null; message?: string
     pending={false}
     settings={madeUpSettings()}
     state={madeUpState()}
+    agentAccess={over.agent ? { summary: { pending: 0, running: 0, paused: false, auto_unseen: 0 }, refresh: noop } : undefined}
   />
 );
 
 export const backendPages: SampleState[] = [
   { id: "clean", label: "StagePilot: clean", look: "The four status cards open the page (the summary at the top), then Advanced (closed, with its one-line summary), Connection Access, the Save bar, the log buttons under a divider.", render: () => page([], backend()) },
+  { id: "connect-ai-line", label: "StagePilot: the Connect an AI line", look: "The real page with AI access on: under Connection Access, Connect an AI is one line (Copy prompt and, while Remote Access is off, its note) with More ways to connect and AI access and activity folded under it. Nothing is asked of a backend here, so pressing Copy prompt shows the error line; the Connect an AI page of this gallery shows every answer.", render: () => page([], backend({ agent: true })) },
   { id: "advanced-open", label: "StagePilot: Advanced open, held port", look: "Three fields 1/2/4 across (inset columns), 'Not saved yet' and the restart hint on the port, the note under the group.", render: () => page([{ press: "Advanced" }, { type: ["Server port", "9000"] }], backend()) },
   { id: "error", label: "StagePilot: invalid port after Save", look: "Advanced opens by itself with the error sentence; the Save bar's blocked reason.", render: () => page([{ press: "Advanced" }, { type: ["Server port", "0"] }, { press: "Save configuration" }], backend()) },
   { id: "disconnected", label: "StagePilot: not live", look: "The WebSocket card says Not connected in danger words.", render: () => page([], backend({ live: false })) },

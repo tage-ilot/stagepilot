@@ -98,7 +98,16 @@ describe("every configuration page follows PanelLayout's order", () => {
     const body = access.container.querySelector("[data-panel-body]")!;
     expect(body.firstElementChild).toHaveAttribute("data-section", "summary");
     expect([...body.querySelectorAll("[data-section=settings]")].map((node) => node.getAttribute("data-testid")))
-      .toEqual(["create-ai-access", "web-ai", "connected-ais", "ai-actions", "ai-activity", "ai-learned", "ai-preferences", "ai-routines"]);
+      .toEqual(["connected-ais", "ai-actions", "ai-activity", "ai-learned", "ai-preferences", "ai-routines"]);
+    // The line comes first, then More ways to connect (the create form, then the web section), then the activity section.
+    const entry = access.container.querySelector("[data-testid=connect-ai-entry]")!;
+    const line = entry.querySelector("[data-testid=connect-ai-line]")!;
+    const more = entry.querySelector("[data-testid=more-ways]")!;
+    expect(line.querySelector("[data-section=actions]")).not.toBeNull();
+    expect(line.querySelector("[data-section=actions]")!.querySelectorAll("button")).toHaveLength(1);
+    expect(before(line.querySelector("[data-section=actions]")!, line.querySelector("[data-testid=more-ways-fold]")!)).toBe(true);
+    expect(before(line, entry.querySelector("[data-testid=ai-access-fold]")!)).toBe(true);
+    expect([...more.querySelectorAll("[data-section=settings]")].map((node) => node.getAttribute("data-testid"))).toEqual(["create-ai-access", "web-ai"]);
     access.unmount();
     const inbox = draw(aiRequestPages, "waiting");
     const panel = inbox.container.querySelector<HTMLElement>("#ai-requests")!;
@@ -108,8 +117,8 @@ describe("every configuration page follows PanelLayout's order", () => {
 
   it("Connect an AI: the web section sits before Connected AIs, and the phone's inbox ends with AI access", async () => {
     const web = draw(connectAiPages, "web-on");
-    const body = web.container.querySelector("[data-panel-body]")!;
-    const ids = [...body.querySelectorAll("[data-section=settings]")].map((node) => node.getAttribute("data-testid"));
+    const entry = web.container.querySelector("[data-testid=connect-ai-entry]")!;
+    const ids = [...entry.querySelectorAll("[data-section=settings]")].map((node) => node.getAttribute("data-testid"));
     expect(ids.indexOf("web-ai")).toBeGreaterThan(-1);
     expect(ids.indexOf("web-ai")).toBeLessThan(ids.indexOf("connected-ais"));
     web.unmount();
