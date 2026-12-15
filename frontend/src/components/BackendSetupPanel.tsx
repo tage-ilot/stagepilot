@@ -11,7 +11,7 @@ import type {
   SettingsResponse,
 } from "../types";
 import { ImportDirectSettings } from "./ImportDirectSettings";
-import { ConnectAiSetupPanel } from "./ConnectAiSetupPanel";
+import { ConnectAiEntry } from "./ConnectAiEntry";
 import type { AgentSummary } from "../agentAccess";
 import { ButtonSpinner, RemoteAccessPanel } from "./RemoteAccessPanel";
 import { SetupPanelHeader } from "./SetupPanelHeader";
@@ -178,7 +178,6 @@ export function BackendSetupPanel({
   const [serverPort, setServerPort] = useState("8765");
   const [dashboardPin, setDashboardPin] = useState("");
   const remote = useRemoteAccess();
-  const [connectAiOpen, setConnectAiOpen] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
 
   // Each draft follows its own saved value.
@@ -455,9 +454,8 @@ export function BackendSetupPanel({
             </div>
           )}
           {access !== "internet" && remote.panelOpen && <div className="mt-4"><RemoteAccessPanel control={remote} /></div>}
-          {agentAccess && remote.local && remote.canManage && <OptionalSection title="Connect an AI" variant="activity" open={connectAiOpen} onOpenChange={setConnectAiOpen}>
-            {connectAiOpen && <ConnectAiSetupPanel remote={{ on: remote.enabled, url: remote.status?.url ?? null, temporary: remote.status?.temporary_url }} summary={agentAccess.summary} onChange={agentAccess.refresh} />}
-          </OptionalSection>}
+          {/* The prompt line follows Remote Access live (the page polls it): the note is there only while it is off. Never drawn for a phone. */}
+          {agentAccess && remote.local && remote.canManage && <div className="mt-4"><ConnectAiEntry remote={{ on: remote.enabled, url: remote.status?.url ?? null, temporary: remote.status?.temporary_url, known: remote.status !== null }} summary={agentAccess.summary} onChange={agentAccess.refresh} /></div>}
         </div>
       )}
       notices={(

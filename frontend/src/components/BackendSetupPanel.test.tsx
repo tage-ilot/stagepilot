@@ -4,6 +4,9 @@ import * as api from "../api";
 import * as desktop from "../desktop";
 import * as diagnostics from "../diagnostics";
 import type { ApplicationState, SettingsResponse } from "../types";
+import { AccessContext } from "../access/AccessContext";
+import { REMOTE_OFF_NOTE } from "../connectAiPrompt";
+import type { DashboardAccess } from "../types";
 import { BackendSetupPanel } from "./BackendSetupPanel";
 
 vi.mock("../api", async (original) => ({
@@ -898,3 +901,43 @@ describe("StagePilot hold-until-saved conformance (guard)", () => {
   });
 });
 
+describe("the Connect an AI line in the Backend page", () => {
+  const on: api.RemoteStatus = { ...off, enabled: true, state: "connected", needs_operator: false, url: "https://test.trycloudflare.com" };
+  const agentAccess = { summary: { pending: 0, running: 0, paused: false, auto_unseen: 0 }, refresh: vi.fn() };
+  const remoteOperator: DashboardAccess = {
+    mode: "remote", authentication: "password", authenticated: true, user: { email: "o@example.test", role: "Operator" }, expires_at: null, csrf_token: "csrf",
+    capabilities: { canRead: true, canOperate: true, canConfigure: true, canActivateServices: false },
+  };
+
+  it("is in the Connection Access part, with the note while Remote Access is off, and the note follows the live status both ways", async () => {
+    renderPanel({ agentAccess, settings: settingsResponse });
+    const line = await screen.findByTestId("connect-ai-line");
+    expect(line.closest("[data-connection-access]")).not.toBeNull();
+    expect(await within(line).findByText(REMOTE_OFF_NOTE)).toBeInTheDocument();
+    vi.mocked(api.getRemoteStatus).mockResolvedValue(on);
+    await waitFor(() => expect(screen.queryByText(REMOTE_OFF_NOTE)).not.toBeInTheDocument(), { timeout: 6000 });
+    vi.mocked(api.getRemoteStatus).mockResolvedValue(off);
+    expect(await screen.findByText(REMOTE_OFF_NOTE, {}, { timeout: 6000 })).toBeInTheDocument();
+  }, 20000);
+
+  it("has no note while Remote Access is on from the start", async () => {
+    vi.mocked(api.getRemoteStatus).mockResolvedValue(on);
+    vi.mocked(api.getRemoteUsers).mockResolvedValue([operator]);
+    renderPanel({ agentAccess, settings: settingsResponse });
+    await screen.findByTestId("connect-ai-line");
+    // The page has heard that Remote Access is on (its own section is drawn): the note is not.
+    await screen.findByRole("button", { name: /^Remote access/ });
+    expect(screen.queryByText(REMOTE_OFF_NOTE)).not.toBeInTheDocument();
+  });
+
+  it("is not drawn for a phone (a remote session), nor without the feature", async () => {
+    const view = render(<AccessContext.Provider value={remoteOperator}><BackendSetupPanel agentAccess={agentAccess} error={null} health={null} live={false} message={null} onClose={vi.fn()} onSave={vi.fn()} pending={false} settings={settingsResponse} state={state} /></AccessContext.Provider>);
+    await screen.findByLabelText("Status");
+    expect(screen.queryByTestId("connect-ai-line")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Copy prompt" })).not.toBeInTheDocument();
+    view.unmount();
+    renderPanel({ settings: settingsResponse });
+    await screen.findByLabelText("Status");
+    expect(screen.queryByTestId("connect-ai-line")).not.toBeInTheDocument();
+  });
+});

@@ -22,6 +22,10 @@ export const PAGE_FILES = [
   "src/components/AiRoutinesSection.tsx",
   // Claude and ChatGPT on the web (the Connect an AI page), the phone's AI access section, and the Allow screen web apps send people to.
   "src/components/AiWebSection.tsx",
+  // The Connect an AI line of the Backend page (the prompt button and its note), and what folds under it ("More ways to connect").
+  "src/components/ConnectAiLine.tsx",
+  "src/components/ConnectAiMoreWays.tsx",
+  "src/components/ConnectAiEntry.tsx",
   "src/components/PhoneAiAccess.tsx",
   "src/components/ConnectConsent.tsx",
 ];

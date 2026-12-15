@@ -21,7 +21,7 @@ function Steps({ app, steps }: { app: string; steps: string[] }) {
 }
 
 /** "Claude and ChatGPT on the web": the switch, the address to paste, the extra return addresses. LAN and desktop only. */
-export function AiWebSection({ api = agentAdmin, remote, onChange, onLoaded }: { api?: WebAiApi; remote: RemoteFacts; onChange?: () => void; /** Tells the page whether web apps are switched on (the create form offers "works from the internet" only then). */ onLoaded?: (enabled: boolean) => void }) {
+export function AiWebSection({ api = agentAdmin, remote, onChange, onLoaded, reloadKey = 0 }: { api?: WebAiApi; remote: RemoteFacts; onChange?: () => void; /** Tells the page whether web apps are switched on (the create form offers "works from the internet" only then). */ onLoaded?: (enabled: boolean) => void; /** Changed when the switch was turned on somewhere else (the prompt button): read it again. */ reloadKey?: number }) {
   const noteId = useId();
   const [data, setData] = useState<OauthSummary | null>(null);
   const [error, setError] = useState("");
@@ -41,7 +41,7 @@ export function AiWebSection({ api = agentAdmin, remote, onChange, onLoaded }: {
       if (!abort.signal.aborted) setError(agentError(cause, "Couldn't load this. Try again."));
     });
     return () => abort.abort();
-  }, [api, revision, remote.on]);
+  }, [api, revision, remote.on, reloadKey]);
   const reload = () => { setRevision((value) => value + 1); onChange?.(); };
   const run = async (work: () => Promise<void>, fallback: string, done = "") => {
     if (busy) return;

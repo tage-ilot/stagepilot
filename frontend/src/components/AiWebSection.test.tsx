@@ -5,7 +5,7 @@ import { ApiError } from "../api";
 import type { AgentToken, OauthSummary } from "../agentAccess";
 import { mcpAddress, returnAddressProblem } from "../webAiAddress";
 import { AiWebSection } from "./AiWebSection";
-import { ConnectAiSetupPanel } from "./ConnectAiSetupPanel";
+import { ConnectAiEntry } from "./ConnectAiEntry";
 
 const now = Math.floor(Date.now() / 1000);
 const summary = (over: Partial<OauthSummary> = {}): OauthSummary => ({ enabled: false, remote_enabled: true, redirect_allow: [], clients: 0, pending_requests: 0, connections: 0, ...over });
@@ -183,13 +183,13 @@ describe("Connect an AI with web apps", () => {
   const queue = { pending: 0, running: 0, paused: false, auto_unseen: 0 };
   const panel = (tokens: AgentToken[], web = webApi({ enabled: true })) => {
     const api = base(tokens);
-    render(<ConnectAiSetupPanel api={api} habitsApi={habits} remote={REMOTE} routinesApi={routines} summary={queue} webApi={web} onChange={vi.fn()} />);
+    render(<ConnectAiEntry defaultManageOpen defaultMoreOpen api={api} habitsApi={habits} remote={REMOTE} routinesApi={routines} summary={queue} webApi={web} onChange={vi.fn()} />);
     return api;
   };
 
   it("offers 'work from the internet' only while the switch is on, unticked, and sends it only when ticked", async () => {
     const off = base([]);
-    const { unmount } = render(<ConnectAiSetupPanel api={off} habitsApi={habits} remote={REMOTE} routinesApi={routines} summary={queue} webApi={webApi({ enabled: false })} onChange={vi.fn()} />);
+    const { unmount } = render(<ConnectAiEntry defaultManageOpen defaultMoreOpen api={off} habitsApi={habits} remote={REMOTE} routinesApi={routines} summary={queue} webApi={webApi({ enabled: false })} onChange={vi.fn()} />);
     await screen.findByRole("switch", { name: "Let Claude and ChatGPT in a browser connect" });
     expect(screen.queryByLabelText("Also let this access work from the internet")).not.toBeInTheDocument();
     unmount();
@@ -211,7 +211,7 @@ describe("Connect an AI with web apps", () => {
 
   it("lists where each connection came from, the app's name as plain text, and which work from the internet", async () => {
     const hostile = `<img src=x onerror=alert(1)> [click](javascript:alert(1)) ${fakeToken}`;
-    const { container } = render(<ConnectAiSetupPanel api={base([
+    const { container } = render(<ConnectAiEntry defaultManageOpen defaultMoreOpen api={base([
       token({ id: 1 }),
       token({ id: 2, name: "Claude", source: "oauth", client_name: "Claude", remote_ok: true, created_at: now - 3600, expires_at: now + 3000 }),
       token({ id: 3, name: "Odd app", source: "oauth", client_name: hostile, remote_ok: true }),
