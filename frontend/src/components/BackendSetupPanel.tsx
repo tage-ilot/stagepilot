@@ -12,7 +12,6 @@ import type {
 } from "../types";
 import { ImportDirectSettings } from "./ImportDirectSettings";
 import { ConnectAiEntry } from "./ConnectAiEntry";
-import type { AgentSummary } from "../agentAccess";
 import { ButtonSpinner, RemoteAccessPanel } from "./RemoteAccessPanel";
 import { SetupPanelHeader } from "./SetupPanelHeader";
 import { Button } from "./ui/Button";
@@ -171,7 +170,8 @@ export function BackendSetupPanel({
   message: string | null;
   pending: boolean;
   onSave: (settings: GeneralSettingsInput) => void;
-  agentAccess?: { summary: AgentSummary | null; refresh: () => void };
+  /** Draw Model context protocol access (the Copy prompt line and MCP Preferences): LAN and desktop only, for someone who may configure. */
+  agentAccess?: boolean;
 }) {
   const [timezone, setTimezone] = useState("America/Los_Angeles");
   const [logLevel, setLogLevel] = useState<GeneralSettingsInput["log_level"]>("INFO");
@@ -455,7 +455,7 @@ export function BackendSetupPanel({
           )}
           {access !== "internet" && remote.panelOpen && <div className="mt-4"><RemoteAccessPanel control={remote} /></div>}
           {/* The prompt line follows Remote Access live (the page polls it): the note is there only while it is off. Never drawn for a phone. */}
-          {agentAccess && remote.local && remote.canManage && <div className="mt-4"><ConnectAiEntry remote={{ on: remote.enabled, url: remote.status?.url ?? null, temporary: remote.status?.temporary_url, known: remote.status !== null }} summary={agentAccess.summary} onChange={agentAccess.refresh} /></div>}
+          {agentAccess && remote.local && remote.canManage && <div className="mt-4"><ConnectAiEntry remote={{ on: remote.enabled, url: remote.status?.url ?? null, temporary: remote.status?.temporary_url, known: remote.status !== null || remote.error !== null }} /></div>}
         </div>
       )}
       notices={(

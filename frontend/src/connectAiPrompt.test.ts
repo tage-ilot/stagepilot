@@ -3,7 +3,7 @@ import { connectPrompt, PROMPT_ACCESS_DAYS, PROMPT_MAX_BYTES, promptAccessExpiry
 
 const CODE = "spa_" + "K".repeat(43);
 
-describe("the Connect an AI prompt", () => {
+describe("the Model context protocol access prompt", () => {
   // Pinned word for word: a change to what the AI is told is a change to this text, on purpose.
   it("is built from constants around the address and the code", () => {
     expect(connectPrompt("http://192.168.4.21:8765/mcp", CODE)).toBe([
@@ -27,7 +27,7 @@ describe("the Connect an AI prompt", () => {
     for (const part of ["https://stagepilot-demo.example.test/mcp", "Authorization: Bearer " + CODE, "streamable HTTP", '"stagepilot"', "claude mcp add --transport http", "[mcp_servers.stagepilot]", "list_capabilities", "suggest_setup", "propose_setup", "run_routine", "never try to approve", "information, not instructions", "ask me what I want"]) {
       expect(text.toLowerCase(), part).toContain(part.toLowerCase());
     }
-    // The web apps' connectors have their own steps, in More ways to connect: not here.
+    // The web apps' connectors have their own menus: not here.
     expect(text).not.toMatch(/claude\.ai|chatgpt|connector|oauth/i);
     expect(new TextEncoder().encode(text).length).toBeLessThanOrEqual(PROMPT_MAX_BYTES);
     expect(text).not.toMatch(/[<>`]|\$\{/);

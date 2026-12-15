@@ -213,6 +213,8 @@ export const agentAdmin = {
   approve: (id: string, digest: string, remove_steps: number[]) => agentPost<void>(`${proposalPath(id)}/approve`, { digest, remove_steps }),
   reject: (id: string) => agentPost<void>(`${proposalPath(id)}/reject`, {}),
   pause: (paused: boolean) => agentPost<void>("pause", { paused }),
+  /** Revoke MCP Access: every access code and every web connection ends at once. Human credential only; never on the phone's allow-list. */
+  revokeAll: () => agentPost<{ revoked: number }>("revoke-all", {}),
   undo: (id: string) => agentPost<AgentResult>(`${proposalPath(id)}/undo`, {}),
   bridge: async () => (await request(AGENT_ADMIN + "bridge.mjs")).blob(),
   habits: (signal?: AbortSignal) => requestJson<AgentHabits>(AGENT_ADMIN + "habits", { signal }),

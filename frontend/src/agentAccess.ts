@@ -1,5 +1,3 @@
-import { whenWords } from "./lib/dateWords";
-
 export type AgentScope = "read" | "propose";
 export interface AgentToken {
   id: number;
@@ -99,9 +97,6 @@ export type AgentPreferenceValue = string | boolean | null;
 export interface AgentPreference { key: string; value: AgentPreferenceValue; source: string; updated_at: number; tag?: string }
 export interface AgentPreferences { preferences: AgentPreference[]; allowed_keys: string[] }
 
-export const activeAgentTokens = (tokens: AgentToken[], now = Date.now() / 1000) =>
-  tokens.filter((t) => t.revoked_at === null && (t.expires_at === null || t.expires_at > now));
-
 // The server bounds and cleans these fields. Also bound the display, strip direction overrides
 // and mask credential-shaped data before rendering. All callers use ordinary React text nodes.
 export const agentText = (text: string | null | undefined, max = 300): string => {
@@ -109,72 +104,3 @@ export const agentText = (text: string | null | undefined, max = 300): string =>
     .filter((c) => c === "\n" || c === "\t" || (c.charCodeAt(0) >= 32 && c !== "\x7f" && !/[\u202a-\u202e\u2066-\u2069]/.test(c)));
   return chars.length > max ? chars.slice(0, max).join("") + "…" : chars.join("");
 };
-
-export const agentWhen = (ts: number | null, fallback = "Never") =>
-  whenWords(ts === null ? null : ts * 1000, new Date(), fallback);
-
-/** Where a connection came from, in words: made in StagePilot, or an app that connected from the web. The app's name is untrusted text. */
-export const tokenSource = (t: Pick<AgentToken, "source" | "client_name" | "created_at">): string =>
-  t.source === "oauth"
-    ? `Connected from the web, ${agentWhen(t.created_at)}${t.client_name ? ` · App: ${agentText(t.client_name, 80)}` : ""}`
-    : `Made here, ${agentWhen(t.created_at)}`;
-
-export const agentBusy = (status: string) => status === "running" || status === "approved";
-
-const words: Record<string, string> = {
-  pending: "Waiting", approved: "Approved, waiting to start", running: "Working…", done: "Finished",
-  partial: "Some steps finished", failed: "Could not finish", stale: "Changed since the request",
-  interrupted: "Stopped when StagePilot restarted", rejected: "Not approved", expired: "Expired",
-  cancelled: "Withdrawn by the AI", removed: "Left out", skipped: "Skipped", not_run: "Did not run",
-  added: "Added", updated: "Updated", restored: "Restored", changed: "Changed", succeeded: "Finished",
-};
-export const agentStatus = (status: string) => Object.hasOwn(words, status) ? words[status] : "See result";
-
-const actions: Record<string, string> = {
-  propose_setup: "Prepared a setup", get_proposal: "Checked a request", list_proposals: "Read requests",
-  cancel_proposal: "Withdrew a request", run_routine: "Asked to run a routine", routine_auto_run: "Ran a routine without asking", "initialize": "Connected an app", "whoami": "Checked access",
-};
-export function agentAction(tool: string): string {
-  const key = tool.replace(/^mcp:/, "");
-  if (Object.hasOwn(actions, key)) return actions[key] ?? "Checked StagePilot";
-  if (key.startsWith("get_")) return "Read " + agentText(key.slice(4).replaceAll("_", " "), 80);
-  if (key.startsWith("list_")) return "Listed " + agentText(key.slice(5).replaceAll("_", " "), 80);
-  if (key.startsWith("find_")) return "Looked for " + agentText(key.slice(5).replaceAll("_", " "), 80);
-  return "Checked StagePilot";
-}
-
-export const AI_LIMITS = [
-  "An AI can read service plans, songs, timer status and connection status.",
-  "With your approval it can choose or reload a service plan, choose a Playback setlist, set Auto-Presenter, add songs to ProPresenter or update lengths in Planning Center.",
-  "It cannot move the timer, fire cues or change what is live on screens or lights.",
-  "It cannot read or change passwords, PINs, people or Remote access, install or update anything, send logs, access files or run commands.",
-  "Only a person can approve, reject, pause or undo requests, save or change a routine, or let one run without asking.",
-];
-
-export const PREFERENCE_WORDS: Record<string, { label: string; hint: string }> = {
-  "songs.after_header": { label: "Add songs after this header", hint: "The ProPresenter header the songs go under, for example Worship." },
-  "songs.playlist": { label: "ProPresenter playlist", hint: "The playlist's id from ProPresenter." },
-  "service.default_type": { label: "Usual service type", hint: "The service type's id from Planning Center." },
-  "auto_presenter.default": { label: "Auto-Presenter", hint: "Whether you usually want it on or off." },
-  notes: { label: "Notes for your AI", hint: "Anything your AI should know. Up to 200 characters." },
-};
-
-/** `you`, or `ai:<name>`: how the person is told who wrote a preference. */
-export const preferenceSource = (source: string): string =>
-  source === "you" ? "You" : source.startsWith("ai:") ? `From your AI (${agentText(source.slice(3), 60)})` : "From your AI";
-
-export const preferenceText = (value: AgentPreferenceValue): string =>
-  typeof value === "boolean" ? (value ? "On" : "Off") : agentText(value, 200);
-
-/** How a routine's last runs went, in the words a person reads (never colour alone: each has its own mark). */
-export const RUN_WORDS: Record<AgentRunResult, { mark: string; words: string }> = {
-  as_shown: { mark: "●", words: "Approved as shown" },
-  changed: { mark: "◐", words: "Changed" },
-  not_now: { mark: "○", words: "Not now" },
-  failed: { mark: "✕", words: "Could not finish" },
-  waiting: { mark: "…", words: "Waiting" },
-  withdrawn: { mark: "–", words: "Withdrawn" },
-};
-export const runWords = (result: string) => Object.hasOwn(RUN_WORDS, result) ? RUN_WORDS[result as AgentRunResult] : RUN_WORDS.waiting;
-
-export const accessWords = { read: "Can look at StagePilot", propose: "Can look and prepare setups for me to approve" };

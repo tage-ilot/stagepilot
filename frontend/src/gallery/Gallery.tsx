@@ -16,7 +16,7 @@ import { presentationStates } from "./PresentationStates";
 import { autoPresenterStates } from "./AutoPresenterStates";
 import { presenterLinkStates } from "./PresenterLinkStates";
 import { remotePages } from "./RemoteStates";
-import { connectAiPages, aiRequestPages, consentPages } from "./AgentStates";
+import { connectAiPages, consentPages } from "./AgentStates";
 import { scanTemplates } from "./ScanStates";
 import { songScanStates } from "./SongScanStates";
 import { startupStates } from "./StartupStates";
@@ -43,9 +43,8 @@ const GROUPS: { id: string; title: string; intro: string; states: SampleState[];
   { id: "song-pairs", title: "Section: Pair a song by hand", intro: "The Song order section's ledger when a plan song has a different name from Playback's song: the plain action Pick the Playback song on a song that is only alike or has no match, the short chooser (title, key, length; Confirm and Cancel), a pair you made (Paired by you, Undo) and a song with no Playback song left to pair. Confirm and Undo do nothing here.", states: pairStates },
   { id: "page-playback", title: "Page: Playback / MIDI", intro: "Playback and MIDI: the Song order band (remembered open or closed), the MIDI input actions and the velocities.", states: playbackPages },
   { id: "page-lighting", title: "Page: Lighting", intro: "Lighting: OSC and MIDI views, the settings group on one line, Refresh outputs, the optional test cue and timeline.", states: lightingPages },
-  { id: "page-connect-ai", title: "Page: Connect an AI", intro: "Create access once, manage connected AIs and see their activity.", states: connectAiPages },
+  { id: "page-connect-ai", title: "Page: Model context protocol access", intro: "One line that copies the prompt for an AI, and MCP Preferences: Revoke MCP Access and two switches.", states: connectAiPages },
   { id: "page-connect-consent", title: "Page: Connect an app (the consent screen)", intro: "Where a web AI app sends a person (/?connect=...): who is asking, where the browser goes back to, what it can do, Allow and Don't allow. Made-up requests; nothing is sent anywhere.", states: consentPages },
-  { id: "page-ai-requests", title: "Page: AI requests", intro: "Review what the AI said separately from the changes StagePilot will make.", states: aiRequestPages },
   { id: "page-remote", title: "Page: Remote access", intro: "Remote access (inside StagePilot): boxed groups, notices as lines and as named question groups, the remembered open section.", states: remotePages },
   { id: "startup-timelines", title: "State group: Startup timelines", intro: "The loading bar at startup, replayed on the real bar with the timings of a normal reopen (0.9 s), a first start after an update (6.5 s), a slow start (2 s, 16 s), a stall and a failure. Pick a speed; the bar paces itself to what this device did last time and never waits for an event to move.", states: startupStates },
   { id: "template-settings", title: "Template: Settings", intro: "SettingsSection: every column set, held, error, hint, busy, boxed.", states: settingsTemplates, lead: TEMPLATES_NOTE },
@@ -66,7 +65,7 @@ const COLUMNS: { label: string; groups: string[] }[] = [
   { label: "Playback / MIDI", groups: ["playback", "song-pairs", "page-playback"] },
   { label: "Lighting", groups: ["lighting", "page-lighting"] },
   { label: "Services", groups: ["page-services"] },
-  { label: "StagePilot", groups: ["page-backend", "page-remote", "page-connect-ai", "page-ai-requests"] },
+  { label: "StagePilot", groups: ["page-backend", "page-remote", "page-connect-ai"] },
 ];
 
 /** Every state of every connection, as the real blocks draw them (made-up data). `only` (a comma list of group ids, from `?only=`) draws just those groups: that is one column of the side-by-side view. */

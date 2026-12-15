@@ -19,7 +19,6 @@ const oauth = (over: Partial<OauthSummary> = {}): OauthSummary => ({ enabled: fa
 function fakes(web: Partial<OauthSummary> = {}) {
   const calls: string[] = [];
   const api = {
-    tokens: vi.fn().mockResolvedValue([]), audit: vi.fn().mockResolvedValue([]), pause: vi.fn(), bridge: vi.fn(),
     create: vi.fn<(...args: [string, string, boolean?, number?]) => Promise<AgentToken & { secret: string }>>(async () => { calls.push("create"); return { ...token(), secret: SECRET }; }),
     revoke: vi.fn().mockResolvedValue(undefined),
   };
@@ -27,17 +26,14 @@ function fakes(web: Partial<OauthSummary> = {}) {
   const webApi = {
     oauth: vi.fn(async () => oauth({ ...web, enabled })),
     setOauthSwitch: vi.fn(async (next: boolean) => { calls.push("switch:" + next); enabled = next; return { enabled: next }; }),
-    setRedirectAllow: vi.fn().mockResolvedValue({ redirect_allow: [] }),
   };
   return { api, webApi, calls };
 }
-const habitsApi = { habits: vi.fn().mockResolvedValue({ learning: true, setups: 0, habits: [] }), forgetHabit: vi.fn(), forgetAllHabits: vi.fn(), setLearning: vi.fn(), preferences: vi.fn().mockResolvedValue({ preferences: [], allowed_keys: [] }), savePreference: vi.fn(), deletePreference: vi.fn() };
-const routinesApi = { routines: vi.fn().mockResolvedValue({ global: true, groups: [], routines: [] }), setRoutinesGlobal: vi.fn(), setRoutineAutoRun: vi.fn(), setRoutineVariable: vi.fn(), deleteRoutine: vi.fn() };
-const queue = { pending: 0, running: 0, paused: false, auto_unseen: 0 };
+const preferencesApi = { revokeAll: vi.fn().mockResolvedValue({ revoked: 0 }), habits: vi.fn().mockResolvedValue({ learning: true, setups: 0, habits: [] }), setLearning: vi.fn(), routines: vi.fn().mockResolvedValue({ global: true, groups: [], routines: [] }), setRoutinesGlobal: vi.fn() };
 
 type Fakes = ReturnType<typeof fakes>;
 function entry(f: Fakes, remote: RemoteFacts, extra: Partial<React.ComponentProps<typeof ConnectAiEntry>> = {}) {
-  const props = { api: f.api, webApi: f.webApi, habitsApi, routinesApi, summary: queue, onChange: vi.fn(), remote, ...extra };
+  const props = { api: f.api, webApi: f.webApi, preferencesApi, remote, ...extra };
   const view = render(<ConnectAiEntry {...props} />);
   return { ...view, props, again: (next: RemoteFacts) => view.rerender(<ConnectAiEntry {...props} remote={next} />) };
 }
@@ -64,18 +60,20 @@ function expectNowhere(code: string) {
   for (const field of document.querySelectorAll("input, textarea")) expect((field as HTMLInputElement).value).not.toContain(code);
 }
 
-describe("the Connect an AI line", () => {
-  it("is one line: the label, one button and, while Remote Access is off, the note. The old controls are folded away", () => {
+describe("the Model context protocol access line", () => {
+  it("is one line: the label, one button and, while Remote Access is off, the note. Nothing else is shown and MCP Preferences is folded", () => {
     entry(fakes(), OFF);
     const line = screen.getByTestId("connect-ai-line");
-    expect(within(line).getByText("Connect an AI")).toBeInTheDocument();
-    expect(within(line).getAllByRole("button").map((b) => b.textContent)).toEqual(["Copy prompt", "More ways to connect"]);
+    expect(within(line).getByText("Model context protocol access")).toBeInTheDocument();
+    expect(within(line).getAllByRole("button").map((b) => b.textContent)).toEqual(["Copy prompt"]);
     expect(screen.getByTestId("remote-off-note")).toHaveTextContent(REMOTE_OFF_NOTE);
     expect(screen.getByRole("button", { name: "Copy prompt" })).toHaveAccessibleDescription(REMOTE_OFF_NOTE);
-    // Nothing else is visible: no form, no recipes, no code box.
-    for (const gone of ["Create access", "Name", "Claude Desktop", "Access code", "Download the connector file"]) expect(screen.queryByText(gone)).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Create access" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "More ways to connect" })).toHaveAttribute("aria-expanded", "false");
+    // No form, no recipes, no code box, no fold of more ways.
+    for (const gone of ["Create access", "Name", "Claude Desktop", "Access code", "Download the connector file", "More ways to connect", "Connect an AI"]) expect(screen.queryByText(gone)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /More ways/ })).not.toBeInTheDocument();
+    // The one fold: MCP Preferences, closed, with nothing of it mounted.
+    expect(screen.getByRole("button", { name: "MCP Preferences" })).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByTestId("mcp-preferences")).not.toBeInTheDocument();
   });
 
   it("shows the note only while Remote Access is off, and follows it live in both directions", () => {
@@ -94,7 +92,7 @@ describe("the Connect an AI line", () => {
 
   it("makes exactly one fresh 'propose' access that lasts 90 days, copies the prompt with the local address, and shows the code nowhere", async () => {
     const f = fakes();
-    const view = entry(f, OFF);
+    entry(f, OFF);
     press();
     expect(await screen.findByText("Copied. Paste it into your AI.")).toBeInTheDocument();
     expect(f.api.create).toHaveBeenCalledTimes(1);
@@ -111,7 +109,6 @@ describe("the Connect an AI line", () => {
     expect(text).toContain("Authorization: Bearer " + SECRET);
     expect(text).not.toContain(REMOTE_URL);
     expectNowhere(SECRET);
-    expect(view.props.onChange).toHaveBeenCalled();
     // Pressing again makes another one, never the old code.
     press();
     await waitFor(() => expect(f.api.create).toHaveBeenCalledTimes(2));
@@ -145,7 +142,7 @@ describe("the Connect an AI line", () => {
     entry(f, ON);
     press();
     const question = await screen.findByRole("group", { name: "Let AI apps reach StagePilot over the internet" });
-    expect(question).toHaveTextContent("This lets AI apps reach StagePilot over the internet. They can look and prepare setups; only you can approve. You can turn it off any time in Connect an AI.");
+    expect(question).toHaveTextContent("This lets AI apps reach StagePilot over the internet. They can look and prepare setups; only you can approve. Turning Remote Access off closes it again.");
     expect(f.api.create).not.toHaveBeenCalled();
     expect(f.webApi.setOauthSwitch).not.toHaveBeenCalled();
     expect(clipboard).not.toHaveBeenCalled();
@@ -271,33 +268,6 @@ describe("the Connect an AI line", () => {
     entry(fakes(), OFF);
     press();
     expect(await screen.findByLabelText("Prompt for your AI")).toBeInTheDocument();
-  });
-
-  it("keeps today's controls under More ways to connect, closed until pressed, and its one-time code box is gone when it is closed", async () => {
-    const f = fakes({ enabled: true });
-    entry(f, ON);
-    fireEvent.click(screen.getByRole("button", { name: "More ways to connect" }));
-    fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "Laptop" } });
-    fireEvent.click(screen.getByRole("button", { name: "Create access" }));
-    expect(await screen.findByLabelText("Access code")).toHaveTextContent(SECRET);
-    for (const kept of ["Claude Desktop", "Claude Code", "Codex", "Other apps", "Download the connector file", "Claude and ChatGPT on the web"]) expect(screen.getAllByText(kept).length).toBeGreaterThan(0);
-    fireEvent.click(screen.getByRole("button", { name: "More ways to connect" }));
-    expect(screen.queryByLabelText("Access code")).not.toBeInTheDocument();
-    expect(document.documentElement.outerHTML).not.toContain(SECRET);
-  });
-
-  it("lists the access it made under Connected AIs", async () => {
-    const f = fakes();
-    const made = token({ id: 9, name: "AI prompt Mon 14 Dec 10:30 AM" });
-    f.api.tokens.mockResolvedValueOnce([]).mockResolvedValue([made]);
-    entry(f, OFF);
-    fireEvent.click(screen.getByRole("button", { name: "AI access and activity" }));
-    await screen.findByText("No access has been created.");
-    press();
-    await screen.findByText("Copied. Paste it into your AI.");
-    const list = await screen.findByTestId("connected-ais");
-    await waitFor(() => expect(within(list).getByText("AI prompt Mon 14 Dec 10:30 AM")).toBeInTheDocument());
-    expect(within(list).getByRole("button", { name: "Remove access for AI prompt Mon 14 Dec 10:30 AM" })).toBeInTheDocument();
   });
 
   it("revokes the access it just made if the prompt cannot be built, and copies nothing", async () => {

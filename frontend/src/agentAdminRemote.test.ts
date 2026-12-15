@@ -41,6 +41,7 @@ const phone: Record<string, (a: Awaited<ReturnType<typeof setup>>["agentAdmin"])
 };
 const computerOnly: Record<string, (a: Awaited<ReturnType<typeof setup>>["agentAdmin"]) => Promise<unknown>> = {
   create: (a) => a.create("x", "read"),
+  revokeAll: (a) => a.revokeAll(),
   audit: (a) => a.audit(),
   bridge: (a) => a.bridge(),
   habits: (a) => a.habits(),

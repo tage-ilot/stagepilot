@@ -42,7 +42,7 @@ describe("side by side", () => {
       "?frame=1&only=playback,song-pairs,page-playback",
       "?frame=1&only=lighting,page-lighting",
       "?frame=1&only=page-services",
-      "?frame=1&only=page-backend,page-remote,page-connect-ai,page-ai-requests",
+      "?frame=1&only=page-backend,page-remote,page-connect-ai",
     ]);
     const section = (name: string) => within(columns).getByRole("region", { name });
     expect(section("Lighting")).toHaveStyle({ width: "1280px" });

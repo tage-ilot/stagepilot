@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { installMadeUpApi } from "../../gallery/madeUpApi";
 import { backendPages, lightingPages, playbackPages, presentationPages, servicesPages } from "../../gallery/PageStates";
-import { aiRequestPages, connectAiPages, consentPages } from "../../gallery/AgentStates";
+import { connectAiPages, consentPages } from "../../gallery/AgentStates";
 import { remotePages } from "../../gallery/RemoteStates";
 import { BODY_SLOTS, PANEL_ORDER, bodyOrder, type BodySlot } from "./panelOrder";
 
@@ -93,40 +93,17 @@ describe("every configuration page follows PanelLayout's order", () => {
     expect(parts).toEqual(["summary", "optional", "other", "saveBar"]);
   });
 
-  it("Connect an AI and AI requests", () => {
-    const access = draw(connectAiPages, "connected");
-    const body = access.container.querySelector("[data-panel-body]")!;
-    expect(body.firstElementChild).toHaveAttribute("data-section", "summary");
-    expect([...body.querySelectorAll("[data-section=settings]")].map((node) => node.getAttribute("data-testid")))
-      .toEqual(["connected-ais", "ai-actions", "ai-activity", "ai-learned", "ai-preferences", "ai-routines"]);
-    // The line comes first, then More ways to connect (the create form, then the web section), then the activity section.
+  it("Model context protocol access: the line first, then the MCP Preferences fold with Revoke MCP Access before the two switches", async () => {
+    const access = draw(connectAiPages, "mcp-preferences");
     const entry = access.container.querySelector("[data-testid=connect-ai-entry]")!;
     const line = entry.querySelector("[data-testid=connect-ai-line]")!;
-    const more = entry.querySelector("[data-testid=more-ways]")!;
-    expect(line.querySelector("[data-section=actions]")).not.toBeNull();
+    const fold = entry.querySelector("[data-testid=mcp-preferences-fold]")!;
     expect(line.querySelector("[data-section=actions]")!.querySelectorAll("button")).toHaveLength(1);
-    expect(before(line.querySelector("[data-section=actions]")!, line.querySelector("[data-testid=more-ways-fold]")!)).toBe(true);
-    expect(before(line, entry.querySelector("[data-testid=ai-access-fold]")!)).toBe(true);
-    expect([...more.querySelectorAll("[data-section=settings]")].map((node) => node.getAttribute("data-testid"))).toEqual(["create-ai-access", "web-ai"]);
-    access.unmount();
-    const inbox = draw(aiRequestPages, "waiting");
-    const panel = inbox.container.querySelector<HTMLElement>("#ai-requests")!;
-    expect(partsOf(panel)).toEqual(["other", "settings", "settings"]);
-    expect(before(panel.querySelector('[data-testid="waiting-ai-requests"]')!, panel.querySelector('[data-testid="recent-ai-requests"]')!)).toBe(true);
-  });
-
-  it("Connect an AI: the web section sits before Connected AIs, and the phone's inbox ends with AI access", async () => {
-    const web = draw(connectAiPages, "web-on");
-    const entry = web.container.querySelector("[data-testid=connect-ai-entry]")!;
-    const ids = [...entry.querySelectorAll("[data-section=settings]")].map((node) => node.getAttribute("data-testid"));
-    expect(ids.indexOf("web-ai")).toBeGreaterThan(-1);
-    expect(ids.indexOf("web-ai")).toBeLessThan(ids.indexOf("connected-ais"));
-    web.unmount();
-    const phone = draw(aiRequestPages, "phone");
-    const panel = phone.container.querySelector<HTMLElement>("#ai-requests")!;
-    expect(partsOf(panel)).toEqual(["other", "settings", "settings", "settings"]);
-    const testIds = [...panel.querySelectorAll("[data-section=settings]")].map((node) => node.getAttribute("data-testid"));
-    expect(testIds).toEqual(["waiting-ai-requests", "recent-ai-requests", "phone-ai-access"]);
+    expect(before(line, fold)).toBe(true);
+    await waitFor(() => expect(entry.querySelector("[data-testid=mcp-preferences]")).not.toBeNull());
+    expect([...fold.querySelectorAll("[data-section=settings]")].map((node) => node.getAttribute("data-testid"))).toEqual(["mcp-controls"]);
+    expect([...fold.querySelectorAll("button, [role=switch]")].filter((node) => !node.matches("[aria-expanded]")).map((node) => node.getAttribute("role") ?? node.textContent))
+      .toEqual(["Revoke MCP Access", "switch", "switch"]);
   });
 
   it("the Allow screen: facts, then what it can do, then the two buttons with the safe one first", async () => {

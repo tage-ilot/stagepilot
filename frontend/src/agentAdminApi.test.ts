@@ -53,6 +53,17 @@ describe("desktop agent admin credential", () => {
     }));
   });
 
+  it("Revoke MCP Access is one POST with an empty object to the revoke-all route, and nothing else", async () => {
+    const { agentAdmin, fetch } = await setup(true);
+    fetch.mockResolvedValueOnce(new Response(JSON.stringify({ revoked: 3 })));
+    await expect(agentAdmin.revokeAll()).resolves.toEqual({ revoked: 3 });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const [url, init] = fetch.mock.calls[0]!;
+    expect(new URL(url).pathname).toBe("/api/v1/agent-admin/revoke-all");
+    expect(init).toMatchObject({ method: "POST", body: "{}" });
+    expect(new Headers(init.headers).get(header)).toBe(secret);
+  });
+
   it("keeps habits and preferences on the admin routes with the right methods and bodies", async () => {
     const { agentAdmin, fetch } = await setup(false);
     await agentAdmin.habits(); await agentAdmin.forgetHabit("a/b c"); await agentAdmin.forgetAllHabits();

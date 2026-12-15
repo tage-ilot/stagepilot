@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi, afterEach } from "vitest";
 
@@ -17,7 +17,6 @@ import { playbackStatus } from "../test/playbackFixtures";
 import * as api from "../api";
 import { REMOTE_OFFLINE_GRACE_MS } from "../hooks/useRemoteOffline";
 import { LOCAL_CAPABILITIES, setApiAccess } from "../access/accessState";
-import { remoteAdminAllowed } from "../access/remoteAdmin";
 import type { DashboardAccess } from "../types";
 import type { ServicePlanChoice } from "../hooks/useServicePlanChoice";
 import { Dashboard } from "./Dashboard";
@@ -237,10 +236,8 @@ function dashboardElement(
     capabilities,
     servicePlanChoice,
     agentAccessEnabled,
-    agentRemote,
   }: {
     agentAccessEnabled?: boolean;
-    agentRemote?: boolean;
     servicePlanChoice?: ServicePlanChoice;
     capabilities?: AccessCapabilities;
     actionMessage?: string | null;
@@ -258,7 +255,6 @@ function dashboardElement(
   return (
     <Dashboard
       agentAccessEnabled={agentAccessEnabled}
-      agentRemote={agentRemote}
       capabilities={capabilities}
       actionMessage={actionMessage}
       dispatch={dispatch}
@@ -2289,49 +2285,51 @@ describe("the service date picker's pill in the Service plan header", () => {
 });
 
 
-describe("AI requests on a phone (a remote session)", () => {
+describe("no AI requests button in the header", () => {
   const remoteOperator: DashboardAccess = {
     mode: "remote", authentication: "password", authenticated: true, user: { email: "o@example.test", role: "Operator" }, expires_at: null, csrf_token: "csrf",
     capabilities: { canRead: true, canOperate: true, canConfigure: true, canActivateServices: false },
   };
   const agentCalls: string[] = [];
-  const answer = (summaryStatus: number) => vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit = {}) => {
-    const path = String(url).replace(/^https?:\/\/[^/]+/, "");
-    if (path.startsWith("/api/v1/agent-admin/")) agentCalls.push(`${init.method ?? "GET"} ${path}`);
-    if (path.endsWith("/proposals/summary")) {
-      return summaryStatus === 200
-        ? new Response(JSON.stringify({ pending: 2, running: 0, paused: false, auto_unseen: 0 }), { status: 200 })
-        : new Response(JSON.stringify({ detail: "Not Found" }), { status: summaryStatus });
-    }
-    if (path.endsWith("/tokens")) return new Response("[]", { status: 200 });
-    if (path.includes("/proposals")) return new Response("[]", { status: 200 });
-    return new Response("{}", { status: 404 });
-  }));
-  beforeEach(() => { agentCalls.length = 0; setApiAccess(remoteOperator); });
+  // The server says two requests are waiting and an AI is connected: the header must still say nothing about it, and must not ask.
+  beforeEach(() => {
+    agentCalls.length = 0;
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit = {}) => {
+      const path = String(url).replace(/^https?:\/\/[^/]+/, "");
+      if (path.startsWith("/api/v1/agent-admin/")) agentCalls.push(`${init.method ?? "GET"} ${path}`);
+      if (path.endsWith("/proposals/summary")) return new Response(JSON.stringify({ pending: 2, running: 0, paused: false, auto_unseen: 1 }), { status: 200 });
+      if (path.endsWith("/tokens")) return new Response(JSON.stringify([{ id: 1, name: "Claude", scopes: ["propose"], created_at: 1, expires_at: null, revoked_at: null, last_used_at: null }]), { status: 200 });
+      return new Response("[]", { status: 200 });
+    }));
+  });
   afterEach(() => { setApiAccess(null); vi.unstubAllGlobals(); });
 
-  it("shows the chip to an Operator while the switch is on, and opens the inbox", async () => {
-    answer(200);
-    renderDashboard(loadedServiceState, { agentAccessEnabled: true, agentRemote: true, capabilities: remoteOperator.capabilities });
-    const chip = await screen.findByRole("button", { name: /AI requests · 2/ });
-    fireEvent.click(chip);
-    expect(await screen.findByTestId("phone-ai-access")).toHaveTextContent("Open StagePilot on your computer to change this.");
-    for (const call of agentCalls) expect(remoteAdminAllowed(call.split(" ")[0]!, call.split(" ")[1]!), call).toBe(true);
-  });
-
-  it("shows nothing when the one remote-allowed read answers 404 (the switch is off): the feature is off", async () => {
-    answer(404);
-    renderDashboard(loadedServiceState, { agentAccessEnabled: true, agentRemote: true, capabilities: remoteOperator.capabilities });
-    await waitFor(() => expect(agentCalls.some((c) => c.endsWith("/proposals/summary"))).toBe(true));
-    await new Promise((resolve) => setTimeout(resolve, 30));
+  it("a computer window with AI access on draws no AI requests button and never reads the waiting count", async () => {
+    renderDashboard(loadedServiceState, { agentAccessEnabled: true });
+    await new Promise((resolve) => setTimeout(resolve, 60));
     expect(screen.queryByRole("button", { name: /AI requests/ })).not.toBeInTheDocument();
-    for (const call of agentCalls) expect(remoteAdminAllowed(call.split(" ")[0]!, call.split(" ")[1]!), call).toBe(true);
+    expect(document.body.textContent).not.toMatch(/AI requests|requests waiting|ran by itself/i);
+    expect(document.querySelector(".app-ai-requests, [data-ai-chip]")).toBeNull();
+    expect(agentCalls).toEqual([]);
   });
 
-  it("a Viewer sees nothing new and nothing is asked", async () => {
-    answer(200);
-    renderDashboard(loadedServiceState, { agentAccessEnabled: false, agentRemote: true, capabilities: { canRead: true, canOperate: false, canConfigure: false, canActivateServices: false } });
-    await new Promise((resolve) => setTimeout(resolve, 50));
+  it("the Backend configuration draws Model context protocol access only when the window may (a computer window with AI access on)", async () => {
+    const open = async () => { fireEvent.click(document.querySelector<HTMLElement>('[aria-controls="backend-configuration"]')!); await screen.findByLabelText("Status"); };
+    renderDashboard(loadedServiceState, { agentAccessEnabled: true });
+    await open();
+    const line = await screen.findByTestId("connect-ai-line");
+    expect(within(line).getByText("Model context protocol access")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "MCP Preferences" })).toBeInTheDocument();
+    cleanup();
+    renderDashboard(loadedServiceState, { agentAccessEnabled: false });
+    await open();
+    expect(screen.queryByTestId("connect-ai-line")).not.toBeInTheDocument();
+  });
+
+  it("a signed-in phone Operator sees nothing new and nothing is asked", async () => {
+    setApiAccess(remoteOperator);
+    renderDashboard(loadedServiceState, { agentAccessEnabled: false, capabilities: remoteOperator.capabilities });
+    await new Promise((resolve) => setTimeout(resolve, 60));
     expect(screen.queryByRole("button", { name: /AI requests/ })).not.toBeInTheDocument();
     expect(agentCalls).toEqual([]);
   });

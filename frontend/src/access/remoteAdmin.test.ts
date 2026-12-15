@@ -20,7 +20,7 @@ describe("what a phone may ask the agent-admin routes for", () => {
   });
 
   it.each([
-    ["POST", "tokens"], ["GET", "audit?limit=50"], ["GET", "bridge.mjs"], ["GET", "oauth"], ["PUT", "oauth/switch"], ["PUT", "oauth/redirect-allow"],
+    ["POST", "revoke-all"], ["POST", "revoke-all"], ["POST", "tokens"], ["GET", "audit?limit=50"], ["GET", "bridge.mjs"], ["GET", "oauth"], ["PUT", "oauth/switch"], ["PUT", "oauth/redirect-allow"],
     ["GET", "habits"], ["DELETE", "habits"], ["PUT", "habits/learning"], ["GET", "preferences"], ["PUT", "preferences/notes"],
     ["GET", "routines"], ["POST", "routines"], ["POST", "routines/seen"], ["PUT", "routines/global"], ["PATCH", `routines/${ID}`],
     ["POST", `proposals/${ID}/delete`], ["DELETE", `proposals/${ID}`], ["GET", `proposals/${ID}/approve`], ["POST", "proposals/summary"],

@@ -1,18 +1,18 @@
 import { dateWords, timeWords } from "./lib/dateWords";
 
 /**
- * The "Connect an AI" prompt: one ready text the person pastes into their AI. It is built from constants and two checked values (the
+ * The "Model context protocol access" prompt: one ready text the person pastes into their AI. It is built from constants and two checked values (the
  * address and the access code), never from anything an app, a plan or a song sent. The access code goes into this text and from there
  * to the clipboard: it is never drawn, stored or logged by the page.
  */
 
-/** An access made by the prompt button lasts this long (the person can remove it sooner under Connected AIs). */
+/** An access made by the prompt button lasts this long (Revoke MCP Access ends it sooner). */
 export const PROMPT_ACCESS_DAYS = 90;
 /** The longest the prompt may be, so it pastes into any chat. */
 export const PROMPT_MAX_BYTES = 1536;
 
 export const REMOTE_OFF_NOTE = "Remote Access needs to be turned on to use this over the internet.";
-export const INTERNET_QUESTION = "This lets AI apps reach StagePilot over the internet. They can look and prepare setups; only you can approve. You can turn it off any time in Connect an AI.";
+export const INTERNET_QUESTION = "This lets AI apps reach StagePilot over the internet. They can look and prepare setups; only you can approve. Turning Remote Access off closes it again.";
 
 const ADDRESS = /^https?:\/\/[A-Za-z0-9.:[\]-]+\/mcp$/;
 // A StagePilot access code: the spa_ prefix and URL-safe letters, nothing that could change the shape of the prompt.
