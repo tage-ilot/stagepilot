@@ -135,6 +135,7 @@ pub(crate) fn routes() -> Router<Rt> {
         .route("/api/v1/agent-admin/proposals/{id}/reject", post(reject))
         .route("/api/v1/agent-admin/proposals/{id}/undo", post(undo))
         .route("/api/v1/agent-admin/pause", post(pause))
+        .route("/api/v1/agent-admin/revoke-all", post(revoke_all))
         .route(
             "/api/v1/agent-admin/habits",
             get(list_habits).delete(forget_all_habits),
@@ -914,6 +915,18 @@ async fn pause(State(rt): State<Rt>, request: Request) -> Result<Response, Failu
         kick(&rt);
     }
     Ok(Json(serde_json::json!({"paused": body.paused})).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RevokeAll {}
+
+/// "Revoke MCP Access": every access code and every web connection ends at once. Human credential only
+/// (the guard refuses an agent Bearer) and never on the phone's allow-list, so Remote Access answers 404.
+async fn revoke_all(State(rt): State<Rt>, request: Request) -> Result<Response, Failure> {
+    let _: RevokeAll = payload(request).await?;
+    let revoked = on_store(&rt, move |db| db.revoke_all(now()).map_err(|_| UNAVAILABLE)).await?;
+    Ok(Json(serde_json::json!({ "revoked": revoked })).into_response())
 }
 
 // ---- habits and preferences: what StagePilot has learned, and the person's control over it --------------

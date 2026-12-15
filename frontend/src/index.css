@@ -854,13 +854,6 @@ textarea:focus-visible {
   --page-w: calc(100vw - var(--scrollbar-w, 0px));
 }
 
-/* The requests button keeps its full label and target; on a phone it has its
-   own right-aligned row, leaving the logo and system pill unchanged. */
-@media (max-width: 479px) {
-  .app-header[data-ai-chip] { flex-wrap: wrap; }
-  .app-header[data-ai-chip] > .app-ai-requests { flex-basis: 100%; }
-}
-
 @media (min-width: 640px) {
   .app-header {
     --page-pad: 1.5rem;
@@ -880,7 +873,7 @@ textarea:focus-visible {
 /* Arriving from the loading screen (startup/logoLanding.ts): the header logo glides from the big loading position to its place, and
    everything else waits, then fades in (200ms). The attribute exists only during that moment. */
 .stagepilot-dashboard[data-landing="moving"] > :not(header),
-.stagepilot-dashboard[data-landing="moving"] :is(.app-header-status, .app-ai-requests) {
+.stagepilot-dashboard[data-landing="moving"] .app-header-status {
   opacity: 0;
   pointer-events: none;
 }
@@ -888,7 +881,7 @@ textarea:focus-visible {
 /* Hidden from the very first frame (no transition while moving), then it fades in once the logo has landed. */
 /* .panel-reveal is excluded: this rule (higher specificity) would replace its open/close animation with the 200ms fade. */
 .stagepilot-dashboard[data-landing="done"] > :not(header):not(.panel-reveal),
-.stagepilot-dashboard[data-landing="done"] :is(.app-header-status, .app-ai-requests) {
+.stagepilot-dashboard[data-landing="done"] .app-header-status {
   animation: landing-fade-in 200ms ease-out both;
 }
 
@@ -900,7 +893,7 @@ textarea:focus-visible {
 
 @media (prefers-reduced-motion: reduce) {
   .stagepilot-dashboard[data-landing="done"] > :not(header),
-  .stagepilot-dashboard[data-landing="done"] :is(.app-header-status, .app-ai-requests) {
+  .stagepilot-dashboard[data-landing="done"] .app-header-status {
     animation: none;
   }
 }

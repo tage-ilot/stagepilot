@@ -1392,6 +1392,51 @@ mod tests {
     }
 
     #[test]
+    fn revoke_all_ends_every_access_code_connection_refresh_family_and_unredeemed_code_in_one_step()
+    {
+        let db = store();
+        db.set_paused(true, 99).unwrap();
+        let manual = db.create("Mine", Scope::Propose, None, 100).ok().unwrap();
+        let expiring = db
+            .create("Short", Scope::Read, Some(100_000), 100)
+            .ok()
+            .unwrap();
+        let (c, first) = code(&db, 100);
+        let issued = db.oauth_exchange(&exchange(&c, &first), 110).unwrap();
+        // A second connection whose access token is long expired but whose grant still lives: it counts too.
+        let (c2, second) = code(&db, 100);
+        let lapsed = db.oauth_exchange(&exchange(&c2, &second), 110).unwrap();
+        let now = 110 + ACCESS_SECONDS + 5;
+        // A yes that was never exchanged (and has not lapsed): it could still mint a new connection.
+        let (c3, waiting) = code(&db, now - 1);
+        assert!(db.verify(&manual.secret, now).unwrap().is_some());
+        assert!(db.verify(&issued.access_token, now).unwrap().is_none());
+        assert!(db.verify(&lapsed.access_token, now).unwrap().is_none());
+        assert_eq!(db.revoke_all(now).unwrap(), 4);
+        for secret in [&manual.secret, &expiring.secret, &issued.access_token] {
+            assert!(db.verify(secret, 111).unwrap().is_none());
+        }
+        for (client, refresh) in [(&c, &issued.refresh_token), (&c2, &lapsed.refresh_token)] {
+            assert_eq!(
+                db.oauth_refresh(refresh, &client.client_id, now + 1)
+                    .unwrap_err(),
+                TokenError::InvalidGrant
+            );
+        }
+        assert_eq!(
+            db.oauth_exchange(&exchange(&c3, &waiting), now + 1)
+                .unwrap_err(),
+            TokenError::InvalidGrant
+        );
+        assert!(db.list(now).unwrap().iter().all(|t| t.revoked_at.is_some()));
+        assert!(db.paused().unwrap(), "the paused flag is not touched");
+        let audit = db.audit(now + 2, 10).unwrap();
+        assert_eq!(audit.iter().filter(|a| a.tool == "revoke_all").count(), 1);
+        // Nothing left: zero, and a second audit row.
+        assert_eq!(db.revoke_all(now + 3).unwrap(), 0);
+    }
+
+    #[test]
     fn decisions_are_once_bounded_and_never_escalate() {
         let db = store();
         let c = client(&db, 100);

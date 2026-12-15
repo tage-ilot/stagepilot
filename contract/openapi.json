@@ -7328,6 +7328,56 @@
     }
    }
   },
+  "/api/v1/agent-admin/revoke-all": {
+   "post": {
+    "operationId": "revokeAllAgentAccess",
+    "summary": "Revoke MCP Access: end every AI's access at once (human only)",
+    "description": "In one step every access code and every web connection (its grant and its whole refresh family) stops working, and one audit row records it. Unredeemed authorization codes are burned. The paused flag, the habit journal, routines and requests are not touched. An agent Bearer is refused, and Remote Access never reaches this path.",
+    "security": [
+     {
+      "DashboardPinSession": []
+     },
+     {
+      "DesktopLaunchCredential": []
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "additionalProperties": false
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "How many accesses were ended (0 when nothing was connected).",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "revoked"
+         ],
+         "properties": {
+          "revoked": {
+           "type": "integer",
+           "minimum": 0
+          }
+         }
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
   "/.well-known/oauth-protected-resource": {
    "get": {
     "operationId": "oauthProtectedResource",

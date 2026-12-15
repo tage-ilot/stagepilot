@@ -249,6 +249,38 @@ impl Store {
         tx.commit()?;
         Ok(changed)
     }
+
+    /// The person's one cut-off: in ONE transaction every access code, every web connection's grant and its whole
+    /// refresh family end, and one audit row says so. A connection nobody has used lately counts too (its access
+    /// token is short-lived, its grant is not). Unredeemed authorization codes are burned: they could still mint
+    /// a new connection. The paused flag, the journal, routines and proposals are not touched. Returns how many
+    /// accesses were ended.
+    pub fn revoke_all(&self, now: i64) -> rusqlite::Result<i64> {
+        let mut db = self.db();
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let ended: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM tokens t WHERE t.revoked_at IS NULL AND ((t.expires_at IS NULL OR t.expires_at > ?1)
+               OR EXISTS (SELECT 1 FROM oauth_grants g WHERE g.id=t.grant_id AND g.revoked_at IS NULL AND g.expires_at > ?1))",
+            [now],
+            |r| r.get(0),
+        )?;
+        tx.execute(
+            "UPDATE tokens SET revoked_at=?1 WHERE revoked_at IS NULL",
+            [now],
+        )?;
+        tx.execute(
+            "UPDATE oauth_grants SET revoked_at=?1 WHERE revoked_at IS NULL",
+            [now],
+        )?;
+        tx.execute("DELETE FROM oauth_refresh", [])?;
+        tx.execute("DELETE FROM oauth_codes WHERE used_at IS NULL", [])?;
+        tx.execute(
+            "INSERT INTO audit(ts,token_id,tool,ok,status,bytes) VALUES (?1,NULL,'revoke_all',1,200,0)",
+            [now],
+        )?;
+        tx.commit()?;
+        Ok(ended)
+    }
 }
 
 #[cfg(test)]

@@ -109,6 +109,25 @@ def proposals(cookie):
     call("DELETE", f"{ADMIN}/tokens/{created['id']}", 204, cookie=cookie)
 
 
+def revoke_all(cookie):
+    """Revoke MCP Access: a person ends every AI's access in one step; an AI can never do it."""
+    first, _ = call("POST", f"{ADMIN}/tokens", 201, body={"name": "Cut off A", "scope": "propose"}, cookie=cookie)
+    second, _ = call("POST", f"{ADMIN}/tokens", 201, body={"name": "Cut off B", "scope": "read"}, cookie=cookie)
+    for bearer in (first["secret"], second["secret"]):
+        call("GET", f"{AGENT}/tools", 200, auth=bearer)
+        call("POST", f"{ADMIN}/revoke-all", 401, auth=bearer, cookie=cookie, body={})
+        call("POST", f"{ADMIN}/revoke-all", 401, auth=bearer, body={})
+    call("POST", f"{ADMIN}/revoke-all", 401, body={})
+    call("GET", f"{AGENT}/tools", 200, auth=first["secret"])
+    done, _ = call("POST", f"{ADMIN}/revoke-all", 200, cookie=cookie, body={})
+    assert done == {"revoked": 2}, done
+    for bearer in (first["secret"], second["secret"]):
+        call("GET", f"{AGENT}/tools", 401, auth=bearer)
+        call("POST", "/mcp", 401, auth=bearer, body={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
+    again, _ = call("POST", f"{ADMIN}/revoke-all", 200, cookie=cookie, body={})
+    assert again == {"revoked": 0}, again
+
+
 def routines(cookie, secret, pid, loaded):
     """A routine is saved by a person from a finished request; an AI can only look and ask for one run."""
     zero = "0" * 32
@@ -146,7 +165,7 @@ def main():
         f"{ADMIN}/bridge.mjs": {"get"},
         f"{ADMIN}/proposals": {"get"}, f"{ADMIN}/proposals/summary": {"get"}, f"{ADMIN}/proposals/{{id}}": {"get"},
         f"{ADMIN}/proposals/{{id}}/approve": {"post"}, f"{ADMIN}/proposals/{{id}}/reject": {"post"},
-        f"{ADMIN}/proposals/{{id}}/undo": {"post"}, f"{ADMIN}/pause": {"post"},
+        f"{ADMIN}/proposals/{{id}}/undo": {"post"}, f"{ADMIN}/pause": {"post"}, f"{ADMIN}/revoke-all": {"post"},
         f"{ADMIN}/habits": {"get", "delete"}, f"{ADMIN}/habits/learning": {"put"}, f"{ADMIN}/habits/{{id}}": {"delete"},
         f"{ADMIN}/preferences": {"get"}, f"{ADMIN}/preferences/{{key}}": {"put", "delete"},
         f"{ADMIN}/routines": {"get", "post"}, f"{ADMIN}/routines/global": {"put"}, f"{ADMIN}/routines/seen": {"post"},
@@ -203,6 +222,7 @@ def main():
     call("DELETE", f"{ADMIN}/tokens/{created['id']}", 204, cookie=cookie)
     call("GET", f"{AGENT}/whoami", 401, auth=secret)
     proposals(cookie)
+    revoke_all(cookie)
     print(f"agent: {COUNT} HTTP checks passed")
 
 
