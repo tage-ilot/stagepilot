@@ -1,5 +1,11 @@
 /** What the page already knows about Remote Access: whether it is on and the public address people reach it by. */
-export interface RemoteFacts { on: boolean; url: string | null; temporary?: boolean }
+export interface RemoteFacts {
+  on: boolean;
+  url: string | null;
+  temporary?: boolean;
+  /** False until the page has had its first answer about Remote Access: the prompt row says nothing about it before then. Default true. */
+  known?: boolean;
+}
 
 export const MAX_EXTRA_RETURN_ADDRESSES = 5;
 

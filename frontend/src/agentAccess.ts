@@ -176,3 +176,5 @@ export const RUN_WORDS: Record<AgentRunResult, { mark: string; words: string }> 
   withdrawn: { mark: "–", words: "Withdrawn" },
 };
 export const runWords = (result: string) => Object.hasOwn(RUN_WORDS, result) ? RUN_WORDS[result as AgentRunResult] : RUN_WORDS.waiting;
+
+export const accessWords = { read: "Can look at StagePilot", propose: "Can look and prepare setups for me to approve" };

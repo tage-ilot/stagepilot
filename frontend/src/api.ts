@@ -197,8 +197,8 @@ const proposalPath = (id: string) => `proposals/${encodeURIComponent(id)}`;
 
 export const agentAdmin = {
   tokens: (signal?: AbortSignal) => requestJson<AgentToken[]>(AGENT_ADMIN + "tokens", { signal }),
-  create: (name: string, scope: AgentScope, remoteOk = false) =>
-    agentPost<AgentToken & { secret: string }>("tokens", remoteOk ? { name, scope, remote_ok: true } : { name, scope }),
+  create: (name: string, scope: AgentScope, remoteOk = false, expiresAt?: number) =>
+    agentPost<AgentToken & { secret: string }>("tokens", { name, scope, ...(remoteOk ? { remote_ok: true } : {}), ...(expiresAt === undefined ? {} : { expires_at: expiresAt }) }),
   revoke: (id: number) => requestJson<void>(AGENT_ADMIN + `tokens/${id}`, { method: "DELETE" }),
   audit: (signal?: AbortSignal) => requestJson<AgentAudit[]>(AGENT_ADMIN + "audit?limit=50", { signal }),
   summary: (signal?: AbortSignal) => requestJson<AgentSummary>(AGENT_ADMIN + "proposals/summary", { signal }),

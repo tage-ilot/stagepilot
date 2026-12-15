@@ -86,4 +86,17 @@ describe("desktop agent admin credential", () => {
     // Never through the agent bearer routes: every one is under agent-admin.
     for (const [url] of fetch.mock.calls) expect(new URL(url).pathname).toMatch(/^\/api\/v1\/agent-admin\/routines/);
   });
+
+  it("creates an access with a name, scope and optionally the internet mark and an expiry, and sends nothing it was not given", async () => {
+    const { agentAdmin, fetch } = await setup(false);
+    await agentAdmin.create("Laptop", "propose");
+    await agentAdmin.create("Phone prompt", "propose", true, 1_900_000_000);
+    await agentAdmin.create("Laptop 2", "read", false, 1_900_000_001);
+    const bodies = fetch.mock.calls.map(([, init]) => init.body);
+    expect(bodies).toEqual([
+      JSON.stringify({ name: "Laptop", scope: "propose" }),
+      JSON.stringify({ name: "Phone prompt", scope: "propose", remote_ok: true, expires_at: 1_900_000_000 }),
+      JSON.stringify({ name: "Laptop 2", scope: "read", expires_at: 1_900_000_001 }),
+    ]);
+  });
 });
