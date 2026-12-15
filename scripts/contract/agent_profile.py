@@ -121,9 +121,12 @@ def revoke_all(cookie):
     call("GET", f"{AGENT}/tools", 200, auth=first["secret"])
     done, _ = call("POST", f"{ADMIN}/revoke-all", 200, cookie=cookie, body={})
     assert done == {"revoked": 2}, done
-    for bearer in (first["secret"], second["secret"]):
-        call("GET", f"{AGENT}/tools", 401, auth=bearer)
-        call("POST", "/mcp", 401, auth=bearer, body={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
+    # Each refused bearer counts against the per-address failure budget (5 a minute) that the SDK client after this
+    # profile shares, so only two are replayed over HTTP; the list shows that every access is ended.
+    call("GET", f"{AGENT}/tools", 401, auth=first["secret"])
+    call("POST", "/mcp", 401, auth=second["secret"], body={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
+    listed, _ = call("GET", f"{ADMIN}/tokens", 200, cookie=cookie)
+    assert listed and all(row["revoked_at"] is not None for row in listed), listed
     again, _ = call("POST", f"{ADMIN}/revoke-all", 200, cookie=cookie, body={})
     assert again == {"revoked": 0}, again
 
