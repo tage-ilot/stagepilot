@@ -798,7 +798,7 @@ async fn an_unfinished_request_body_expires_with_a_json_error() {
     assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
 }
 
-const READS: [&str; 18] = [
+const READS: [&str; 27] = [
     "find_propresenter_songs",
     "get_planning_center_lengths_status",
     "list_capabilities",
@@ -817,6 +817,15 @@ const READS: [&str; 18] = [
     "suggest_setup",
     "list_preferences",
     "list_routines",
+    "get_planning_center_plan_details",
+    "get_planning_center_team",
+    "get_planning_center_song",
+    "list_playback_library_setlists",
+    "get_playback_library_setlist",
+    "list_playback_library_songs",
+    "get_playback_library_song",
+    "get_playback_library_access",
+    "get_connection_details",
 ];
 
 async fn read_every_tool(
@@ -834,12 +843,18 @@ async fn read_every_tool(
         assert!(READS.contains(&name));
         assert_eq!(spec["risk"], "read");
         assert_eq!(spec["input_schema"]["type"], "object");
-        let out = if name == "find_propresenter_songs" {
+        let arguments = match name {
+            "find_propresenter_songs" => Some(json!({"titles":["Battle Belongs"]})),
+            "get_playback_library_setlist" | "get_playback_library_song" => Some(json!({"id":1})),
+            "get_planning_center_song" => Some(json!({"song_id":"1"})),
+            _ => None,
+        };
+        let out = if let Some(arguments) = arguments {
             send(
                 app,
                 "POST",
                 &format!("{TOOLS}/{name}"),
-                Some(json!({"arguments":{"titles":["Battle Belongs"]}})),
+                Some(json!({ "arguments": arguments })),
                 LOCAL,
                 &[("authorization", bearer)],
             )
@@ -928,6 +943,13 @@ async fn fresh_connections_report_not_configured_and_demo_serves_plan_data() {
             .len()
             > 1
     );
+    // The whole plan from the demo plan (no real Planning Center is asked), and no team.
+    assert_eq!(reads["get_planning_center_plan_details"]["source"], "demo");
+    assert_eq!(
+        reads["get_planning_center_plan_details"]["items"][0]["title"],
+        "Battle Belongs"
+    );
+    assert_eq!(reads["get_planning_center_team"]["members"], json!([]));
     assert_eq!(reads["get_settings_summary"]["service_source"], "demo");
     assert!(!reads["get_recent_events"]["events"]
         .as_array()
@@ -975,6 +997,9 @@ async fn every_read_projection_excludes_the_credential_canaries_in_configured_de
         .route("/v1/playlists",get(|| async { Json(json!([{"id":{"uuid":"fixture-playlist","name":"Sunday Set"}, "unused":ACCESS}])) }))
         .route("/v1/playlist/{id}",get(|| async { Json(json!({"items":[{"type":"header","id":{"name":"Worship"}}]})) }))
         .route("/health",get(|| async { Json(json!({"ok":true,"version":stagepilot_playback::helper_assets::BUNDLED_HELPER_VERSION,"database":"ok", "detail":ACCESS,"songs":1,"setlists":1})) }))
+        .route("/setlists",get(|| async { Json(json!({"setlists":[{"setlist_id":1,"title":"Fixture library set","performance_date":"2026-12-20","songs":1,"unused":ACCESS}]})) }))
+        .route("/songs/{id}",get(|| async { Json(json!({"setlist_song_id":11,"content_id":42,"title":"Battle Belongs","artist":"Fixture Artist","key":"G","bpm":72.0,
+            "arrangement_detail":{"title":"Default","sections":[{"name":"Verse","performed_start":0.0,"performed_end":30.0}]},"private_note":ACCESS})) }))
         .route("/setlists/{date}",get(|axum::extract::Path(date):axum::extract::Path<String>| async move { Json(json!({"setlist_id":1,"title":"Fixture library set","performance_date":date,
             "items":[{"setlist_song_id":11,"content_id":42,"order":1,"title":"Battle Belongs","length_s":281.0}]})) }))
         .fallback(|| async { (StatusCode::NOT_FOUND, Json(json!({"private_error":REFRESH}))).into_response() });
@@ -1095,6 +1120,28 @@ async fn every_read_projection_excludes_the_credential_canaries_in_configured_de
         reads["get_playback_library_plan"]["setlist"]["title"],
         "Fixture library set"
     );
+    // Every connection's own details: set up, where it is, and credentials only as set or not set.
+    let connections = reads["get_connection_details"]["connections"]
+        .as_array()
+        .unwrap();
+    let detail = |name: &str| connections.iter().find(|c| c["name"] == name).unwrap();
+    for name in [
+        "propresenter",
+        "auto_presenter",
+        "lights",
+        "midi",
+        "playback_library",
+    ] {
+        assert_eq!(detail(name)["configured"], true, "{name}");
+    }
+    assert_eq!(detail("propresenter")["host"], "127.0.0.1");
+    assert_eq!(detail("propresenter")["port"], address.port());
+    assert_eq!(
+        detail("playback_library")["saved_access"]["link_key"],
+        "set"
+    );
+    assert_eq!(detail("dashboard_access")["saved_access"]["pin"], "set");
+    assert_eq!(detail("remote_access")["configured"], false);
     assert_eq!(reads["get_auto_presenter_status"]["state"], "idle");
     assert_eq!(
         reads["get_midi_status"]["selected_input"],
@@ -1249,6 +1296,19 @@ async fn mcp_session(
                 .collect();
             keys.sort();
             assert_eq!(keys, ["date", "plan_id"]);
+        } else if [
+            "get_planning_center_plan_details",
+            "get_planning_center_team",
+            "get_planning_center_song",
+            "get_playback_library_setlist",
+            "list_playback_library_songs",
+            "get_playback_library_song",
+            "get_connection_details",
+        ]
+        .contains(&name)
+        {
+            // These take arguments; their schemas refuse anything else.
+            assert_eq!(spec["inputSchema"]["additionalProperties"], false);
         } else {
             assert_eq!(
                 spec["inputSchema"],
@@ -1260,10 +1320,15 @@ async fn mcp_session(
         assert_eq!(hints["readOnlyHint"], true);
         assert_eq!(hints["destructiveHint"], false);
         assert_eq!(hints["openWorldHint"], false);
-        let params = if name == "find_propresenter_songs" {
-            json!({"name":name,"arguments":{"titles":["Battle Belongs"]}})
-        } else {
-            json!({"name":name})
+        let params = match name {
+            "find_propresenter_songs" => {
+                json!({"name":name,"arguments":{"titles":["Battle Belongs"]}})
+            }
+            "get_playback_library_setlist" | "get_playback_library_song" => {
+                json!({"name":name,"arguments":{"id":1}})
+            }
+            "get_planning_center_song" => json!({"name":name,"arguments":{"song_id":"1"}}),
+            _ => json!({"name":name}),
         };
         let output = client.call("tools/call", params).await;
         let items = output["content"].as_array().unwrap();
@@ -1302,7 +1367,7 @@ async fn mcp_session(
         assert_eq!(content["mimeType"], mime);
         let text = content["text"].as_str().unwrap();
         if tool.is_empty() {
-            assert!(text.contains(instructions) && text.contains("instructions v7"));
+            assert!(text.contains(instructions) && text.contains("instructions v8"));
         } else if tool == "get_overview" {
             let data: Value = serde_json::from_str(text).unwrap();
             assert_eq!(
