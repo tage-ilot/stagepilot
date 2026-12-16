@@ -534,6 +534,33 @@ async fn a_refused_playlist_write_is_reported_and_the_files_stay_for_a_person_to
     assert!(w.files().contains(&format!("{NAME}.pro")));
 }
 
+#[tokio::test]
+async fn a_presentation_that_propresenter_has_not_opened_yet_is_not_put_into_the_playlist() {
+    let w = world().await;
+    let before = w.api.stored(&w.playlist);
+    // ProPresenter lists the new file but has not opened it: a playlist that held it would be refused as a whole.
+    w.api.unopen("Verses", "John 3.16-18 (NIV)");
+    let (_, view) = w
+        .run(
+            VERSES,
+            json!({"references": ["John 3:16-18"], "playlist_id": w.playlist}),
+        )
+        .await;
+    assert_eq!(view["status"], "failed", "{view}");
+    let result = &view["steps"][0]["result"];
+    assert!(
+        result["playlist"]["not_added"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("has not opened it yet"),
+        "{result}"
+    );
+    assert!(w.api.puts().is_empty(), "the playlist was written");
+    assert_eq!(w.api.stored(&w.playlist), before);
+    assert_eq!(result["imports"][0]["status"], "created");
+    assert!(w.files().contains(&format!("{NAME}.pro")));
+}
+
 // ---- not set up, and input checks ------------------------------------------------------------------------------
 
 #[tokio::test]
