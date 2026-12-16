@@ -4,6 +4,7 @@
 //! caller builds a client against the default base URL.
 
 pub mod client;
+pub mod details;
 pub mod errors;
 pub mod lengths;
 pub mod models;

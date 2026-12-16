@@ -6,6 +6,7 @@ use crate::{
     agent_habits::Source,
     agent_lengths,
     agent_tools::{library_configured, pp_configured, NO_LIBRARY, NO_PCO, NO_PP},
+    agent_versevision, agent_versevision_media,
     app::{apply_settings, run_action},
     pco_routes::{change_selection, picker_plugin},
     playback_library::{choose_setlist_for, effective_settings},
@@ -18,7 +19,7 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use stagepilot_agent::{
     engine::{BoxFuture, Job, JobPoll, Planned, SetupSteps, StepError, StepOutcome},
-    proposals::Preview,
+    proposals::{Preview, RunStep},
 };
 use stagepilot_core::{
     config::ServiceSource, events::ActionName, service_pin::PICKER_PAST_DAYS, state::TimerStatus,
@@ -32,6 +33,9 @@ pub const AUTO_PRESENTER: &str = "set_auto_presenter";
 pub const CHOOSE_SETLIST: &str = "choose_playback_setlist";
 pub const ADD_SONGS: &str = "add_songs_to_propresenter_playlist";
 pub const UPDATE_LENGTHS: &str = "update_planning_center_song_lengths";
+pub const IMPORT_VERSES: &str = agent_versevision::IMPORT_VERSES;
+pub const IMPORT_POINTS: &str = agent_versevision::IMPORT_POINTS;
+pub const IMPORT_MEDIA: &str = agent_versevision_media::IMPORT_MEDIA;
 pub const TOOLS: &[&str] = &[
     SELECT_PLAN,
     RELOAD_PLAN,
@@ -39,6 +43,9 @@ pub const TOOLS: &[&str] = &[
     CHOOSE_SETLIST,
     ADD_SONGS,
     UPDATE_LENGTHS,
+    IMPORT_VERSES,
+    IMPORT_POINTS,
+    IMPORT_MEDIA,
 ];
 
 /// Warnings a step's check always carries and that are no news (the second only when the screen
@@ -450,6 +457,8 @@ impl SetupSteps for RuntimeSteps {
                     Map::from_iter([("category_id".into(), json!(id))])
                 }));
             }
+            IMPORT_VERSES | IMPORT_POINTS => return agent_versevision::prepare(tool, args),
+            IMPORT_MEDIA => return agent_versevision_media::prepare(args),
             _ => return err("That is not a setup step."),
         };
         Ok(value.as_object().cloned().unwrap_or_default())
@@ -482,6 +491,10 @@ impl SetupSteps for RuntimeSteps {
                 }
                 ADD_SONGS => propresenter_add_songs::agent_add_preview(&self.0, args).await,
                 UPDATE_LENGTHS => agent_lengths::preview(&self.0, args).await,
+                IMPORT_VERSES | IMPORT_POINTS => {
+                    agent_versevision::preview(&self.0, tool, args).await
+                }
+                IMPORT_MEDIA => agent_versevision_media::preview(&self.0, args).await,
                 _ => err("That is not a setup step."),
             }
         })
@@ -558,9 +571,33 @@ impl SetupSteps for RuntimeSteps {
                 }
                 ADD_SONGS => propresenter_add_songs::agent_add_start(rt, args, preview, run).await,
                 UPDATE_LENGTHS => agent_lengths::execute(rt, args, preview).await,
+                IMPORT_VERSES | IMPORT_POINTS => {
+                    agent_versevision::start(rt, tool, args, preview, run).await
+                }
+                IMPORT_MEDIA => agent_versevision_media::start(rt, args, preview, run).await,
                 _ => err("That is not a setup step."),
             }
         })
+    }
+
+    fn job_timing(&self, tool: &str) -> (std::time::Duration, std::time::Duration) {
+        if tool == IMPORT_MEDIA {
+            // Copying big files and converting a movie can take a long time.
+            (
+                std::time::Duration::from_secs(1),
+                std::time::Duration::from_secs(45 * 60),
+            )
+        } else if tool == IMPORT_VERSES || tool == IMPORT_POINTS {
+            (
+                std::time::Duration::from_secs(1),
+                std::time::Duration::from_secs(10 * 60),
+            )
+        } else {
+            (
+                std::time::Duration::from_secs(2),
+                std::time::Duration::from_secs(20 * 60),
+            )
+        }
     }
 
     fn web_apps_allowed(&self) -> bool {
@@ -574,6 +611,7 @@ impl SetupSteps for RuntimeSteps {
         match tool {
             ADD_SONGS => propresenter_add_songs::AGENT_PLAN_CHANGED,
             UPDATE_LENGTHS => agent_lengths::CHANGED,
+            IMPORT_VERSES | IMPORT_POINTS | IMPORT_MEDIA => agent_versevision::CHANGED,
             _ => stagepilot_agent::proposals::STALE_MESSAGE,
         }
     }
@@ -582,9 +620,15 @@ impl SetupSteps for RuntimeSteps {
         Box::pin(async move {
             if tool == ADD_SONGS {
                 propresenter_add_songs::agent_add_poll(&self.0, &job.id)
+            } else if tool == IMPORT_VERSES || tool == IMPORT_POINTS || tool == IMPORT_MEDIA {
+                agent_versevision::poll(&self.0, &job.id)
             } else {
                 JobPoll::Failed(json!({"message": "This step has no background job."}))
             }
         })
+    }
+
+    fn ended<'a>(&'a self, steps: &'a [RunStep]) -> BoxFuture<'a, ()> {
+        Box::pin(agent_versevision_media::ended(&self.0, steps))
     }
 }

@@ -5429,7 +5429,7 @@
         "properties": {
          "arguments": {
           "type": "object",
-          "description": "find_propresenter_songs takes a list of 1 to 25 titles; other read tools take no arguments. propose_setup, get_proposal, list_proposals and cancel_proposal (propose tokens only) take the arguments in their input_schema; refused arguments answer 400, or 422 with a reason for a refused proposal."
+          "description": "find_propresenter_songs takes a list of 1 to 25 titles; get_planning_center_plan_details, get_planning_center_team, get_planning_center_song, get_playback_library_setlist, list_playback_library_songs, get_playback_library_song, get_connection_details and list_versevision_imports take the arguments in their input_schema; other read tools take no arguments. propose_setup, get_proposal, list_proposals and cancel_proposal (propose tokens only) take the arguments in their input_schema; refused arguments answer 400, or 422 with a reason for a refused proposal."
          }
         },
         "additionalProperties": false
@@ -5470,6 +5470,101 @@
        "application/json": {
         "schema": {
          "$ref": "#/components/schemas/AgentIdentity"
+        }
+       }
+      }
+     },
+     "default": {
+      "$ref": "#/components/responses/AgentError"
+     }
+    }
+   }
+  },
+  "/api/v1/agent/uploads": {
+   "put": {
+    "operationId": "agentUploadMedia",
+    "summary": "Upload one picture, video or plain-text notes file for VerseVision (propose scope; Allow MCP actions on)",
+    "description": "The whole file is the body (at most 100 MB); `name` is a plain file name. The file is judged by its content: pictures (PNG, JPEG, GIF, BMP, TIFF), videos (MP4, M4V, MOV) and plain-text notes only; zip files, folders, PDF and Word files and web pages are refused. Staged in an owner-only folder, never readable back, deleted after 24 hours or when the access is revoked. While Allow MCP actions is off it answers 200 with mcp_actions \"off\" and stores nothing. Never served through Remote Access.",
+    "security": [
+     {
+      "AgentBearer": []
+     }
+    ],
+    "parameters": [
+     {
+      "name": "name",
+      "in": "query",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "maxLength": 200
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/octet-stream": {
+       "schema": {
+        "type": "string",
+        "format": "binary"
+       }
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "Staged.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "upload_id",
+          "name",
+          "kind",
+          "bytes",
+          "sha256"
+         ],
+         "properties": {
+          "upload_id": {
+           "type": "string",
+           "pattern": "^[0-9a-f]{32}$"
+          },
+          "name": {
+           "type": "string"
+          },
+          "kind": {
+           "type": "string",
+           "enum": [
+            "picture",
+            "video",
+            "notes"
+           ]
+          },
+          "bytes": {
+           "type": "integer"
+          },
+          "size": {
+           "type": "string"
+          },
+          "sha256": {
+           "type": "string"
+          },
+          "expires_in_minutes": {
+           "type": "integer"
+          }
+         }
+        }
+       }
+      }
+     },
+     "200": {
+      "description": "Allow MCP actions is off (or AI actions are paused); nothing was stored.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
         }
        }
       }

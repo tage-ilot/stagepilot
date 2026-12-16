@@ -198,7 +198,7 @@ impl AddSongsService {
         self.plan.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
-    fn api_for(&self, rt: &Runtime) -> Arc<dyn ProPresenterApi> {
+    pub(crate) fn api_for(&self, rt: &Runtime) -> Arc<dyn ProPresenterApi> {
         if let Some(api) = self.api.lock().unwrap_or_else(|p| p.into_inner()).clone() {
             return api;
         }
@@ -386,7 +386,7 @@ fn render_job(job: &Job) -> Value {
 // ---- guards -----------------------------------------------------------------------------------------------------------
 
 /// A song is playing: Playback says so, or StagePilot's own countdown runs.
-fn song_is_playing(rt: &Runtime) -> bool {
+pub(crate) fn song_is_playing(rt: &Runtime) -> bool {
     rt.playback
         .status()
         .heartbeat
@@ -394,7 +394,8 @@ fn song_is_playing(rt: &Runtime) -> bool {
         || rt.store.snapshot().timer.status == TimerStatus::Running
 }
 
-const PLAYING_WORDS: &str = "A song is playing. Wait until it has ended, then try again.";
+pub(crate) const PLAYING_WORDS: &str =
+    "A song is playing. Wait until it has ended, then try again.";
 
 /// For a job an AI's request started: the owner's cut-off, read again every time the job asks its guard (before
 /// each song, before the playlist is written, before each screen click). Revoke MCP Access, a switch the request
@@ -406,7 +407,14 @@ pub(crate) struct AgentGate {
 }
 
 impl AgentGate {
-    fn check(&self) -> Result<(), String> {
+    pub(crate) fn new(rt: &Rt, run: &str) -> Self {
+        Self {
+            rt: rt.clone(),
+            run: run.to_string(),
+        }
+    }
+
+    pub(crate) fn check(&self) -> Result<(), String> {
         // Fail closed: if the agent store cannot be read, nothing more is added on an AI's behalf.
         let unavailable = || "Agent Access is unavailable.".to_string();
         let store = self.rt.agent.store().map_err(|_| unavailable())?;

@@ -1057,6 +1057,16 @@ impl Store {
         stop_reason_in(&self.db(), id)
     }
 
+    /// Which access (token id) made this request; `None` when there is no such request.
+    pub fn proposal_token(&self, id: &str) -> rusqlite::Result<Option<i64>> {
+        self.db()
+            .query_row("SELECT token_id FROM proposals WHERE id=?1", [id], |r| {
+                r.get::<_, Option<i64>>(0)
+            })
+            .optional()
+            .map(Option::flatten)
+    }
+
     /// Was this request made by a web AI app's connection (an OAuth grant)?
     pub fn via_web_app(&self, id: &str) -> rusqlite::Result<bool> {
         via_web_app_in(&self.db(), id)

@@ -47,11 +47,12 @@ try {
   assert.equal(transport.sessionId, undefined);
   await client.ping();
   const { tools } = await client.listTools();
-  assert.equal(tools.length, 18);
+  assert.equal(tools.length, 29);
   for (const tool of tools) {
     assert.equal(tool.annotations.readOnlyHint, true);
     assert.equal(tool.annotations.destructiveHint, false);
-    const args = tool.name === 'find_propresenter_songs' ? { titles: ['Battle Belongs'] } : {};
+    const args = { find_propresenter_songs: { titles: ['Battle Belongs'] }, get_playback_library_setlist: { id: 1 },
+      get_playback_library_song: { id: 1 }, get_planning_center_song: { song_id: '1' } }[tool.name] ?? {};
     const result = await client.callTool({ name: tool.name, arguments: args });
     if (tool.name === 'find_propresenter_songs') {
       assert.equal(result.isError, false);
@@ -97,7 +98,7 @@ try {
     env: { STAGEPILOT_TOKEN: secret, STAGEPILOT_URL: base.origin },
     stderr: 'pipe',
   }));
-  assert.equal((await stdio.listTools()).tools.length, 18);
+  assert.equal((await stdio.listTools()).tools.length, 29);
   const stdioPlan = await stdio.callTool({ name: 'get_service_plan', arguments: {} });
   assert.deepEqual(stdioPlan.structuredContent.songs[0].title, 'Battle Belongs');
   assert.ok(!JSON.stringify(stdioPlan).includes(secret));

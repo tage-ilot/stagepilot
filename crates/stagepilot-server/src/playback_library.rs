@@ -1050,6 +1050,26 @@ impl PlaybackLibrary {
         }
     }
 
+    /// One signed GET for an AI tool: asked only while the Library Link is paired and ready, and
+    /// otherwise the plain sentence the Playback section shows. Read-only by construction (the
+    /// only verb here is GET); the answer is not kept, the tool decides what to remember.
+    pub(crate) async fn agent_get(
+        &self,
+        settings: &PlaybackLibrarySettings,
+        path: &str,
+    ) -> Result<(u16, Value), String> {
+        let status = self.status(settings, false).await;
+        if !status.active || status.state != LibraryState::Ready {
+            return Err(status.message);
+        }
+        let Some(base) = base_url(&settings.address) else {
+            return Err(NO_ADDRESS.to_string());
+        };
+        self.get(&base, path, BODY_CAP)
+            .await
+            .map_err(|failure| failure.words())
+    }
+
     /// What the window is told when the library cannot feed anything: the Library Link's state and its
     /// plain sentence, and no library data. Only `unreachable` is a problem (a helper that was in use and is
     /// silent now); every other state is quiet.

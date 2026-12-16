@@ -18,7 +18,7 @@ ADMIN = "/api/v1/agent-admin"
 COUNT = 0
 
 
-def call(method, path, expected, *, body=None, auth=None, cookie=None):
+def call(method, path, expected, *, body=None, auth=None, cookie=None, raw=None):
     global COUNT
     headers = {}
     if auth:
@@ -27,9 +27,11 @@ def call(method, path, expected, *, body=None, auth=None, cookie=None):
         headers["Cookie"] = cookie
     if body is not None:
         headers["Content-Type"] = "application/json"
+    if raw is not None:
+        headers["Content-Type"] = "application/octet-stream"
     req = urllib.request.Request(
         BASE + path, headers=headers, method=method,
-        data=None if body is None else json.dumps(body).encode(),
+        data=raw if raw is not None else (None if body is None else json.dumps(body).encode()),
     )
     try:
         result = OPENER.open(req, timeout=7)
@@ -67,7 +69,7 @@ def proposals(cookie):
     created, _ = call("POST", f"{ADMIN}/tokens", 201, body={"name": "Proposer", "scope": "propose"}, cookie=cookie)
     secret = created["secret"]
     names = {t["name"] for t in call("GET", f"{AGENT}/tools", 200, auth=secret)[0]}
-    assert {"propose_setup", "get_proposal", "list_proposals", "cancel_proposal", "find_propresenter_songs", "get_planning_center_lengths_status"} <= names and len(names) == 24
+    assert {"propose_setup", "get_proposal", "list_proposals", "cancel_proposal", "find_propresenter_songs", "get_planning_center_lengths_status"} <= names and {"upload_media_chunk", "list_uploads", "delete_upload"} <= names and len(names) == 38
     reader, _ = call("POST", f"{ADMIN}/tokens", 201, body={"name": "Reader", "scope": "read"}, cookie=cookie)
     call("POST", f"{AGENT}/tools/propose_setup", 403, auth=reader["secret"], body={"arguments": {}})
     call("DELETE", f"{ADMIN}/tokens/{reader['id']}", 204, cookie=cookie)
@@ -90,11 +92,29 @@ def proposals(cookie):
     call("PUT", f"{ADMIN}/mcp-actions", 401, body={"enabled": True})
     call("PUT", f"{ADMIN}/mcp-actions", 400, cookie=cookie, body={"enabled": "yes"})
     assert call("GET", f"{ADMIN}/mcp-actions", 200, cookie=cookie)[0] == {"enabled": False}
+    # Uploads for VerseVision follow the same switch: off answers in plain words and stores nothing.
+    png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + (4).to_bytes(4, "big") * 2 + bytes([8, 6, 0, 0, 0, 0, 0, 0, 0]) + b"\0\0\0\0IEND\xaeB`\x82"
+    off_up, _ = call("PUT", f"{AGENT}/uploads?name=a.png", 200, auth=secret, raw=png)
+    assert off_up["mcp_actions"] == "off" and off_up["started"] is False, off_up
     # A person switches it on: the same request now runs at once, approved by the switch.
     assert call("PUT", f"{ADMIN}/mcp-actions", 200, cookie=cookie, body={"enabled": True})[0] == {"enabled": True}
+    up, _ = call("PUT", f"{AGENT}/uploads?name=../a.png", 201, auth=secret, raw=png)
+    assert up["name"] == "a.png" and up["kind"] == "picture" and up["bytes"] == len(png) and len(up["upload_id"]) == 32, up
+    call("PUT", f"{AGENT}/uploads?name=photo.png", 422, auth=secret, raw=b"<html><body>not a picture</body></html>")
+    call("PUT", f"{AGENT}/uploads?name=pics.zip", 422, auth=secret, raw=b"PK\x03\x04zip")
+    call("PUT", f"{AGENT}/uploads?name=a.png", 401, raw=png)
+    call("PUT", f"{AGENT}/uploads?name=a.png", 401, cookie=cookie, raw=png)
+    listed, _ = call("POST", f"{AGENT}/tools/list_uploads", 200, auth=secret, body={"arguments": {}})
+    assert [u["upload_id"] for u in listed["uploads"]] == [up["upload_id"]] and "path" not in listed["uploads"][0], listed
+    call("POST", f"{AGENT}/tools/delete_upload", 200, auth=secret, body={"arguments": {"upload_id": up["upload_id"]}})
+    call("POST", f"{AGENT}/tools/delete_upload", 422, auth=secret, body={"arguments": {"upload_id": up["upload_id"]}})
     refused = {"title": "Sunday", "reason": "Usual.", "steps": [{"tool": "start_timer", "args": {}, "why": "x"}]}
     detail, _ = call("POST", f"{AGENT}/tools/propose_setup", 422, auth=secret, body={"arguments": refused})
     assert "not a setup tool" in detail["detail"]
+    vv_steps = [{"tool": "import_verses_to_propresenter", "args": {"references": ["John 3:16"]}, "why": "The sermon text."}]
+    detail, _ = call("POST", f"{AGENT}/tools/propose_setup", 422, auth=secret, body={"arguments": {"title": "Verses", "reason": "Sermon.", "steps": vv_steps}})
+    assert "template" in detail["detail"], detail
+    assert call("GET", f"{ADMIN}/proposals", 200, cookie=cookie)[0] == []
     made, _ = call("POST", f"{AGENT}/tools/propose_setup", 200, auth=secret, body={"arguments": request})
     pid, digest = made["proposal_id"], made["digest"]
     assert made["status"] == "approved" and made["ran_automatically"] is True and "how_to_approve" not in made, made
@@ -204,7 +224,7 @@ def main():
     spec = json.loads((Path(__file__).resolve().parents[2] / "contract/openapi.json").read_text())
     documented = {path: set(methods) for path, methods in spec["paths"].items() if path.startswith(AGENT)}
     assert documented == {
-        f"{AGENT}/tools": {"get"}, f"{AGENT}/tools/{{name}}": {"post"}, f"{AGENT}/whoami": {"get"},
+        f"{AGENT}/tools": {"get"}, f"{AGENT}/tools/{{name}}": {"post"}, f"{AGENT}/whoami": {"get"}, f"{AGENT}/uploads": {"put"},
         f"{ADMIN}/tokens": {"get", "post"}, f"{ADMIN}/tokens/{{id}}": {"delete"}, f"{ADMIN}/audit": {"get"},
         f"{ADMIN}/bridge.mjs": {"get"},
         f"{ADMIN}/proposals": {"get"}, f"{ADMIN}/proposals/summary": {"get"}, f"{ADMIN}/proposals/{{id}}": {"get"},
@@ -227,7 +247,7 @@ def main():
     secret = created["secret"]
     assert secret.startswith("spa_") and len(secret) == 47
     tools, _ = call("GET", f"{AGENT}/tools", 200, auth=secret)
-    assert len(tools) == 18 and len({t["name"] for t in tools}) == len(tools)
+    assert len(tools) == 29 and len({t["name"] for t in tools}) == len(tools)
     assert all(t["risk"] == "read" and t["input_schema"]["type"] == "object" for t in tools)
     identity, _ = call("GET", f"{AGENT}/whoami", 200, auth=secret)
     assert identity == {"name": "Contract", "scopes": ["read"]}
@@ -241,6 +261,31 @@ def main():
     audit, _ = call("GET", f"{ADMIN}/audit?limit=1", 200, cookie=cookie)
     assert len(audit) == 1 and audit[0]["tool"] == "get_service_plan" and audit[0]["ok"]
     assert secret not in json.dumps((answer, tokens, audit))
+    # "Read everything": the whole plan, the team, every connection and the Library Link, read scope only.
+    names = {t["name"] for t in tools}
+    assert {"get_planning_center_plan_details", "get_planning_center_team", "get_planning_center_song", "list_playback_library_setlists",
+            "get_playback_library_setlist", "list_playback_library_songs", "get_playback_library_song", "get_playback_library_access",
+            "get_connection_details"} <= names
+    whole, _ = call("POST", f"{AGENT}/tools/get_planning_center_plan_details", 200, auth=secret, body={"arguments": {}})
+    assert whole["configured"] and whole["source"] == "demo" and whole["items"][0]["title"] == "Battle Belongs", whole
+    members, _ = call("POST", f"{AGENT}/tools/get_planning_center_team", 200, auth=secret, body={"arguments": {}})
+    assert members["configured"] and members["members"] == []
+    call("POST", f"{AGENT}/tools/get_planning_center_plan_details", 400, auth=secret, body={"arguments": {"surprise": 1}})
+    call("POST", f"{AGENT}/tools/get_planning_center_song", 200, auth=secret, body={"arguments": {"song_id": "1"}})
+    for tool, arguments in (("list_playback_library_setlists", {}), ("get_playback_library_setlist", {"id": 1}), ("list_playback_library_songs", {}),
+                            ("get_playback_library_song", {"id": 1}), ("get_playback_library_access", {})):
+        unset, _ = call("POST", f"{AGENT}/tools/{tool}", 200, auth=secret, body={"arguments": arguments})
+        assert unset["configured"] is False and unset["reason"].startswith("Not set up:"), (tool, unset)
+    details, _ = call("POST", f"{AGENT}/tools/get_connection_details", 200, auth=secret, body={"arguments": {}})
+    assert [c["name"] for c in details["connections"]][:3] == ["planning_center", "playback", "playback_library"] and len(details["connections"]) == 12
+    assert all(v in ("set", "not set") for c in details["connections"] for v in c["saved_access"].values())
+    call("POST", f"{AGENT}/tools/get_connection_details", 422, auth=secret, body={"arguments": {"name": "secrets"}})
+    # VerseVision: what it can import and what it did; a demo StagePilot has no template yet, said in plain words.
+    vv, _ = call("POST", f"{AGENT}/tools/get_versevision_status", 200, auth=secret, body={"arguments": {}})
+    assert vv["configured"] is False and "template" in vv["message"] and "steps" in vv, vv
+    vv_imports, _ = call("POST", f"{AGENT}/tools/list_versevision_imports", 200, auth=secret, body={"arguments": {}})
+    assert vv_imports["imports"] == [], vv_imports
+    call("POST", f"{AGENT}/tools/list_versevision_imports", 400, auth=secret, body={"arguments": {"limit": 99}})
     # Habits: a read token may ask what is usual (thin history is a normal answer) and list preferences, never write one.
     suggested, _ = call("POST", f"{AGENT}/tools/suggest_setup", 200, auth=secret, body={"arguments": {}})
     assert suggested["learning"] == "on" and suggested["candidates"] == [] and "Fewer than 3" in suggested["not_enough_history"]

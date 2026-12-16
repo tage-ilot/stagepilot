@@ -22,6 +22,8 @@ use tokio::time::{timeout_at, Instant};
 
 pub(crate) const PATH: &str = "/mcp";
 const MAX_BODY: usize = 64 * 1024;
+/// One piece of an uploaded file is bigger than any other call: only a lone `upload_media_chunk` may be.
+const MAX_CHUNK_BODY: usize = crate::agent_uploads::CHUNK_BODY_BYTES;
 const MAX_BATCH: usize = 16;
 const PROTOCOL_HEADER: &str = "mcp-protocol-version";
 const ENDED: RpcError = RpcError(
@@ -85,7 +87,7 @@ async fn handle_authenticated(
             )
         }
     };
-    let raw = match agent_routes::read_json_body(request, MAX_BODY).await {
+    let raw = match agent_routes::read_json_body(request, MAX_CHUNK_BODY).await {
         Ok(raw) => raw,
         Err(error) => return one_reply(error.into_response()),
     };
@@ -93,6 +95,12 @@ async fn handle_authenticated(
         Ok(body) => body,
         Err(_) => return transport_reply(StatusCode::OK, mcp::PARSE_ERROR),
     };
+    if raw.len() > MAX_BODY && !is_one_chunk_call(&body) {
+        return one_reply(
+            agent_routes::Failure(413, "Agent Access request body is too large or unreadable.")
+                .into_response(),
+        );
+    }
     let (batch, items) = match body {
         Value::Array(items) if legacy && (1..=MAX_BATCH).contains(&items.len()) => (true, items),
         Value::Array(_) => return transport_reply(StatusCode::OK, INVALID_REQUEST),
@@ -288,6 +296,13 @@ async fn read_resource(
         Ok(json!({"contents":[{"uri":resource.uri, "mimeType":resource.mime_type, "text":text}]})),
         200,
     )
+}
+
+/// Is this one `tools/call` of `upload_media_chunk` (and nothing else)? Only that may be bigger than 64 KiB.
+fn is_one_chunk_call(body: &Value) -> bool {
+    body.is_object()
+        && body["method"] == "tools/call"
+        && body["params"]["name"] == crate::agent_uploads::UPLOAD_CHUNK
 }
 
 #[cfg(test)]
