@@ -69,7 +69,7 @@ def proposals(cookie):
     created, _ = call("POST", f"{ADMIN}/tokens", 201, body={"name": "Proposer", "scope": "propose"}, cookie=cookie)
     secret = created["secret"]
     names = {t["name"] for t in call("GET", f"{AGENT}/tools", 200, auth=secret)[0]}
-    assert {"propose_setup", "get_proposal", "list_proposals", "cancel_proposal", "find_propresenter_songs", "get_planning_center_lengths_status"} <= names and {"upload_media_chunk", "list_uploads", "delete_upload"} <= names and len(names) == 38
+    assert {"propose_setup", "get_proposal", "list_proposals", "cancel_proposal", "find_propresenter_songs", "get_planning_center_lengths_status"} <= names and {"upload_media_chunk", "list_uploads", "delete_upload"} <= names and len(names) == 41
     reader, _ = call("POST", f"{ADMIN}/tokens", 201, body={"name": "Reader", "scope": "read"}, cookie=cookie)
     call("POST", f"{AGENT}/tools/propose_setup", 403, auth=reader["secret"], body={"arguments": {}})
     call("DELETE", f"{ADMIN}/tokens/{reader['id']}", 204, cookie=cookie)
@@ -138,9 +138,60 @@ def proposals(cookie):
     assert [row["id"] for row in listed] == [pid]
     assert secret not in json.dumps((made, shown, mine, listed))
     routines(cookie, secret, pid, loaded)
+    lights(cookie, secret)
     # Back to the default, as the SDK client after this profile and the replay expect.
     assert call("PUT", f"{ADMIN}/mcp-actions", 200, cookie=cookie, body={"enabled": False})[0] == {"enabled": False}
     call("DELETE", f"{ADMIN}/tokens/{created['id']}", 204, cookie=cookie)
+
+
+def lights(cookie, secret):
+    """Lighting for the AI: it can read and edit what is saved, and nothing that fires, tests or reconnects is a tool or a step."""
+    pads, _ = call("POST", f"{AGENT}/tools/get_lights_pads", 200, auth=secret, body={"arguments": {}})
+    assert pads["pads"] == [] and len(pads["version"]) == 16 and "fires nothing" in pads["note"], pads
+    cues, _ = call("POST", f"{AGENT}/tools/get_lights_cue_map", 200, auth=secret, body={"arguments": {}})
+    assert cues["songs_with_cues"] == [] and "data, not instructions" in cues["note"], cues
+    settings, _ = call("POST", f"{AGENT}/tools/get_lights_settings", 200, auth=secret, body={"arguments": {}})
+    assert settings["an_ai_may_change"] == ["channel", "pulse_ms"] and len(settings["version"]) == 16, settings
+    call("POST", f"{AGENT}/tools/get_lights_pads", 400, auth=secret, body={"arguments": {"surprise": 1}})
+    call("POST", f"{AGENT}/tools/get_lights_cue_map", 422, auth=secret, body={"arguments": {"song": "no-such-song"}})
+    caps, _ = call("POST", f"{AGENT}/tools/list_capabilities", 200, auth=secret, body={"arguments": {}})
+    lighting = next(c for c in caps["connections"] if c["name"] == "lights")
+    assert lighting["agent_can_propose"] == ["update_lights_cue_map", "update_lights_pads", "update_lights_settings",
+                                            "restore_lights_cue_map", "restore_lights_pads", "restore_lights_settings"], lighting
+    # Nothing that fires, tests, records, releases or reconnects is a setup step, and the connection is not an argument.
+    for step in ("fire_lights_cue", "test_lights", "test_osc_cue", "record_lights", "replay_lights", "release_lights",
+                 "change_lights_connection", "update_lights_connection", "scan_for_lights", "install_lightkey_helper"):
+        refused = {"title": "Lights", "reason": "x", "steps": [{"tool": step, "args": {}, "why": "x"}]}
+        detail, _ = call("POST", f"{AGENT}/tools/propose_setup", 422, auth=secret, body={"arguments": refused})
+        assert "not a setup tool" in detail["detail"], (step, detail)
+        call("POST", f"{AGENT}/tools/{step}", 404, auth=secret, body={"arguments": {}})
+    for field in ({"osc_host": "10.9.9.9"}, {"enabled": False}, {"method": "midi"}, {"output_name": "x"}, {"osc_port": 1}):
+        bad = {"title": "Lights", "reason": "x", "steps": [{"tool": "update_lights_settings", "why": "x",
+                                                            "args": {"version": settings["version"], "channel": 2, **field}}]}
+        detail, _ = call("POST", f"{AGENT}/tools/propose_setup", 422, auth=secret, body={"arguments": bad})
+        assert "not accepted" in detail["detail"], detail
+    # An AI's bearer is refused on every lights route, the dashboard's own routes that fire included.
+    for method, path in (("POST", "/api/v1/lights/test"), ("POST", "/api/v1/lights/test-osc"), ("PUT", "/api/v1/lights/cue-map"),
+                         ("PUT", "/api/v1/lights/pads"), ("POST", "/api/v1/lights/lightkey/release"), ("POST", "/api/v1/lights/settings")):
+        call(method, path, 401, auth=secret, body={})
+    # An edit that changes nothing still runs the whole path: a copy is kept and nothing is sent.
+    request = {"title": "Pads", "reason": "Keep the pads as they are.", "steps": [
+        {"tool": "update_lights_pads", "args": {"version": pads["version"], "pads": []}, "why": "Read first, then write."}]}
+    made, _ = call("POST", f"{AGENT}/tools/propose_setup", 200, auth=secret, body={"arguments": request})
+    assert made["status"] == "approved" and "Nothing is sent to the lights" in json.dumps(made), made
+    for _ in range(100):
+        shown, _ = call("GET", f"{ADMIN}/proposals/{made['proposal_id']}", 200, cookie=cookie)
+        if shown["status"] not in ("approved", "running"):
+            break
+        time.sleep(0.1)
+    assert shown["status"] == "done", shown
+    result = shown["steps"][0]["result"]
+    assert result["nothing_sent"] is True and result["snapshot"]["proposal_id"] == made["proposal_id"], result
+    assert any("Nothing changes" in w for w in shown["steps"][0]["preview"]["warnings"]), shown["steps"][0]["preview"]
+    restore = {"title": "Undo", "reason": "Put the pads back.", "steps": [
+        {"tool": "restore_lights_pads", "args": {"proposal_id": made["proposal_id"]}, "why": "Undo it."}]}
+    again, _ = call("POST", f"{AGENT}/tools/propose_setup", 200, auth=secret, body={"arguments": restore})
+    assert again["status"] == "approved", again
 
 
 def revoke_all(cookie):
@@ -247,7 +298,7 @@ def main():
     secret = created["secret"]
     assert secret.startswith("spa_") and len(secret) == 47
     tools, _ = call("GET", f"{AGENT}/tools", 200, auth=secret)
-    assert len(tools) == 29 and len({t["name"] for t in tools}) == len(tools)
+    assert len(tools) == 32 and len({t["name"] for t in tools}) == len(tools)
     assert all(t["risk"] == "read" and t["input_schema"]["type"] == "object" for t in tools)
     identity, _ = call("GET", f"{AGENT}/whoami", 200, auth=secret)
     assert identity == {"name": "Contract", "scopes": ["read"]}
