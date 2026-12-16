@@ -688,7 +688,7 @@ fn counts(d: &Diff) -> String {
 enum Apply {
     CueMap {
         key: String,
-        map: Option<SongLightingCueMap>,
+        map: Option<Box<SongLightingCueMap>>,
     },
     Pads(Vec<LightingPad>),
     Settings {
@@ -860,7 +860,7 @@ fn plan_cue_map(rt: &Runtime, args: &Map<String, Value>) -> Result<Plan, StepErr
         after: after_json,
         apply: Apply::CueMap {
             key: a.song_key,
-            map: (!removing).then_some(after),
+            map: (!removing).then(|| Box::new(after)),
         },
     })
 }
@@ -1041,7 +1041,7 @@ fn plan_restore(
                 after,
                 apply: Apply::CueMap {
                     key: copy.subject,
-                    map: old,
+                    map: old.map(Box::new),
                 },
             })
         }
@@ -1168,7 +1168,7 @@ pub(crate) async fn execute(
     let message = match plan.apply {
         Apply::CueMap { key, map } => {
             let song = match &map {
-                Some(map) => map.clone(),
+                Some(map) => (**map).clone(),
                 None => SongLightingCueMap {
                     song_key: key.clone(),
                     song_title: String::new(),
@@ -1182,7 +1182,7 @@ pub(crate) async fn execute(
             };
             match map {
                 Some(map) => {
-                    lights.cue_maps.insert(key.clone(), map);
+                    lights.cue_maps.insert(key.clone(), *map);
                 }
                 None => {
                     lights.cue_maps.remove(&key);

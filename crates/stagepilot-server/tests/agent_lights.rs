@@ -590,15 +590,14 @@ async fn a_new_song_gets_a_map_and_clearing_every_row_removes_it() {
     assert!(made["steps"][0]
         .to_string()
         .contains("saved cue map is removed"));
-    assert!(rig.lights().cue_maps.get("song-new").is_none());
-    assert!(rig
+    assert!(!rig.lights().cue_maps.contains_key("song-new"));
+    assert!(!rig
         .rt
         .outputs
         .lights
         .settings()
         .cue_maps
-        .get("song-new")
-        .is_none());
+        .contains_key("song-new"));
     rig.assert_nothing_was_sent(&at, "a new song and a cleared song");
     rig.rt.stop().await;
 }
