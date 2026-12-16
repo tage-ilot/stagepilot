@@ -102,9 +102,7 @@ async fn plan_details_marks_hidden_parts_and_does_not_fail_for_them() {
         let p = r.path.as_str();
         if p.ends_with("/plans/p1") {
             Resp::json(200, plan_resource())
-        } else if p.ends_with("/items") {
-            Resp::json(200, page(vec![]))
-        } else if p.ends_with("/plan_times") {
+        } else if p.ends_with("/items") || p.ends_with("/plan_times") {
             Resp::json(200, page(vec![]))
         } else {
             Resp::json(403, json!({"errors":[{"detail": CANARY}]}))
