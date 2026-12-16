@@ -456,6 +456,8 @@ pub struct Run {
     pub steps: Vec<RunStep>,
     /// The switch approved it (nobody else did): it stops before the next step if the switch goes off.
     pub by_setting: bool,
+    /// The AI that asked is a web AI app's connection: it also stops when "Allow web AI apps" goes off.
+    pub web_app: bool,
 }
 
 const SELECT: &str = "SELECT id,token_id,agent_name,title,reason,sources_json,created_at,expires_at,status,digest,decided_at,finished_at,summary FROM proposals";
@@ -1035,12 +1037,29 @@ impl Store {
             tx.query_row("SELECT by_setting FROM proposals WHERE id=?1", [&id], |r| {
                 r.get::<_, i64>(0).map(|v| v != 0)
             })?;
+        let web_app = via_web_app_in(&tx, &id)?;
         tx.commit()?;
         Ok(Some(Run {
             id,
             steps,
             by_setting,
+            web_app,
         }))
+    }
+
+    /// Why this proposal must NOT execute another step right now, read at this moment (never remembered):
+    /// the AI that asked was revoked ("Revoke MCP Access", or its own access ended), or the switch that approved
+    /// it is off now ("Allow MCP actions" for a request the switch approved; "Allow agentic routines" for a
+    /// routine's run that the switch or the routine approved). A request a person approved is not stopped by
+    /// a switch (a person decided), only by the revocation. The engine asks before every step and again right
+    /// before each step executes; a job's own guard asks between its parts.
+    pub fn stop_reason(&self, id: &str) -> rusqlite::Result<Option<&'static str>> {
+        stop_reason_in(&self.db(), id)
+    }
+
+    /// Was this request made by a web AI app's connection (an OAuth grant)?
+    pub fn via_web_app(&self, id: &str) -> rusqlite::Result<bool> {
+        via_web_app_in(&self.db(), id)
     }
 
     pub fn step_begin(&self, id: &str, idx: i64, now: i64) -> rusqlite::Result<()> {
@@ -1293,10 +1312,52 @@ pub const MCP_APPROVED: &str = "Approved automatically because Allow MCP actions
 /// What a run says when the switch was turned off while it ran.
 pub const MCP_STOPPED: &str = "MCP actions were switched off; the remaining steps did not run.";
 /// What a run says when the person revoked the AI's access (Revoke MCP Access) before or while it ran.
-pub const REVOKED_STOPPED: &str = "Access for this AI was revoked; the remaining steps did not run.";
+pub const REVOKED_STOPPED: &str =
+    "Access for this AI was revoked; the remaining steps did not run.";
+/// What a run says when "Allow web AI apps" was switched off while a web app's request was waiting or running.
+pub const WEB_STOPPED: &str =
+    "Allow web AI apps was switched off; the remaining steps did not run.";
 /// What a routine's run says when "Allow agentic routines" was switched off before or while it ran.
 pub const ROUTINES_STOPPED: &str =
     "Allow agentic routines was switched off; the remaining steps did not run.";
+
+fn via_web_app_in(db: &Connection, id: &str) -> rusqlite::Result<bool> {
+    Ok(db
+        .query_row(
+            "SELECT COALESCE(t.source='oauth',0) FROM proposals p LEFT JOIN tokens t ON t.id=p.token_id WHERE p.id=?1",
+            [id],
+            |r| r.get::<_, i64>(0).map(|v| v != 0),
+        )
+        .optional()?
+        .unwrap_or(false))
+}
+
+pub(crate) fn stop_reason_in(db: &Connection, id: &str) -> rusqlite::Result<Option<&'static str>> {
+    // A routine-linked row has `auto` (0/1); no row means the request is not a routine's run.
+    let row: Option<(bool, bool, Option<i64>)> = db
+        .query_row(
+            "SELECT p.by_setting<>0, COALESCE(t.revoked_at IS NOT NULL, 1), r.auto
+             FROM proposals p LEFT JOIN tokens t ON t.id=p.token_id
+             LEFT JOIN routine_runs r ON r.proposal_id=p.id WHERE p.id=?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((by_setting, revoked, routine_auto)) = row else {
+        return Ok(None);
+    };
+    if revoked {
+        return Ok(Some(REVOKED_STOPPED));
+    }
+    if by_setting && !mcp_actions_on(db)? {
+        return Ok(Some(MCP_STOPPED));
+    }
+    if routine_auto.is_some_and(|auto| (by_setting || auto != 0) && !crate::routines::global_on(db))
+    {
+        return Ok(Some(ROUTINES_STOPPED));
+    }
+    Ok(None)
+}
 
 /// "Allow MCP actions": OFF unless a person switched it on.
 pub(crate) fn mcp_actions_on(db: &Connection) -> rusqlite::Result<bool> {

@@ -12,8 +12,8 @@ use tokio::time::{sleep, timeout_at, Instant};
 use crate::{
     proposals::{
         clean_text, step_digest, AgentProposalView, Approval, CreateError, NewProposal, NewStep,
-        Preview, ProposalStatus, Source, StepStatus, EXCERPT_CHARS, LABEL_CHARS, MCP_STOPPED,
-        REASON_CHARS, RESULT_CHARS, STALE_MESSAGE, TITLE_CHARS, WHEN_CHARS, WHY_CHARS,
+        Preview, ProposalStatus, Run, Source, StepStatus, EXCERPT_CHARS, LABEL_CHARS, REASON_CHARS,
+        RESULT_CHARS, STALE_MESSAGE, TITLE_CHARS, WEB_STOPPED, WHEN_CHARS, WHY_CHARS,
     },
     registry::sanitize,
     store::{now, Store},
@@ -30,6 +30,7 @@ const MAX_RESULT_BYTES: usize = 128 * 1024;
 const PROGRESS_INTERVAL: Duration = Duration::from_secs(5);
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 const JOB_TIME_LIMIT: Duration = Duration::from_secs(20 * 60);
+const JOB_NOT_FOLLOWED: &str = "StagePilot stopped following the job; ProPresenter ends it after the song it is on. Check the playlist before retrying.";
 const JOB_TIMED_OUT: &str = "The job was still running at the time limit; check ProPresenter. StagePilot did not cancel the job. Check the playlist before retrying.";
 
 /// A plain-words reason. Never a debug dump, never a credential.
@@ -87,12 +88,20 @@ pub trait SetupSteps: Send + Sync {
         earlier: &'a [Planned],
     ) -> BoxFuture<'a, Result<Preview, StepError>>;
 
+    /// Do the step. `run` is the id of the proposal being executed: a step that starts a long job gives the job
+    /// a guard that asks [`Store::stop_reason`] for this id between the job's own parts.
     fn execute<'a>(
         &'a self,
         tool: &'a str,
         args: &'a Map<String, Value>,
         preview: &'a Preview,
+        run: &'a str,
     ) -> BoxFuture<'a, Result<StepOutcome, StepError>>;
+
+    /// May a web AI app's connection act right now ("Allow web AI apps" is on)? Read when a step executes.
+    fn web_apps_allowed(&self) -> bool {
+        true
+    }
 
     fn changed(&self, _tool: &str) -> &'static str {
         STALE_MESSAGE
@@ -352,14 +361,26 @@ pub async fn propose_with(
     })
 }
 
+/// Why a run must not go on, read now. Never remembered between steps.
+fn stop_for(store: &Store, steps: &dyn SetupSteps, run: &Run) -> rusqlite::Result<Option<String>> {
+    if let Some(why) = store.stop_reason(&run.id)? {
+        return Ok(Some(why.to_string()));
+    }
+    if run.web_app && !steps.web_apps_allowed() {
+        return Ok(Some(WEB_STOPPED.to_string()));
+    }
+    Ok(None)
+}
+
 async fn poll_job(
     store: &Store,
     steps: &dyn SetupSteps,
-    id: &str,
+    run: &Run,
     idx: i64,
     tool: &str,
     job: &Job,
 ) -> rusqlite::Result<(bool, Value)> {
+    let id = run.id.as_str();
     store.step_progress(
         id,
         idx,
@@ -378,6 +399,13 @@ async fn poll_job(
         match poll {
             Err(_) => return Ok((false, json!({"message": JOB_TIMED_OUT}))),
             Ok(JobPoll::Running(message)) => {
+                // The owner's cut-off is read at every poll: a job that cannot be called back is no longer followed.
+                if let Some(why) = stop_for(store, steps, run)? {
+                    return Ok((
+                        false,
+                        json!({"message": format!("{why} {JOB_NOT_FOLLOWED}")}),
+                    ));
+                }
                 if Instant::now() >= next_progress && last_message != message {
                     store.step_progress(
                         id,
@@ -409,10 +437,11 @@ pub async fn run_next(store: &Store, steps: &dyn SetupSteps) -> rusqlite::Result
             problem = Some("AI actions were paused; the remaining steps did not run.".into());
             break;
         }
-        // The switch is read again before EVERY step, so turning it off stops a run that it started (a step
-        // already begun finishes). A request a person approved is not the switch's to stop.
-        if run.by_setting && !store.mcp_actions()? {
-            problem = Some(MCP_STOPPED.into());
+        // The owner's cut-off is read again before EVERY step and once more right before it executes (below):
+        // Revoke MCP Access, "Allow MCP actions" (for what the switch approved) and "Allow agentic routines"
+        // (for a routine's run) all stop a run at the next step boundary. A step already begun finishes.
+        if let Some(why) = stop_for(store, steps, &run)? {
+            problem = Some(why);
             break;
         }
         store.step_begin(&run.id, step.idx, now())?;
@@ -443,10 +472,25 @@ pub async fn run_next(store: &Store, steps: &dyn SetupSteps) -> rusqlite::Result
             problem = Some(message.into());
             break;
         }
+        // The dry run above can wait for the network: read the cut-off once more at the last moment.
+        if let Some(why) = stop_for(store, steps, &run)? {
+            store.step_end(
+                &run.id,
+                step.idx,
+                StepStatus::NotRun,
+                &json!({"message": why}),
+                now(),
+            )?;
+            problem = Some(why);
+            break;
+        }
         let mut undo = None;
-        let outcome = match steps.execute(&step.tool, &step.args, &preview).await {
+        let outcome = match steps
+            .execute(&step.tool, &step.args, &preview, &run.id)
+            .await
+        {
             Ok(StepOutcome::Running(job)) => {
-                poll_job(store, steps, &run.id, step.idx, &step.tool, &job).await?
+                poll_job(store, steps, &run, step.idx, &step.tool, &job).await?
             }
             Ok(StepOutcome::Done(value)) => (true, value),
             Ok(StepOutcome::Failed(value)) => (false, value),
@@ -518,6 +562,7 @@ mod tests {
         /// Called at the end of every dry run / every poll: lets a test change the world at that exact moment.
         on_dry_run: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
         on_poll: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+        web_apps_off: std::sync::atomic::AtomicBool,
     }
 
     const TOOLS: &[&str] = &["alpha", "beta", "job"];
@@ -593,6 +638,7 @@ mod tests {
             tool: &'a str,
             _: &'a Map<String, Value>,
             _: &'a Preview,
+            _: &'a str,
         ) -> BoxFuture<'a, Result<StepOutcome, StepError>> {
             Box::pin(async move {
                 let now = self.concurrent.fetch_add(1, Ordering::SeqCst) + 1;
@@ -620,6 +666,10 @@ mod tests {
         }
         fn job_timing(&self, _tool: &str) -> (Duration, Duration) {
             self.timing.unwrap_or((POLL_INTERVAL, JOB_TIME_LIMIT))
+        }
+
+        fn web_apps_allowed(&self) -> bool {
+            !self.web_apps_off.load(Ordering::SeqCst)
         }
 
         fn poll<'a>(&'a self, _: &'a str, _: &'a Job) -> BoxFuture<'a, JobPoll> {
@@ -1045,13 +1095,14 @@ mod tests {
                 t: &'a str,
                 a: &'a Map<String, Value>,
                 p: &'a Preview,
+                run: &'a str,
             ) -> BoxFuture<'a, Result<StepOutcome, StepError>> {
                 if t == "alpha" {
                     *self.0.fail.lock().unwrap() = None;
                 } else {
                     *self.0.fail.lock().unwrap() = Some("Second step failed.");
                 }
-                self.0.execute(t, a, p)
+                self.0.execute(t, a, p, run)
             }
             fn poll<'a>(&'a self, t: &'a str, j: &'a Job) -> BoxFuture<'a, JobPoll> {
                 self.0.poll(t, j)
@@ -1682,15 +1733,26 @@ mod tests {
         let id = token(&store);
         let fake = Fake::default();
         store.set_mcp_actions(true, "dashboard", now()).unwrap();
-        let made = make_live(&store, &fake, id, &["alpha", "beta"]).await.ok().unwrap();
+        let made = make_live(&store, &fake, id, &["alpha", "beta"])
+            .await
+            .ok()
+            .unwrap();
         assert_eq!(made.view.status, "approved");
         // The person presses Revoke MCP Access: the run is queued, not started.
         assert_eq!(store.revoke_all(now()).unwrap(), 1);
         assert!(run_next(&store, &fake).await.unwrap());
-        assert!(ran(&fake).is_empty(), "revoked access must not run: {:?}", ran(&fake));
+        assert!(
+            ran(&fake).is_empty(),
+            "revoked access must not run: {:?}",
+            ran(&fake)
+        );
         let view = store.proposal(&made.view.id, None, now()).unwrap().unwrap();
         assert_eq!(view.status, "failed", "{:?}", view.summary);
-        assert!(view.summary.as_deref().unwrap().contains(crate::proposals::REVOKED_STOPPED));
+        assert!(view
+            .summary
+            .as_deref()
+            .unwrap()
+            .contains(crate::proposals::REVOKED_STOPPED));
     }
 
     #[tokio::test]
@@ -1716,7 +1778,10 @@ mod tests {
         let id = token(&store);
         let fake = Fake::default();
         store.set_mcp_actions(true, "dashboard", now()).unwrap();
-        let made = make_live(&store, &fake, id, &["alpha", "beta"]).await.ok().unwrap();
+        let made = make_live(&store, &fake, id, &["alpha", "beta"])
+            .await
+            .ok()
+            .unwrap();
         let gate = Arc::new(tokio::sync::Notify::new());
         let entered = Arc::new(tokio::sync::Notify::new());
         *fake.gate.lock().unwrap() = Some(gate.clone());
@@ -1727,7 +1792,11 @@ mod tests {
             *fake.gate.lock().unwrap() = None;
             gate.notify_one();
         });
-        assert_eq!(ran(&fake), ["alpha"], "the step after the revoke must not start");
+        assert_eq!(
+            ran(&fake),
+            ["alpha"],
+            "the step after the revoke must not start"
+        );
         let view = store.proposal(&made.view.id, None, now()).unwrap().unwrap();
         assert_eq!(view.status, "partial", "{:?}", view.summary);
     }
@@ -1755,9 +1824,11 @@ mod tests {
     async fn a_running_job_is_not_followed_to_the_end_once_access_is_revoked() {
         let store = Arc::new(Store::open(None).unwrap());
         let id = token(&store);
-        let mut fake = Fake::default();
-        fake.long_job = true;
-        fake.timing = Some((Duration::from_millis(5), Duration::from_secs(30)));
+        let fake = Fake {
+            long_job: true,
+            timing: Some((Duration::from_millis(5), Duration::from_secs(30))),
+            ..Fake::default()
+        };
         store.set_mcp_actions(true, "dashboard", now()).unwrap();
         let made = make_live(&store, &fake, id, &["job"]).await.ok().unwrap();
         let revoker = store.clone();
@@ -1765,9 +1836,59 @@ mod tests {
             revoker.revoke_all(now()).unwrap();
         }));
         let finished = tokio::time::timeout(Duration::from_secs(3), run_next(&store, &fake)).await;
-        assert!(finished.is_ok(), "the run kept polling a job after the revoke");
+        assert!(
+            finished.is_ok(),
+            "the run kept polling a job after the revoke"
+        );
         assert!(fake.polls.load(Ordering::SeqCst) <= 2);
         let view = store.proposal(&made.view.id, None, now()).unwrap().unwrap();
         assert_eq!(view.status, "failed", "{:?}", view.summary);
+    }
+
+    #[tokio::test]
+    async fn a_web_apps_run_stops_when_allow_web_ai_apps_goes_off_but_a_local_ais_does_not() {
+        let store = Store::open(None).unwrap();
+        let local = token(&store);
+        let web = store
+            .create("Web app", Scope::Propose, None, now())
+            .ok()
+            .unwrap()
+            .token
+            .id;
+        store
+            .db()
+            .execute("UPDATE tokens SET source='oauth' WHERE id=?1", [web])
+            .unwrap();
+        let fake = Fake::default();
+        store.set_mcp_actions(true, "dashboard", now()).unwrap();
+        let from_web = make_live(&store, &fake, web, &["alpha"])
+            .await
+            .ok()
+            .unwrap();
+        fake.web_apps_off.store(true, Ordering::SeqCst);
+        let from_local = make_live(&store, &fake, local, &["beta"])
+            .await
+            .ok()
+            .unwrap();
+        while run_next(&store, &fake).await.unwrap() {}
+        assert_eq!(ran(&fake), ["beta"], "only the local AI's request ran");
+        let view = store
+            .proposal(&from_web.view.id, None, now())
+            .unwrap()
+            .unwrap();
+        assert_eq!(view.status, "failed", "{:?}", view.summary);
+        assert!(view
+            .summary
+            .as_deref()
+            .unwrap()
+            .contains(crate::proposals::WEB_STOPPED));
+        assert_eq!(
+            store
+                .proposal(&from_local.view.id, None, now())
+                .unwrap()
+                .unwrap()
+                .status,
+            "done"
+        );
     }
 }

@@ -244,6 +244,16 @@ impl Store {
         Ok(matched)
     }
 
+    /// Is this token still valid right now (not revoked, not expired)? Read fresh every time it is asked.
+    pub fn token_active(&self, id: i64, now: i64) -> rusqlite::Result<bool> {
+        let live: i64 = self.db().query_row(
+            "SELECT COUNT(*) FROM tokens WHERE id=?1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?2)",
+            params![id, now],
+            |r| r.get(0),
+        )?;
+        Ok(live == 1)
+    }
+
     pub fn list(&self, now: i64) -> rusqlite::Result<Vec<Token>> {
         let db = self.db();
         let mut stmt = db.prepare(&format!("SELECT {FIELDS} FROM tokens ORDER BY (revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?1)) DESC,id DESC LIMIT ?2"))?;
@@ -388,6 +398,29 @@ mod tests {
         assert!(!db.revoke(created.token.id, 71).unwrap());
         assert!(check(71).is_none());
         assert!(db.verify("spa_bad", 2).unwrap().is_none());
+    }
+
+    #[test]
+    fn token_active_is_read_fresh_and_ends_at_revoke_and_expiry() {
+        let db = Store::open(None).unwrap();
+        let live = db
+            .create("A", Scope::Read, Some(200), 100)
+            .ok()
+            .unwrap()
+            .token
+            .id;
+        let kept = db
+            .create("B", Scope::Read, None, 100)
+            .ok()
+            .unwrap()
+            .token
+            .id;
+        assert!(db.token_active(live, 150).unwrap());
+        assert!(!db.token_active(live, 200).unwrap(), "expired");
+        assert!(db.token_active(kept, 150).unwrap());
+        db.revoke_all(160).unwrap();
+        assert!(!db.token_active(kept, 161).unwrap(), "revoked");
+        assert!(!db.token_active(9999, 161).unwrap(), "unknown");
     }
 
     #[test]

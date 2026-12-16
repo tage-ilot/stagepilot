@@ -2386,16 +2386,30 @@ async fn a_stranger_sending_wrong_tokens_can_never_lock_a_valid_remote_client_ou
     for _ in 0..150 {
         stranger.push(mcp_from(&env, Some("198.51.100.9"), &bad).await.status);
     }
-    assert_eq!(stranger[0], 401, "the first wrong tokens are plainly refused");
-    assert_eq!(*stranger.last().unwrap(), 429, "the stranger is slowed down");
+    assert_eq!(
+        stranger[0], 401,
+        "the first wrong tokens are plainly refused"
+    );
+    assert_eq!(
+        *stranger.last().unwrap(),
+        429,
+        "the stranger is slowed down"
+    );
     // The real client, from another address, from the stranger's own address, and with no address header at
     // all, is answered every time.
     for from in [Some("203.0.113.5"), Some("198.51.100.9"), None] {
         let answer = mcp_from(&env, from, &conn.access).await;
-        assert_eq!(answer.status, 200, "valid client from {from:?}: {}", answer.text);
+        assert_eq!(
+            answer.status, 200,
+            "valid client from {from:?}: {}",
+            answer.text
+        );
     }
     // And a second stranger is judged on their own, not on the first one's record.
-    assert_eq!(mcp_from(&env, Some("198.51.100.77"), &bad).await.status, 401);
+    assert_eq!(
+        mcp_from(&env, Some("198.51.100.77"), &bad).await.status,
+        401
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

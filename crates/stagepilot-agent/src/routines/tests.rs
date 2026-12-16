@@ -1393,6 +1393,7 @@ impl crate::engine::SetupSteps for Noop {
         tool: &'a str,
         _: &'a Map<String, Value>,
         _: &'a Preview,
+        _: &'a str,
     ) -> crate::engine::BoxFuture<'a, Result<crate::engine::StepOutcome, crate::engine::StepError>>
     {
         Box::pin(async move {
@@ -1447,7 +1448,8 @@ fn routine_run_by_the_setting(w: &W, rid: &str, now: i64) -> Created {
 }
 
 #[tokio::test]
-async fn switching_off_agentic_routines_after_a_routine_run_was_approved_stops_it_before_any_step() {
+async fn switching_off_agentic_routines_after_a_routine_run_was_approved_stops_it_before_any_step()
+{
     let t = crate::store::now();
     let w = w();
     let rid = routine_named(&w, "Sunday service", t);
@@ -1481,10 +1483,16 @@ async fn switching_off_agentic_routines_mid_run_stops_before_the_next_step() {
     let noop = Noop::default();
     let store = w.s.clone();
     *noop.after_step.lock().unwrap() = Some(Box::new(move || {
-        store.set_routines_global(false, crate::store::now()).unwrap();
+        store
+            .set_routines_global(false, crate::store::now())
+            .unwrap();
     }));
     assert!(crate::engine::run_next(&w.s, &noop).await.unwrap());
-    assert_eq!(*noop.ran.lock().unwrap(), [SELECT_PLAN], "only the step that had begun");
+    assert_eq!(
+        *noop.ran.lock().unwrap(),
+        [SELECT_PLAN],
+        "only the step that had begun"
+    );
     let view = w.s.proposal(&made.id, None, t).unwrap().unwrap();
     assert_eq!(view.status, "partial", "{:?}", view.summary);
 }

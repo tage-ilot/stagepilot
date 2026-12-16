@@ -653,12 +653,23 @@ async fn bad_bearer_throttle_and_per_token_budgets_are_independent() {
     // ... but a correct token is never refused for it, from that address or any other.
     for peer in [LOCAL, LAN] {
         let answer = send(&app, "GET", WHOAMI, None, peer, &[("authorization", &a)]).await;
-        assert_eq!(answer.status, 200, "valid token from {peer} after wrong ones");
+        assert_eq!(
+            answer.status, 200,
+            "valid token from {peer} after wrong ones"
+        );
     }
     // Wrong tokens from many addresses at once (more than the old global ceiling) stop nobody either.
     for n in 0..150u32 {
         let peer = format!("10.1.{}.{}:50000", n / 200, n % 200 + 1);
-        send(&app, "GET", WHOAMI, None, &peer, &[("authorization", &invalid)]).await;
+        send(
+            &app,
+            "GET",
+            WHOAMI,
+            None,
+            &peer,
+            &[("authorization", &invalid)],
+        )
+        .await;
     }
     assert_eq!(
         send(&app, "GET", WHOAMI, None, LAN, &[("authorization", &b)])

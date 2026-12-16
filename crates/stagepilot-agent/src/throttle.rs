@@ -1,5 +1,14 @@
-//! Bounded fixed windows: repeated bearer failures lock out their source, plus a global ceiling
-//! across sources. Successful authentication does not clear the global failure budget.
+//! Failure and call budgets for Agent Access bearers.
+//!
+//! **A wrong token only ever counts against its own sender.** A sender is the real caller's address (see
+//! [`Address`]) plus the route family it used ([`Route`]); five wrong tokens from one sender make THAT sender's
+//! further wrong tokens answer 429 until a minute after its first failure (the lock never grows while it holds).
+//! The throttle is consulted only for a token that did NOT verify: a correct token is never asked about it, so no
+//! number of wrong tokens, from one address or from all of them, can refuse a valid client. The counters are
+//! bounded in memory ([`MAX_SENDERS`]) and in what a flood may write to the audit table ([`AUDITED_FAILURES`] a
+//! minute). A valid token still has its own calls-a-minute budget, which only that token's holder can spend.
+//!
+//! What stops guessing is the token itself (256 random bits), not this counter: see `docs/agent-api.md`.
 
 use std::{
     collections::HashMap,
@@ -8,25 +17,79 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Wrong tokens one sender may send in a minute before its further wrong tokens are answered 429.
 pub const BAD_PER_ADDRESS: u32 = 5;
-const BAD_GLOBAL: u32 = 120;
+/// Wrong tokens a minute that may each write one audit row (all senders together): a flood never grows the file.
+pub const AUDITED_FAILURES: u32 = 120;
+/// Senders remembered at once; more share one overflow bucket per route family (memory stays bounded).
+pub const MAX_SENDERS: usize = 512;
 pub const CALLS_PER_MINUTE: u32 = 120;
 const WINDOW: Duration = Duration::from_secs(60);
 
+/// Who sent a request, as a fairness key only (never a credential, never logged). Through Remote Access the TCP
+/// peer is always the local tunnel client, so the address the tunnel reports in `CF-Connecting-IP` is believed
+/// ONLY when the peer is loopback; from any other peer the header is ignored.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Address {
+    /// The TCP peer itself (the local computer, or a device on the LAN).
+    Peer(IpAddr),
+    /// The internet caller the tunnel reported.
+    Forwarded(IpAddr),
+    /// No peer address, or the overflow bucket.
+    Unknown,
+}
+
+impl Address {
+    pub fn from_request(peer: Option<IpAddr>, header: Option<&str>) -> Self {
+        let Some(peer) = peer else {
+            return Self::Unknown;
+        };
+        if peer.is_loopback() {
+            if let Some(ip) = header.and_then(|text| text.trim().parse::<IpAddr>().ok()) {
+                return Self::Forwarded(ip);
+            }
+        }
+        Self::Peer(peer)
+    }
+}
+
+/// The route family a wrong token was sent to; a sender's failures on one family do not count on the other.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Route {
+    Mcp,
+    Rest,
+}
+
+pub type Sender = (Address, Route);
+
+/// What to do with a token that did not verify.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// Answer 401. `audit`: it may be written to the audit table (the budget for writes is not spent).
+    Plain { audit: bool },
+    /// This sender has used its wrong-token budget: answer 429.
+    Locked,
+}
+
+struct Failures {
+    since: Instant,
+    count: u32,
+}
+
 struct Window {
     since: Instant,
-    global: u32,
-    addresses: HashMap<Option<IpAddr>, u32>,
+    audited: u32,
     calls: HashMap<i64, u32>,
+    senders: HashMap<Sender, Failures>,
 }
 
 impl Window {
     fn new(since: Instant) -> Self {
         Self {
             since,
-            global: 0,
-            addresses: HashMap::new(),
+            audited: 0,
             calls: HashMap::new(),
+            senders: HashMap::new(),
         }
     }
 }
@@ -40,33 +103,60 @@ impl Default for Throttle {
 }
 
 impl Throttle {
-    fn in_window<T>(&self, f: impl FnOnce(&mut Window) -> T) -> T {
+    fn in_window<T>(&self, f: impl FnOnce(&mut Window, Instant) -> T) -> T {
         let mut window = self.0.lock().unwrap_or_else(|p| p.into_inner());
         let now = Instant::now();
         if now.duration_since(window.since) >= WINDOW {
-            *window = Window::new(now);
+            // Calls and audit writes start a new minute; each sender's lock runs on its own clock.
+            window.since = now;
+            window.audited = 0;
+            window.calls.clear();
         }
-        f(&mut window)
+        f(&mut window, now)
     }
 
-    pub fn check_bearer(&self, address: Option<IpAddr>) -> bool {
-        self.in_window(|w| {
-            w.global < BAD_GLOBAL
-                && w.addresses.get(&address).copied().unwrap_or(0) < BAD_PER_ADDRESS
+    /// Has this sender used its wrong-token budget? (No count.) A locked sender's requests are still checked, a
+    /// correct token still passes; the caller only uses this to bound how much checking a locked sender may cost.
+    pub fn is_locked(&self, sender: Sender) -> bool {
+        self.in_window(|w, now| {
+            w.senders
+                .get(&sender)
+                .is_some_and(|f| now.duration_since(f.since) < WINDOW && f.count >= BAD_PER_ADDRESS)
         })
     }
 
-    /// Returns whether this attempt still fit in the failure budget (also bounds the map).
-    pub fn failure(&self, address: Option<IpAddr>) -> bool {
-        self.in_window(|w| {
-            if w.global >= BAD_GLOBAL
-                || w.addresses.get(&address).copied().unwrap_or(0) >= BAD_PER_ADDRESS
-            {
-                return false;
+    /// A token did not verify. Count it against its sender (and only its sender). Never call this for a token
+    /// that verified.
+    pub fn failure(&self, sender: Sender) -> Refusal {
+        self.in_window(|w, now| {
+            let expired = |f: &Failures| now.duration_since(f.since) >= WINDOW;
+            if w.senders.len() >= MAX_SENDERS && !w.senders.contains_key(&sender) {
+                w.senders.retain(|_, f| !expired(f));
             }
-            w.global += 1;
-            *w.addresses.entry(address).or_default() += 1;
-            true
+            let sender = if w.senders.contains_key(&sender) || w.senders.len() < MAX_SENDERS {
+                sender
+            } else {
+                (Address::Unknown, sender.1)
+            };
+            let entry = w.senders.entry(sender).or_insert(Failures {
+                since: now,
+                count: 0,
+            });
+            if expired(entry) {
+                *entry = Failures {
+                    since: now,
+                    count: 0,
+                };
+            }
+            if entry.count >= BAD_PER_ADDRESS {
+                return Refusal::Locked;
+            }
+            entry.count += 1;
+            let audit = w.audited < AUDITED_FAILURES;
+            if audit {
+                w.audited += 1;
+            }
+            Refusal::Plain { audit }
         })
     }
 
@@ -75,7 +165,7 @@ impl Throttle {
     }
 
     pub fn allow_calls(&self, id: i64, extra: u32) -> bool {
-        self.in_window(|w| {
+        self.in_window(|w, _| {
             let count = w.calls.entry(id).or_default();
             let next = count.saturating_add(extra);
             if next > CALLS_PER_MINUTE {
@@ -281,20 +371,94 @@ mod tests {
         assert!(limits.allow_source(a));
     }
 
+    fn sender(n: u8) -> Sender {
+        (Address::Forwarded(IpAddr::from([192, 0, 2, n])), Route::Mcp)
+    }
+
     #[test]
-    fn failures_limit_each_address_and_the_global_budget() {
+    fn a_wrong_token_counts_only_against_its_own_sender_and_the_lock_is_short() {
         let throttle = Throttle::default();
         for _ in 0..BAD_PER_ADDRESS {
-            assert!(throttle.failure(None));
+            assert!(matches!(throttle.failure(sender(1)), Refusal::Plain { .. }));
         }
-        assert!(!throttle.check_bearer(None));
-        let ip = |n| Some(IpAddr::from([192, 0, 2, n]));
-        for n in 0..(BAD_GLOBAL - BAD_PER_ADDRESS) as u8 {
-            assert!(throttle.check_bearer(ip(n)));
-            assert!(throttle.failure(ip(n)));
+        assert_eq!(throttle.failure(sender(1)), Refusal::Locked);
+        assert_eq!(throttle.failure(sender(1)), Refusal::Locked);
+        // Another sender, and the same sender on the other route family, are not affected.
+        assert!(matches!(throttle.failure(sender(2)), Refusal::Plain { .. }));
+        let other_route = (sender(1).0, Route::Rest);
+        assert!(matches!(
+            throttle.failure(other_route),
+            Refusal::Plain { .. }
+        ));
+        // Failures while locked do not extend the lock: a minute after the FIRST failure it is over.
+        throttle
+            .0
+            .lock()
+            .unwrap()
+            .senders
+            .get_mut(&sender(1))
+            .unwrap()
+            .since -= WINDOW;
+        assert!(matches!(throttle.failure(sender(1)), Refusal::Plain { .. }));
+    }
+
+    #[test]
+    fn many_senders_never_lock_anybody_else_and_memory_and_audit_writes_are_bounded() {
+        let throttle = Throttle::default();
+        let mut audited = 0;
+        for n in 0..=255u8 {
+            for m in 0..4u8 {
+                let sender = (Address::Forwarded(IpAddr::from([10, 0, m, n])), Route::Mcp);
+                if throttle.failure(sender) == (Refusal::Plain { audit: true }) {
+                    audited += 1;
+                }
+            }
         }
-        assert!(!throttle.check_bearer(ip(200)));
-        throttle.0.lock().unwrap().since -= WINDOW;
-        assert!(throttle.check_bearer(None));
+        assert_eq!(
+            audited, AUDITED_FAILURES,
+            "a flood writes a bounded number of rows"
+        );
+        // A sender that was never heard of is still answered plainly, not locked, after 1024 others.
+        assert!(matches!(
+            throttle.failure((
+                Address::Forwarded(IpAddr::from([203, 0, 113, 1])),
+                Route::Rest
+            )),
+            Refusal::Plain { audit: false }
+        ));
+        let state = throttle.0.lock().unwrap();
+        assert!(
+            state.senders.len() <= MAX_SENDERS + 2,
+            "{}",
+            state.senders.len()
+        );
+    }
+
+    #[test]
+    fn a_caller_is_the_tunnels_address_only_when_the_peer_is_the_tunnel() {
+        let local = IpAddr::from([127, 0, 0, 1]);
+        let lan = IpAddr::from([192, 0, 2, 10]);
+        let ip = IpAddr::from([198, 51, 100, 7]);
+        assert_eq!(
+            Address::from_request(Some(local), Some(" 198.51.100.7 ")),
+            Address::Forwarded(ip)
+        );
+        assert_eq!(
+            Address::from_request(Some(lan), Some("198.51.100.7")),
+            Address::Peer(lan),
+            "a header from a peer that is not the tunnel is ignored"
+        );
+        assert_eq!(
+            Address::from_request(Some(local), Some("not an address")),
+            Address::Peer(local)
+        );
+        assert_eq!(
+            Address::from_request(Some(local), None),
+            Address::Peer(local)
+        );
+        assert_eq!(
+            Address::from_request(None, Some("198.51.100.7")),
+            Address::Unknown
+        );
     }
 }
