@@ -715,7 +715,7 @@ async fn revoke_token(
         return Err(NOT_FOUND);
     }
     // What that access had uploaded for VerseVision goes with it.
-    agent_uploads::AgentUploads::purge_token_async(&rt, id);
+    agent_uploads::AgentUploads::purge_token_async(&rt, id).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1023,7 +1023,7 @@ async fn revoke_all(State(rt): State<Rt>, request: Request) -> Result<Response, 
     })
     .await?;
     // Every access was revoked: so is every file they uploaded.
-    agent_uploads::AgentUploads::purge_all_async(&rt);
+    agent_uploads::AgentUploads::purge_all_async(&rt).await;
     let mut response = Json(serde_json::json!({
         "revoked": revoked,
         "id": created.token.id,
@@ -1063,7 +1063,7 @@ async fn put_mcp_actions(State(rt): State<Rt>, request: Request) -> Result<Respo
     if !body.enabled {
         kick(&rt);
         // Nothing an AI uploaded stays once the switch is off.
-        agent_uploads::AgentUploads::purge_all_async(&rt);
+        agent_uploads::AgentUploads::purge_all_async(&rt).await;
     }
     Ok(Json(serde_json::json!({ "enabled": body.enabled })).into_response())
 }

@@ -930,11 +930,12 @@ async fn work(
     let progress_rt = rt.clone();
     let job = id.to_string();
     let rt2 = rt.clone();
+    let gate_in = gate.clone();
     let written = with_work(rt, true, move |work, _| -> Result<Value, (String, bool)> {
         let kept: Vec<&ItemPlan> = prep.items.iter().filter(|i| i.kept()).collect();
         let mut graphics: Vec<(Graphic, Anchor)> = Vec::new();
         for (n, plan) in kept.iter().enumerate() {
-            gate.check().map_err(|why| (why, false))?;
+            gate_in.check().map_err(|why| (why, false))?;
             progress_rt.versevision_agent.progress(
                 &job,
                 &if matches!(plan.fate, Fate::Reencode) {
@@ -968,7 +969,7 @@ async fn work(
             }
             graphics.push((graphic, plan.anchor));
         }
-        gate.check().map_err(|why| (why, false))?;
+        gate_in.check().map_err(|why| (why, false))?;
         progress_rt
             .versevision_agent
             .progress(&job, "Copying the files and writing the presentation.");
@@ -1053,6 +1054,10 @@ async fn work(
         Err(StepError(why)) => return JobState::Failed(json!({"message": why, "undo": UNDO_MEDIA})),
     };
     let mut ok = true;
+    if let Err(why) = gate.check() {
+        result["message"] = json!(format!("{why} The presentation and its copies stay in the library and Media/Assets (a person can undo them in VerseVision's history); the playlist was not changed."));
+        return JobState::Failed(result);
+    }
     if let Some((plan, _)) = &playlist {
         rt.versevision_agent.progress(id, "Adding to the playlist.");
         let outcome = add_to_playlist(rt, plan, &library, std::slice::from_ref(&name)).await;

@@ -1535,7 +1535,7 @@ fn media_status(rt: &Arc<Runtime>, caller: &Caller, ready: bool, b: &mut Bounds)
     let staged = crate::agent_uploads::upload_root(rt)
         .map(|root| rt.agent_uploads.list(&root, caller.token_id))
         .unwrap_or_default();
-    let now = chrono::Utc::now().timestamp();
+    let now = rt.agent_uploads.now();
     json!({
         "import_available": ready,
         "video_converter_found": versevision_pp::mov::can_encode(),

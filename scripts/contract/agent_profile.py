@@ -18,7 +18,7 @@ ADMIN = "/api/v1/agent-admin"
 COUNT = 0
 
 
-def call(method, path, expected, *, body=None, auth=None, cookie=None):
+def call(method, path, expected, *, body=None, auth=None, cookie=None, raw=None):
     global COUNT
     headers = {}
     if auth:
@@ -27,9 +27,11 @@ def call(method, path, expected, *, body=None, auth=None, cookie=None):
         headers["Cookie"] = cookie
     if body is not None:
         headers["Content-Type"] = "application/json"
+    if raw is not None:
+        headers["Content-Type"] = "application/octet-stream"
     req = urllib.request.Request(
         BASE + path, headers=headers, method=method,
-        data=None if body is None else json.dumps(body).encode(),
+        data=raw if raw is not None else (None if body is None else json.dumps(body).encode()),
     )
     try:
         result = OPENER.open(req, timeout=7)
@@ -67,7 +69,7 @@ def proposals(cookie):
     created, _ = call("POST", f"{ADMIN}/tokens", 201, body={"name": "Proposer", "scope": "propose"}, cookie=cookie)
     secret = created["secret"]
     names = {t["name"] for t in call("GET", f"{AGENT}/tools", 200, auth=secret)[0]}
-    assert {"propose_setup", "get_proposal", "list_proposals", "cancel_proposal", "find_propresenter_songs", "get_planning_center_lengths_status"} <= names and len(names) == 35
+    assert {"propose_setup", "get_proposal", "list_proposals", "cancel_proposal", "find_propresenter_songs", "get_planning_center_lengths_status"} <= names and {"upload_media_chunk", "list_uploads", "delete_upload"} <= names and len(names) == 38
     reader, _ = call("POST", f"{ADMIN}/tokens", 201, body={"name": "Reader", "scope": "read"}, cookie=cookie)
     call("POST", f"{AGENT}/tools/propose_setup", 403, auth=reader["secret"], body={"arguments": {}})
     call("DELETE", f"{ADMIN}/tokens/{reader['id']}", 204, cookie=cookie)
@@ -90,8 +92,22 @@ def proposals(cookie):
     call("PUT", f"{ADMIN}/mcp-actions", 401, body={"enabled": True})
     call("PUT", f"{ADMIN}/mcp-actions", 400, cookie=cookie, body={"enabled": "yes"})
     assert call("GET", f"{ADMIN}/mcp-actions", 200, cookie=cookie)[0] == {"enabled": False}
+    # Uploads for VerseVision follow the same switch: off answers in plain words and stores nothing.
+    png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + (4).to_bytes(4, "big") * 2 + bytes([8, 6, 0, 0, 0, 0, 0, 0, 0]) + b"\0\0\0\0IEND\xaeB`\x82"
+    off_up, _ = call("PUT", f"{AGENT}/uploads?name=a.png", 200, auth=secret, raw=png)
+    assert off_up["mcp_actions"] == "off" and off_up["started"] is False, off_up
     # A person switches it on: the same request now runs at once, approved by the switch.
     assert call("PUT", f"{ADMIN}/mcp-actions", 200, cookie=cookie, body={"enabled": True})[0] == {"enabled": True}
+    up, _ = call("PUT", f"{AGENT}/uploads?name=../a.png", 201, auth=secret, raw=png)
+    assert up["name"] == "a.png" and up["kind"] == "picture" and up["bytes"] == len(png) and len(up["upload_id"]) == 32, up
+    call("PUT", f"{AGENT}/uploads?name=photo.png", 422, auth=secret, raw=b"<html><body>not a picture</body></html>")
+    call("PUT", f"{AGENT}/uploads?name=pics.zip", 422, auth=secret, raw=b"PK\x03\x04zip")
+    call("PUT", f"{AGENT}/uploads?name=a.png", 401, raw=png)
+    call("PUT", f"{AGENT}/uploads?name=a.png", 401, cookie=cookie, raw=png)
+    listed, _ = call("POST", f"{AGENT}/tools/list_uploads", 200, auth=secret, body={"arguments": {}})
+    assert [u["upload_id"] for u in listed["uploads"]] == [up["upload_id"]] and "path" not in listed["uploads"][0], listed
+    call("POST", f"{AGENT}/tools/delete_upload", 200, auth=secret, body={"arguments": {"upload_id": up["upload_id"]}})
+    call("POST", f"{AGENT}/tools/delete_upload", 422, auth=secret, body={"arguments": {"upload_id": up["upload_id"]}})
     refused = {"title": "Sunday", "reason": "Usual.", "steps": [{"tool": "start_timer", "args": {}, "why": "x"}]}
     detail, _ = call("POST", f"{AGENT}/tools/propose_setup", 422, auth=secret, body={"arguments": refused})
     assert "not a setup tool" in detail["detail"]

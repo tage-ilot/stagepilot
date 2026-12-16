@@ -89,6 +89,10 @@ What an AI can request (everything else stays refused; each step may appear once
 | `update_planning_center_song_lengths` | Optional `category_id` (otherwise use the dashboard's current category) | Writes the previewed song lengths in Planning Center from the saved Playback scan. An explicit category does not change the saved setting. Every item is checked again; someone else's edit is left alone. |
 | `import_verses_to_propresenter` | `references` (1 to 20, like `John 3:16-18`), optional `translation` (like `ESV`; else VerseVision's default), optional `playlist_id` and `header` | Makes one NEW presentation per reference in ProPresenter's library, with VerseVision's own engine (the same slides the VerseVision page makes), and, when `playlist_id` is given, adds it at the end of the named header's section (or of the playlist) the way add-songs does. Already there from the same text: "No change needed", never a second copy. A name that is taken by something StagePilot did not make is refused, not overwritten |
 | `import_sermon_points_to_propresenter` | `title` (at most 6 words), `points` (1 to 30, each at most 300 characters), optional `playlist_id` and `header` | Makes ONE new presentation: a title slide (the title in capitals) and one slide per point, numbered, through VerseVision's own slide and theme path. Same placement, same "No change needed" |
+| `import_media_to_propresenter` | `uploads` (1 to 20 of `{upload_id, place?, caption?}`), optional `notes_upload_id`, `title`, `playlist_id`, `header` | Makes ONE new presentation with one slide per uploaded picture or video (or places them among the verses and points of uploaded plain-text notes), through VerseVision 1.2's own engine. Copies each file into ProPresenter's `Media/Assets` folder (never overwrites; the same bytes already there are reused; a different file of the same name gets a number). The preview names every file, its size and kind, which MOV is re-wrapped as MP4 and which is left out and why, where each slide goes (marked GUESSED when VerseVision guessed it from the file name), and the exact copies in `Media/Assets`. Same "No change needed" and playlist placement. Adding to an existing presentation is not offered |
+| `upload_media_chunk` | `upload_id?`, `name`, `index`, `total`, `data_base64` (at most 192 KiB before encoding) | Sends one picture, video or plain-text notes file in pieces over MCP, for clients that cannot make a plain HTTP request. Not a step: a tool of its own (propose scope), and it only works while Allow MCP actions is on |
+| `list_uploads` | none | The files this access uploaded and has not used: `upload_id`, name, kind, size, SHA-256, minutes left. Never the bytes |
+| `delete_upload` | `upload_id` | Deletes one of this access's uploads |
 
 The AI **cannot**: start, stop or move the timer; fire triggers or change what is live on screens, layers or lights; read or change credentials, keys, PINs or users; change Remote Access; install or update anything; send diagnostics; switch **Allow MCP actions**, approve, reject, pause or undo, or create, change or switch on a routine. `list_capabilities` says so (`agent_cannot_do`) and lists, per connection, which steps this token can request (`agent_can_propose`). A step for a system that is not set up is refused when the request is made, with the plain reason, and so is any step with an argument it does not know.
 
@@ -201,3 +205,35 @@ Create a token as described above and keep it in an environment variable named `
 The bridge, `bin/stagepilot-mcp.mjs`, needs Node 18 or newer and no packages. A signed-in human can download the exact same file from `GET /api/v1/agent-admin/bridge.mjs`. It reads one JSON-RPC message per line from stdin, posts each to `$STAGEPILOT_URL/mcp` (default `http://127.0.0.1:8765`) with the bearer, and writes only responses to stdout. It never prints the token, refuses plain `http://` to anything that is not loopback or a private network unless `STAGEPILOT_ALLOW_INSECURE=1`, and exits when stdin ends. If StagePilot is down it says so on stderr and returns a JSON-RPC error for requests that expected an answer.
 
 Tests: `cargo test -p stagepilot-server --test agent_access` (protocol conformance, refusals, canary secrets), `cargo test -p stagepilot-server --test agent_proposals` and `cargo test -p stagepilot-agent` (requests, the switch, execution, refusals), `cargo test -p stagepilot-server --test agent_routines` and `cargo test -p stagepilot-agent routines` (routines and the two switches), `node --test scripts/stagepilot_mcp.test.mjs` (bridge, also in the Node job of `ci.yml`), and `scripts/contract/run_rust.sh` (SDK client and HTTP contract).
+
+### Pictures, videos and notes: upload first, then import
+
+VerseVision 1.2 imports pictures (PNG, JPEG, GIF, BMP, TIFF) and videos (MP4, M4V, MOV) with or without notes. An AI may be on another computer and never names a path on this one, so it sends the bytes to a **staging area** first and then asks for the import with the ids it got back:
+
+1. **Upload.** `PUT /api/v1/agent/uploads?name=photo.jpg` with the whole file as the body (`Authorization: Bearer ...`, a `propose` access, Allow MCP actions on) answers `201 {upload_id, name, kind, bytes, sha256}`. Over MCP only: `upload_media_chunk` pieces (piece 0 without `upload_id`, then 1.. in order, same `name` and `total`; the last piece assembles and checks the file). With Allow MCP actions off both answer in plain words and store nothing.
+2. **Import.** `propose_setup` with the step `import_media_to_propresenter {uploads: [{upload_id, place?, caption?}], notes_upload_id?, title?, playlist_id?, header?}`. Check the preview with the user: it lists each file, what it will become and every copy that goes into `Media/Assets`. Without notes the slides are in the order listed (`place` is refused); with notes `place` is `"start"`, `"end"` or `{after: n}` (the number of a verse or point, 0 is the first, shown in the preview); a place you leave out is VerseVision's guess from the file names, marked GUESSED.
+3. **After.** The files are deleted from StagePilot when the request ends, whatever came of it.
+
+| What | Accepted or refused |
+|---|---|
+| Pictures | PNG, JPEG, GIF, BMP, TIFF, judged by their bytes. A picture that ends too early is left out of the import as damaged |
+| Videos | MP4, M4V, QuickTime MOV. A MOV is re-wrapped as an MP4 without re-encoding when it holds H.264 or HEVC video with AAC sound; any other MOV is re-encoded with `ffmpeg` or macOS `avconvert` if this computer has one (VerseVision runs it with a timeout; it takes minutes), else left out with the reason |
+| Notes | plain text or Markdown only, at most 2 MB (an AI can send the text it has; Word and PDF are refused) |
+| Refused with a plain reason | zip files and other archives, folders and paths, PDF and Word files (a Word file is a zip), web pages and markup (also when named `.png`), WebP, HEIC and AVIF pictures, empty files, anything else, computer clutter (`.DS_Store`, `__MACOSX`, `Thumbs.db`) |
+
+The name is cut down to a plain file name (the last part of any path; no control or special characters, no leading dots, at most 80 characters, its extension changed to what the bytes are); it is only ever shown as text and never names anything on disk.
+
+| Cap | Value |
+|---|---|
+| One file, `PUT` | 100 MB |
+| One file, in `upload_media_chunk` pieces | 25 MB (at most 134 pieces of 192 KiB) |
+| Files held at once / bytes held at once | 20 / 250 MB, counting files still being sent |
+| Kept | 24 hours; a half-sent file 30 minutes after its last piece |
+| One import | 20 files |
+| Disk | refused when less than 512 MB would stay free |
+
+**Rate limit.** One `PUT` is one call. Every `upload_media_chunk` is one call too, in a batch each item counts, so sending a file in pieces cannot go past the 120 calls a minute of an access (about 22 MB a minute in pieces).
+
+**Where the bytes live and who can read them.** `<settings folder>/versevision/agent-uploads/`, a folder only this user can open, in files named by a random id (`<id>.bin` and a small `<id>.json`). No tool or route returns a staged file: `list_uploads` and the status show names, sizes and hashes only. Nothing opens one except VerseVision's own intake when an import uses it, and nothing runs it. The upload route is a Bearer route on the local network only (404 through Remote Access, not on the phone's list); `upload_media_chunk` through `/mcp` over Remote Access follows the rules of every other setup tool (web switch, Allow MCP actions). An access can only list, use and delete its own files. Revoke MCP Access removes every staged file, revoking one access removes that access's files, and switching Allow MCP actions off removes all of them and stops an import that is running (it checks before reading each file and before the playlist; a file write already begun finishes).
+
+An import runs one at a time (shared with add-songs and the verses and points steps), is refused while the timer runs or ProPresenter's screen is not clear, and can take up to 45 minutes. The result names the presentation, each copy (`copied` or `already there, reused`), the files left out, and the History entry (`history_entry`) a person undoes in VerseVision, which also removes the copies this import made. There is no agent undo.

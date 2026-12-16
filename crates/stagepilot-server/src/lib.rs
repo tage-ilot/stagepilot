@@ -10,6 +10,7 @@ mod agent_lengths;
 mod agent_proposals;
 mod agent_reads;
 pub use agent_reads::clear_agent_read_cache_for_test;
+pub use agent_uploads::Limits as UploadLimits;
 mod agent_routes;
 mod agent_routines;
 mod agent_setup;

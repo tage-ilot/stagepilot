@@ -132,6 +132,27 @@ type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
 struct Hooks {
     free: Option<Free>,
     clock: Option<Clock>,
+    limits: Option<Limits>,
+}
+
+/// The caps in force (the constants, unless a test lowers them).
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    pub max_files: usize,
+    pub max_total: u64,
+    pub rest_file: u64,
+    pub chunk_file: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_files: MAX_FILES,
+            max_total: MAX_STAGED_BYTES,
+            rest_file: REST_FILE_BYTES,
+            chunk_file: CHUNK_FILE_BYTES,
+        }
+    }
 }
 
 pub struct AgentUploads {
@@ -411,7 +432,7 @@ fn write_meta(root: &Path, s: &Staged) -> std::io::Result<()> {
 }
 
 impl AgentUploads {
-    fn now(&self) -> i64 {
+    pub(crate) fn now(&self) -> i64 {
         match &lock(&self.hooks).clock {
             Some(clock) => clock(),
             None => chrono::Utc::now().timestamp(),
@@ -431,6 +452,16 @@ impl AgentUploads {
     #[doc(hidden)]
     pub fn set_free_space_for_test(&self, free: Option<Free>) {
         lock(&self.hooks).free = free;
+    }
+
+    /// Lower caps, so a test does not have to move hundreds of megabytes (tests).
+    #[doc(hidden)]
+    pub fn set_limits_for_test(&self, limits: Option<Limits>) {
+        lock(&self.hooks).limits = limits;
+    }
+
+    fn limits(&self) -> Limits {
+        lock(&self.hooks).limits.unwrap_or_default()
     }
 
     /// The clock the 24 hours run on (tests).
@@ -537,20 +568,22 @@ impl AgentUploads {
         declared: Option<u64>,
     ) -> Result<String, String> {
         self.prepare_root(root)?;
+        let limits = self.limits();
         let id = new_id();
         {
             let state = lock(&self.state);
-            if state.ready.len() + state.partial.len() >= MAX_FILES {
+            if state.ready.len() + state.partial.len() >= limits.max_files {
                 return Err(format!(
-                    "StagePilot already holds {MAX_FILES} uploaded files. Delete one you no longer need (delete_upload), or wait until an import has used them."
+                    "StagePilot already holds {} uploaded files. Delete one you no longer need (delete_upload), or wait until an import has used them.",
+                    limits.max_files
                 ));
             }
             let held: u64 = state.ready.iter().map(|s| s.bytes).sum::<u64>()
                 + state.partial.iter().map(|p| p.bytes).sum::<u64>();
-            if held + declared.unwrap_or(0) > MAX_STAGED_BYTES {
+            if held + declared.unwrap_or(0) > limits.max_total {
                 return Err(format!(
                     "That would hold more than {} of uploads at once. Delete some first (delete_upload).",
-                    size_words(MAX_STAGED_BYTES)
+                    size_words(limits.max_total)
                 ));
             }
         }
@@ -578,6 +611,7 @@ impl AgentUploads {
 
     /// Adds bytes to a file being sent. A refusal leaves the file as it was; `abort` ends it.
     fn append(&self, root: &Path, id: &str, data: &[u8]) -> Result<(), String> {
+        let max_total = self.limits().max_total;
         {
             let mut state = lock(&self.state);
             let held: u64 = state.ready.iter().map(|s| s.bytes).sum::<u64>()
@@ -591,10 +625,10 @@ impl AgentUploads {
                     size_words(p.cap)
                 ));
             }
-            if held + data.len() as u64 > MAX_STAGED_BYTES {
+            if held + data.len() as u64 > max_total {
                 return Err(format!(
                     "That would hold more than {} of uploads at once. Delete some first (delete_upload).",
-                    size_words(MAX_STAGED_BYTES)
+                    size_words(max_total)
                 ));
             }
             p.bytes += data.len() as u64;
@@ -756,20 +790,17 @@ impl AgentUploads {
         }
     }
 
-    pub(crate) fn purge_all_async(rt: &Arc<Runtime>) {
+    /// Waits until everything is gone, so an answer that says "revoked" or "off" is true when it is given.
+    pub(crate) async fn purge_all_async(rt: &Arc<Runtime>) {
         let rt = rt.clone();
-        tokio::spawn(async move {
-            let Ok(root) = upload_root(&rt) else { return };
-            let _ = spawn_blocking(move || rt.agent_uploads.purge_all(&root)).await;
-        });
+        let Ok(root) = upload_root(&rt) else { return };
+        let _ = spawn_blocking(move || rt.agent_uploads.purge_all(&root)).await;
     }
 
-    pub(crate) fn purge_token_async(rt: &Arc<Runtime>, token: i64) {
+    pub(crate) async fn purge_token_async(rt: &Arc<Runtime>, token: i64) {
         let rt = rt.clone();
-        tokio::spawn(async move {
-            let Ok(root) = upload_root(&rt) else { return };
-            let _ = spawn_blocking(move || rt.agent_uploads.purge_token(&root, token)).await;
-        });
+        let Ok(root) = upload_root(&rt) else { return };
+        let _ = spawn_blocking(move || rt.agent_uploads.purge_token(&root, token)).await;
     }
 
     /// Run by the maintenance timer.
@@ -850,12 +881,13 @@ pub(crate) async fn put_upload(
         .get(header::CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse::<u64>().ok());
-    if declared.is_some_and(|n| n > REST_FILE_BYTES) {
+    let rest_cap = rt.agent_uploads.limits().rest_file;
+    if declared.is_some_and(|n| n > rest_cap) {
         return plain_reply(
             413,
             &format!(
                 "That file is bigger than the {} limit for one upload.",
-                size_words(REST_FILE_BYTES)
+                size_words(rest_cap)
             ),
         );
     }
@@ -870,7 +902,7 @@ pub(crate) async fn put_upload(
         let (root, name) = (root.clone(), name.clone());
         let started = spawn_blocking(move || {
             rt2.agent_uploads
-                .begin(&root, token.id, &name, 0, REST_FILE_BYTES, declared)
+                .begin(&root, token.id, &name, 0, rest_cap, declared)
         })
         .await;
         match started {
@@ -926,7 +958,7 @@ pub(crate) async fn put_upload(
     let (rt2, root2, id2) = (rt.clone(), root.clone(), id.clone());
     match spawn_blocking(move || rt2.agent_uploads.finish(&root2, &id2)).await {
         Ok(Ok(staged)) => {
-            let mut response = Json(view(&staged, chrono::Utc::now().timestamp())).into_response();
+            let mut response = Json(view(&staged, rt.agent_uploads.now())).into_response();
             *response.status_mut() = StatusCode::CREATED;
             response
         }
@@ -1027,7 +1059,7 @@ pub(crate) async fn act(
             let rows = spawn_blocking(move || rt2.agent_uploads.list(&root, token))
                 .await
                 .map_err(|_| ToolError::Unavailable)?;
-            let now = chrono::Utc::now().timestamp();
+            let now = rt.agent_uploads.now();
             Ok(json!({
                 "uploads": rows.iter().map(|s| view(s, now)).collect::<Vec<_>>(),
                 "limits": limits(),
@@ -1105,7 +1137,7 @@ async fn chunk(
                 if index != 0 {
                     return Err("Piece 0 comes first, without an upload_id.".into());
                 }
-                let id = uploads.begin(&root2, token, &name, total, CHUNK_FILE_BYTES, None)?;
+                let id = uploads.begin(&root2, token, &name, total, uploads.limits().chunk_file, None)?;
                 (id, true)
             }
             Some(id) => {
@@ -1143,7 +1175,7 @@ async fn chunk(
         }
         if index + 1 == total {
             let staged = uploads.finish(&root2, &id)?;
-            let mut done = view(&staged, chrono::Utc::now().timestamp());
+            let mut done = view(&staged, uploads.now());
             done["complete"] = json!(true);
             return Ok(done);
         }
@@ -1154,5 +1186,60 @@ async fn chunk(
     match outcome {
         Ok(answer) => Ok(answer),
         Err(why) => refuse(why),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hostile_names_become_plain_file_names_or_are_refused() {
+        // The last part of any path, never a path.
+        assert_eq!(plain_name("../x.png").unwrap(), "x.png");
+        assert_eq!(plain_name("/etc/passwd.png").unwrap(), "passwd.png");
+        assert_eq!(plain_name("C:\\Users\\me\\photo.jpg").unwrap(), "photo.jpg");
+        assert_eq!(plain_name("a\0b.png").unwrap(), "a_b.png");
+        assert_eq!(plain_name("tab\there\nnew.png").unwrap(), "tab_here_new.png");
+        // Leading dots go (no hidden files, no `..`); dots only is no name.
+        assert_eq!(plain_name("...hidden.png").unwrap(), "hidden.png");
+        assert!(plain_name("...").is_err());
+        assert!(plain_name("..").is_err());
+        assert!(plain_name("").is_err());
+        assert!(plain_name("   ").is_err());
+        // A folder is not a file.
+        assert!(plain_name("photos/").unwrap_err().contains("folder"));
+        assert!(plain_name("photos\\").unwrap_err().contains("folder"));
+        // Computer clutter.
+        assert!(plain_name(".DS_Store").unwrap_err().contains("clutter"));
+        assert!(plain_name("__MACOSX").is_err());
+        assert!(plain_name("dir/Thumbs.db").is_err());
+        // Special characters and direction tricks are replaced.
+        assert_eq!(plain_name("a:b*c?d.png").unwrap(), "a_b_c_d.png");
+        assert_eq!(plain_name("evil\u{202e}gnp.exe").unwrap(), "evil_gnp.exe");
+        // A long name is cut, keeping the extension.
+        let long = format!("{}.jpeg", "x".repeat(300));
+        let cut = plain_name(&long).unwrap();
+        assert_eq!(cut.chars().count(), NAME_CHARS);
+        assert!(cut.ends_with(".jpeg"));
+    }
+
+    #[test]
+    fn the_name_says_what_the_content_is() {
+        assert_eq!(named_for("photo.png", "jpg"), "photo.jpg");
+        assert_eq!(named_for("notes", "txt"), "notes.txt");
+        assert_eq!(named_for("a.b.mov", "mp4"), "a.b.mp4");
+    }
+
+    #[test]
+    fn what_a_file_is_comes_from_its_bytes() {
+        assert!(matches!(sniff(b"\x89PNG\r\n\x1a\n...."), Sniffed::Picture("png")));
+        assert!(matches!(sniff(b"PK\x03\x04abc"), Sniffed::Refused(_)));
+        assert!(matches!(sniff(b"%PDF-1.7"), Sniffed::Refused(_)));
+        assert!(matches!(sniff(b"RIFF\0\0\0\0WEBPVP8 "), Sniffed::Refused(_)));
+        assert!(matches!(sniff(b"\0\0\0\x18ftypheic\0\0\0\0"), Sniffed::Refused(_)));
+        assert!(matches!(sniff(b"\0\0\0\x18ftypqt  \0\0\0\0"), Sniffed::Video("mov")));
+        assert!(matches!(sniff(b"\0\0\0\x18ftypisom\0\0\0\0"), Sniffed::Video("mp4")));
+        assert!(matches!(sniff(b"<html><body>hi"), Sniffed::Text));
     }
 }

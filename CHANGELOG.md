@@ -37,6 +37,8 @@
 
 - The note "Internet Connection Access needs to be turned on above to use this over the internet." now also shows when StagePilot cannot read Remote Access (for example on a server that has no Remote Access set up).
 - Web AI apps: one app can no longer hold all ten places in the waiting list (its new question replaces its old one), a flood of wrong codes can no longer stop a real app from renewing its access (the limit now only caps what failures write down, plus a fair share for each source behind the tunnel), and an app that sends the same renewal again right after a lost answer is turned away without being cut off.
+- **Your AI can put pictures and videos (and sermon notes) into ProPresenter, through VerseVision 1.2 (while Allow MCP actions is on).** It sends each file to StagePilot first (never a path on your computer), then asks for one new presentation with a slide for each. You see what will be made, where every slide goes (marked "guessed" when VerseVision guessed from the file name) and the files that will be copied into ProPresenter's `Media/Assets` folder. Nothing is overwritten, a MOV is turned into an MP4 the way VerseVision does it, and you can undo the import from VerseVision's History, which also removes the copies. Zip files, folders and web pages are refused; the files are deleted from StagePilot when the request ends, after 24 hours, when you press Revoke MCP Access, or when you switch Allow MCP actions off.
+
 - Revoke MCP Access now also stops requests an AI had already been allowed to run.
 - A stranger sending wrong tokens can no longer lock your AI out of StagePilot.
 

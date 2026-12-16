@@ -438,6 +438,7 @@ async fn remote_ingress_itself_denies_agent_namespace_and_mcp_even_for_an_operat
         ("GET", TOKENS),
         ("GET", AUDIT),
         ("POST", "/mcp"),
+        ("PUT", "/api/v1/agent/uploads"),
         ("GET", "/api/v1/agent-admin/bridge.mjs"),
         // The AG-9 switch and the rotation: never through Remote Access, not even for a signed-in Operator.
         ("GET", "/api/v1/agent-admin/mcp-actions"),

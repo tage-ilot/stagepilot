@@ -195,3 +195,32 @@ pub async fn waiting(
         .await
         .unwrap_or_else(|why| panic!("{why}"))
 }
+
+/// A request with its own headers and a body of any kind (raw bytes, a stream): the upload route.
+#[allow(dead_code)]
+pub async fn request_raw(
+    app: &Router,
+    method: &str,
+    path: &str,
+    bearer: Option<&str>,
+    headers: &[(&str, &str)],
+    body: Body,
+) -> (StatusCode, Value) {
+    let mut req = Request::builder().method(method).uri(path);
+    if let Some(bearer) = bearer {
+        req = req.header(header::AUTHORIZATION, bearer);
+    }
+    for (k, v) in headers {
+        req = req.header(*k, *v);
+    }
+    let mut req = req.body(body).unwrap();
+    req.extensions_mut().insert(ConnectInfo(
+        "127.0.0.1:50000".parse::<SocketAddr>().unwrap(),
+    ));
+    let (parts, body) = app.clone().oneshot(req).await.unwrap().into_parts();
+    let bytes = body.collect().await.unwrap().to_bytes();
+    (
+        parts.status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
