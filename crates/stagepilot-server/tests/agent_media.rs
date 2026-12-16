@@ -14,8 +14,8 @@ use stagepilot_core::state::TimerStatus;
 use stagepilot_propresenter::link::api::Layers;
 use stagepilot_server::UploadLimits;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
 
 #[path = "support/agent.rs"]
 mod agent;
@@ -629,7 +629,7 @@ async fn nothing_is_imported_while_the_timer_runs_or_the_screen_shows_something_
 
 #[tokio::test]
 async fn a_staged_file_that_changed_or_vanished_or_a_library_that_changed_makes_the_step_stale() {
-    for change in ["changed", "vanished", "library"] {
+    for change in ["changed", "same size", "assets", "vanished", "library"] {
         let w = world().await;
         let a = up(&w, "a.png", png(10, 10, "1")).await;
         let made = agent::waiting(&w.app, &w.rt, &w.cookie, MEDIA, ids(&[&a])).await;
@@ -639,6 +639,19 @@ async fn a_staged_file_that_changed_or_vanished_or_a_library_that_changed_makes_
                 let mut bytes = std::fs::read(&bin).unwrap();
                 bytes.extend(b"changed after it was checked");
                 std::fs::write(&bin, bytes).unwrap();
+            }
+            "same size" => {
+                // Not one byte longer or shorter: only the SHA-256 tells.
+                let bin = staging(&w).join(format!("{a}.bin"));
+                let mut bytes = std::fs::read(&bin).unwrap();
+                let last = bytes.len() - 1;
+                bytes[last] ^= 0xff;
+                std::fs::write(&bin, bytes).unwrap();
+            }
+            "assets" => {
+                // A different file of that name lands in Media/Assets meanwhile: the copy would get another name than the one approved.
+                std::fs::create_dir_all(assets(&w)).unwrap();
+                std::fs::write(assets(&w).join("a.png"), b"someone else's picture").unwrap();
             }
             "vanished" => {
                 let (_, gone) = w.tool("delete_upload", json!({"upload_id": a})).await;
@@ -661,6 +674,78 @@ async fn a_staged_file_that_changed_or_vanished_or_a_library_that_changed_makes_
         assert!(
             staged_files(&w).is_empty(),
             "{change}: {:?}",
+            staged_files(&w)
+        );
+    }
+}
+
+#[tokio::test]
+async fn revoking_while_files_are_read_stops_the_import_before_any_copy_is_made() {
+    // (the point the worker waits at, the file it is at, how many files were looked at in the end)
+    for (point, at, reads) in [("file", 0usize, 1usize), ("copy", 0, 2)] {
+        let w = world().await;
+        let a = up(&w, "a.png", png(10, 10, "1")).await;
+        let b = up(&w, "b.png", png(11, 11, "2")).await;
+        let hold = Arc::new(AtomicBool::new(true));
+        let seen: Arc<Mutex<Vec<(String, usize)>>> = Arc::default();
+        {
+            let (hold, seen) = (hold.clone(), seen.clone());
+            w.rt.versevision_agent
+                .set_pause_for_test(Some(Arc::new(move |p: &str, n: usize| {
+                    seen.lock().unwrap().push((p.to_string(), n));
+                    while p == point && n == at && hold.load(Ordering::SeqCst) {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                })));
+        }
+        let (code, made) = w.step(MEDIA, ids(&[&a, &b])).await;
+        assert_eq!(code, 200, "{made}");
+        for _ in 0..400 {
+            if seen
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(p, n)| p == point && *n == at)
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(
+            seen.lock()
+                .unwrap()
+                .iter()
+                .any(|(p, n)| p == point && *n == at),
+            "{point}: the import never got there"
+        );
+        let (code, _) = agent::request(
+            &w.app,
+            "POST",
+            &format!("{ADMIN}/revoke-all"),
+            Some(&w.cookie),
+            None,
+            json!({"remote_ok": false}),
+        )
+        .await;
+        assert_eq!(code, 200);
+        hold.store(false, Ordering::SeqCst);
+        tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+        assert_eq!(
+            seen.lock()
+                .unwrap()
+                .iter()
+                .filter(|(p, _)| p == "file")
+                .count(),
+            reads,
+            "{point}: files were still read after the revoke: {:?}",
+            seen.lock().unwrap()
+        );
+        assert_eq!(creates(&w), 0, "{point}: a presentation was written");
+        assert!(asset_files(&w).is_empty(), "{point}: files were copied");
+        assert_eq!(w.files(), ["Sample.pro"], "{point}");
+        assert!(
+            staged_files(&w).is_empty(),
+            "{point}: {:?}",
             staged_files(&w)
         );
     }

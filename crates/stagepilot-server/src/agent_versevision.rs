@@ -101,7 +101,11 @@ struct Hooks {
     transport: Option<TransportFactory>,
     bible: Option<BibleFactory>,
     tries: Option<(u32, Duration)>,
+    pause: Option<Pause>,
 }
+
+/// Called by a running import at fixed points with the point's name and the file number (tests wait there).
+type Pause = Arc<dyn Fn(&str, usize) + Send + Sync>;
 
 #[derive(Default)]
 struct Runs {
@@ -143,6 +147,24 @@ impl VersevisionAgent {
     #[doc(hidden)]
     pub fn set_page_busy_for_test(&self, busy: Arc<dyn Fn() -> bool + Send + Sync>) {
         self.set_page_busy(busy);
+    }
+
+    /// A call made inside a running import's worker thread before each stop check, so a test can act at that exact point (tests).
+    #[doc(hidden)]
+    pub fn set_pause_for_test(&self, pause: Option<Pause>) {
+        self.hooks.lock().unwrap_or_else(|p| p.into_inner()).pause = pause;
+    }
+
+    pub(crate) fn pause(&self, point: &str, n: usize) {
+        let hook = self
+            .hooks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .pause
+            .clone();
+        if let Some(hook) = hook {
+            hook(point, n);
+        }
     }
 
     pub(crate) fn set_page_busy(&self, busy: Arc<dyn Fn() -> bool + Send + Sync>) {
