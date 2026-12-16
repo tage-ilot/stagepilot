@@ -89,7 +89,7 @@ describe("the preview says it before it happens", () => {
   it("with the setting on: the one sentence of what will be done, under Auto-Presenter's own words", async () => {
     const shown = await preview(WILL);
     expect(within(shown).getByTestId("add-songs-template-fix")).toHaveTextContent(WILL);
-    expect(within(shown).getAllByTestId("add-songs-auto-presenter")[0]).toHaveTextContent("Not available");
+    expect(within(shown).getAllByTestId("add-songs-auto-presenter")[0]).toHaveTextContent(/not available/i);
   });
 
   it("with the setting off: what could be done and how", async () => {

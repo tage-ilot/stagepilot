@@ -57,7 +57,7 @@ describe("usePresenterFollow", () => {
     await act(async () => { saved = await result.current.setEnabled(true); });
     expect(saved).toBe(true);
     const sent = vi.mocked(api.updateSettings).mock.calls[0]![0];
-    expect(sent.propresenter.presenter_follow).toEqual({ enabled: true, offset_ms: 250 });
+    expect(sent.propresenter.presenter_follow).toEqual({ enabled: true, offset_ms: 250, allow_template_change: false });
     // Nothing else of the settings is lost.
     expect(sent.propresenter.host).toBe("127.0.0.1");
     expect(sent.playback_api).toEqual(playbackSettings.settings.playback_api);
@@ -69,7 +69,7 @@ describe("usePresenterFollow", () => {
     vi.mocked(api.getSettings).mockResolvedValue(withFollow({ enabled: true, offset_ms: 0 }));
     const { result } = renderHook(() => usePresenterFollow(true, true, withFollow({ enabled: true, offset_ms: 0 }), noop));
     await act(async () => { expect(await result.current.setOffset(-300)).toBe(true); });
-    expect(vi.mocked(api.updateSettings).mock.calls[0]![0].propresenter.presenter_follow).toEqual({ enabled: true, offset_ms: -300 });
+    expect(vi.mocked(api.updateSettings).mock.calls[0]![0].propresenter.presenter_follow).toEqual({ enabled: true, offset_ms: -300, allow_template_change: false });
     vi.mocked(api.updateSettings).mockClear();
     for (const bad of [2001, -2001, 1.5, Number.NaN]) await act(async () => { expect(await result.current.setOffset(bad)).toBe(false); });
     expect(api.updateSettings).not.toHaveBeenCalled();
