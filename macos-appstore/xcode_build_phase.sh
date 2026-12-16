@@ -30,6 +30,16 @@ rsync -a "$SRC/Contents/MacOS" "$SRC/Contents/Resources" "$DST/Contents/"
 /usr/libexec/PlistBuddy -c "Add :NSMicrophoneUsageDescription string StagePilot measures how loud the room is while you record lights. It never saves audio." "$DST/Contents/Info.plist" 2>/dev/null || true
 /usr/libexec/PlistBuddy -c "Add :CFBundleHelpBookFolder string StagePilot.help" "$DST/Contents/Info.plist" 2>/dev/null || true
 /usr/libexec/PlistBuddy -c "Add :CFBundleHelpBookName string org.stagepilot.desktop.help" "$DST/Contents/Info.plist" 2>/dev/null || true
+# Keys of the Tauri bundle that Xcode's stub Info.plist does not have: without CFBundleIconFile the app has no icon (App Store Connect
+# rejects a macOS build without one) and without NSHighResolutionCapable the window is drawn at 1x on a Retina screen.
+SRC_INFO="$SRC/Contents/Info.plist"; DST_INFO="$DST/Contents/Info.plist"
+for key in CFBundleIconFile CFBundleDisplayName; do
+  v="$(/usr/libexec/PlistBuddy -c "Print :$key" "$SRC_INFO" 2>/dev/null || true)"
+  if [[ -n "$v" ]]; then /usr/libexec/PlistBuddy -c "Add :$key string $v" "$DST_INFO" 2>/dev/null || /usr/libexec/PlistBuddy -c "Set :$key $v" "$DST_INFO"; fi
+done
+/usr/libexec/PlistBuddy -c "Add :NSHighResolutionCapable bool true" "$DST_INFO" 2>/dev/null || /usr/libexec/PlistBuddy -c "Set :NSHighResolutionCapable true" "$DST_INFO"
+ICON="$(/usr/libexec/PlistBuddy -c "Print :CFBundleIconFile" "$DST_INFO" 2>/dev/null || true)"
+[[ -n "$ICON" && ( -f "$DST/Contents/Resources/$ICON" || -f "$DST/Contents/Resources/$ICON.icns" ) ]] || { echo "error: the bundle has no CFBundleIconFile that exists in Resources" >&2; exit 1; }
 # sign the bundled tunnel program as a sandbox child (inherit); the main app is signed by Xcode afterwards
 if [[ -f "$DST/Contents/Resources/cloudflared" && -n "${EXPANDED_CODE_SIGN_IDENTITY:-}" ]]; then
   /usr/bin/codesign --force --sign "$EXPANDED_CODE_SIGN_IDENTITY" --entitlements "$ROOT/desktop/src-tauri/mas/entitlements.child.plist" --options runtime "$DST/Contents/Resources/cloudflared" || true
