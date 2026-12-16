@@ -224,7 +224,7 @@ def main():
     spec = json.loads((Path(__file__).resolve().parents[2] / "contract/openapi.json").read_text())
     documented = {path: set(methods) for path, methods in spec["paths"].items() if path.startswith(AGENT)}
     assert documented == {
-        f"{AGENT}/tools": {"get"}, f"{AGENT}/tools/{{name}}": {"post"}, f"{AGENT}/whoami": {"get"},
+        f"{AGENT}/tools": {"get"}, f"{AGENT}/tools/{{name}}": {"post"}, f"{AGENT}/whoami": {"get"}, f"{AGENT}/uploads": {"put"},
         f"{ADMIN}/tokens": {"get", "post"}, f"{ADMIN}/tokens/{{id}}": {"delete"}, f"{ADMIN}/audit": {"get"},
         f"{ADMIN}/bridge.mjs": {"get"},
         f"{ADMIN}/proposals": {"get"}, f"{ADMIN}/proposals/summary": {"get"}, f"{ADMIN}/proposals/{{id}}": {"get"},
