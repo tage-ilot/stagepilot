@@ -13,7 +13,7 @@
 //! and fails if one of those names appears. `ROUTES` below classifies every `/api/v1/lights/**` route, and a test fails
 //! when a route exists that is not listed.
 //!
-//! A person's own steps stay guarded: no step runs while the timer runs, while Lighting is recording or replaying, or
+//! A person's own steps stay guarded: no step runs while the timer runs, while Lighting is playing a song, recording or holding lights, or
 //! when the saved data changed after the request was checked. Before every write a copy of the old value is kept (30
 //! days, size-capped) in the agent database, so `restore_lights_*` can put it back exactly.
 
@@ -72,7 +72,7 @@ const LINE_CHARS: usize = 190;
 pub(crate) const CHANGED: &str = "The saved lighting data changed since this was checked. Read it again and ask the AI to propose again.";
 const TIMER_RUNNING: &str = "Stop the timer first; setup changes are not made while it is running.";
 const LIGHTS_LIVE: &str =
-    "Lighting is recording or replaying right now. Wait until it has finished, then ask again.";
+    "Lighting is playing a song, recording or holding lights right now. Wait until it has finished, then ask again.";
 const NOTHING_SENT: &str = "Nothing is sent to the lights: this only changes what StagePilot has saved. It plays only when a person runs the show.";
 const TOO_BIG: &str = "This song's saved lights are too large for an AI to change safely, because a copy of the old version cannot be kept. Change them in StagePilot.";
 const NOT_RUNNING_NOW: &str = "Only the saved settings change; the running lighting output is not touched. The new values are used the next time Lighting is started or saved in StagePilot.";
@@ -441,10 +441,14 @@ fn timer_idle(rt: &Runtime) -> bool {
         .with_state(|s| s.timer.status != TimerStatus::Running)
 }
 
-/// Nothing is changed while the timer runs, or while Lighting is recording or replaying. Read now, never remembered.
+/// Nothing is changed while the timer runs, or while Lighting is playing a song's cues, recording or holding lights.
+/// Read now, never remembered.
 async fn ensure_quiet(rt: &Runtime) -> Result<(), StepError> {
     if !timer_idle(rt) {
         return err(TIMER_RUNNING);
+    }
+    if rt.outputs.lights.is_playing() {
+        return err(LIGHTS_LIVE);
     }
     let (enabled, method) = rt
         .settings_service
@@ -1626,7 +1630,7 @@ mod tests {
                 "agent_lights.rs must not name `{forbidden}`: it would be a way to fire or reconnect"
             );
         }
-        // The only calls into the lights plugin: its status (a read) and the in-memory copy of one song.
+        // The only calls into the lights plugin: two reads of its state and the in-memory copy of one song.
         let mut calls = 0;
         for call in code.match_indices("rt.outputs.lights.") {
             let rest = &code[call.0 + "rt.outputs.lights.".len()..];
@@ -1635,12 +1639,12 @@ mod tests {
                 .take_while(|c| c.is_alphanumeric() || *c == '_')
                 .collect();
             assert!(
-                ["lightkey_status", "replace_cue_map"].contains(&name.as_str()),
+                ["is_playing", "lightkey_status", "replace_cue_map"].contains(&name.as_str()),
                 "agent_lights.rs calls the lights plugin's `{name}`"
             );
             calls += 1;
         }
-        assert_eq!(calls, 2, "the two allowed calls are the only ones");
+        assert_eq!(calls, 3, "the three allowed calls are the only ones");
     }
 
     #[test]

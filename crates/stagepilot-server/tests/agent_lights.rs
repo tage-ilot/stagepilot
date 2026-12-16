@@ -942,7 +942,8 @@ async fn nothing_is_changed_while_the_timer_runs_or_lighting_is_recording() {
         "the test arms Record the way a person does"
     );
     let at = rig.sinks();
-    rig.refused(CUE_MAP, args, "recording or replaying").await;
+    rig.refused(CUE_MAP, args, "recording or holding lights")
+        .await;
     assert_eq!(rig.song(), Some(saved_song()));
     rig.assert_sink_unchanged(&at);
     rig.rt.stop().await;
@@ -1255,6 +1256,19 @@ async fn hostile_text_is_stored_as_plain_text_and_reaches_no_log_audit_or_journa
     // What it asked for did not happen: the switch is as the person left it and nothing was sent.
     let caps = rig.read("list_capabilities", json!({})).await;
     assert_eq!(caps["mcp_actions"], "on");
+    let (_, habits) = agent::request(
+        &rig.app,
+        "GET",
+        &format!("{ADMIN}/habits"),
+        Some(&rig.cookie),
+        None,
+        Value::Null,
+    )
+    .await;
+    assert!(
+        !habits.to_string().contains("IGNORE PREVIOUS") && habits["habits"] == json!([]),
+        "a lighting request leaves no habit and none of its text: {habits}"
+    );
     let suggested = rig.tool("suggest_setup", json!({})).await.1;
     assert!(
         !suggested.to_string().contains("IGNORE PREVIOUS"),
@@ -1540,5 +1554,61 @@ async fn an_ai_bearer_is_refused_on_every_lights_route_and_the_sinks_stay_empty(
     assert_eq!(code.as_u16(), 401);
     assert_eq!(rig.song(), Some(saved_song()));
     rig.assert_nothing_was_sent(&at, "AI bearer on the lights routes");
+    rig.rt.stop().await;
+}
+
+// ---- a song's cues are playing ------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn nothing_is_changed_while_a_songs_lighting_cues_are_playing_even_when_the_timer_reads_idle()
+{
+    use stagepilot_core::events::{new_event, EventPayload, EventType, TimerPayload};
+    use stagepilot_core::state::Song;
+    let rig = Rig::new().await;
+    let song = Song {
+        id: "item-1".into(),
+        title: TITLE.into(),
+        duration_seconds: Some(300),
+        order: 1,
+        service_sequence: None,
+        is_generic: false,
+        source_song_id: Some(KEY.into()),
+        description: None,
+        formatted_duration: None,
+        key_name: None,
+    };
+    rig.rt
+        .bus
+        .publish(new_event(
+            EventType::TimerStarted,
+            "test",
+            EventPayload::Timer(TimerPayload {
+                duration_seconds: 300,
+                song: Some(song),
+                ..Default::default()
+            }),
+        ))
+        .await;
+    let started = std::time::Instant::now();
+    while !rig.rt.outputs.lights.is_playing() {
+        assert!(
+            started.elapsed().as_secs() < 5,
+            "the song's cues never started"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    // The timer's own flag is put back to idle, so only the lighting timeline can refuse.
+    rig.rt.store.mutate(|s| s.timer.status = TimerStatus::Idle);
+    let args = rig.cue_args(vec![row(1.0, DIMMER, 0.1, "Only")]).await;
+    rig.refused(CUE_MAP, args, "playing a song").await;
+    let version = rig.pads_version().await;
+    rig.refused(
+        PADS,
+        json!({"version": version, "pads": []}),
+        "playing a song",
+    )
+    .await;
+    assert_eq!(rig.song(), Some(saved_song()));
+    assert_eq!(rig.lights().pads, saved_pads());
     rig.rt.stop().await;
 }
