@@ -365,10 +365,44 @@ fn song_is_playing(rt: &Runtime) -> bool {
 
 const PLAYING_WORDS: &str = "A song is playing. Wait until it has ended, then try again.";
 
-struct PlayingGuard(Rt);
+/// For a job an AI's request started: the owner's cut-off, read again every time the job asks its guard (before
+/// each song, before the playlist is written, before each screen click). Revoke MCP Access, a switch the request
+/// depended on, or "Allow web AI apps" going off ends the job at that next boundary, with nothing half-written.
+#[derive(Clone)]
+pub(crate) struct AgentGate {
+    rt: Rt,
+    run: String,
+}
+
+impl AgentGate {
+    fn check(&self) -> Result<(), String> {
+        // Fail closed: if the agent store cannot be read, nothing more is added on an AI's behalf.
+        let unavailable = || "Agent Access is unavailable.".to_string();
+        let store = self.rt.agent.store().map_err(|_| unavailable())?;
+        if let Some(why) = store.stop_reason(&self.run).map_err(|_| unavailable())? {
+            return Err(why.to_string());
+        }
+        let web = store.via_web_app(&self.run).map_err(|_| unavailable())?;
+        if web
+            && !self
+                .rt
+                .remote_wiring()
+                .access
+                .is_some_and(|access| access.web_ai_on())
+        {
+            return Err(stagepilot_agent::proposals::WEB_STOPPED.to_string());
+        }
+        Ok(())
+    }
+}
+
+struct PlayingGuard(Rt, Option<AgentGate>);
 
 impl Guard for PlayingGuard {
     fn check(&self) -> Result<(), String> {
+        if let Some(gate) = &self.1 {
+            gate.check()?;
+        }
         if song_is_playing(&self.0) {
             Err(PLAYING_WORDS.to_string())
         } else {
@@ -1038,7 +1072,7 @@ async fn apply(State(rt): State<Rt>, body: Bytes) -> Json {
             "That preview is too old or not known. Look at the preview again.",
         );
     };
-    apply_for(&rt, stored, plan_id, &skip, None).await
+    apply_for(&rt, stored, plan_id, &skip, None, None).await
 }
 
 async fn apply_for(
@@ -1047,6 +1081,7 @@ async fn apply_for(
     plan_id: String,
     skip: &[String],
     approved: Option<&str>,
+    gate: Option<AgentGate>,
 ) -> Json {
     let service = &rt.propresenter_add_songs;
     let job_id = uuid::Uuid::new_v4().simple().to_string();
@@ -1059,7 +1094,7 @@ async fn apply_for(
     }
     // From here every way out must give the place back.
     let started = async {
-        let (engine, prepared) = prepare(rt, &stored, &plan_id, skip).await?;
+        let (engine, prepared) = prepare(rt, &stored, &plan_id, skip, gate.clone()).await?;
         if let Some(approved) = approved {
             check_agent_plan(rt, &prepared.plan).await?;
             if agent_plan_digest(&prepared.plan) != approved {
@@ -1092,6 +1127,7 @@ async fn apply_for(
         stopped: None,
     });
     let task_rt = rt.clone();
+    let task_gate = gate.clone();
     let task_id = job_id.clone();
     let playlist_id = stored.playlist_id.clone();
     let header = match &stored.place {
@@ -1109,7 +1145,7 @@ async fn apply_for(
             rt: task_rt.clone(),
             id: task_id.clone(),
         };
-        let guard = PlayingGuard(task_rt.clone());
+        let guard = PlayingGuard(task_rt.clone(), task_gate);
         let report = engine.run(&prepared, &guard, &progress).await;
         // Following needs to know where each song went: remembered now, while the playlist is as the job left it.
         let files: std::collections::BTreeSet<String> = report
@@ -1156,6 +1192,7 @@ async fn prepare(
     stored: &Stored,
     plan_id: &str,
     skip: &[String],
+    gate: Option<AgentGate>,
 ) -> Result<(AddSongs, Prepared), Json> {
     if song_is_playing(rt) {
         return Err(coded(409, "song_playing", PLAYING_WORDS));
@@ -1169,7 +1206,7 @@ async fn prepare(
         sources: stored.sources.clone(),
         fallbacks: stored.fallbacks.clone(),
     };
-    let guard = PlayingGuard(rt.clone());
+    let guard = PlayingGuard(rt.clone(), gate);
     let prepared = engine
         .begin(&request, plan_id, skip, &guard)
         .await
@@ -1345,13 +1382,25 @@ pub(crate) async fn agent_add_start(
     rt: &Rt,
     args: &Map<String, Value>,
     approved: &Preview,
+    run: &str,
 ) -> Result<StepOutcome, StepError> {
     let (plan, stored) = agent_preview_for(rt, args).await?;
     let fingerprint = agent_plan_digest(&plan);
     if approved.content_digest.as_deref() != Some(&fingerprint) {
         return Err(StepError(AGENT_PLAN_CHANGED.into()));
     }
-    let response = apply_for(rt, stored, plan.plan_id, &[], Some(&fingerprint)).await;
+    let response = apply_for(
+        rt,
+        stored,
+        plan.plan_id,
+        &[],
+        Some(&fingerprint),
+        Some(AgentGate {
+            rt: rt.clone(),
+            run: run.to_string(),
+        }),
+    )
+    .await;
     if !response.0.is_success() {
         return Err(agent_error(response));
     }
@@ -1447,6 +1496,72 @@ pub fn routes() -> Router<Rt> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The guard an AI's add-songs job carries says no, between the job's parts, once the owner cut the AI off.
+    #[tokio::test]
+    async fn an_ai_jobs_guard_stops_the_job_when_access_is_revoked_or_the_switch_is_off() {
+        use stagepilot_agent::{
+            proposals::{Approval, NewProposal, NewStep, Preview, MCP_STOPPED, REVOKED_STOPPED},
+            store::now,
+            tokens::Scope,
+        };
+        let rt = crate::Runtime::new(
+            std::sync::Arc::new(stagepilot_core::settings::SettingsService::ephemeral(
+                stagepilot_core::settings::RuntimeSettings::demo(),
+            )),
+            true,
+        );
+        let store = rt.agent.store().ok().unwrap();
+        let token = store
+            .create("AI", Scope::Propose, None, now())
+            .ok()
+            .unwrap()
+            .token
+            .id;
+        store.set_mcp_actions(true, "dashboard", now()).unwrap();
+        let made = store
+            .create_proposal_with(
+                NewProposal {
+                    token_id: token,
+                    agent_name: "AI".into(),
+                    title: "Add".into(),
+                    reason: "Because".into(),
+                    sources: vec![],
+                    steps: vec![NewStep {
+                        tool: "add_songs_to_propresenter_playlist".into(),
+                        args: Map::new(),
+                        why: "Because".into(),
+                        preview: Preview {
+                            summary: "Add".into(),
+                            changes: vec![],
+                            warnings: vec![],
+                            writes_external: true,
+                            content_digest: None,
+                        },
+                    }],
+                    routine: None,
+                },
+                Approval::Setting,
+                None,
+                now(),
+            )
+            .ok()
+            .unwrap();
+        let gate = AgentGate {
+            rt: rt.clone(),
+            run: made.id.clone(),
+        };
+        let guard = PlayingGuard(rt.clone(), Some(gate.clone()));
+        assert_eq!(guard.check(), Ok(()), "before the owner cut it off");
+        store.set_mcp_actions(false, "dashboard", now()).unwrap();
+        assert_eq!(gate.check(), Err(MCP_STOPPED.to_string()));
+        store.set_mcp_actions(true, "dashboard", now()).unwrap();
+        assert_eq!(gate.check(), Ok(()));
+        store.revoke_all(now()).unwrap();
+        assert_eq!(guard.check(), Err(REVOKED_STOPPED.to_string()));
+        // A dashboard job (no gate) is untouched by any of this.
+        assert_eq!(PlayingGuard(rt, None).check(), Ok(()));
+    }
 
     fn body(value: Value) -> Bytes {
         Bytes::from(value.to_string())

@@ -17,7 +17,7 @@ const WEEK: i64 = 7 * 86_400;
 const HOUR: i64 = 3_600;
 
 struct W {
-    s: Store,
+    s: std::sync::Arc<Store>,
     token: i64,
 }
 
@@ -35,7 +35,10 @@ fn w() -> W {
         .unwrap()
         .token
         .id;
-    W { s, token }
+    W {
+        s: std::sync::Arc::new(s),
+        token,
+    }
 }
 
 fn preview(tool: &str) -> Preview {
@@ -1319,7 +1322,7 @@ fn the_migration_is_additive_and_keeps_every_earlier_row() {
                 .unwrap()
                 .token
                 .id;
-            W { s, token }
+            W { s: s.into(), token }
         };
         let id = done_plain(&w, steps("P1", &["A"]), t0);
         w.s.record(t0, Some(w.token), "get_overview", 200, 5)
@@ -1355,4 +1358,141 @@ fn allow_agentic_routines_is_off_until_a_person_turns_it_on() {
     assert!(s.routines_global());
     s.set_routines_global(false, T0 + 1).unwrap();
     assert!(!s.routines_global());
+}
+
+// ---- the routines switch is read again when a routine's run executes (review finding 2) ----------------------
+
+/// Runs the steps a routine saved without touching anything: every dry run answers exactly what was approved.
+#[derive(Default)]
+struct Noop {
+    ran: std::sync::Mutex<Vec<String>>,
+    after_step: std::sync::Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+}
+
+impl crate::engine::SetupSteps for Noop {
+    fn tools(&self) -> &'static [&'static str] {
+        &[SELECT_PLAN, ADD_SONGS, AUTO_PRESENTER]
+    }
+    fn prepare(
+        &self,
+        _: &str,
+        args: Map<String, Value>,
+    ) -> Result<Map<String, Value>, crate::engine::StepError> {
+        Ok(args)
+    }
+    fn dry_run<'a>(
+        &'a self,
+        tool: &'a str,
+        _: &'a Map<String, Value>,
+        _: &'a [crate::engine::Planned],
+    ) -> crate::engine::BoxFuture<'a, Result<Preview, crate::engine::StepError>> {
+        Box::pin(async move { Ok(preview(tool)) })
+    }
+    fn execute<'a>(
+        &'a self,
+        tool: &'a str,
+        _: &'a Map<String, Value>,
+        _: &'a Preview,
+        _: &'a str,
+    ) -> crate::engine::BoxFuture<'a, Result<crate::engine::StepOutcome, crate::engine::StepError>>
+    {
+        Box::pin(async move {
+            self.ran.lock().unwrap().push(tool.to_string());
+            if let Some(hook) = &*self.after_step.lock().unwrap() {
+                hook();
+            }
+            Ok(crate::engine::StepOutcome::Done(json!({"message": "ok"})))
+        })
+    }
+    fn poll<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a crate::engine::Job,
+    ) -> crate::engine::BoxFuture<'a, crate::engine::JobPoll> {
+        Box::pin(async { crate::engine::JobPoll::Failed(json!({"message": "no job"})) })
+    }
+}
+
+/// A routine run the way `run_routine` makes one: approved at once by "Allow MCP actions", linked to the routine.
+fn routine_run_by_the_setting(w: &W, rid: &str, now: i64) -> Created {
+    let run =
+        w.s.plan_run(rid, None, &values("P9", &["A", "B"]), now)
+            .unwrap()
+            .unwrap();
+    let st = run
+        .steps
+        .iter()
+        .map(|(tool, args, _)| NewStep {
+            tool: tool.clone(),
+            args: args.clone(),
+            why: "Because".into(),
+            preview: preview(tool),
+        })
+        .collect();
+    w.s.create_proposal_with(
+        NewProposal {
+            token_id: w.token,
+            agent_name: "AI".into(),
+            title: run.routine.name.clone(),
+            reason: "Usual".into(),
+            sources: vec![],
+            steps: st,
+            routine: Some(run.routine),
+        },
+        crate::proposals::Approval::Setting,
+        None,
+        now,
+    )
+    .ok()
+    .unwrap()
+}
+
+#[tokio::test]
+async fn switching_off_agentic_routines_after_a_routine_run_was_approved_stops_it_before_any_step()
+{
+    let t = crate::store::now();
+    let w = w();
+    let rid = routine_named(&w, "Sunday service", t);
+    w.s.set_mcp_actions(true, "dashboard", t).unwrap();
+    let made = routine_run_by_the_setting(&w, &rid, t);
+    assert_eq!(status(&w, &made.id, t), "approved");
+    w.s.set_routines_global(false, t).unwrap();
+    let noop = Noop::default();
+    assert!(crate::engine::run_next(&w.s, &noop).await.unwrap());
+    assert!(
+        noop.ran.lock().unwrap().is_empty(),
+        "a routine run must not execute once Allow agentic routines is off: {:?}",
+        noop.ran.lock().unwrap()
+    );
+    let view = w.s.proposal(&made.id, None, t).unwrap().unwrap();
+    assert_eq!(view.status, "failed", "{:?}", view.summary);
+    assert!(view
+        .summary
+        .as_deref()
+        .unwrap()
+        .contains(crate::proposals::ROUTINES_STOPPED));
+}
+
+#[tokio::test]
+async fn switching_off_agentic_routines_mid_run_stops_before_the_next_step() {
+    let t = crate::store::now();
+    let w = w();
+    let rid = routine_named(&w, "Sunday service", t);
+    w.s.set_mcp_actions(true, "dashboard", t).unwrap();
+    let made = routine_run_by_the_setting(&w, &rid, t);
+    let noop = Noop::default();
+    let store = w.s.clone();
+    *noop.after_step.lock().unwrap() = Some(Box::new(move || {
+        store
+            .set_routines_global(false, crate::store::now())
+            .unwrap();
+    }));
+    assert!(crate::engine::run_next(&w.s, &noop).await.unwrap());
+    assert_eq!(
+        *noop.ran.lock().unwrap(),
+        [SELECT_PLAN],
+        "only the step that had begun"
+    );
+    let view = w.s.proposal(&made.id, None, t).unwrap().unwrap();
+    assert_eq!(view.status, "partial", "{:?}", view.summary);
 }
