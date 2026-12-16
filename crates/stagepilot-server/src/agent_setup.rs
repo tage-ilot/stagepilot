@@ -501,6 +501,7 @@ impl SetupSteps for RuntimeSteps {
         tool: &'a str,
         args: &'a Map<String, Value>,
         preview: &'a Preview,
+        run: &'a str,
     ) -> BoxFuture<'a, Result<StepOutcome, StepError>> {
         Box::pin(async move {
             let rt = &self.0;
@@ -564,7 +565,7 @@ impl SetupSteps for RuntimeSteps {
                         "setlist_id": a.setlist_id,
                     })))
                 }
-                ADD_SONGS => propresenter_add_songs::agent_add_start(rt, args, preview).await,
+                ADD_SONGS => propresenter_add_songs::agent_add_start(rt, args, preview, run).await,
                 UPDATE_LENGTHS => agent_lengths::execute(rt, args, preview).await,
                 IMPORT_VERSES | IMPORT_POINTS => {
                     agent_versevision::start(rt, tool, args, preview).await
@@ -586,6 +587,13 @@ impl SetupSteps for RuntimeSteps {
                 std::time::Duration::from_secs(20 * 60),
             )
         }
+    }
+
+    fn web_apps_allowed(&self) -> bool {
+        self.0
+            .remote_wiring()
+            .access
+            .is_some_and(|access| access.web_ai_on())
     }
 
     fn changed(&self, tool: &str) -> &'static str {

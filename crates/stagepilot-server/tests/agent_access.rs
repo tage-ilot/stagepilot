@@ -638,10 +638,47 @@ async fn bad_bearer_throttle_and_per_token_budgets_are_independent() {
             401
         );
     }
-    let limited = send(&app, "GET", WHOAMI, None, LOCAL, &[("authorization", &a)]).await;
-    assert_eq!(limited.status, 429);
-    assert!(limited.headers.contains_key(header::RETRY_AFTER));
-    for _ in 0..CALLS_PER_MINUTE {
+    // The wrong tokens' own address is slowed down ...
+    let again = send(
+        &app,
+        "GET",
+        WHOAMI,
+        None,
+        LOCAL,
+        &[("authorization", &invalid)],
+    )
+    .await;
+    assert_eq!(again.status, 429);
+    assert!(again.headers.contains_key(header::RETRY_AFTER));
+    // ... but a correct token is never refused for it, from that address or any other.
+    for peer in [LOCAL, LAN] {
+        let answer = send(&app, "GET", WHOAMI, None, peer, &[("authorization", &a)]).await;
+        assert_eq!(
+            answer.status, 200,
+            "valid token from {peer} after wrong ones"
+        );
+    }
+    // Wrong tokens from many addresses at once (more than the old global ceiling) stop nobody either.
+    for n in 0..150u32 {
+        let peer = format!("10.1.{}.{}:50000", n / 200, n % 200 + 1);
+        send(
+            &app,
+            "GET",
+            WHOAMI,
+            None,
+            &peer,
+            &[("authorization", &invalid)],
+        )
+        .await;
+    }
+    assert_eq!(
+        send(&app, "GET", WHOAMI, None, LAN, &[("authorization", &b)])
+            .await
+            .status,
+        200,
+        "a flood of wrong tokens from everywhere never stops a valid one"
+    );
+    for _ in 0..CALLS_PER_MINUTE - 2 {
         assert_eq!(
             send(&app, "GET", WHOAMI, None, LAN, &[("authorization", &a)])
                 .await

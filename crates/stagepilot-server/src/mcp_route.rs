@@ -24,6 +24,10 @@ pub(crate) const PATH: &str = "/mcp";
 const MAX_BODY: usize = 64 * 1024;
 const MAX_BATCH: usize = 16;
 const PROTOCOL_HEADER: &str = "mcp-protocol-version";
+const ENDED: RpcError = RpcError(
+    -32001,
+    "This StagePilot access was revoked or switched off.",
+);
 const RESOURCE_MISSING: RpcError = RpcError(-32002, "StagePilot resource not found.");
 const RESOURCE_FAILED: RpcError = RpcError(-32000, "StagePilot resource is unavailable.");
 
@@ -108,7 +112,16 @@ async fn handle_authenticated(
     let ctx = Ctx(rt.clone());
     let mut replies = Vec::new();
     let mut audit = Vec::new();
-    for item in items {
+    for (position, item) in items.into_iter().enumerate() {
+        // The guard checked the token once, for the whole request. A batch runs its items one after the other,
+        // so the token is read again before each later item: Revoke MCP Access ends the rest of the batch.
+        if position > 0 && !agent_routes::still_allowed(rt, token).await {
+            let id = item.get("id").cloned().filter(|id| !id.is_null());
+            let reply = id.map(|id| ENDED.response(id));
+            audit.push(("mcp", 401, 0));
+            replies.extend(reply);
+            continue;
+        }
         let (reply, label, status) = match RpcRequest::parse(item) {
             Ok(rpc) => {
                 let label = rpc.audit_label(registry);
@@ -284,6 +297,49 @@ mod tests {
         registry::{Risk, ToolFuture, ToolSpec},
         tokens::Scope,
     };
+
+    #[tokio::test]
+    async fn a_batch_stops_at_the_next_item_once_the_access_is_revoked() {
+        use axum::body::Body;
+        use http_body_util::BodyExt;
+        let rt = Runtime::new(
+            Arc::new(stagepilot_core::settings::SettingsService::ephemeral(
+                stagepilot_core::settings::RuntimeSettings::demo(),
+            )),
+            true,
+        );
+        let store = rt.agent.store().ok().unwrap();
+        let made = store
+            .create("Batch", Scope::Read, None, stagepilot_agent::store::now())
+            .ok()
+            .unwrap();
+        // Revoked after the guard let the request in (the guard is what a real request passed first).
+        store
+            .revoke(made.token.id, stagepilot_agent::store::now())
+            .unwrap();
+        let ping = |id: i64| json!({"jsonrpc":"2.0","id":id,"method":"ping"});
+        let note = json!({"jsonrpc":"2.0","method":"notifications/initialized"});
+        let request = Request::builder()
+            .method(Method::POST)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!([ping(1), ping(2), note, ping(3)]).to_string(),
+            ))
+            .unwrap();
+        let (response, rows) = handle_authenticated(&rt, &made.token, request).await;
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let replies: Vec<Value> = serde_json::from_slice(&body).unwrap();
+        assert_eq!(replies.len(), 3, "{replies:?}");
+        assert_eq!(
+            replies[0]["result"],
+            json!({}),
+            "the first item was already let in"
+        );
+        for later in &replies[1..] {
+            assert_eq!(later["error"]["code"], -32001, "{later}");
+        }
+        assert_eq!(rows.len(), 4);
+    }
 
     struct NoContext;
     impl ToolContext for NoContext {

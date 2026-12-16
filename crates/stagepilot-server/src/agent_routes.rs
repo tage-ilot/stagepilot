@@ -28,7 +28,7 @@ use stagepilot_agent::{
     proposals::{DecideError, ProposalStatus},
     registry::{Caller, ToolError},
     store::{now, Store, MAX_AUDIT_ROWS},
-    throttle::{OauthLimits, Throttle},
+    throttle::{Address, OauthLimits, Refusal, Route, Throttle},
     tokens::{CreateError, LaunchSecret, Scope, Token},
 };
 use stagepilot_core::auth::RemoteRole;
@@ -63,6 +63,9 @@ pub(crate) struct AgentAccess {
     pub(crate) oauth: OauthLimits,
     in_flight: Semaphore,
     db_tasks: Arc<Semaphore>,
+    /// How many tokens from LOCKED senders may be checked at the same moment: a flood of wrong tokens can only
+    /// ever occupy these, never the database budget the rest of Agent Access shares.
+    locked_checks: Semaphore,
     /// The bounded queue of habit-journal writes: when it is full, a new write is dropped.
     pub(crate) journal_slots: Arc<Semaphore>,
     /// True while the one executor task is alive: approved proposals run one at a time.
@@ -89,6 +92,7 @@ impl AgentAccess {
             oauth: OauthLimits::default(),
             in_flight: Semaphore::new(16),
             db_tasks: Arc::new(Semaphore::new(16)),
+            locked_checks: Semaphore::new(2),
             journal_slots: Arc::new(Semaphore::new(16)),
             executing: AtomicBool::new(false),
             reads: crate::agent_reads::ReadCache::default(),
@@ -402,6 +406,22 @@ pub(crate) async fn record_calls(
     .await
 }
 
+/// Is this connection still allowed to act, now? Read again by a long request between its parts: Revoke MCP
+/// Access (or the connection's own end) and "Allow web AI apps" going off end it at once. Fails closed.
+pub(crate) async fn still_allowed(rt: &Rt, token: &Token) -> bool {
+    let id = token.id;
+    let live = on_store(rt, move |db| {
+        db.token_active(id, now()).map_err(|_| UNAVAILABLE)
+    })
+    .await
+    .unwrap_or(false);
+    live && (token.source != "oauth"
+        || rt
+            .remote_wiring()
+            .access
+            .is_some_and(|access| access.web_ai_on()))
+}
+
 pub(crate) fn allow_calls(rt: &Runtime, id: i64, count: u32) -> bool {
     rt.agent.throttle.allow_calls(id, count)
 }
@@ -464,12 +484,28 @@ pub(crate) async fn guard(State(rt): State<Rt>, mut request: Request, next: Next
     let Some(credential) = bearer(request.headers()) else {
         return unauthorized(false);
     };
-    let address = peer_of(&request).map(|peer| peer.ip());
-    if !rt.agent.throttle.check_bearer(address) {
-        return limited();
-    }
-    let Ok(_permit) = rt.agent.in_flight.try_acquire() else {
-        return UNAVAILABLE.into_response();
+    // A wrong token is counted against its own sender only (the real caller's address and the route family),
+    // and ONLY after it failed to verify: a correct token is never asked about the failure budget, so nothing a
+    // stranger sends can refuse a valid client. Who counts as the sender: see `throttle::Address`.
+    let sender = (
+        Address::from_request(
+            peer_of(&request).map(|peer| peer.ip()),
+            request
+                .headers()
+                .get("cf-connecting-ip")
+                .and_then(|value| value.to_str().ok()),
+        ),
+        if mcp { Route::Mcp } else { Route::Rest },
+    );
+    // A sender that already used its wrong-token budget is still checked (a correct token must pass), but only
+    // two such checks run at once, so it cannot crowd out anybody else.
+    let _locked_check = if rt.agent.throttle.is_locked(sender) {
+        match rt.agent.locked_checks.try_acquire() {
+            Ok(permit) => Some(permit),
+            Err(_) => return limited(),
+        }
+    } else {
+        None
     };
     let token = match credential {
         Some(secret) if secret.len() == 47 => {
@@ -495,11 +531,15 @@ pub(crate) async fn guard(State(rt): State<Rt>, mut request: Request, next: Next
         (token.source != "oauth" || switched_on) && (challenge.is_none() || token.remote_ok)
     });
     let Some(token) = token else {
-        return if rt.agent.throttle.failure(address) {
-            record(&rt, None, tag, unauthorized(true)).await
-        } else {
-            limited()
+        return match rt.agent.throttle.failure(sender) {
+            Refusal::Plain { audit: true } => record(&rt, None, tag, unauthorized(true)).await,
+            Refusal::Plain { audit: false } => unauthorized(true),
+            Refusal::Locked => limited(),
         };
+    };
+    // The concurrency permit is for authenticated work: anonymous traffic must not be able to hold it.
+    let Ok(_permit) = rt.agent.in_flight.try_acquire() else {
+        return UNAVAILABLE.into_response();
     };
     // Refusals outside the budgets do not write to SQLite: flooding must not grow the audit file.
     if !rt.agent.throttle.allow_call(token.id) {
