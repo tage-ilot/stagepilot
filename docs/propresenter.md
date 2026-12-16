@@ -374,6 +374,34 @@ write route; a remote viewer cannot use them; ids are numbers or plain text, nev
   `playlist_failed`, `backup_failed`, `not_reachable`, `nothing_to_do`, `live_on_screen`, `screen_blocked`), `message`, `version`, `backup`,
   `differences` and one result per song (with its `guesses`, also for a song that was imported first).
 
+### A song with no cues: StagePilot sets the Lyrics Bus template (off until switched on)
+
+A song that is "Not available: Playback has no lyric cues for this song" is, for one kind of song, one StagePilot can fix: it is a MultiTracks
+song (type 26), its Lyrics Bus in Playback is `User Cues` (`lyric_cue_type_id` -1), the file's lines per slide are 1, 2 or 4 (a song that is
+imported first is made with 1), and nothing else is wrong with it. Then the plan song's `auto_presenter` carries `fix: "set_template"`, the
+`template` (the same name the song's card gives, `ProPresenter 1 Line Template`) and `fix_words`, and, with the switch on, the plan note says:
+`StagePilot will set the Lyrics Bus in Playback to {template} for this song (Playback must be idle).` With the switch off, `fix_words` says
+what could be done, how to switch it on, and how to do it by hand.
+
+- **The switch** is `propresenter.presenter_follow.allow_template_change` (default `false`, left out of the saved file while off), in the
+  Presenter Link section as *Let StagePilot set the Lyrics Bus template in Playback during the import*. It is the one setting that lets
+  StagePilot change something in Playback. An import that an AI asked for (the MCP tools) never sets it: the plan the person approves has no
+  screen step on the Playback computer.
+- **The apply job** has a `template` step for those songs, before the song's copy: StagePilot checks Playback has been stopped for at least
+  30 s on its own Playback connection (no connection, or a song playing: refused), and that no service timer, no Auto-Presenter follow and
+  no lights replay is running; it asks the Library Link (`POST /lyrics-bus`, `docs/playback-api.md`); it waits (every 2 s, at most 20 s) for the
+  cues to show in the Library Link data; it reads the song again; and only then makes the copy from the cues, the same path as any song with
+  cues (a stale copy of that song is not reused). A song playing in StagePilot still stops the job at the next song check, as before.
+- **The result** of each song that was tried has `template`: `template_set` (with `cues`), `template_not_offered` (Playback offers only
+  "Request Production Cues", MultiTracks has made no cues yet: Playback was not changed and the song stays "not available"),
+  `template_refused` (with `why`: nothing was touched) or `template_failed` (with `why`: the screen was used and put back). Every result that is
+  not `template_set` leaves the song imported as before, lyrics in ProPresenter and hand control, with Auto-Presenter's own words; it is never a
+  failed job and never a skipped song.
+- **The preview is shown** when a song is stuck, as today: a clean plan is applied in the same press, so what the person agreed to is the
+  switch, which says what it does and when.
+- **Not proven without the rig:** the real accessibility tree of Playback (the helper's tests run on recorded dumps and a fake of its
+  screen), and the ids Playback gives the 2 and 4 Line templates.
+
 ### After the add: opening the songs
 
 After the last screen add and before checking the finished playlist, StagePilot single-clicks each song row it added through
@@ -816,6 +844,7 @@ defaults, so an older StagePilot never meets it):
 |---|---|---|
 | `enabled` | `false` | The master switch. |
 | `offset_ms` | `0` | From -2000 to 2000. Positive shows every slide earlier. Tune it on the rig: Playback's cues come about half a second to a second before the lyric. |
+| `allow_template_change` | `false` | Lets the add-songs import set a song's Lyrics Bus template in Playback (see "A song with no cues: StagePilot sets the Lyrics Bus template"). Left out of the saved file while off. |
 
 It is saved with the other settings (`PUT /api/v1/settings`), behind the same PIN and origin rules as every other write route, so a remote
 viewer cannot change it. A save that leaves the key out keeps what was set. The binding of each song (below) is saved beside the settings

@@ -251,19 +251,58 @@ mod tests {
     #[test]
     fn quiet_playback_is_enough() {
         assert_eq!(quiet_verdict(&quiet()), Ok(45.0));
-        let exactly = Seen { stopped_for: Some(Duration::from_secs(30)), ..quiet() };
+        let exactly = Seen {
+            stopped_for: Some(Duration::from_secs(30)),
+            ..quiet()
+        };
         assert_eq!(quiet_verdict(&exactly), Ok(30.0));
     }
 
     #[test]
     fn each_thing_in_the_way_is_named_and_refuses() {
         let cases = [
-            (Seen { stopped_for: None, ..quiet() }, "cannot tell"),
-            (Seen { stopped_for: Some(Duration::from_millis(29_900)), ..quiet() }, "less than 30 seconds"),
-            (Seen { playing: true, ..quiet() }, "is playing"),
-            (Seen { timer_running: true, ..quiet() }, "service timer"),
-            (Seen { following: true, ..quiet() }, "Auto-Presenter is following"),
-            (Seen { lights_replaying: true, ..quiet() }, "lights are replaying"),
+            (
+                Seen {
+                    stopped_for: None,
+                    ..quiet()
+                },
+                "cannot tell",
+            ),
+            (
+                Seen {
+                    stopped_for: Some(Duration::from_millis(29_900)),
+                    ..quiet()
+                },
+                "less than 30 seconds",
+            ),
+            (
+                Seen {
+                    playing: true,
+                    ..quiet()
+                },
+                "is playing",
+            ),
+            (
+                Seen {
+                    timer_running: true,
+                    ..quiet()
+                },
+                "service timer",
+            ),
+            (
+                Seen {
+                    following: true,
+                    ..quiet()
+                },
+                "Auto-Presenter is following",
+            ),
+            (
+                Seen {
+                    lights_replaying: true,
+                    ..quiet()
+                },
+                "lights are replaying",
+            ),
         ];
         for (seen, words) in cases {
             let why = quiet_verdict(&seen).unwrap_err();

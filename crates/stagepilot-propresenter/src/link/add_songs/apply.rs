@@ -1091,7 +1091,12 @@ impl AddSongs {
                 } else {
                     StepState::Skipped
                 };
-                run.say(Some(&song.ref_id), Step::Template, state, result.text.clone());
+                run.say(
+                    Some(&song.ref_id),
+                    Step::Template,
+                    state,
+                    result.text.clone(),
+                );
                 results[at].template = Some(result);
                 if let TemplateOutcome::Set { wanted: again, .. } = outcome {
                     refreshed.insert(song.ref_id.clone(), *again);
@@ -1109,19 +1114,16 @@ impl AddSongs {
                     *wanted = again.clone();
                 }
             }
-            match self.preview(&next).await {
-                Ok(newer) => {
-                    for song in &newer.songs {
-                        let usable = !song.action.is_stuck()
-                            && song.action != SongAction::NeedsFallback
-                            && song.action != SongAction::NotASong;
-                        if refreshed.contains_key(&song.ref_id) && usable {
-                            changed.insert(song.ref_id.clone());
-                        }
+            if let Ok(newer) = self.preview(&next).await {
+                for song in &newer.songs {
+                    let usable = !song.action.is_stuck()
+                        && song.action != SongAction::NeedsFallback
+                        && song.action != SongAction::NotASong;
+                    if refreshed.contains_key(&song.ref_id) && usable {
+                        changed.insert(song.ref_id.clone());
                     }
-                    replanned = Some(newer);
                 }
-                Err(_) => {}
+                replanned = Some(newer);
             }
             refreshed.retain(|ref_id, _| changed.contains(ref_id));
         }

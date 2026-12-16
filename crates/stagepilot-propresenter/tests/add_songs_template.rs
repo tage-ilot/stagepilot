@@ -255,7 +255,8 @@ async fn fix_of(song: WantedSong) -> (Option<String>, Option<String>) {
 // ---- the plan ----------------------------------------------------------------------------------------------------------------------
 
 #[tokio::test]
-async fn the_plan_offers_the_fix_for_a_song_with_no_cues_a_user_cues_lyrics_bus_and_a_multitracks_song() {
+async fn the_plan_offers_the_fix_for_a_song_with_no_cues_a_user_cues_lyrics_bus_and_a_multitracks_song(
+) {
     let (rig, req) = plan_with(user_cues_song());
     let plan = rig.engine.preview(&req).await.unwrap();
     let song = &plan.songs[0];
@@ -269,8 +270,17 @@ async fn the_plan_offers_the_fix_for_a_song_with_no_cues_a_user_cues_lyrics_bus_
     // The setting is off here: the plan says what could be done and how, and does not promise it.
     let said = song.auto_presenter.fix_words.clone().unwrap();
     assert!(said.contains("could set the Lyrics Bus"), "{said}");
-    assert!(said.contains("Let StagePilot set the Lyrics Bus template in Playback during the import"), "{said}");
-    assert!(song.notes.iter().all(|n| !n.contains("StagePilot will set")), "{:?}", song.notes);
+    assert!(
+        said.contains("Let StagePilot set the Lyrics Bus template in Playback during the import"),
+        "{said}"
+    );
+    assert!(
+        song.notes
+            .iter()
+            .all(|n| !n.contains("StagePilot will set")),
+        "{:?}",
+        song.notes
+    );
 }
 
 #[tokio::test]
@@ -283,7 +293,10 @@ async fn with_the_setting_on_the_plan_says_in_the_one_sentence_what_will_be_done
         "StagePilot will set the Lyrics Bus in Playback to {ONE_LINE} for this song (Playback must be idle)."
     );
     assert!(song.notes.contains(&sentence), "{:?}", song.notes);
-    assert_eq!(song.auto_presenter.fix_words.as_deref(), Some(sentence.as_str()));
+    assert_eq!(
+        song.auto_presenter.fix_words.as_deref(),
+        Some(sentence.as_str())
+    );
 }
 
 #[tokio::test]
@@ -291,21 +304,45 @@ async fn the_fix_is_offered_for_exactly_those_conditions() {
     // Each condition taken away, one at a time: no fix.
     let mut other_type = user_cues_song();
     other_type.content_type_id = Some(33);
-    assert_eq!(fix_of(other_type).await, (None, None), "a soundbed is not a song");
+    assert_eq!(
+        fix_of(other_type).await,
+        (None, None),
+        "a soundbed is not a song"
+    );
     let mut unknown_type = user_cues_song();
     unknown_type.content_type_id = None;
-    assert_eq!(fix_of(unknown_type).await, (None, None), "type 26 must be known");
+    assert_eq!(
+        fix_of(unknown_type).await,
+        (None, None),
+        "type 26 must be known"
+    );
     let mut one_line_template = user_cues_song();
     one_line_template.lyric_cue_type_id = Some(0);
-    assert_eq!(fix_of(one_line_template).await, (None, None), "the Lyrics Bus is not User Cues");
+    assert_eq!(
+        fix_of(one_line_template).await,
+        (None, None),
+        "the Lyrics Bus is not User Cues"
+    );
     let mut unknown_choice = user_cues_song();
     unknown_choice.lyric_cue_type_id = None;
-    assert_eq!(fix_of(unknown_choice).await, (None, None), "an older Library Link does not say");
+    assert_eq!(
+        fix_of(unknown_choice).await,
+        (None, None),
+        "an older Library Link does not say"
+    );
     let with_cues = song_with_cues();
-    assert_eq!(fix_of(with_cues).await, (None, None), "a song with cues needs no fix");
+    assert_eq!(
+        fix_of(with_cues).await,
+        (None, None),
+        "a song with cues needs no fix"
+    );
     let mut no_follow = user_cues_song();
     no_follow.follow = None;
-    assert_eq!(fix_of(no_follow).await, (None, None), "no Library Link data: not available for another reason");
+    assert_eq!(
+        fix_of(no_follow).await,
+        (None, None),
+        "no Library Link data: not available for another reason"
+    );
     // And the one that has them all.
     assert_eq!(
         fix_of(user_cues_song()).await,
@@ -325,8 +362,14 @@ async fn a_song_that_is_not_in_propresenter_yet_is_fixed_for_the_one_line_the_im
     });
     let plan = rig.engine.preview(&req).await.unwrap();
     assert_eq!(plan.songs[0].action, SongAction::ImportThenCopy);
-    assert_eq!(plan.songs[0].auto_presenter.fix.as_deref(), Some("set_template"));
-    assert_eq!(plan.songs[0].auto_presenter.template.as_deref(), Some(ONE_LINE));
+    assert_eq!(
+        plan.songs[0].auto_presenter.fix.as_deref(),
+        Some("set_template")
+    );
+    assert_eq!(
+        plan.songs[0].auto_presenter.template.as_deref(),
+        Some(ONE_LINE)
+    );
 }
 
 #[tokio::test]
@@ -380,7 +423,10 @@ async fn a_set_template_is_done_before_the_copy_and_the_copy_is_built_from_the_n
             .position(|e| format!("{:?}", e.step) == name)
             .unwrap_or(usize::MAX)
     };
-    assert!(step("Template") < step("Copy"), "template before copy: {events:#?}");
+    assert!(
+        step("Template") < step("Copy"),
+        "template before copy: {events:#?}"
+    );
     assert!(events
         .iter()
         .any(|e| format!("{:?}", e.step) == "Template" && format!("{:?}", e.state) == "Done"));
@@ -400,7 +446,10 @@ async fn left_as_before(answer: TemplateOutcome, state: &str) {
     assert_eq!(report.outcome, ApplyOutcome::Done, "{report:#?}");
     let result = &report.songs[0];
     assert_eq!(result.status, SongStatus::Added);
-    assert_eq!(result.template.as_ref().map(|t| t.state.as_str()), Some(state));
+    assert_eq!(
+        result.template.as_ref().map(|t| t.state.as_str()),
+        Some(state)
+    );
     assert!(!result.template.as_ref().unwrap().text.is_empty());
     // Imported as before: the copy follows the section names, and A's words stand.
     let copy = playback_copy(&rig);
@@ -469,7 +518,13 @@ async fn a_song_that_is_playing_stops_the_job_before_the_setter_is_asked() {
     // Playing after `begin` (the check before the song): the job stops, the setter is never asked, the playlist is as it was.
     let report = rig
         .engine
-        .apply(&req, &plan.plan_id, &[], &AfterChecks(AtomicU32::new(1)), &Log::default())
+        .apply(
+            &req,
+            &plan.plan_id,
+            &[],
+            &AfterChecks(AtomicU32::new(1)),
+            &Log::default(),
+        )
         .await
         .unwrap();
     assert_eq!(report.outcome, ApplyOutcome::SongPlaying);
@@ -518,9 +573,11 @@ async fn a_stale_copy_of_the_song_is_rebuilt_from_the_new_cues() {
     let backups = tempfile::tempdir().unwrap();
     let engine =
         engine_for(&first.host, &first.api, backups.path()).with_template_setter(setter.clone());
-    let other = first
-        .api
-        .add_playlist("Next Sunday", None, vec![FakeApi::header_item("Worship", 0.2)]);
+    let other = first.api.add_playlist(
+        "Next Sunday",
+        None,
+        vec![FakeApi::header_item("Worship", 0.2)],
+    );
     let req = PlanRequest {
         songs: vec![user_cues_song()],
         playlist_id: other,
@@ -529,8 +586,16 @@ async fn a_stale_copy_of_the_song_is_rebuilt_from_the_new_cues() {
         fallbacks: Default::default(),
     };
     let plan = engine.preview(&req).await.unwrap();
-    assert_eq!(plan.songs[0].action, SongAction::Reuse, "{:?}", plan.songs[0].notes);
-    assert_eq!(plan.songs[0].auto_presenter.fix.as_deref(), Some("set_template"));
+    assert_eq!(
+        plan.songs[0].action,
+        SongAction::Reuse,
+        "{:?}",
+        plan.songs[0].notes
+    );
+    assert_eq!(
+        plan.songs[0].auto_presenter.fix.as_deref(),
+        Some("set_template")
+    );
     let report = engine
         .apply(&req, &plan.plan_id, &[], &Quiet, &Log::default())
         .await
@@ -549,13 +614,29 @@ async fn a_stale_copy_of_the_song_is_rebuilt_from_the_new_cues() {
                 .collect()
         })
         .collect();
-    assert_eq!(arrangements.len(), 2, "the stale copy is not used: a new one is made: {arrangements:?}");
-    let by_names: Vec<String> = ["", "Verse 1", "Chorus", "Bridge", "Chorus"].iter().map(|n| n.to_string()).collect();
-    assert!(arrangements.contains(&by_names), "the first copy, by the section names: {arrangements:?}");
-    let by_cues: Vec<String> = ["Verse 1", "Chorus", "Verse 1", "Chorus", "Bridge"].iter().map(|n| n.to_string()).collect();
+    assert_eq!(
+        arrangements.len(),
+        2,
+        "the stale copy is not used: a new one is made: {arrangements:?}"
+    );
+    let by_names: Vec<String> = ["", "Verse 1", "Chorus", "Bridge", "Chorus"]
+        .iter()
+        .map(|n| n.to_string())
+        .collect();
+    assert!(
+        arrangements.contains(&by_names),
+        "the first copy, by the section names: {arrangements:?}"
+    );
+    let by_cues: Vec<String> = ["Verse 1", "Chorus", "Verse 1", "Chorus", "Bridge"]
+        .iter()
+        .map(|n| n.to_string())
+        .collect();
     assert!(
         arrangements.iter().any(|a| a.ends_with(&by_cues)),
         "the new copy plays the cues' order: {arrangements:?}"
     );
-    assert_eq!(report.songs[0].template.as_ref().unwrap().state, TEMPLATE_SET);
+    assert_eq!(
+        report.songs[0].template.as_ref().unwrap().state,
+        TEMPLATE_SET
+    );
 }

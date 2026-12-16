@@ -918,9 +918,9 @@ async fn engine(rt: &Rt, templates: bool) -> Result<AddSongs, Json> {
     .with_timing(timing);
     let allowed = templates && settings.presenter_follow.allow_template_change;
     Ok(if allowed {
-        engine.with_template_setter(Arc::new(crate::propresenter_template::LyricsBusTemplates::new(
-            rt.clone(),
-        )))
+        engine.with_template_setter(Arc::new(
+            crate::propresenter_template::LyricsBusTemplates::new(rt.clone()),
+        ))
     } else {
         engine
     })
@@ -1070,11 +1070,7 @@ async fn preview(State(rt): State<Rt>, body: Bytes) -> Json {
     }
 }
 
-async fn preview_for(
-    rt: &Rt,
-    asked: PreviewBody,
-    templates: bool,
-) -> Result<(Plan, Stored), Json> {
+async fn preview_for(rt: &Rt, asked: PreviewBody, templates: bool) -> Result<(Plan, Stored), Json> {
     let engine = engine(rt, templates).await?;
     let songs = songs_for(rt, &asked.selection).await?;
     let request = PlanRequest {
@@ -1163,8 +1159,15 @@ async fn apply_for(
     }
     // From here every way out must give the place back.
     let started = async {
-        let (engine, prepared) =
-            prepare(rt, &stored, &plan_id, skip, gate.clone(), approved.is_none()).await?;
+        let (engine, prepared) = prepare(
+            rt,
+            &stored,
+            &plan_id,
+            skip,
+            gate.clone(),
+            approved.is_none(),
+        )
+        .await?;
         if let Some(approved) = approved {
             check_agent_plan(rt, &prepared.plan).await?;
             if agent_plan_digest(&prepared.plan) != approved {

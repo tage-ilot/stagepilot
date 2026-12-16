@@ -977,11 +977,7 @@ impl PlaybackLibrary {
     /// `POST /lyrics-bus` (helper 0.6.0 and newer): the Library Link sets one song's Lyrics Bus template on Playback's own screen and reads the
     /// cue events back. Signed like every request (over the method, the target, the time and the body). The answer is the helper's status and
     /// its JSON (`state`: `set`, `not_offered`, `refused`, `failed`). Without a usable key nothing is sent. Never logged with the key.
-    pub async fn set_lyrics_bus(
-        &self,
-        base: &str,
-        body: Vec<u8>,
-    ) -> Result<(u16, Value), Failure> {
+    pub async fn set_lyrics_bus(&self, base: &str, body: Vec<u8>) -> Result<(u16, Value), Failure> {
         let key = self.key().ok_or(Failure::NoAnswer)?;
         let time = self.wall_seconds();
         let mut response = self

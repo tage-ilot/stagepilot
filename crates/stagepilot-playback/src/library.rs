@@ -810,7 +810,8 @@ fn parse_song(item: &Value, index: usize) -> Option<LibrarySong> {
             .and_then(|n| u64::try_from(n).ok().filter(|n| *n > 0)),
         content_type_id: whole_number(item.get("content_type_id"))
             .and_then(|n| u32::try_from(n).ok().filter(|n| *n > 0)),
-        lyric_cue_type_id: whole_number(item.get("lyric_cue_type_id")).filter(|n| (-1..=64).contains(n)),
+        lyric_cue_type_id: whole_number(item.get("lyric_cue_type_id"))
+            .filter(|n| (-1..=64).contains(n)),
         position: count_of(item, "order")
             .filter(|n| *n > 0)
             .unwrap_or_else(|| u32::try_from(index + 1).unwrap_or(u32::MAX)),

@@ -144,7 +144,9 @@ impl Helper {
     async fn serve(&self) -> String {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let app = Router::new().fallback(helper_answer).with_state(self.clone());
+        let app = Router::new()
+            .fallback(helper_answer)
+            .with_state(self.clone());
         tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });
@@ -293,7 +295,10 @@ async fn call(app: &Router, method: &str, path: &str, body: Option<Value>) -> (S
     let response = app.clone().oneshot(request).await.unwrap();
     let status = response.status();
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
-    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
 }
 
 async fn preview(w: &World) -> Value {
@@ -301,7 +306,9 @@ async fn preview(w: &World) -> Value {
         &w.app,
         "POST",
         PREVIEW,
-        Some(json!({"setlist_song_ids": [11], "playlist_id": w.playlist, "after_header": "Worship"})),
+        Some(
+            json!({"setlist_song_ids": [11], "playlist_id": w.playlist, "after_header": "Worship"}),
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{plan}");
@@ -370,13 +377,19 @@ async fn the_preview_says_what_could_be_fixed_and_how_when_the_setting_is_off() 
     assert_eq!(verdict["template"], ONE_LINE);
     let said = verdict["fix_words"].as_str().unwrap();
     assert!(said.contains("could set the Lyrics Bus"), "{said}");
-    assert!(said.contains("Let StagePilot set the Lyrics Bus template in Playback during the import"), "{said}");
+    assert!(
+        said.contains("Let StagePilot set the Lyrics Bus template in Playback during the import"),
+        "{said}"
+    );
     assert!(plan["songs"][0]["notes"]
         .as_array()
         .unwrap()
         .iter()
         .all(|n| !n.as_str().unwrap().contains("StagePilot will set")));
-    assert!(w.helper.posts().is_empty(), "a preview never asks Playback for anything");
+    assert!(
+        w.helper.posts().is_empty(),
+        "a preview never asks Playback for anything"
+    );
 }
 
 #[tokio::test]
@@ -396,27 +409,46 @@ async fn the_preview_with_the_setting_on_says_what_will_be_done_in_the_one_sente
     );
     assert_eq!(plan["songs"][0]["auto_presenter"]["fix_words"], sentence);
     assert!(w.helper.posts().is_empty());
-    assert!(w.helper.0.lock().unwrap().gets.is_empty(), "nothing was read from the Library Link either");
+    assert!(
+        w.helper.0.lock().unwrap().gets.is_empty(),
+        "nothing was read from the Library Link either"
+    );
 }
 
 #[tokio::test]
 async fn no_fix_is_offered_for_a_song_that_is_not_user_cues_or_not_a_multitracks_song() {
     for setup in [
-        Setup { cue_type: Some(0), ..Setup::standard() },
-        Setup { cue_type: None, ..Setup::standard() },
-        Setup { kind: Some(33), ..Setup::standard() },
-        Setup { kind: None, ..Setup::standard() },
+        Setup {
+            cue_type: Some(0),
+            ..Setup::standard()
+        },
+        Setup {
+            cue_type: None,
+            ..Setup::standard()
+        },
+        Setup {
+            kind: Some(33),
+            ..Setup::standard()
+        },
+        Setup {
+            kind: None,
+            ..Setup::standard()
+        },
     ] {
         let w = world(setup).await;
         let plan = preview(&w).await;
-        assert!(plan["songs"][0]["auto_presenter"].get("fix").is_none(), "{plan}");
+        assert!(
+            plan["songs"][0]["auto_presenter"].get("fix").is_none(),
+            "{plan}"
+        );
     }
 }
 
 // ---- the apply ----------------------------------------------------------------------------------------------------------------
 
 #[tokio::test]
-async fn with_the_setting_off_nothing_is_asked_of_the_library_link_and_the_song_is_imported_as_before() {
+async fn with_the_setting_off_nothing_is_asked_of_the_library_link_and_the_song_is_imported_as_before(
+) {
     let w = world(Setup {
         allowed: false,
         ..Setup::standard()
@@ -451,7 +483,10 @@ async fn the_template_is_set_through_a_signed_request_and_the_copy_is_built_from
     assert_eq!(body["title"], "Alpha");
     assert_eq!(body["position"], 1);
     assert_eq!(body["template_lines"], 1);
-    assert!(body["playback_stopped_for_s"].as_f64().unwrap() >= 30.0, "{body}");
+    assert!(
+        body["playback_stopped_for_s"].as_f64().unwrap() >= 30.0,
+        "{body}"
+    );
     assert_eq!(body.as_object().unwrap().len(), 6, "{body}");
     // Signed with the helper's key over the method, the target, the time and the body: and the key is nowhere in it.
     let stamp: u64 = headers["x-pbl-time"].to_str().unwrap().parse().unwrap();
@@ -463,8 +498,14 @@ async fn the_template_is_set_through_a_signed_request_and_the_copy_is_built_from
     // The cues were waited for, then the copy was made from them: not by the section names.
     assert!(w.helper.0.lock().unwrap().song_asks >= 3);
     let arrangement = arrangement_of_copy(&w);
-    let by_cues: Vec<String> = ["Verse 1", "Chorus", "Verse 1", "Chorus", "Bridge"].iter().map(|n| n.to_string()).collect();
-    assert!(arrangement.ends_with(&by_cues), "the copy plays the cues' order, not the section names: {arrangement:?}");
+    let by_cues: Vec<String> = ["Verse 1", "Chorus", "Verse 1", "Chorus", "Bridge"]
+        .iter()
+        .map(|n| n.to_string())
+        .collect();
+    assert!(
+        arrangement.ends_with(&by_cues),
+        "the copy plays the cues' order, not the section names: {arrangement:?}"
+    );
     assert_ne!(arrangement, by_names());
     let steps = job["songs"][0]["steps"].as_array().unwrap();
     let names: Vec<&str> = steps.iter().map(|s| s["step"].as_str().unwrap()).collect();
@@ -476,13 +517,19 @@ async fn left_as_before(answer: Option<(u16, Value)>, state: &str, said: &str) {
     let w = world(Setup::standard()).await;
     w.helper.set(|b| b.answer = answer);
     let job = import(&w).await;
-    assert_eq!(job["report"]["outcome"], "done", "never a failed job: {job}");
+    assert_eq!(
+        job["report"]["outcome"], "done",
+        "never a failed job: {job}"
+    );
     let song = &job["report"]["songs"][0];
     assert_eq!(song["status"], "added", "never a skipped song: {song}");
     assert_eq!(song["template"]["state"], state, "{song}");
     let text = song["template"]["text"].as_str().unwrap();
     assert!(text.contains(said), "{text}");
-    assert_eq!(song["auto_presenter"]["code"], "no_cues", "A's words stand: {song}");
+    assert_eq!(
+        song["auto_presenter"]["code"], "no_cues",
+        "A's words stand: {song}"
+    );
     assert_eq!(arrangement_of_copy(&w), by_names());
 }
 
@@ -499,7 +546,10 @@ async fn a_song_playback_offers_no_template_for_stays_not_available() {
 #[tokio::test]
 async fn a_refusal_by_the_library_link_says_why_and_changes_nothing() {
     left_as_before(
-        Some((200, json!({"state": "refused", "why": "user_busy", "text": "Someone is using this Mac."}))),
+        Some((
+            200,
+            json!({"state": "refused", "why": "user_busy", "text": "Someone is using this Mac."}),
+        )),
         "template_refused",
         "Someone is using this Mac.",
     )
@@ -523,7 +573,12 @@ async fn a_library_link_before_0_6_0_is_told_so_in_plain_words() {
 
 #[tokio::test]
 async fn a_key_the_library_link_does_not_accept_is_a_refusal() {
-    left_as_before(Some((401, json!({"error": "key required"}))), "template_refused", "did not accept").await;
+    left_as_before(
+        Some((401, json!({"error": "key required"}))),
+        "template_refused",
+        "did not accept",
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -534,7 +589,13 @@ async fn cues_that_never_show_in_the_library_link_data_leave_the_song_as_before(
     assert_eq!(job["report"]["outcome"], "done", "{job}");
     let song = &job["report"]["songs"][0];
     assert_eq!(song["template"]["state"], "template_failed", "{song}");
-    assert!(song["template"]["text"].as_str().unwrap().contains("did not show"), "{song}");
+    assert!(
+        song["template"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("did not show"),
+        "{song}"
+    );
     assert_eq!(song["status"], "added");
     assert_eq!(arrangement_of_copy(&w), by_names());
 }
@@ -552,7 +613,10 @@ async fn playback_that_has_not_been_stopped_for_thirty_seconds_is_refused_before
         let song = &job["report"]["songs"][0];
         assert_eq!(song["template"]["state"], "template_refused", "{song}");
         assert_eq!(song["status"], "added");
-        assert!(w.helper.posts().is_empty(), "refused before any helper call");
+        assert!(
+            w.helper.posts().is_empty(),
+            "refused before any helper call"
+        );
         assert!(w.helper.0.lock().unwrap().gets.is_empty());
     }
 }
@@ -562,8 +626,18 @@ async fn a_running_service_timer_is_refused_before_any_request() {
     let w = world(Setup::standard()).await;
     let plan = preview(&w).await;
     w.rt.store.mutate(|s| s.timer.status = TimerStatus::Running);
-    let (status, body) = call(&w.app, "POST", APPLY, Some(json!({"plan_id": plan["plan_id"]}))).await;
+    let (status, body) = call(
+        &w.app,
+        "POST",
+        APPLY,
+        Some(json!({"plan_id": plan["plan_id"]})),
+    )
+    .await;
     // The whole job already refuses a running timer: a song is playing.
-    assert_eq!((status, body["code"].as_str()), (StatusCode::CONFLICT, Some("song_playing")), "{body}");
+    assert_eq!(
+        (status, body["code"].as_str()),
+        (StatusCode::CONFLICT, Some("song_playing")),
+        "{body}"
+    );
     assert!(w.helper.posts().is_empty());
 }
