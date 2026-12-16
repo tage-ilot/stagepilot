@@ -59,7 +59,7 @@ library = "Verses"
 [bible]
 default_version = "NIV"
 "#,
-        root = root.display()
+        root = root.display().to_string().replace('\\', "/")
     )
 }
 
