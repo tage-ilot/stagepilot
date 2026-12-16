@@ -438,6 +438,7 @@ async fn remote_ingress_itself_denies_agent_namespace_and_mcp_even_for_an_operat
         ("GET", TOKENS),
         ("GET", AUDIT),
         ("POST", "/mcp"),
+        ("PUT", "/api/v1/agent/uploads"),
         ("GET", "/api/v1/agent-admin/bridge.mjs"),
         // The AG-9 switch and the rotation: never through Remote Access, not even for a signed-in Operator.
         ("GET", "/api/v1/agent-admin/mcp-actions"),
@@ -798,7 +799,7 @@ async fn an_unfinished_request_body_expires_with_a_json_error() {
     assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
 }
 
-const READS: [&str; 27] = [
+const READS: [&str; 29] = [
     "find_propresenter_songs",
     "get_planning_center_lengths_status",
     "list_capabilities",
@@ -826,6 +827,8 @@ const READS: [&str; 27] = [
     "get_playback_library_song",
     "get_playback_library_access",
     "get_connection_details",
+    "get_versevision_status",
+    "list_versevision_imports",
 ];
 
 async fn read_every_tool(
@@ -1304,6 +1307,7 @@ async fn mcp_session(
             "list_playback_library_songs",
             "get_playback_library_song",
             "get_connection_details",
+            "list_versevision_imports",
         ]
         .contains(&name)
         {
@@ -1367,7 +1371,7 @@ async fn mcp_session(
         assert_eq!(content["mimeType"], mime);
         let text = content["text"].as_str().unwrap();
         if tool.is_empty() {
-            assert!(text.contains(instructions) && text.contains("instructions v8"));
+            assert!(text.contains(instructions) && text.contains("instructions v9"));
         } else if tool == "get_overview" {
             let data: Value = serde_json::from_str(text).unwrap();
             assert_eq!(

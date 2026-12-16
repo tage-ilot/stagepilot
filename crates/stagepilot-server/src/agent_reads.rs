@@ -1115,7 +1115,7 @@ async fn connections(rt: &Arc<Runtime>, args: ConnectionArgs, b: &mut Bounds) ->
             "name": "versevision", "configured": true, "connected": null,
             "host": null, "port": null, "version": null, "last_successful_check": null, "last_error": null,
             "settings_on": {}, "saved_access": {},
-            "note": "VerseVision runs inside StagePilot whenever StagePilot runs. Its Bible access is managed by StagePilot and is never shown.",
+            "note": "VerseVision runs inside StagePilot whenever StagePilot runs. Its Bible access is managed by StagePilot and is never shown. Use get_versevision_status for what it can import.",
         }));
     }
     let lights = lights_configured(rt);

@@ -5,6 +5,7 @@ use crate::{
     agent_habits, agent_lengths, agent_routines,
     agent_setup::{RuntimeSteps, UPDATE_LENGTHS},
     agent_tools::{self, Ctx},
+    agent_uploads,
     app::{cookie_value, loopback, peer_of, COOKIE_NAME},
     mcp_route,
     playback_routes::restore_allowed,
@@ -125,6 +126,7 @@ pub(crate) fn routes() -> Router<Rt> {
     Router::new()
         .route(mcp_route::PATH, any(mcp_route::handle))
         .route(TOOLS, get(list_tools))
+        .route(agent_uploads::PATH, any(agent_uploads::put_upload))
         .route("/api/v1/agent/tools/{name}", post(call_tool))
         .route(WHOAMI, get(whoami))
         .route(
@@ -196,7 +198,8 @@ fn segment(path: &str) -> bool {
 }
 
 fn agent_path(path: &str) -> bool {
-    matches!(path, TOOLS | WHOAMI | mcp_route::PATH) || path.strip_prefix(CALL).is_some_and(segment)
+    matches!(path, TOOLS | WHOAMI | mcp_route::PATH | agent_uploads::PATH)
+        || path.strip_prefix(CALL).is_some_and(segment)
 }
 
 fn bearer(headers: &HeaderMap) -> Option<Option<&str>> {
@@ -366,6 +369,7 @@ fn label(path: &str) -> &'static str {
     match path {
         TOOLS => "list_tools",
         WHOAMI => "whoami",
+        agent_uploads::PATH => "upload_media",
         mcp_route::PATH => "mcp",
         _ => path
             .strip_prefix(CALL)
@@ -574,8 +578,15 @@ pub(crate) async fn read_json_body(request: Request, cap: usize) -> Result<Bytes
 }
 
 pub(crate) async fn payload<T: DeserializeOwned>(request: Request) -> Result<T, Failure> {
+    payload_capped(request, MAX_BODY).await
+}
+
+pub(crate) async fn payload_capped<T: DeserializeOwned>(
+    request: Request,
+    cap: usize,
+) -> Result<T, Failure> {
     let value: Value =
-        serde_json::from_slice(&read_json_body(request, MAX_BODY).await?).map_err(|_| INVALID)?;
+        serde_json::from_slice(&read_json_body(request, cap).await?).map_err(|_| INVALID)?;
     // Only a JSON object: serde would also build a struct from a bare list (`[true]`), which no caller means.
     if !value.is_object() {
         return Err(INVALID);
@@ -633,7 +644,13 @@ async fn call_tool(
     request: Request,
 ) -> Result<Response, Failure> {
     let Path(name) = path.map_err(|_| INVALID)?;
-    let call: Call = payload(request).await?;
+    // Only the upload tool takes a body this big (one piece of a file, in base64).
+    let cap = if name == agent_uploads::UPLOAD_CHUNK {
+        agent_uploads::CHUNK_BODY_BYTES
+    } else {
+        MAX_BODY
+    };
+    let call: Call = payload_capped(request, cap).await?;
     let caller = Caller {
         token_id: token.id,
         name: token.name.clone(),
@@ -699,6 +716,8 @@ async fn revoke_token(
     if !on_store(&rt, move |db| db.revoke(id, now()).map_err(|_| UNAVAILABLE)).await? {
         return Err(NOT_FOUND);
     }
+    // What that access had uploaded for VerseVision goes with it.
+    agent_uploads::AgentUploads::purge_token_async(&rt, id).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -776,6 +795,8 @@ pub(crate) fn spawn_maintenance(rt: &Rt) {
             let Some(rt) = weak.upgrade() else {
                 return;
             };
+            // Staged uploads expire after 24 hours whether or not anyone asks about them.
+            agent_uploads::AgentUploads::sweep_async(&rt).await;
             let Some(store) = rt.agent.store_if_present() else {
                 continue;
             };
@@ -1003,6 +1024,8 @@ async fn revoke_all(State(rt): State<Rt>, request: Request) -> Result<Response, 
             .map_err(|_| UNAVAILABLE)
     })
     .await?;
+    // Every access was revoked: so is every file they uploaded.
+    agent_uploads::AgentUploads::purge_all_async(&rt).await;
     let mut response = Json(serde_json::json!({
         "revoked": revoked,
         "id": created.token.id,
@@ -1041,6 +1064,8 @@ async fn put_mcp_actions(State(rt): State<Rt>, request: Request) -> Result<Respo
     // the switch before every step; make sure it looks now.
     if !body.enabled {
         kick(&rt);
+        // Nothing an AI uploaded stays once the switch is off.
+        agent_uploads::AgentUploads::purge_all_async(&rt).await;
     }
     Ok(Json(serde_json::json!({ "enabled": body.enabled })).into_response())
 }

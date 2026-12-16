@@ -3,6 +3,7 @@
 
 use crate::{
     agent_habits, agent_lengths, agent_proposals, agent_reads, agent_routines, agent_setup,
+    agent_uploads, agent_versevision,
     app::backend_healthy,
     pco_routes::picker_plugin,
     propresenter_add_songs::{find_titles, read_playlists},
@@ -45,6 +46,8 @@ macro_rules! tools {
                 find.input_schema = json!({"type":"object","additionalProperties":false,"required":["titles"],"properties":{"titles":{"type":"array","minItems":1,"maxItems":25,"items":{"type":"string","maxLength":120}}}});
                 tools.push(find);
                 tools.extend(agent_reads::specs());
+                tools.extend(agent_versevision::specs());
+                tools.extend(agent_uploads::specs());
                 tools.extend(agent_proposals::specs());
                 tools.extend(agent_habits::specs());
                 tools.extend(agent_routines::specs());
@@ -76,6 +79,10 @@ macro_rules! tools {
                     })
                 } else if agent_reads::NAMES.contains(&name) {
                     Box::pin(agent_reads::act(&self.0, caller, name, args))
+                } else if agent_uploads::NAMES.contains(&name) {
+                    Box::pin(agent_uploads::act(&self.0, caller, name, args))
+                } else if agent_versevision::NAMES.contains(&name) {
+                    Box::pin(agent_versevision::act(&self.0, caller, name, args))
                 } else if agent_habits::NAMES.contains(&name) {
                     Box::pin(agent_habits::act(&self.0, caller, name, args))
                 } else if agent_routines::NAMES.contains(&name) {
@@ -507,6 +514,25 @@ async fn list_capabilities(rt: &Runtime, b: &mut Bounds) -> Answer {
                 } else {
                     &[]
                 },
+            ),
+            // VerseVision always runs inside StagePilot; whether it can import is what get_versevision_status says.
+            Capability::new(
+                "versevision",
+                true,
+                false,
+                "VerseVision runs inside StagePilot.",
+            )
+            .reads(&[agent_versevision::STATUS, agent_versevision::IMPORTS])
+            .proposes(
+                scope,
+                &[
+                    agent_setup::IMPORT_VERSES,
+                    agent_setup::IMPORT_POINTS,
+                    agent_setup::IMPORT_MEDIA,
+                    agent_uploads::UPLOAD_CHUNK,
+                    agent_uploads::LIST_UPLOADS,
+                    agent_uploads::DELETE_UPLOAD,
+                ],
             ),
             Capability::new("lights", lights, lights_connected, NO_LIGHTS)
                 .reads(&["get_lights_status"]),
