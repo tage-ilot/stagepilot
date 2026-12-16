@@ -89,13 +89,10 @@ async fn verses_become_one_presentation_per_reference_with_only_files_written() 
         .iter()
         .all(|r| r["status"] == "active" && r["mode"] == "new" && r["library"] == "Verses"));
     assert_eq!(history[0]["target_name"], NAME);
-    assert_eq!(
-        history[0]["file_path"]
-            .as_str()
-            .unwrap()
-            .ends_with(&format!("{NAME}.pro")),
-        true
-    );
+    assert!(history[0]["file_path"]
+        .as_str()
+        .unwrap()
+        .ends_with(&format!("{NAME}.pro")));
 }
 
 #[tokio::test]

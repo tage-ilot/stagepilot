@@ -298,6 +298,13 @@ async fn read_resource(
     )
 }
 
+/// Is this one `tools/call` of `upload_media_chunk` (and nothing else)? Only that may be bigger than 64 KiB.
+fn is_one_chunk_call(body: &Value) -> bool {
+    body.is_object()
+        && body["method"] == "tools/call"
+        && body["params"]["name"] == crate::agent_uploads::UPLOAD_CHUNK
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -415,11 +422,4 @@ mod tests {
         assert_eq!(status, 504);
         assert_eq!(reply.ok().unwrap()["isError"], true);
     }
-}
-
-/// Is this one `tools/call` of `upload_media_chunk` (and nothing else)? Only that may be bigger than 64 KiB.
-fn is_one_chunk_call(body: &Value) -> bool {
-    body.is_object()
-        && body["method"] == "tools/call"
-        && body["params"]["name"] == crate::agent_uploads::UPLOAD_CHUNK
 }
