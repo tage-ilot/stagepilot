@@ -67,6 +67,9 @@ pub(crate) struct AgentAccess {
     pub(crate) journal_slots: Arc<Semaphore>,
     /// True while the one executor task is alive: approved proposals run one at a time.
     executing: AtomicBool,
+    /// Short-lived copies of what the read tools asked Planning Center and the Library Link, so an AI
+    /// that asks twice does not ask the service twice.
+    pub(crate) reads: crate::agent_reads::ReadCache,
 }
 
 impl AgentAccess {
@@ -88,6 +91,7 @@ impl AgentAccess {
             db_tasks: Arc::new(Semaphore::new(16)),
             journal_slots: Arc::new(Semaphore::new(16)),
             executing: AtomicBool::new(false),
+            reads: crate::agent_reads::ReadCache::default(),
         }
     }
 

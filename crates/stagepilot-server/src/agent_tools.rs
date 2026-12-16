@@ -2,7 +2,7 @@
 //! settings objects, wire payloads, or diagnostic messages is an agent response type.
 
 use crate::{
-    agent_habits, agent_lengths, agent_proposals, agent_routines, agent_setup,
+    agent_habits, agent_lengths, agent_proposals, agent_reads, agent_routines, agent_setup,
     app::backend_healthy,
     pco_routes::picker_plugin,
     propresenter_add_songs::{find_titles, read_playlists},
@@ -44,6 +44,7 @@ macro_rules! tools {
                 let mut find = ToolSpec::read(FIND_SONGS, "Find ProPresenter songs", "Look up up to 25 titles: found, missing or several copies. Does not change ProPresenter.", |ctx, caller, args| ctx.act(caller, FIND_SONGS, args));
                 find.input_schema = json!({"type":"object","additionalProperties":false,"required":["titles"],"properties":{"titles":{"type":"array","minItems":1,"maxItems":25,"items":{"type":"string","maxLength":120}}}});
                 tools.push(find);
+                tools.extend(agent_reads::specs());
                 tools.extend(agent_proposals::specs());
                 tools.extend(agent_habits::specs());
                 tools.extend(agent_routines::specs());
@@ -73,6 +74,8 @@ macro_rules! tools {
                         }
                         Ok(stagepilot_agent::engine::result_value(&response.1))
                     })
+                } else if agent_reads::NAMES.contains(&name) {
+                    Box::pin(agent_reads::act(&self.0, caller, name, args))
                 } else if agent_habits::NAMES.contains(&name) {
                     Box::pin(agent_habits::act(&self.0, caller, name, args))
                 } else if agent_routines::NAMES.contains(&name) {
@@ -123,24 +126,24 @@ async fn get_planning_center_lengths_status(rt: &Runtime, _: &mut Bounds) -> Ans
     Ok(agent_lengths::status(rt).await)
 }
 
-type Answer = Result<Value, ToolError>;
+pub(crate) type Answer = Result<Value, ToolError>;
 const LIST_LIMIT: usize = 64;
 const TEXT_LIMIT: usize = 384;
 
-struct Bounds {
-    truncated: bool,
+pub(crate) struct Bounds {
+    pub(crate) truncated: bool,
     scope: Scope,
 }
 
 impl Bounds {
-    fn for_scope(scope: Scope) -> Self {
+    pub(crate) fn for_scope(scope: Scope) -> Self {
         Self {
             truncated: false,
             scope,
         }
     }
 
-    fn text(&mut self, input: &str) -> String {
+    pub(crate) fn text(&mut self, input: &str) -> String {
         let mut text = safe_text(input);
         if text.len() > TEXT_LIMIT {
             text.truncate(text.floor_char_boundary(TEXT_LIMIT));
@@ -149,11 +152,15 @@ impl Bounds {
         text
     }
 
-    fn list<T, U>(&mut self, items: &[T], project: impl FnMut(&mut Self, &T) -> U) -> Vec<U> {
+    pub(crate) fn list<T, U>(
+        &mut self,
+        items: &[T],
+        project: impl FnMut(&mut Self, &T) -> U,
+    ) -> Vec<U> {
         self.list_with_limit(items, LIST_LIMIT, project)
     }
 
-    fn list_with_limit<T, U>(
+    pub(crate) fn list_with_limit<T, U>(
         &mut self,
         items: &[T],
         limit: usize,
@@ -177,7 +184,7 @@ struct NotConfigured {
     configured: bool,
     reason: &'static str,
 }
-fn absent(reason: &'static str) -> Answer {
+pub(crate) fn absent(reason: &'static str) -> Answer {
     value(NotConfigured {
         configured: false,
         reason,
@@ -207,7 +214,7 @@ pub(crate) const NO_FOLLOW: &str = "Not set up: turn on Auto-Presenter in Presen
 pub(crate) const NO_LIGHTS: &str = "Not set up: choose a lighting output.";
 pub(crate) const NO_MIDI: &str = "Not set up: choose a MIDI input in Playback / MIDI.";
 
-fn playback_configured(rt: &Runtime) -> bool {
+pub(crate) fn playback_configured(rt: &Runtime) -> bool {
     let config = rt.playback.config();
     rt.settings.integration_modes.midi_source == MidiSource::PlaybackApi
         && config.enabled
@@ -223,7 +230,7 @@ pub(crate) fn pp_configured(rt: &Runtime) -> bool {
     let settings = rt.settings_service.effective_snapshot_propresenter();
     settings.enabled && !settings.host.trim().is_empty()
 }
-fn lights_configured(rt: &Runtime) -> bool {
+pub(crate) fn lights_configured(rt: &Runtime) -> bool {
     rt.settings_service.with_persistent(|p| {
         p.lights.enabled
             && match p.lights.method {
@@ -236,7 +243,7 @@ fn lights_configured(rt: &Runtime) -> bool {
             }
     })
 }
-fn midi_configured(rt: &Runtime) -> bool {
+pub(crate) fn midi_configured(rt: &Runtime) -> bool {
     rt.settings.integration_modes.midi_source == MidiSource::Real && rt.outputs.midi().is_some()
 }
 
@@ -249,6 +256,8 @@ struct Capability {
     can_propose: bool,
     /// The setup steps this connection can be asked for in a proposal, for a token that may propose.
     agent_can_propose: Vec<&'static str>,
+    /// The read tools that answer about this connection (they say `configured: false` while it is not set up).
+    read_tools: Vec<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<&'static str>,
 }
@@ -261,8 +270,15 @@ impl Capability {
             can_read: configured,
             can_propose: false,
             agent_can_propose: Vec::new(),
+            read_tools: Vec::new(),
             reason: (!configured).then_some(reason),
         }
+    }
+
+    fn reads(mut self, tools: &[&'static str]) -> Self {
+        self.read_tools = tools.to_vec();
+        self.read_tools.push(agent_reads::CONNECTIONS);
+        self
     }
 
     fn proposes(mut self, scope: Scope, steps: &[&'static str]) -> Self {
@@ -413,6 +429,7 @@ async fn list_capabilities(rt: &Runtime, b: &mut Bounds) -> Answer {
             .is_some_and(|access| access.web_ai_on()),
         connections: &[
             Capability::new("service_plan", plan_loaded, plan_loaded, NO_PLAN)
+                .reads(&["get_service_plan"])
                 .proposes(scope, &service_steps(rt)),
             Capability::new(
                 "planning_center",
@@ -420,6 +437,13 @@ async fn list_capabilities(rt: &Runtime, b: &mut Bounds) -> Answer {
                 pco_connected && !rt.settings.uses_demo_service(),
                 NO_PCO,
             )
+            .reads(&[
+                "list_planning_center_service_types_and_plans",
+                "get_planning_center_lengths_status",
+                agent_reads::PLAN_DETAILS,
+                agent_reads::TEAM,
+                agent_reads::PCO_SONG,
+            ])
             .proposes(
                 scope,
                 if pco.is_configured() {
@@ -433,23 +457,39 @@ async fn list_capabilities(rt: &Runtime, b: &mut Bounds) -> Answer {
                 playback_configured(rt),
                 playback.playback_api.connected,
                 NO_PLAYBACK,
-            ),
-            Capability::new("playback_library", library_set, library_online, NO_LIBRARY).proposes(
-                scope,
-                if library_set {
-                    &[agent_setup::CHOOSE_SETLIST]
-                } else {
-                    &[]
-                },
-            ),
-            Capability::new("propresenter", pp_configured(rt), pp_connected, NO_PP).proposes(
-                scope,
-                if pp_configured(rt) {
-                    &[agent_setup::ADD_SONGS]
-                } else {
-                    &[]
-                },
-            ),
+            )
+            .reads(&["get_playback_status"]),
+            Capability::new("playback_library", library_set, library_online, NO_LIBRARY)
+                .reads(&[
+                    "get_playback_library_plan",
+                    agent_reads::SETLISTS,
+                    agent_reads::SETLIST,
+                    agent_reads::SONGS,
+                    agent_reads::SONG,
+                    agent_reads::ACCESS,
+                ])
+                .proposes(
+                    scope,
+                    if library_set {
+                        &[agent_setup::CHOOSE_SETLIST]
+                    } else {
+                        &[]
+                    },
+                ),
+            Capability::new("propresenter", pp_configured(rt), pp_connected, NO_PP)
+                .reads(&[
+                    "get_propresenter_status",
+                    "list_propresenter_playlists",
+                    FIND_SONGS,
+                ])
+                .proposes(
+                    scope,
+                    if pp_configured(rt) {
+                        &[agent_setup::ADD_SONGS]
+                    } else {
+                        &[]
+                    },
+                ),
             Capability::new(
                 "auto_presenter",
                 pp_configured(rt) && pp.presenter_follow.enabled,
@@ -459,6 +499,7 @@ async fn list_capabilities(rt: &Runtime, b: &mut Bounds) -> Answer {
                 ),
                 NO_FOLLOW,
             )
+            .reads(&["get_auto_presenter_status"])
             .proposes(
                 scope,
                 if pp_configured(rt) {
@@ -467,16 +508,20 @@ async fn list_capabilities(rt: &Runtime, b: &mut Bounds) -> Answer {
                     &[]
                 },
             ),
-            Capability::new("lights", lights, lights_connected, NO_LIGHTS),
-            Capability::new("lightkey", lightkey, lightkey_online, NO_LIGHTS),
-            Capability::new("midi", midi_configured(rt), midi_connected, NO_MIDI),
+            Capability::new("lights", lights, lights_connected, NO_LIGHTS)
+                .reads(&["get_lights_status"]),
+            Capability::new("lightkey", lightkey, lightkey_online, NO_LIGHTS)
+                .reads(&["get_lights_status"]),
+            Capability::new("midi", midi_configured(rt), midi_connected, NO_MIDI)
+                .reads(&["get_midi_status"]),
             Capability::new(
                 "timer",
                 true,
                 rt.settings.integration_modes.timer_output == TimerOutput::Simulated
                     || pp_connected,
                 NO_PP,
-            ),
+            )
+            .reads(&["get_overview"]),
         ],
         agent_cannot_do: AGENT_CANNOT_DO,
     })
