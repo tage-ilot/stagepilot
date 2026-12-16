@@ -483,6 +483,10 @@ mod tests {
             plain("<p>Walk <b>in</b></p><br>slowly</p>"),
             "Walk in slowly"
         );
+        assert_eq!(
+            plain("<SCRIPT type=x>alert(1)</script><style>p{}</style>Hi<script>never closed"),
+            "Hi"
+        );
     }
 
     #[test]

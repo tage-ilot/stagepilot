@@ -258,12 +258,38 @@ async fn identifiers_are_checked_before_any_request_and_errors_carry_no_body() {
 
 #[tokio::test]
 async fn an_oversized_answer_is_refused() {
-    let mock = Mock::start(|_| {
-        Resp::raw(
-            200,
-            &format!("{{\"data\":[],\"pad\":\"{}\"}}", "x".repeat(2_200_000)),
+    // A song that would read fine, padded past the cap: only the size limit can refuse it.
+    let song = |pad: usize| {
+        format!(
+            "{{\"data\":{{\"type\":\"Song\",\"id\":\"s1\",\"attributes\":{{\"title\":\"Fine\"}}}},\"pad\":\"{}\"}}",
+            "x".repeat(pad)
         )
+    };
+    let small = Mock::start(move |r| {
+        if r.path.ends_with("/songs/s1") {
+            Resp::raw(200, &song(10))
+        } else {
+            Resp::json(200, page(vec![]))
+        }
     })
     .await;
-    assert!(client(&mock).read_song("s1").await.is_err());
+    assert_eq!(
+        client(&small).read_song("s1").await.unwrap().song.title,
+        "Fine"
+    );
+    let big = Mock::start(|r| {
+        if r.path.ends_with("/songs/s1") {
+            Resp::raw(
+                200,
+                &format!(
+                    "{{\"data\":{{\"type\":\"Song\",\"id\":\"s1\",\"attributes\":{{\"title\":\"Fine\"}}}},\"pad\":\"{}\"}}",
+                    "x".repeat(2_200_000)
+                ),
+            )
+        } else {
+            Resp::json(200, page(vec![]))
+        }
+    })
+    .await;
+    assert!(client(&big).read_song("s1").await.is_err());
 }
