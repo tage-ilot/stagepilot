@@ -1,0 +1,49 @@
+trusted: true pid 648
+AXApplication title='Playback' en= 
+  AXWindow/AXStandardWindow title='Playback' id=SceneWindow en= @0,33 1511x856
+    AXGroup/iOSContentGroup en= @0,33 1511x856
+      AXGroup en=1 @0,33 1511x856
+        AXGroup id=PopoverDismissRegion en=1 @0,33 1511x856
+    AXButton/AXCloseButton en=1 @8,40 12x14
+    AXButton/AXFullScreenButton en=1 @48,40 12x14
+      AXGroup en= @47,39 14x16
+        AXGroup en= @47,39 14x16
+    AXButton/AXMinimizeButton en=1 @28,40 12x14
+    AXPopover en= @154,33 304x527
+      AXGroup/iOSContentGroup en= @167,46 278x501
+        AXGroup en=1 @167,46 278x501
+          AXGroup id=The Joy / Joy to the World en=1 @167,46 278x38
+            AXButton desc='Cancel' en=1 @173,48 50x33
+            AXHeading desc='The Joy / Joy to the World' en=1 @228,57 164x15
+            AXButton desc='Done' id=SongMenuItemDetailsNavigationItemDone en=0 @400,48 39x33
+          AXGroup en=1 @167,46 278x501
+            AXGroup en=1 @167,46 278x501
+              AXGroup id=SongMenuItemDetailsTableView en=1 @167,46 278x501
+                AXHeading desc='Duration' en=1 @167,24 278x30
+                AXGroup id=TimePointPickerStartLabel en=1 @167,54 278x39
+                  AXStaticText desc='Start Point, 0:00' id=TimePointPickerStartLabel en=1 @167,54 278x39
+                AXGroup id=TimePointPickerEndLabel en=1 @167,94 278x39
+                  AXStaticText desc='End Point, 5:42' id=TimePointPickerEndLabel en=1 @167,94 278x39
+                AXGroup id=TransportTimePointsFadeCell en=1 @167,133 278x38
+                  AXStaticText desc='5 Second Fade Out' id=TransportTimePointsFadeCell en=1 @167,133 278x38
+                  AXCheckBox/AXSwitch desc='5 Second Fade Out' value='0' id=TransportTimePointsFadeOutSwitch en=1 @395,140 39x23
+                AXHeading desc='Pad Player' en=1 @167,184 278x30
+                AXGroup id=SongMenuItemDetailsStartPadWithSongCell en=1 @167,215 278x38
+                  AXStaticText desc='Start Pad With Song' id=SongMenuItemDetailsStartPadWithSongCell en=1 @167,215 278x38
+                  AXCheckBox/AXSwitch desc='Start Pad With Song' value='1' id=SongMenuItemStartPadWithSongSwitch en=1 @395,221 39x23
+                AXGroup id=The Joy / Joy to the World - The Belonging Co en=1 @167,253 278x40
+                  AXButton desc='The Joy / Joy to the World, Song Pad' id=The Joy / Joy to the World - The Belonging Co en=1 @167,253 278x40
+                AXGroup en=1 @167,293 278x38
+                  AXStaticText desc='Intro/Outro Only' en=1 @167,293 278x38
+                  AXCheckBox/AXSwitch desc='Intro/Outro Only' value='0' id=SongMenuItemIntroOutroOnlySwitch en=1 @395,300 39x23
+                AXGenericElement desc='Link an Ambient Pad to play automatically alongside the tracks of this song. Choose whether it plays only in the intro/outro, or throughout the song.' en=1 @167,331 278x50
+                AXHeading desc='MIDI Out' en=1 @167,382 278x30
+                AXGroup id=SongMenuItemLyricCuesPackSelectionTableViewCell en=1 @167,412 278x30
+                  AXButton desc='Lyrics Bus, ProPresenter 1 Line Template' id=SongMenuItemLyricCuesPackSelectionTableViewCell en=1 @167,412 278x30
+                AXGroup en=1 @167,443 278x39
+                  AXStaticText desc='ProPresenter Playlist, Off' en=1 @167,443 278x39
+                AXGroup en=1 @167,482 278x39
+                  AXStaticText desc='ProPresenter Playlist Item, Off' en=1 @167,482 278x39
+                AXGenericElement desc='At the start of the song, send an F-1 note to choose a Playlist and an F#-1 note to choose a Playlist Item through the Lyrics Bus.
+
+ProPresenter MIDI settings must be auto-filled with a default of 0.' en=1 @167,521 278x87

@@ -10,7 +10,9 @@ files and never changes anything in Playback's data. The song and setlist list i
 request arrives and Playback's Remote Connections is off, it presses that one switch by itself; 0.5.1: it can ask macOS for the
 permission that needs, as a real "Allow" window; 0.5.2: without that permission it says needs_permission at once instead of running
 the script into its timeout; 0.5.3: it walks Playback's window through the accessibility API itself (seconds, not minutes) and reads
-the permission afresh every time, so a grant shows without restarting it; see docs/api.md.)
+the permission afresh every time, so a grant shows without restarting it; see docs/api.md. 0.6.0: POST /lyrics-bus sets one song's Lyrics Bus
+template (Edit, the song's card, MIDI Out, Lyrics Bus, the template, Update) through Playback's own screen, only while the Mac is idle and
+Playback is stopped, and reads the cue events back from the database; it never writes Playback's data; see docs/playback-api.md.)
 
 With a key in config.json (0.3.0), every request except the bare /health must be signed with it (docs/api.md, "Key"); any network
 path then works. Without a key it behaves as 0.2.0.
@@ -48,7 +50,7 @@ import urllib.parse
 import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-__version__ = "0.5.3"
+__version__ = "0.6.0"
 
 HOME = os.path.expanduser("~")
 BUNDLE_ID = "com.multitracks.custommixplayer"
@@ -85,6 +87,8 @@ DEFAULTS = {
     "remote_hamburger_names": ["Settings", "Menu", "Main Menu", "Hamburger", "Open Menu"],   # names of the top-right menu button; tried in order
     "remote_close_names": ["Close", "Close Menu", "Dismiss"],                     # names of the control that closes the menu
     "remote_point_recipe": {"screen": [1512, 982], "hamburger": [1463, 96], "close": [1248, 83]},   # fallback clicks; null = never click a point
+    "lyrics_bus": True,              # POST /lyrics-bus may set a song's Lyrics Bus template on Playback's screen (false: never)
+    "lyrics_bus_idle_s": 60.0,       # ... only when nobody has touched the keyboard or mouse for this long
     "osascript": "/usr/bin/osascript",
     "open": "/usr/bin/open",         # opens the Accessibility pane of System Settings when the macOS window cannot be shown
     "log_file": os.path.join(HOME, "Library", "Logs", "playback-library.log"),
@@ -814,6 +818,7 @@ class Library:
             "bpm": r3(s.get("bpm")), "bpm_original": r3(s.get("bpmoriginal")),
             "length_s": r3(s.get("arr_total")), "arrangement": s.get("arr_title"),
             "planning_center_song_id": api_item.get("pcSongID") or None, "content_id": s.get("contentid"), "content_type_id": s.get("contenttypeid"),
+            "lyric_cue_type_id": s.get("lyriccuetypeid"),         # the Lyrics Bus choice: -1 User Cues, 0 ProPresenter 1 Line Template
             "rental_expires_utc": iso_utc(core_time(s.get("rentalexpirationdate"))), "free_rental": bool(s.get("freerental")), "unowned": bool(s.get("unowned")),
             "content_status": s.get("storedcontentstatus"), "artwork": self.artwork_info(s),
         }
@@ -1200,7 +1205,7 @@ class Library:
         if not self.lock.acquire(timeout=1.0):
             return dict({"ok": True, "version": __version__, "auth": auth_label(), "database": "waiting",
                          "detail": "waiting for macOS to answer the data-access question, or for a copy of Playback's database to finish",
-                         "playback_remote": REMOTE.status()}, **update_health())
+                         "playback_remote": REMOTE.status(), "lyrics_bus": LYRICS.status()}, **update_health())
         try:
             return self._health()
         finally:
@@ -1226,6 +1231,7 @@ class Library:
             body["playback_running"] = None
         body["songs_folder"] = os.path.isdir(self.songs_dir())
         body["playback_remote"] = REMOTE.status(body["playback_running"])
+        body["lyrics_bus"] = LYRICS.status()
         return body
 
 
@@ -1571,6 +1577,7 @@ class AXNative:
         except Exception as e:
             raise OSError("the accessibility calls cannot be loaded: %s" % e)
         self.held, self.names = [], {}
+        self.pid = int(pid)
         self.app = self.ax.AXUIElementCreateApplication(int(pid))
         if not self.app:
             raise OSError("no accessibility element for process %s" % pid)
@@ -1604,6 +1611,10 @@ class AXNative:
         cf.CFArrayGetValueAtIndex.restype, cf.CFArrayGetValueAtIndex.argtypes = v, [v, c.c_long]
         cf.CFNumberGetValue.restype, cf.CFNumberGetValue.argtypes = c.c_bool, [v, c.c_int, v]
         cf.CFBooleanGetValue.restype, cf.CFBooleanGetValue.argtypes = c.c_bool, [v]
+        ax.AXUIElementSetAttributeValue.restype, ax.AXUIElementSetAttributeValue.argtypes = i32, [v, v, v]
+        ax.AXUIElementCreateSystemWide.restype, ax.AXUIElementCreateSystemWide.argtypes = v, []
+        ax.AXUIElementCopyElementAtPosition.restype, ax.AXUIElementCopyElementAtPosition.argtypes = i32, [v, c.c_float, c.c_float, c.POINTER(v)]
+        ax.AXUIElementGetPid.restype, ax.AXUIElementGetPid.argtypes = i32, [v, c.POINTER(i32)]
         cg.CGEventCreateMouseEvent.restype, cg.CGEventCreateMouseEvent.argtypes = v, [v, c.c_uint32, AXNative._Point, c.c_uint32]
         cg.CGEventPost.restype, cg.CGEventPost.argtypes = None, [c.c_uint32, v]
 
@@ -1700,7 +1711,39 @@ class AXNative:
         return (position.x, position.y, size.w, size.h) if position and size else None
 
     def press(self, element):
-        return self.ax.AXUIElementPerformAction(element, self._key("AXPress")) == 0
+        return self.perform(element, "AXPress")
+
+    def perform(self, element, action):
+        return self.ax.AXUIElementPerformAction(element, self._key(action)) == 0
+
+    def identifier(self, element):
+        """The element's AXIdentifier (Playback names its buttons and cells with them), or None."""
+        return self.text(element, "AXIdentifier")
+
+    def enabled(self, element):
+        return self.text(element, "AXEnabled") == "1"
+
+    def frontmost(self):
+        """True when Playback is the front application."""
+        return self.text(self.app, "AXFrontmost") == "1"
+
+    def activate(self):
+        """Brings Playback to the front (the only thing this changes is which application has the keyboard); True when it was accepted."""
+        yes = ctypes.c_void_p.in_dll(self.cf, "kCFBooleanTrue")
+        return self.ax.AXUIElementSetAttributeValue(self.app, self._key("AXFrontmost"), yes.value) == 0
+
+    def pid_at(self, x, y):
+        """The process id of the element on screen at this point (what a click there would hit), or None when macOS cannot say."""
+        system = self.ax.AXUIElementCreateSystemWide()
+        if not system:
+            return None
+        self.held.append(system)
+        out = ctypes.c_void_p()
+        if self.ax.AXUIElementCopyElementAtPosition(system, x, y, ctypes.byref(out)) != 0 or not out.value:
+            return None
+        self.held.append(out.value)
+        pid = ctypes.c_int32()
+        return pid.value if self.ax.AXUIElementGetPid(out.value, ctypes.byref(pid)) == 0 else None
 
     def click(self, element):
         """A left click on the middle of the element (what the AppleScript did when AXPress was refused)."""
@@ -2501,6 +2544,662 @@ PERMISSION = Permission()
 REMOTE = RemoteSwitch()
 
 
+# ---------------------------------------------------------------- lyrics_bus (0.6.0): one song's Lyrics Bus template, on Playback's own screen
+# Playback keeps a song's Lyrics Bus choice as ZSONG.ZLYRICCUETYPEID (-1 User Cues, 0 ProPresenter 1 Line Template; the 2 and 4 Line ids are
+# presumed 1 and 2, not measured). The cue events themselves are made by Playback, from data it fetches from MultiTracks, only when the
+# template is picked on its screen: so this NEVER writes Playback's database or any Playback file (Playback holds the database open, and
+# a changed column without the events would be a lie). It does what a person does: Edit on, the song's card, the Lyrics Bus row under MIDI
+# Out, the template, Update, Edit off. Everything the accessibility tree names is pressed with AXPress; the one thing it does not name, the
+# card, gets ONE synthesized click at its centre, and only after macOS says that point belongs to Playback. It never presses Play, Stop,
+# Fade, a seek control, "Submit Request", or anything else. Every run ends with the screen put back (Cancel, Edit off).
+LB_EDIT, LB_SETLIST, LB_ADD_CELL = "TransportEditButton", "SetlistCollectionView", "SetlistAddSongCell"
+LB_LYRICS_BUTTON, LB_ROW, LB_BACK, LB_DONE = "SongMenuItemLyricCuesPackSelectionTableViewCell", "SongMenuSongDetailsLyricCuesTableViewCell", "BackButton", "SongMenuItemDetailsNavigationItemDone"
+LB_ROLE_POPOVER, LB_ROLE_HEADING, LB_ROLE_GROUP = "AXPopover", "AXHeading", "AXGroup"
+LB_USER_CUES = "User Cues"
+LB_TEMPLATES = {1: "ProPresenter 1 Line Template", 2: "ProPresenter 2 Line Template", 4: "ProPresenter 4 Line Template"}
+LB_TYPE_IDS = {1: 0, 2: 1, 4: 2}                # ZLYRICCUETYPEID per template; only 0 is measured (the others: any id from 0 up counts, and is logged)
+LB_USER_CUES_ID = -1
+LB_MIN_STOPPED_S = 30.0                         # StagePilot says Playback has been stopped at least this long
+LB_PER_SONG_S = 600.0                           # at most one run per song in this time
+LB_UI_BUDGET_S = 45.0                           # the screen part ends itself by then (and has 8 s more to put the screen back) ...
+LB_HARD_S = 60.0                                # ... and is killed at this, after which a short run puts the screen back
+LB_RESTORE_S = 10.0
+LB_WAIT_S = 30.0                                # after Update: how long the cue events are waited for
+LB_MAX_BODY = 4096
+LB_MESSAGES = {
+    "off": "Setting the Lyrics Bus from StagePilot is turned off in this helper's settings.",
+    "playback_not_stopped": "StagePilot has not seen Playback stopped for 30 seconds, so the Lyrics Bus is left alone.",
+    "busy": "The Library Link is already changing a Lyrics Bus template.",
+    "recent": "This song's Lyrics Bus was tried less than 10 minutes ago, so it is left alone for now.",
+    "playback_not_running": "Playback is not running on this Mac.",
+    "needs_permission": "Click Allow in the macOS window, or open System Settings > Privacy & Security > Accessibility and switch on Playback Library.",
+    "user_busy": "Someone is using this Mac (no keyboard or mouse activity for 60 seconds is needed), so the Library Link does not touch Playback.",
+    "song_not_found": "Playback's open setlist does not have this song at that place.",
+    "not_user_cues": "This song's Lyrics Bus is not User Cues, or it already has cues: nothing was changed.",
+    "no_window": "Playback has no open window.",
+    "not_setlist": "Playback is not showing its setlist window.",
+    "popover_open": "A settings window is open in Playback, so the Library Link leaves it alone.",
+    "dialog_open": "A window or dialog is open in Playback, so the Library Link leaves it alone.",
+    "edit_mode": "Playback is in Edit mode, so the Library Link leaves it alone.",
+    "no_edit_button": "The Library Link did not find a usable Edit button in Playback.",
+    "no_card": "The song's card is not on Playback's screen at that place.",
+    "not_frontmost": "Playback could not be brought to the front.",
+    "covered": "Something covers the song's card on the screen (a notification?), so it was not clicked.",
+    "wrong_song": "The window that opened is not for this song: nothing was changed.",
+    "not_user_cues_on_screen": "Playback shows another Lyrics Bus choice than User Cues for this song: nothing was changed.",
+    "no_lyrics_bus_row": "The Library Link did not find the Lyrics Bus row in the song's settings.",
+    "no_templates_offered": "Playback offers no ProPresenter template for this song (MultiTracks has not made cues for it): nothing was changed.",
+    "no_edit_on": "Playback did not go into Edit mode.",
+    "no_popover": "The song's settings did not open.",
+    "no_picker": "The list of Lyrics Bus choices did not open.",
+    "no_template_row": "The template row was not found in Playback's list.",
+    "template_not_chosen": "Playback did not show the chosen template: nothing was saved.",
+    "no_update": "The Update button was not found or did not work.",
+    "timeout": "Playback's window answered too slowly: the screen was put back.",
+    "cues_not_created": "Update was pressed but Playback did not make the cue events in time.",
+    "ax_unavailable": "The accessibility calls cannot be used on this Mac.",
+    "error": "The Library Link could not set the Lyrics Bus in Playback; the screen was put back.",
+}
+# What the screen part says when it stopped with nothing changed in Playback, and how that is answered.
+LB_REFUSED = ("no_window", "not_setlist", "popover_open", "dialog_open", "edit_mode", "no_edit_button", "no_card", "not_frontmost", "covered",
+              "wrong_song", "not_user_cues_on_screen", "no_lyrics_bus_row", "no_edit_on", "playback_not_running")
+
+
+class AXLyricsBus:
+    """The screen part of setting a Lyrics Bus template, through an accessibility API (`api`: AXNative, or a fake in the tests).
+    `run(mode, title, position, lines)` answers `<code>|<screen>`: the code is `updated` (Update was pressed), one of the refusal codes of
+    LB_REFUSED, `no_templates_offered`, or a failure (`no_popover`, `no_picker`, `no_template_row`, `template_not_chosen`, `no_update`,
+    `timeout|<step>`, `error|...`); the screen is `restored` (no popover open, Edit off if this run turned it on), `edit_left_on`,
+    `popover_left_open` or `unknown`. It always tries to put the screen back, by Cancel and Edit, on every way out. `restore` mode does only
+    that. One tree walk per step; the walk is reused until something was pressed."""
+
+    def __init__(self, api, clock=None, sleep=None, emit=None, budget=LB_UI_BUDGET_S, extra=8.0):
+        self.api = api
+        self.clock, self.sleep = clock or time.monotonic, sleep or time.sleep
+        self.emit = emit or (lambda line: None)
+        self.started = self.clock()
+        self.deadline = self.started + budget
+        self.limit, self.extra = self.deadline, extra
+        self.step, self.step_started, self.steps = None, None, []
+        self.cached = None
+        self.edit_on = False                  # this run turned Edit on
+        self.opened = False                   # this run clicked a card, so the settings window (if one is open) is its own
+        self.updated = False                  # this run pressed Update
+
+    # -- steps and time
+    def begin(self, name):
+        self.end()
+        self.step, self.step_started = name, self.clock()
+        self.emit("running %s" % name)
+
+    def end(self):
+        if self.step is not None:
+            seconds = max(0.0, self.clock() - self.step_started)
+            self.steps.append((self.step, seconds))
+            self.emit("step %s %.2f" % (self.step, seconds))
+        self.step = None
+
+    def tick(self):
+        if self.clock() > self.limit:
+            raise AXOutOfTime(self.step or "start")
+
+    def pause(self, seconds):
+        self.tick()
+        self.sleep(seconds)
+
+    # -- the tree: (element, role, identifier, depth, parent index) for everything, names read later
+    def walk(self):
+        if self.cached is not None:
+            return self.cached
+        windows = self.api.windows()
+        nodes, kids, dialog = [], {}, False
+        queue = []
+        for window in windows:
+            if self.api.subrole(window) in ("AXDialog", "AXSystemDialog"):
+                dialog = True
+            nodes.append([window, "AXWindow", self.api.identifier(window) or "", 0, -1])
+            queue.append(len(nodes) - 1)
+        while queue:
+            at = queue.pop(0)
+            self.tick()
+            for child in self.api.children(nodes[at][0]):
+                self.tick()
+                role = self.api.role(child)
+                if role == AX_ROLE_SHEET:
+                    dialog = True
+                nodes.append([child, role, self.api.identifier(child) or "", nodes[at][3] + 1, at])
+                kids.setdefault(at, []).append(len(nodes) - 1)
+                if len(nodes) >= AX_MAX_NODES:
+                    queue = []
+                    break
+                queue.append(len(nodes) - 1)
+        self.cached = {"windows": windows, "nodes": nodes, "kids": kids, "dialog": dialog, "names": {}}
+        return self.cached
+
+    def changed(self):
+        self.cached = None
+
+    def labels(self, walk, at):
+        if at not in walk["names"]:
+            walk["names"][at] = self.api.labels(walk["nodes"][at][0])
+        return walk["names"][at]
+
+    def find(self, walk, role=None, ident=None, label=None, under=None):
+        """Indexes of the nodes that match: role, identifier and (one of title, description, value) all as given, inside `under`."""
+        out = []
+        for at, (element, node_role, node_ident, _depth, _parent) in enumerate(walk["nodes"]):
+            if (role and node_role != role) or (ident and node_ident != ident):
+                continue
+            if under is not None and not self.inside(walk, at, under):
+                continue
+            if label is not None and label not in self.labels(walk, at):
+                continue
+            out.append(at)
+        return out
+
+    def inside(self, walk, at, root):
+        while at != -1:
+            if at == root:
+                return True
+            at = walk["nodes"][at][4]
+        return False
+
+    def first(self, walk, **kw):
+        found = self.find(walk, **kw)
+        return found[0] if found else None
+
+    def element(self, walk, at):
+        return walk["nodes"][at][0]
+
+    def press(self, walk, at, click_when_refused=True):
+        """AXPress; a node that refuses it (a cell is not a button) is clicked at its middle, which is a click on the element itself."""
+        self.changed()
+        element = self.element(walk, at)
+        if self.api.press(element):
+            return True
+        return bool(click_when_refused and self.api.click(element))
+
+    def wait(self, look, seconds, every=0.25):
+        until = self.clock() + seconds
+        while True:
+            found = look(self.walk())
+            if found:
+                return found
+            if self.clock() > until:
+                return None
+            self.changed()
+            self.pause(every)
+
+    # -- what the screen shows
+    def popover(self, walk):
+        return self.first(walk, role=LB_ROLE_POPOVER)
+
+    def edit_is_on(self, walk):
+        if self.first(walk, role=LB_ROLE_GROUP, ident=LB_ADD_CELL) is not None:
+            return True
+        return any(label.endswith("(Setlist / Song Map)") for at in self.find(walk, role=AX_ROLE_TEXT) for label in self.labels(walk, at))
+
+    def edit_button(self, walk):
+        return self.first(walk, role=AX_ROLE_BUTTON, ident=LB_EDIT)
+
+    def cards(self, walk):
+        """The setlist's cards in order, left to right: (x, y, width, height) of each. They are bare static texts (`Selected`/`NotSelected`)."""
+        group = self.first(walk, ident=LB_SETLIST)
+        if group is None:
+            return []
+        out = []
+        for at in self.find(walk, role=AX_ROLE_TEXT, under=group):
+            if (self.api.value(self.element(walk, at)) or "") in ("Selected", "NotSelected"):
+                box = self.api.frame(self.element(walk, at))
+                if box:
+                    out.append(box)
+        return sorted(out)
+
+    def popover_title(self, walk, pop):
+        """The song's name in the settings window: the heading beside the Done/Update button."""
+        done = self.first(walk, role=AX_ROLE_BUTTON, ident=LB_DONE, under=pop)
+        scope = walk["nodes"][done][4] if done is not None else pop
+        heading = self.first(walk, role=LB_ROLE_HEADING, under=scope) if done is not None else None
+        if heading is None:
+            heading = self.first(walk, role=LB_ROLE_HEADING, under=pop)
+        if heading is None:
+            return None
+        labels = self.labels(walk, heading)
+        return labels[0] if labels else None
+
+    @staticmethod
+    def same_title(a, b):
+        fold = lambda t: " ".join((t or "").split()).casefold()      # noqa: E731
+        return bool(fold(a)) and fold(a) == fold(b)
+
+    def lyrics_value(self, walk, pop):
+        """(button, what it says Lyrics Bus is): the button reads `Lyrics Bus, <choice>`."""
+        button = self.first(walk, role=AX_ROLE_BUTTON, ident=LB_LYRICS_BUTTON, under=pop)
+        if button is None:
+            return None, None
+        for label in self.labels(walk, button):
+            if label.startswith("Lyrics Bus, "):
+                return button, label[len("Lyrics Bus, "):]
+        return button, None
+
+    # -- the run
+    def run(self, mode, title="", position=1, lines=1):
+        outcome = "error"
+        try:
+            if mode == "restore":
+                outcome = "restore"
+                self.edit_on = self.opened = True                    # after a killed run: the Edit mode and the window that are open are that run's
+            else:
+                outcome = self.set_template(title, int(position), int(lines))
+        except AXOutOfTime as e:
+            outcome = "timeout|%s" % e.step
+        except AXError as e:
+            outcome = "error|%s|%s" % (e.number, str(e).replace("|", "/"))
+        except Exception as e:
+            outcome = "error|0|%s" % (str(e).replace("|", "/").replace("\n", " ") or e.__class__.__name__)
+        if self.updated and not outcome.startswith("updated"):
+            outcome = "updated"                                  # Update was pressed: what came after it cannot take it back
+        screen = "unknown"
+        try:
+            screen = self.put_back()
+        except Exception:
+            pass
+        self.end()
+        return "%s|%s" % (outcome, screen)
+
+    def set_template(self, title, position, lines):
+        wanted = LB_TEMPLATES[lines]
+        api = self.api
+        self.begin("check")
+        walk = self.walk()
+        if not walk["windows"]:
+            return "no_window"
+        if walk["dialog"]:
+            return "dialog_open"
+        if self.popover(walk) is not None:
+            return "popover_open"
+        if self.first(walk, ident=LB_SETLIST) is None:
+            return "not_setlist"
+        if self.edit_is_on(walk):
+            return "edit_mode"
+        edit = self.edit_button(walk)
+        if edit is None or not api.enabled(self.element(walk, edit)):
+            return "no_edit_button"
+        if position < 1 or len(self.cards(walk)) < position:
+            return "no_card"
+        self.begin("front")
+        if not api.frontmost():
+            api.activate()
+            self.pause(0.5)
+            if not api.frontmost():
+                return "not_frontmost"
+            self.changed()
+        self.begin("edit_on")
+        walk = self.walk()
+        edit = self.edit_button(walk)
+        if edit is None:
+            return "no_edit_button"
+        self.press(walk, edit, click_when_refused=False)
+        self.edit_on = True                                       # from here the screen is put back
+        walk = self.wait(lambda w: w if self.edit_is_on(w) else None, 3.0)
+        if walk is None:
+            return "no_edit_on"
+        self.begin("open_card")
+        cards = self.cards(walk)
+        if len(cards) < position:
+            return "no_card"
+        x, y, w, h = cards[position - 1]
+        point = (x + w / 2.0, y + h / 2.0)
+        windows = self.api.frame(walk["windows"][0])
+        if windows and not (windows[0] <= point[0] <= windows[0] + windows[2] and windows[1] <= point[1] <= windows[1] + windows[3]):
+            return "no_card"
+        if api.pid_at(point[0], point[1]) != api.pid:              # the one click goes only where Playback is under it
+            return "covered"
+        self.changed()
+        self.opened = True
+        if not api.click_point(point[0], point[1]):
+            return "no_popover"
+        walk = self.wait(lambda w: w if self.popover(w) is not None else None, 3.0)
+        if walk is None:
+            return "no_popover"
+        self.begin("verify_title")
+        pop = self.popover(walk)
+        if not self.same_title(self.popover_title(walk, pop), title):
+            return "wrong_song"
+        button, current = self.lyrics_value(walk, pop)
+        if button is None:
+            return "no_lyrics_bus_row"
+        if current != LB_USER_CUES:
+            return "not_user_cues_on_screen"
+        self.begin("open_picker")
+        if not api.press(self.element(walk, button)):
+            api.perform(self.element(walk, button), "AXScrollToVisible")      # the row can be below the visible part of the window
+            self.pause(0.3)
+            if not api.press(self.element(walk, button)):
+                return "no_lyrics_bus_row"
+        self.changed()
+        # the page changed: the Back button shows, or the Lyrics Bus row is gone (a page with no Back button is not pressed on)
+        walk = self.wait(lambda w: w if (self.first(w, role=AX_ROLE_BUTTON, ident=LB_BACK) is not None
+                                         or self.first(w, role=AX_ROLE_BUTTON, ident=LB_LYRICS_BUTTON) is None) else None, 4.0)
+        if walk is None:
+            return "no_picker"
+        self.pause(0.5)                                              # the rows fill in a moment after the page
+        self.changed()
+        walk = self.walk()
+        rows = [at for at in self.find(walk, role=AX_ROLE_TEXT, ident=LB_ROW)]
+        if not rows:
+            return "no_templates_offered"                            # only a "Request Production Cues" form: nothing is pressed on it
+        named = [at for at in rows if wanted in self.labels(walk, at)]
+        if not named:
+            return "no_templates_offered" if not any(label.startswith("ProPresenter ") for at in rows for label in self.labels(walk, at)) else "no_template_row"
+        self.begin("choose")
+        row = walk["nodes"][named[0]][4]
+        target = row if walk["nodes"][row][1] == LB_ROLE_GROUP else named[0]
+        self.press(walk, target)
+        walk = self.wait(lambda w: w if self.first(w, role=AX_ROLE_BUTTON, ident=LB_LYRICS_BUTTON) is not None else None, 4.0)
+        if walk is None:
+            return "template_not_chosen"
+        pop = self.popover(walk)
+        button, current = self.lyrics_value(walk, pop) if pop is not None else (None, None)
+        if current != wanted:
+            return "template_not_chosen"
+        self.begin("update")
+        done = self.first(walk, role=AX_ROLE_BUTTON, ident=LB_DONE, under=pop)
+        if done is None or not api.enabled(self.element(walk, done)) or "Update" not in self.labels(walk, done):
+            return "no_update"
+        if not self.press(walk, done, click_when_refused=False):
+            return "no_update"
+        if self.wait(lambda w: True if self.popover(w) is None else None, 5.0) is None:
+            return "no_update"                                   # the window is still there: it was not saved (Cancel follows)
+        self.updated = True
+        return "updated"
+
+    def put_back(self):
+        """Cancel (or Back, then Cancel) until no settings window is open; Edit off when this run turned it on. Returns the screen word."""
+        self.begin("restore")
+        self.limit = self.deadline + self.extra                      # a run that ran out of time still gets these seconds
+        for _ in range(8):
+            self.changed()
+            walk = self.walk()
+            pop = self.popover(walk)
+            if pop is not None:
+                if not self.opened:
+                    break                                           # a window this run did not open is a person's: it is left alone
+                back = self.first(walk, role=AX_ROLE_BUTTON, ident=LB_BACK, under=pop)
+                cancel = self.first(walk, role=AX_ROLE_BUTTON, label="Cancel", under=pop)
+                done = self.first(walk, role=AX_ROLE_BUTTON, ident=LB_DONE, under=pop)
+                if cancel is not None:
+                    self.press(walk, cancel, click_when_refused=False)
+                elif back is not None:
+                    self.press(walk, back, click_when_refused=False)
+                else:
+                    break                                           # nothing here this run may press
+            elif self.edit_on and self.edit_is_on(walk):
+                edit = self.edit_button(walk)
+                if edit is None:
+                    break
+                self.press(walk, edit, click_when_refused=False)
+            else:
+                break
+            self.pause(0.5)
+        self.changed()
+        walk = self.walk()
+        if self.popover(walk) is not None:
+            return "popover_left_open"
+        if self.edit_on and self.edit_is_on(walk):
+            return "edit_left_on"
+        return "restored"
+
+
+def ax_lyrics_bus(mode, budget, title="", position=1, lines=1):
+    """`playback_library.py ax-lyrics-bus MODE BUDGET TITLE POSITION LINES`: one native run of the screen part, replies on stdout (the last line is
+    the reply). MODE is `set` or `restore` (only puts the screen back)."""
+    def say(line):
+        print(line, flush=True)
+    pid = playback_pid()
+    if pid is None:
+        say("playback_not_running|restored")
+        return 0
+    try:
+        api = AXNative(pid)
+    except OSError as e:
+        say("ax_unavailable|%s" % e)
+        return 0
+    try:
+        run = AXLyricsBus(api, emit=say, budget=budget)
+        say(run.run(mode, title, position, lines))
+    finally:
+        api.close()
+    return 0
+
+
+class LyricsBusSwitch:
+    """Sets one song's Lyrics Bus template in Playback, when every precondition holds, one run at a time, at most one run per song per 10
+    minutes. `request(body)` answers `(http status, answer)`. The answer's `state` is `set` (with `cues`), `not_offered`, `refused` (nothing
+    touched, `why` says what was in the way) or `failed` (the screen was used; `why` says where it stopped; `screen` says what state it was
+    left in). The clock, the sleep, the Mac's idle time, whether Playback runs, the child process and the database reads are all injectable."""
+
+    def __init__(self, clock=None, sleep=None, runner=None):
+        self.clock = clock or time.time
+        self.sleep = sleep or time.sleep
+        self.runner = runner or self._spawn          # runner(mode, title, position, lines, timeout) -> (stdout text, returncode, stderr text)
+        self.flight = threading.Lock()               # one run at a time
+        self.guard = threading.Lock()                # the fields below
+        self.last_by_song = {}                       # setlist song id -> unix seconds of the last run that touched the screen
+        self.state, self.why, self.last_attempt, self.last_song, self.last_seconds = None, None, None, None, None
+
+    # -- what the Mac says (replaced in the tests)
+    def playback_running(self):
+        return REMOTE.playback_running()
+
+    def idle_seconds(self):
+        return REMOTE.idle_seconds()
+
+    def permission_missing(self):
+        return PERMISSION.trusted() is False
+
+    def library_song(self, setlist_song_id, position):
+        """(row, rows) of the open setlist: the song at `position` (from 1) when it is this song, with its Lyrics Bus choice and the number of
+        lyric-bus events it has now. A read of the database copy, nothing more. Raises LookupError when the library cannot be read."""
+        LIB.refresh(force=True)
+        sheet = LIB.find_setlist("current")
+        if sheet is None:
+            return None
+        songs = LIB.song_rows("where s.ZSETLIST = ? order by s.ZORDER", sheet["z_pk"])
+        if position < 1 or position > len(songs):
+            return None
+        row = songs[position - 1]
+        if row.get("setlistsongid") != setlist_song_id:
+            return None
+        return row
+
+    def song_state(self, row):
+        """(ZLYRICCUETYPEID, lyric-bus events) of a song now."""
+        found = LIB.query("select s.ZLYRICCUETYPEID as t, (select count(*) from ZMIDIEVENT m where m.ZSONG = s.Z_PK and m.ZBUSID = 1 and m.ZNOTE = 19) as n "
+                          "from ZSONG s where s.Z_PK = ?", row["z_pk"])
+        return (found[0]["t"], found[0]["n"]) if found else (None, 0)
+
+    def _spawn(self, mode, title, position, lines, timeout):
+        budget = 5.0 if mode == "restore" else LB_UI_BUDGET_S
+        args = [sys.executable or "/usr/bin/python3", "-u", os.path.abspath(__file__), "ax-lyrics-bus", mode, str(budget), title, str(position), str(lines)]
+        done = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+        return done.stdout or "", done.returncode, done.stderr or ""
+
+    # -- answers
+    def _answer(self, state, why=None, **more):
+        body = {"state": state}
+        if why:
+            body["why"] = why
+            body["text"] = LB_MESSAGES.get(why, LB_MESSAGES["error"])
+        body.update(more)
+        return body
+
+    def _note(self, request, answer, began):
+        seconds = max(0.0, self.clock() - began)
+        with self.guard:
+            self.state, self.why, self.last_song, self.last_seconds = answer["state"], answer.get("why"), request["setlist_song_id"], round(seconds, 1)
+            self.last_attempt = began
+        log.info("lyrics bus: song %s %s (%s) in %.1f s", request["setlist_song_id"], answer["state"], answer.get("why") or answer.get("cues", ""), seconds)
+        return answer
+
+    def status(self):
+        """What /health says: the switch is there, and how the last request ended."""
+        with self.guard:
+            last = None if self.last_attempt is None else {"state": self.state, "why": self.why, "song": self.last_song, "seconds": self.last_seconds,
+                                                           "at_utc": iso_utc(self.last_attempt)}
+        return {"enabled": bool(CFG.get("lyrics_bus", True)), "running": self.flight.locked(), "last": last}
+
+    # -- the request
+    @staticmethod
+    def parse(body):
+        """The request as a dict, or ValueError with a plain reason."""
+        try:
+            request = json.loads(body.decode("utf-8")) if isinstance(body, (bytes, bytearray)) else body
+        except ValueError:
+            raise ValueError("the request is not JSON")
+        if not isinstance(request, dict):
+            raise ValueError("the request is not in the expected shape")
+        allowed = ("setlist_song_id", "content_id", "title", "position", "template_lines", "playback_stopped_for_s")
+        if set(request) - set(allowed) or any(k not in request for k in allowed):
+            raise ValueError("the request needs exactly: %s" % ", ".join(allowed))
+        whole = lambda v: isinstance(v, int) and not isinstance(v, bool)         # noqa: E731
+        if not whole(request["setlist_song_id"]) or request["setlist_song_id"] < 1:
+            raise ValueError("setlist_song_id must be a whole number")
+        if not whole(request["content_id"]) or request["content_id"] < 1:
+            raise ValueError("content_id must be a whole number")
+        if not whole(request["position"]) or not 1 <= request["position"] <= 500:
+            raise ValueError("position must be a whole number from 1")
+        if request["template_lines"] not in (1, 2, 4) or not whole(request["template_lines"]):
+            raise ValueError("template_lines must be 1, 2 or 4")
+        title = request["title"]
+        if not isinstance(title, str) or not 1 <= len(title) <= 200 or any(ord(c) < 32 for c in title):
+            raise ValueError("title must be plain text of 1 to 200 characters")
+        stopped = request["playback_stopped_for_s"]
+        if isinstance(stopped, bool) or not isinstance(stopped, (int, float)) or stopped != stopped or stopped < 0:
+            raise ValueError("playback_stopped_for_s must be a number of seconds")
+        return request
+
+    def request(self, body):
+        try:
+            request = self.parse(body)
+        except ValueError as e:
+            return 400, {"error": str(e)}
+        if not self.flight.acquire(False):
+            return 200, self._answer("refused", "busy")
+        began = self.clock()
+        try:
+            return 200, self._note(request, self._attempt(request, began), began)
+        except Exception:
+            log.exception("lyrics bus")
+            return 200, self._note(request, self._answer("failed", "error"), began)
+        finally:
+            self.flight.release()
+
+    def _refuse(self, why):
+        return self._answer("refused", why)
+
+    def _attempt(self, request, began):
+        sid = request["setlist_song_id"]
+        if not CFG.get("lyrics_bus", True):
+            return self._refuse("off")
+        if request["playback_stopped_for_s"] < LB_MIN_STOPPED_S:
+            return self._refuse("playback_not_stopped")
+        running = self.playback_running()
+        if running is False:
+            return self._refuse("playback_not_running")
+        if running is None:
+            return self._refuse("playback_not_running")
+        if self.permission_missing():
+            return self._refuse("needs_permission")
+        with self.guard:
+            last = self.last_by_song.get(sid)
+        if last is not None and 0 <= began - last < LB_PER_SONG_S:
+            return self._refuse("recent")
+        idle = self.idle_seconds()
+        if idle is None or idle < float(CFG.get("lyrics_bus_idle_s", 60.0)):
+            return self._refuse("user_busy")
+        try:
+            row = self.library_song(sid, request["position"])
+            if row is None or (row.get("contentid") is not None and row.get("contentid") != request["content_id"]):
+                return self._refuse("song_not_found")
+            type_id, cues = self.song_state(row)
+        except LookupError:
+            return self._refuse("song_not_found")
+        if type_id != LB_USER_CUES_ID or cues:
+            return self._refuse("not_user_cues")
+        with self.guard:
+            self.last_by_song[sid] = began                    # from here the screen is used: one run per song per 10 minutes
+        lines = request["template_lines"]
+        try:
+            out, code, err = self.runner("set", request["title"], request["position"], lines, LB_HARD_S)
+        except subprocess.TimeoutExpired as stopped:
+            steps, running_step = progress_steps(stopped.stdout if stopped.stdout is not None else stopped.output)
+            if steps:
+                log.info("lyrics bus steps: %s", format_steps(steps))
+            screen = self.put_back_after_kill()
+            return self._answer("failed", "timeout", step=running_step, screen=screen)
+        except OSError:
+            return self._answer("failed", "error")
+        steps, _ = progress_steps(out)
+        if steps:
+            log.info("lyrics bus steps: %s", format_steps(steps))
+        lines_out = (out or "").strip().splitlines()
+        reply = lines_out[-1].strip() if lines_out else ""
+        parts = reply.split("|")
+        outcome, screen = parts[0], parts[-1] if len(parts) > 1 else "unknown"
+        if screen not in ("restored", "edit_left_on", "popover_left_open", "unknown"):
+            screen = "unknown"
+        if outcome == "ax_unavailable":
+            return self._answer("failed", "ax_unavailable", screen=screen)
+        if outcome == "updated":
+            return self._after_update(row, request, screen, began)
+        if outcome == "no_templates_offered":
+            return self._answer("not_offered", "no_templates_offered", screen=screen)
+        if outcome in LB_REFUSED:
+            return self._answer("refused", outcome, screen=screen)
+        if outcome == "timeout":
+            return self._answer("failed", "timeout", step=parts[1] if len(parts) > 2 else None, screen=screen)
+        if outcome in LB_MESSAGES and outcome not in ("off", "busy", "recent"):
+            return self._answer("failed", outcome, screen=screen)
+        if code != 0 or outcome == "error" or not reply:
+            log.warning("lyrics bus: the screen run ended badly (exit %s): %s", code, (err or reply)[:200])
+        return self._answer("failed", "error", screen=screen)
+
+    def put_back_after_kill(self):
+        """After a killed run: one short run that only presses Cancel and Edit. Returns the screen word it reports."""
+        try:
+            out, _code, _err = self.runner("restore", "", 1, 1, LB_RESTORE_S)
+        except Exception:
+            return "unknown"
+        lines = (out or "").strip().splitlines()
+        word = lines[-1].strip().split("|")[-1] if lines else "unknown"
+        return word if word in ("restored", "edit_left_on", "popover_left_open") else "unknown"
+
+    def _after_update(self, row, request, screen, began):
+        """Update was pressed. Playback makes the cue events itself, from MultiTracks, in about 12 s: wait for the choice and the events to be
+        in the database copy (a read only)."""
+        wanted = LB_TYPE_IDS[request["template_lines"]]
+        until = self.clock() + LB_WAIT_S
+        seen = (None, 0)
+        while True:
+            try:
+                LIB.refresh(force=True)
+                seen = self.song_state(row)
+            except LookupError:
+                pass
+            type_id, cues = seen
+            if cues > 0 and type_id is not None and (type_id == wanted or (request["template_lines"] != 1 and type_id >= 0)):
+                if type_id != wanted:
+                    log.warning("lyrics bus: %d Line Template was saved as id %s (presumed %s)", request["template_lines"], type_id, wanted)
+                return self._answer("set", cues=cues, type_id=type_id, screen=screen)
+            if self.clock() >= until:
+                return self._answer("failed", "cues_not_created", screen=screen)
+            self.sleep(1.0)
+
+
+LYRICS = LyricsBusSwitch()
+
+
 # ---------------------------------------------------------------- key authentication
 def auth_mode():
     """'none' (no key set: the 0.2.0 behaviour), 'key' (requests must be signed) or 'locked' (a key is set but unusable:
@@ -2627,6 +3326,7 @@ INDEX = {
         "/library": "every song Playback holds (?q=title text)", "/outputs": "sound card and how the stems are routed",
         "/history": "recorded changes of key/arrangement for this week's songs (?setlist=&song=)",
         "POST /permission/request": "ask macOS to show its Allow window for the Accessibility permission (signed; once a minute)",
+        "POST /lyrics-bus": "set one song's Lyrics Bus template in Playback, on its own screen (signed; only while the Mac is idle and Playback is stopped)",
         "POST /update": "install a new version of this script that the StagePilot project signed (docs/api.md, \"Updates\")"}}
 
 
@@ -2681,6 +3381,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._update()
         if route == "/permission/request":
             return self._permission_request()
+        if route == "/lyrics-bus":
+            return self._lyrics_bus()
         self._json({"error": "read-only"}, 405)
 
     def do_PUT(self):
@@ -2779,6 +3481,35 @@ class Handler(BaseHTTPRequestHandler):
             log.exception("permission request")
             return self._json({"error": "internal error, see the agent log"}, 500)
         self._json(answer, code, {"Retry-After": str(answer["retry_after_s"])} if code == 429 else None)
+
+    def _lyrics_bus(self):
+        """POST /lyrics-bus {setlist_song_id, content_id, title, position, template_lines, playback_stopped_for_s}: set one song's Lyrics Bus
+        template on Playback's own screen (the class LyricsBusSwitch says when, and how it is checked). Signed like /update (the method, the
+        target, the time and the body): a helper with no key, an unsigned request and an address outside the allow-lists are all refused, and
+        so is anyone who is not on the local network. The answer comes when the run is over (up to about 90 seconds)."""
+        self.close_connection = True
+        close = {"Connection": "close"}
+        if not peer_is_private(self.client_address[0]):
+            return self._json({"error": "this is accepted from the local network only"}, 403, close)
+        if not self._permitted():
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or "")
+        except ValueError:
+            return self._json({"error": "the request needs a Content-Length"}, 411, close)
+        if length < 0 or length > LB_MAX_BODY:
+            return self._json({"error": "the request is larger than %d bytes" % LB_MAX_BODY}, 413, close)
+        body = self.rfile.read(length)
+        if len(body) != length:
+            return self._json({"error": "the request ended early"}, 400, close)
+        if not self._authorized_update(body):
+            return
+        try:
+            code, answer = LYRICS.request(body)
+        except Exception:
+            log.exception("lyrics bus request")
+            return self._json({"error": "internal error, see the agent log"}, 500, close)
+        self._json(answer, code, close)
 
     def _target(self):
         """The request target exactly as the client sent it (path and query), which is what it signed."""
@@ -2977,6 +3708,8 @@ def main(argv):
         return dump(argv[2:])
     elif cmd == "ax-switch" and len(argv) > 3:                 # started by the agent itself: one native run of the Remote Connections switch
         return ax_switch(argv[2], float(argv[3]))
+    elif cmd == "ax-lyrics-bus" and len(argv) > 6:             # started by the agent itself: one native run of the Lyrics Bus screen part
+        return ax_lyrics_bus(argv[2], float(argv[3]), argv[4], int(argv[5]), int(argv[6]))
     elif cmd in ("-V", "--version", "version"):
         print(__version__)
     else:

@@ -1,0 +1,194 @@
+trusted: true pid 648
+AXApplication title='Playback' en= 
+  AXWindow/AXStandardWindow title='Playback' id=SceneWindow en= @0,33 1511x856
+    AXGroup/iOSContentGroup en= @0,33 1511x856
+      AXGroup en=1 @0,33 1511x856
+        AXGroup en=1 @6,33 1499x26
+          AXStaticText desc='December 6th' en=1 @722,33 67x26
+        AXGroup en=1 @0,60 1511x829
+          AXGroup en=1 @12,60 1486x72
+            AXGroup en=1 @12,60 167x72
+              AXButton en=1 @12,60 58x72
+              AXButton desc='Set Start End Points' id=TransportTimePointsButton en=1 @80,60 99x72
+              AXGroup en=1 @90,69 78x50
+                AXGroup en=1 @94,69 70x30
+                  AXStaticText desc='00' id=TransportCurrentTimeMinutesLabel en=1 @94,69 31x30
+                  AXStaticText desc=':' en=1 @127,69 6x30
+                  AXStaticText desc='00' id=TransportCurrentTimeSecondsLabel en=1 @133,69 31x30
+                AXStaticText desc='0:00 / 5:42' id=TransportTimePointsLabel en=1 @90,100 78x19
+            AXButton desc='Edit' id=TransportPadButton en=1 @188,60 72x72
+            AXGroup en=1 @519,60 472x72
+              AXButton desc='Reset To Song Start' id=TransportResetButton en=1 @519,60 126x72
+              AXButton desc='Play Pause' id=TransportPlayPauseButton en=1 @655,60 200x72
+              AXButton desc='Fade' id=TransportFadeButton en=1 @865,60 126x72
+            AXGroup en=1 @1263,60 235x72
+              AXButton desc='Edit' id=TransportEditButton en=1 @1263,60 72x72
+              AXButton desc='TransportSetlistMenuButtonNorm' id=TransportSetlistsMenuButton en=1 @1345,60 72x72
+              AXButton desc='Settings' id=TransportMenuButton en=1 @1426,60 72x72
+          AXGroup id=SetlistCollectionView en=1 @0,139 1511x172
+            AXStaticText value='Selected' en=1 @15,143 243x163
+            AXButton desc='Song Transition' id=SetlistTransitionButton en=1 @239,139 38x38
+            AXStaticText value='NotSelected' en=1 @258,143 243x163
+            AXButton desc='Song Transition' id=SetlistTransitionButton en=1 @482,139 38x38
+            AXStaticText value='NotSelected' en=1 @502,143 243x163
+            AXButton desc='Song Transition' id=SetlistTransitionButton en=1 @726,139 38x38
+            AXStaticText value='NotSelected' en=1 @745,143 243x163
+            AXButton desc='Song Transition' id=SetlistTransitionButton en=1 @969,139 38x38
+            AXStaticText value='NotSelected' en=1 @988,143 243x163
+            AXButton desc='Song Transition' id=SetlistTransitionButton en=1 @1212,139 38x38
+            AXGroup id=SetlistPlaceholderCell en=1 @1232,143 243x163
+              AXGroup en=1 @1238,150 231x157
+            AXGroup id=SetlistPlaceholderCell en=1 @1475,143 243x163
+              AXGroup en=1 @1481,150 231x157
+          AXGroup id=WaveformsCollectionView en=1 @0,322 1511x198
+            AXGroup id=WaveformSectionCell_Co en=1 @62,322 67x198
+              AXButton desc='LoopIcon' en=1 @82,498 27x16
+            AXGroup id=WaveformSectionCell_I en=1 @129,322 134x198
+              AXButton desc='LoopIcon' en=1 @229,337 27x16
+            AXGroup id=WaveformSectionCell_I en=1 @264,322 268x198
+              AXButton desc='LoopIcon' en=1 @497,337 27x16
+            AXGroup id=WaveformSectionCell_V1 en=1 @532,322 638x198
+              AXButton desc='LoopIcon' en=1 @1135,337 27x16
+            AXGroup id=WaveformSectionCell_Ta en=1 @1171,322 134x198
+              AXButton desc='LoopIcon' en=1 @1270,337 27x16
+            AXGroup id=WaveformSectionCell_V2 en=1 @1305,322 638x198
+              AXButton desc='LoopIcon' en=1 @1908,337 27x16
+          AXGroup en=1 @0,532 1486x357
+            AXGroup id=MixerTracksCollectionView en=1 @0,532 1329x357
+              AXGroup id=MixerTrackMasterClickCell en=1 @10,532 115x357
+                AXGroup en=1 @10,532 115x357
+                  AXGroup en=1 @19,545 98x336
+                    AXGenericElement desc='So lo Master click' id=MixerTrackSoloButton en=1 @19,545 20x20
+                    AXSlider desc='1.00' value='Master click volume' id=MixerTrackFaderCap en=1 @43,545 53x37
+                    AXButton en=1 @46,545 46x309
+                    AXButton en=1 @100,545 16x336
+                    AXGroup en=1 @27,571 3x282
+                    AXGroup en=1 @50,860 39x20
+                      AXGenericElement desc='Mute Master click' id=MixerTrackMuteButton en=1 @50,860 39x20
+              AXGroup id=MixerTrackSubclickCell_1251 en=1 @125,532 100x357
+                AXGroup en=1 @125,532 100x357
+                  AXGroup en=1 @141,545 81x336
+                    AXGenericElement desc='So lo Sub click accent' id=MixerTrackSoloButton en=1 @141,545 20x20
+                    AXGroup en=1 @150,571 3x282
+                    AXSlider desc='0.20' value='Sub click accent volume' id=MixerTrackFaderCap en=1 @165,766 53x37
+                    AXGroup en=1 @167,860 50x20
+                      AXGenericElement desc='Unmute Sub click accent' id=MixerTrackMuteButton en=1 @167,860 50x20
+              AXGroup id=MixerTrackSubclickCell_1252 en=1 @226,532 93x357
+                AXGroup en=1 @226,532 93x357
+                  AXGroup en=1 @235,545 81x336
+                    AXGenericElement desc='So lo Sub click fourth' id=MixerTrackSoloButton en=1 @235,545 20x20
+                    AXSlider desc='1.00' value='Sub click fourth volume' id=MixerTrackFaderCap en=1 @259,545 53x37
+                    AXGroup en=1 @244,571 3x282
+                    AXGroup en=1 @271,860 28x20
+                      AXGenericElement desc='Mute Sub click fourth' id=MixerTrackMuteButton en=1 @271,860 28x20
+              AXGroup id=MixerTrackSubclickCell_1253 en=1 @320,532 93x357
+                AXGroup en=1 @320,532 93x357
+                  AXGroup en=1 @329,545 81x336
+                    AXGenericElement desc='So lo Sub click eighth' id=MixerTrackSoloButton en=1 @329,545 20x20
+                    AXGroup en=1 @338,571 3x282
+                    AXSlider desc='0.50' value='Sub click eighth volume' id=MixerTrackFaderCap en=1 @353,683 53x37
+                    AXGroup en=1 @365,860 28x20
+                      AXGenericElement desc='Mute Sub click eighth' id=MixerTrackMuteButton en=1 @365,860 28x20
+              AXGroup id=MixerTrackSubclickCell_1254 en=1 @414,532 107x357
+                AXGroup en=1 @414,532 107x357
+                  AXGroup en=1 @423,545 81x336
+                    AXGenericElement desc='So lo Sub click sixteenth' id=MixerTrackSoloButton en=1 @423,545 20x20
+                    AXGroup en=1 @431,571 3x282
+                    AXSlider desc='0.00' value='Sub click sixteenth volume' id=MixerTrackFaderCap en=1 @447,822 53x37
+                    AXGroup en=1 @457,860 34x20
+                      AXGenericElement desc='Mute Sub click sixteenth' id=MixerTrackMuteButton en=1 @457,860 34x20
+              AXGroup id=MixerTrackGuideCell en=1 @521,532 93x357
+                AXGroup en=1 @521,532 93x357
+                  AXGroup en=1 @530,545 81x336
+                    AXGenericElement desc='So lo Guide' id=MixerTrackSoloButton en=1 @530,545 20x20
+                    AXSlider desc='1.00' value='Guide volume' id=MixerTrackFaderCap en=1 @554,545 53x37
+                    AXGroup en=1 @539,571 3x282
+                    AXGroup en=1 @559,860 44x20
+                      AXGenericElement desc='Mute Guide' id=MixerTrackMuteButton en=1 @559,860 44x20
+              AXGroup id=MixerTrackCell_1192 en=1 @615,532 93x357
+                AXGroup en=1 @615,532 93x357
+                  AXGroup en=1 @624,545 81x336
+                    AXGenericElement desc='So lo Drums (Live)' id=MixerTrackSoloButton en=1 @624,545 20x20
+                    AXSlider desc='1.00' value='Drums (Live) volume' id=MixerTrackFaderCap en=1 @648,545 53x37
+                    AXGroup en=1 @632,571 3x282
+                    AXGroup en=1 @651,860 48x20
+                      AXGenericElement desc='Mute Drums (Live)' id=MixerTrackMuteButton en=1 @651,860 48x20
+              AXGroup id=MixerTrackCell_55 en=1 @709,532 93x357
+                AXGroup en=1 @709,532 93x357
+                  AXGroup en=1 @718,545 81x336
+                    AXGenericElement desc='So lo Loop' id=MixerTrackSoloButton en=1 @718,545 20x20
+                    AXGroup en=1 @726,571 3x282
+                    AXSlider desc='0.56' value='Loop volume' id=MixerTrackFaderCap en=1 @742,666 53x37
+                    AXGroup en=1 @749,860 39x20
+                      AXGenericElement desc='Mute Loop' id=MixerTrackMuteButton en=1 @749,860 39x20
+              AXGroup id=MixerTrackCell_7 en=1 @803,532 93x357
+                AXGroup en=1 @803,532 93x357
+                  AXGroup en=1 @812,545 81x336
+                    AXGenericElement desc='So lo Bass' id=MixerTrackSoloButton en=1 @812,545 20x20
+                    AXGroup en=1 @820,571 3x282
+                    AXSlider desc='0.23' value='Bass volume' id=MixerTrackFaderCap en=1 @836,758 53x37
+                    AXGroup en=1 @843,860 38x20
+                      AXGenericElement desc='Mute Bass' id=MixerTrackMuteButton en=1 @843,860 38x20
+              AXGroup id=MixerTrackCell_37 en=1 @897,532 93x357
+                AXGroup en=1 @897,532 93x357
+                  AXGroup en=1 @906,545 81x336
+                    AXGenericElement desc='So lo Synth Bass' id=MixerTrackSoloButton en=1 @906,545 20x20
+                    AXGroup en=1 @914,571 3x282
+                    AXSlider desc='0.40' value='Synth Bass volume' id=MixerTrackFaderCap en=1 @930,712 53x37
+                    AXGroup en=1 @934,860 45x20
+                      AXGenericElement desc='Mute Synth Bass' id=MixerTrackMuteButton en=1 @934,860 45x20
+              AXGroup id=MixerTrackCell_9 en=1 @990,532 93x357
+                AXGroup en=1 @990,532 93x357
+                  AXGroup en=1 @1000,545 81x336
+                    AXGenericElement desc='So lo Electric Guitar 1' id=MixerTrackSoloButton en=1 @1000,545 20x20
+                    AXGroup en=1 @1008,571 3x282
+                    AXSlider desc='0.88' value='Electric Guitar 1 volume' id=MixerTrackFaderCap en=1 @1024,579 53x37
+                    AXGroup en=1 @1032,860 36x20
+                      AXGenericElement desc='Mute Electric Guitar 1' id=MixerTrackMuteButton en=1 @1032,860 36x20
+              AXGroup id=MixerTrackCell_8 en=1 @1084,532 93x357
+                AXGroup en=1 @1084,532 93x357
+                  AXGroup en=1 @1094,545 81x336
+                    AXGenericElement desc='So lo Electric Guitar 2' id=MixerTrackSoloButton en=1 @1094,545 20x20
+                    AXGroup en=1 @1102,571 3x282
+                    AXSlider desc='0.67' value='Electric Guitar 2 volume' id=MixerTrackFaderCap en=1 @1118,637 53x37
+                    AXGroup en=1 @1125,860 38x20
+                      AXGenericElement desc='Mute Electric Guitar 2' id=MixerTrackMuteButton en=1 @1125,860 38x20
+              AXGroup id=MixerTrackCell_23 en=1 @1178,532 93x357
+                AXGroup en=1 @1178,532 93x357
+                  AXGroup en=1 @1188,545 81x336
+                    AXGenericElement desc='So lo Electric Guitar 3' id=MixerTrackSoloButton en=1 @1188,545 20x20
+                    AXGroup en=1 @1196,571 3x282
+                    AXSlider desc='0.80' value='Electric Guitar 3 volume' id=MixerTrackFaderCap en=1 @1211,601 53x37
+                    AXGroup en=1 @1219,860 38x20
+                      AXGenericElement desc='Mute Electric Guitar 3' id=MixerTrackMuteButton en=1 @1219,860 38x20
+              AXGroup id=MixerTrackCell_45 en=1 @1272,532 93x357
+                AXGroup en=1 @1272,532 93x357
+                  AXGroup en=1 @1282,545 81x336
+                    AXGenericElement desc='So lo Electric Guitar 4' id=MixerTrackSoloButton en=1 @1282,545 20x20
+                    AXGroup en=1 @1290,571 3x282
+                    AXSlider desc='0.66' value='Electric Guitar 4 volume' id=MixerTrackFaderCap en=1 @1305,640 53x37
+                    AXGroup en=1 @1313,860 38x20
+                      AXGenericElement desc='Mute Electric Guitar 4' id=MixerTrackMuteButton en=1 @1313,860 38x20
+            AXGroup en=1 @1330,545 156x333
+              AXGroup en=1 @1347,545 50x309
+                AXGroup en=1 @1347,545 50x145
+                  AXButton id=MixerMainPanelTracksButton en=1 @1347,545 50x42
+                  AXButton desc='BUSES' id=MixerMainPanelTracksButton en=1 @1347,596 50x42
+                  AXButton desc='PAD PLAYER' id=MixerMainPanelTracksButton en=1 @1347,648 50x42
+                AXGroup en=1 @1347,709 50x145
+                  AXButton desc='MUTE MIDI' en=1 @1347,709 50x42
+                  AXButton desc='Loop' id=MixerMainPanelLoopButton en=1 @1347,760 50x42
+                  AXButton en=1 @1347,760 50x42
+                  AXButton desc='Infinite Loop' id=MixerMainPanelInfiniteLoopButton en=1 @1347,812 50x42
+                  AXButton en=1 @1347,812 50x42
+              AXGroup en=1 @1409,545 18x306
+                AXGroup en=1 @1409,545 3x306
+                AXGroup en=1 @1425,545 3x306
+              AXGroup en=1 @1440,545 46x333
+                AXSlider desc='1.00' id=MixerTrackFaderCap en=1 @1436,545 53x37
+                AXButton desc='Master' id=MixerMainPanelMasterFaderTitleLabel en=1 @1440,863 46x14
+    AXButton/AXCloseButton en=1 @8,40 12x14
+    AXButton/AXFullScreenButton en=1 @48,40 12x14
+      AXGroup en= @47,39 14x16
+        AXGroup en= @47,39 14x16
+    AXButton/AXMinimizeButton en=1 @28,40 12x14

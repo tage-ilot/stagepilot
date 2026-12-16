@@ -1,0 +1,29 @@
+trusted: true pid 648
+AXApplication title='Playback' en= 
+  AXWindow/AXStandardWindow title='Playback' id=SceneWindow en= @0,33 1511x856
+    AXGroup/iOSContentGroup en= @0,33 1511x856
+      AXGroup en=1 @0,33 1511x856
+        AXGroup id=PopoverDismissRegion en=1 @0,33 1511x856
+    AXButton/AXCloseButton en=1 @8,40 12x14
+    AXButton/AXFullScreenButton en=1 @48,40 12x14
+      AXGroup en= @47,39 14x16
+        AXGroup en= @47,39 14x16
+    AXButton/AXMinimizeButton en=1 @28,40 12x14
+    AXPopover en= @154,33 304x527
+      AXGroup/iOSContentGroup en= @167,46 278x501
+        AXGroup en=1 @167,46 278x501
+          AXGroup id=Lyrics Bus en=1 @167,46 278x38
+            AXButton desc='The Joy / Joy to the World' id=BackButton en=1 @167,48 33x33
+            AXHeading desc='Lyrics Bus' en=1 @274,57 65x15
+          AXGroup en=1 @167,46 278x501
+            AXGroup en=1 @167,46 278x501
+              AXGroup id=SongMenuSongDetailsLyricCuesTableView en=1 @167,46 278x501
+                AXGroup id=SongMenuSongDetailsLyricCuesTableViewCell en=1 @167,84 278x33
+                  AXStaticText desc='User Cues' id=SongMenuSongDetailsLyricCuesTableViewCell en=1 @167,84 278x33
+                AXGroup id=SongMenuSongDetailsLyricCuesTableViewCell en=1 @167,117 278x33
+                  AXStaticText desc='ProPresenter 1 Line Template' id=SongMenuSongDetailsLyricCuesTableViewCell en=1 @167,117 278x33
+                AXGroup id=SongMenuSongDetailsLyricCuesTableViewCell en=1 @167,150 278x33
+                  AXStaticText desc='ProPresenter 2 Line Template' id=SongMenuSongDetailsLyricCuesTableViewCell en=1 @167,150 278x33
+                AXGroup id=SongMenuSongDetailsLyricCuesTableViewCell en=1 @167,183 278x33
+                  AXStaticText desc='ProPresenter 4 Line Template' id=SongMenuSongDetailsLyricCuesTableViewCell en=1 @167,183 278x33
+                AXGenericElement desc='Upload your own MIDI User Cues to any song in your library on MultiTracks.com.' en=1 @167,216 278x38
