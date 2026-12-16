@@ -75,6 +75,8 @@ pub struct Runtime {
         Arc<crate::propresenter_helper_install::ProPresenterHelperInstall>,
     /// The songs-to-playlist feature: previews waiting to be applied, its one job at a time, the playlist list.
     pub propresenter_add_songs: Arc<crate::propresenter_add_songs::AddSongsService>,
+    /// What the AI tools need of VerseVision (`agent_versevision`): its folder, the one import at a time, the jobs.
+    pub versevision_agent: Arc<crate::agent_versevision::VersevisionAgent>,
     /// Following Playback with the song's lyrics in ProPresenter: the switch, the bindings, the follower and its status.
     pub propresenter_follow: Arc<crate::propresenter_follow::FollowService>,
     /// The network scan for ProPresenter's API (`propresenter_scan`): one at a time, nothing saved.
@@ -458,6 +460,7 @@ impl Runtime {
             propresenter_add_songs: Arc::new(crate::propresenter_add_songs::AddSongsService::new(
                 add_songs_backup_dir,
             )),
+            versevision_agent: Arc::new(crate::agent_versevision::VersevisionAgent::default()),
             propresenter_follow: Arc::new(crate::propresenter_follow::FollowService::new(
                 follow_bindings,
             )),

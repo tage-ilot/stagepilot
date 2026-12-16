@@ -14,6 +14,7 @@ mod agent_routes;
 mod agent_routines;
 mod agent_setup;
 mod agent_tools;
+mod agent_versevision;
 pub mod app;
 pub mod demo;
 pub mod diagnostics;

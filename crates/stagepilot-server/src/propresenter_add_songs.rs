@@ -168,7 +168,7 @@ impl AddSongsService {
         self.plan.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
-    fn api_for(&self, rt: &Runtime) -> Arc<dyn ProPresenterApi> {
+    pub(crate) fn api_for(&self, rt: &Runtime) -> Arc<dyn ProPresenterApi> {
         if let Some(api) = self.api.lock().unwrap_or_else(|p| p.into_inner()).clone() {
             return api;
         }
@@ -355,7 +355,7 @@ fn render_job(job: &Job) -> Value {
 // ---- guards -----------------------------------------------------------------------------------------------------------
 
 /// A song is playing: Playback says so, or StagePilot's own countdown runs.
-fn song_is_playing(rt: &Runtime) -> bool {
+pub(crate) fn song_is_playing(rt: &Runtime) -> bool {
     rt.playback
         .status()
         .heartbeat
@@ -363,7 +363,8 @@ fn song_is_playing(rt: &Runtime) -> bool {
         || rt.store.snapshot().timer.status == TimerStatus::Running
 }
 
-const PLAYING_WORDS: &str = "A song is playing. Wait until it has ended, then try again.";
+pub(crate) const PLAYING_WORDS: &str =
+    "A song is playing. Wait until it has ended, then try again.";
 
 struct PlayingGuard(Rt);
 

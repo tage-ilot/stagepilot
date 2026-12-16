@@ -47,8 +47,6 @@ pub fn is_versevision_path(path: &str) -> bool {
 pub struct VerseVision {
     rt: Arc<Runtime>,
     built: Mutex<Option<Router>>,
-    /// The folder of an in-memory instance (demo, tests): removed when StagePilot stops.
-    scratch: Mutex<Option<tempfile::TempDir>>,
 }
 
 impl VerseVision {
@@ -56,24 +54,12 @@ impl VerseVision {
         Arc::new(Self {
             rt,
             built: Mutex::new(None),
-            scratch: Mutex::new(None),
         })
     }
 
-    /// `<settings folder>/versevision`, or a scratch folder while the settings are in memory.
+    /// `<settings folder>/versevision`, or a scratch folder while the settings are in memory (the AI tools use the same one).
     fn root(&self) -> std::io::Result<PathBuf> {
-        if let Some(path) = self.rt.settings_service.settings_path() {
-            let beside = path.parent().map(Path::to_path_buf).unwrap_or_default();
-            return Ok(beside.join("versevision"));
-        }
-        let mut scratch = self.scratch.lock().unwrap_or_else(|p| p.into_inner());
-        if scratch.is_none() {
-            *scratch = Some(tempfile::Builder::new().prefix("versevision-").tempdir()?);
-        }
-        Ok(scratch
-            .as_ref()
-            .map(|d| d.path().to_path_buf())
-            .unwrap_or_default())
+        self.rt.versevision_agent.root(&self.rt)
     }
 
     fn router(&self) -> Result<Router, String> {
@@ -88,37 +74,14 @@ impl VerseVision {
 
     fn build(&self) -> Result<Router, Box<dyn std::error::Error>> {
         let root = self.root()?;
-        let dirs = Dirs {
-            config: root.join("config"),
-            data: root.join("data"),
-            logs: root.join("logs"),
-            keys: root.join("keys"),
-        };
+        let dirs = dirs_under(&root);
         for dir in [&dirs.config, &dirs.data, &dirs.logs] {
             std::fs::create_dir_all(dir)?;
         }
         create_private_dir(&dirs.keys)?;
         let config = load_config(&dirs.config_file())?;
         let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());
-        let home = DirsEnv::from_process().home;
-        let rt = self.rt.clone();
-        let transport: TransportFactory = {
-            let clock = clock.clone();
-            Arc::new(move |config: &AppConfig| {
-                // The Presentation connection as it is NOW: a change made on the Presentation page is used by the next piece of work.
-                let mut propresenter = config.propresenter.clone();
-                let (host, port) = presentation_address(&rt);
-                propresenter.host = host;
-                propresenter.port = port;
-                Box::new(LocalTransport::new(
-                    &propresenter,
-                    &config.node,
-                    clock.clone(),
-                    Arc::new(SystemProbe),
-                    home.clone(),
-                ))
-            })
-        };
+        let transport = transport_factory(self.rt.clone(), clock.clone());
         let state = WebState::builder(dirs.clone(), config)
             .app_version(stagepilot_core::settings::APP_VERSION)
             .clock(clock)
@@ -130,6 +93,11 @@ impl VerseVision {
             .installation_auth(Arc::new(Installation::new(self.rt.clone())))
             .autostart(Arc::new(WithStagePilot))
             .build();
+        // The AI's imports (`agent_versevision`) do not start while the page is importing.
+        let page = state.clone();
+        self.rt
+            .versevision_agent
+            .set_page_busy(Arc::new(move || page.busy()));
         Ok(mount(PREFIX, state))
     }
 
@@ -197,13 +165,46 @@ impl VerseVision {
     }
 }
 
+/// VerseVision's four folders under `root` (nothing is created here).
+pub(crate) fn dirs_under(root: &Path) -> Dirs {
+    Dirs {
+        config: root.join("config"),
+        data: root.join("data"),
+        logs: root.join("logs"),
+        keys: root.join("keys"),
+    }
+}
+
+/// The way to ProPresenter's files for one piece of work: the Presentation connection as it is NOW (a change made on the
+/// Presentation page is used by the next piece of work). The files are those of THIS computer (`LocalTransport`). A test may
+/// hand out its own (`VersevisionAgent::set_transport_for_test`); the page and the AI tools share this.
+pub(crate) fn transport_factory(rt: Arc<Runtime>, clock: Arc<dyn Clock>) -> TransportFactory {
+    let home = DirsEnv::from_process().home;
+    Arc::new(move |config: &AppConfig| {
+        if let Some(own) = rt.versevision_agent.transport_override() {
+            return own(config);
+        }
+        let mut propresenter = config.propresenter.clone();
+        let (host, port) = presentation_address(&rt);
+        propresenter.host = host;
+        propresenter.port = port;
+        Box::new(LocalTransport::new(
+            &propresenter,
+            &config.node,
+            clock.clone(),
+            Arc::new(SystemProbe),
+            home.clone(),
+        ))
+    })
+}
+
 /// The saved Presentation connection (what the Presentation page edits and the timer output uses).
-fn presentation_address(rt: &Runtime) -> (String, u16) {
+pub(crate) fn presentation_address(rt: &Runtime) -> (String, u16) {
     let saved = rt.settings_service.effective_snapshot().propresenter;
     (saved.host, saved.port)
 }
 
-fn load_config(file: &Path) -> Result<AppConfig, String> {
+pub(crate) fn load_config(file: &Path) -> Result<AppConfig, String> {
     if !file.exists() {
         return Ok(AppConfig::default());
     }
@@ -217,7 +218,7 @@ fn load_config(file: &Path) -> Result<AppConfig, String> {
 }
 
 #[cfg(unix)]
-fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+pub(crate) fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     std::fs::DirBuilder::new()
         .recursive(true)
@@ -226,7 +227,7 @@ fn create_private_dir(dir: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(not(unix))]
-fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+pub(crate) fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)
 }
 
