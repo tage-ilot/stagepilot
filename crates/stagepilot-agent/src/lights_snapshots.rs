@@ -184,11 +184,11 @@ mod tests {
             .save_lights_snapshot(ID, Kind::Pads, "", "[]", "w", 1_000)
             .unwrap();
         assert!(store
-            .lights_snapshot(ID, Kind::Pads, 1_000 + KEEP_SECONDS - 1)
+            .lights_snapshot(ID, Kind::Pads, 1_000 + 30 * 24 * 60 * 60 - 1)
             .unwrap()
             .is_some());
         assert!(store
-            .lights_snapshot(ID, Kind::Pads, 1_000 + KEEP_SECONDS)
+            .lights_snapshot(ID, Kind::Pads, 1_000 + 30 * 24 * 60 * 60)
             .unwrap()
             .is_none());
         let big = "x".repeat(MAX_SNAPSHOT_BYTES + 1);

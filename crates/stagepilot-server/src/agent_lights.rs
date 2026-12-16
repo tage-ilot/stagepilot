@@ -21,7 +21,7 @@ use crate::{agent_tools::Bounds, Runtime};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use stagepilot_agent::{
-    engine::{StepError, StepOutcome},
+    engine::{Planned, StepError, StepOutcome},
     lights_snapshots::{Kind, Saved},
     proposals::{canonical, clean_text, sha, Preview},
     registry::{Caller, ToolError, ToolSpec},
@@ -1123,11 +1123,31 @@ fn plan_restore(
 
 // ---- the steps ----------------------------------------------------------------------------------------------------
 
+/// The copy a step keeps is one per request and kind, so one request may change each of the cue map, the pads and the
+/// settings once (an update or a restore, not both and not twice).
+fn kind_of(tool: &str) -> Option<Kind> {
+    match tool {
+        UPDATE_CUE_MAP | RESTORE_CUE_MAP => Some(Kind::CueMap),
+        UPDATE_PADS | RESTORE_PADS => Some(Kind::Pads),
+        UPDATE_SETTINGS | RESTORE_SETTINGS => Some(Kind::Settings),
+        _ => None,
+    }
+}
+
 pub(crate) async fn dry_run(
     rt: &Arc<Runtime>,
     tool: &str,
     args: &Map<String, Value>,
+    earlier: &[Planned],
 ) -> Result<Preview, StepError> {
+    if earlier
+        .iter()
+        .any(|p| kind_of(&p.tool).is_some() && kind_of(&p.tool) == kind_of(tool))
+    {
+        return err(
+            "One request can change the cue map, the pads or the settings once. Put the second change in a new request.",
+        );
+    }
     Ok(plan(rt, tool, args).await?.preview)
 }
 

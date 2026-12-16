@@ -7,8 +7,8 @@ use async_trait::async_trait;
 use serde_json::{json, Value};
 use stagepilot_core::{
     config::{
-        CaptureStatus, LightingMethod, LightingPad, LightsSettings, OscArgument, OscCueSource,
-        OscLightingCue, OscMessage, SongLightingCueMap, SongLoudness,
+        CaptureStatus, LightingCue, LightingMethod, LightingPad, LightsSettings, OscArgument,
+        OscCueSource, OscLightingCue, OscMessage, SongLightingCueMap, SongLoudness,
     },
     settings::{PersistentSettings, SettingsService},
     state::TimerStatus,
@@ -1563,7 +1563,20 @@ async fn nothing_is_changed_while_a_songs_lighting_cues_are_playing_even_when_th
 {
     use stagepilot_core::events::{new_event, EventPayload, EventType, TimerPayload};
     use stagepilot_core::state::Song;
-    let rig = Rig::new().await;
+    // MIDI, not OSC: no Lightkey state can refuse here, so only the plugin's own "a timeline is running" can.
+    let rig = Rig::with(|l| {
+        l.method = LightingMethod::Midi;
+        l.output_name = Some("Lights Out".into());
+        l.cue_maps.get_mut(KEY).unwrap().cues.push(LightingCue {
+            id: uuid(0x77),
+            at_seconds: 250.0,
+            note: 73,
+            velocity: 127,
+            label: String::new(),
+            color: None,
+        });
+    })
+    .await;
     let song = Song {
         id: "item-1".into(),
         title: TITLE.into(),
@@ -1598,6 +1611,7 @@ async fn nothing_is_changed_while_a_songs_lighting_cues_are_playing_even_when_th
     }
     // The timer's own flag is put back to idle, so only the lighting timeline can refuse.
     rig.rt.store.mutate(|s| s.timer.status = TimerStatus::Idle);
+    let kept = rig.song();
     let args = rig.cue_args(vec![row(1.0, DIMMER, 0.1, "Only")]).await;
     rig.refused(CUE_MAP, args, "playing a song").await;
     let version = rig.pads_version().await;
@@ -1607,7 +1621,71 @@ async fn nothing_is_changed_while_a_songs_lighting_cues_are_playing_even_when_th
         "playing a song",
     )
     .await;
-    assert_eq!(rig.song(), Some(saved_song()));
+    assert_eq!(rig.song(), kept);
     assert_eq!(rig.lights().pads, saved_pads());
+    rig.rt.stop().await;
+}
+
+// ---- a change that lands while a step waits for the cue lock -------------------------------------------------------
+
+#[tokio::test]
+async fn a_change_that_lands_after_the_dry_run_but_before_the_write_is_not_overwritten() {
+    let rig = Rig::new().await;
+    let at = rig.sinks();
+    let args = rig.cue_args(vec![row(1.0, DIMMER, 0.1, "AI")]).await;
+    // A person's save holds the cue lock; the AI's request is checked, approved, and waits for it.
+    let guard = rig.rt.outputs.cue_lock.lock().await;
+    let (code, made) = rig.step(CUE_MAP, args).await;
+    assert_eq!(code, 200, "{made}");
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let mut by_hand = rig.lights();
+    by_hand.cue_maps.get_mut(KEY).unwrap().song_title = "Renamed by hand".into();
+    rig.rt.settings_service.persist_lights(by_hand).unwrap();
+    let after_hand = rig.song();
+    drop(guard);
+    let view = agent::finish(&rig.app, &rig.cookie, made["proposal_id"].as_str().unwrap()).await;
+    assert_eq!(view["steps"][0]["status"], "failed", "{view}");
+    assert!(
+        view["summary"]
+            .as_str()
+            .unwrap()
+            .contains("changed since this was checked"),
+        "{view}"
+    );
+    assert_eq!(
+        rig.song(),
+        after_hand,
+        "the person's change stands and nothing was written over it"
+    );
+    rig.assert_nothing_was_sent(&at, "a change under the lock");
+    rig.rt.stop().await;
+}
+
+// ---- one request changes each kind once ----------------------------------------------------------------------------
+
+#[tokio::test]
+async fn one_request_cannot_change_the_same_kind_twice_and_nothing_is_written() {
+    let rig = Rig::new().await;
+    let args = rig.cue_args(vec![row(1.0, DIMMER, 0.1, "x")]).await;
+    let (made, first) = rig.run(CUE_MAP, args).await;
+    assert_eq!(first["status"], "done");
+    let after_first = rig.song();
+    let again = rig.cue_args(vec![row(2.0, DIMMER, 0.2, "y")]).await;
+    let third = rig.cue_args(vec![row(3.0, DIMMER, 0.3, "z")]).await;
+    for second in [
+        json!({"tool": CUE_MAP, "why": "w", "args": again}),
+        json!({"tool": RESTORE_CUE_MAP, "why": "w", "args": {"proposal_id": made["proposal_id"]}}),
+    ] {
+        let (code, body) = rig
+            .tool(
+                "propose_setup",
+                json!({"title": "Twice", "reason": "r", "steps": [
+                    {"tool": CUE_MAP, "why": "w", "args": third.clone()}, second]}),
+            )
+            .await;
+        assert_eq!(code, 422, "{body}");
+        assert!(body["detail"].as_str().unwrap().contains("once"), "{body}");
+    }
+    assert_eq!(rig.song(), after_first);
     rig.rt.stop().await;
 }

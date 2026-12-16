@@ -503,7 +503,7 @@ impl SetupSteps for RuntimeSteps {
                 }
                 IMPORT_MEDIA => agent_versevision_media::preview(&self.0, args).await,
                 t if agent_lights::STEPS.contains(&t) => {
-                    agent_lights::dry_run(&self.0, t, args).await
+                    agent_lights::dry_run(&self.0, t, args, earlier).await
                 }
                 _ => err("That is not a setup step."),
             }
