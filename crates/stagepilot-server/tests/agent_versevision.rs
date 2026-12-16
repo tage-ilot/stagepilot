@@ -13,6 +13,7 @@ use stagepilot_propresenter::link::api::{ApiError, Layers};
 use stagepilot_propresenter::link::fake::FakeHost;
 use stagepilot_server::{build_app, AppOptions, OutputBackends, Runtime};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use versevision_core::bibles::InMemoryBible;
@@ -87,6 +88,8 @@ fn bible() -> InMemoryBible {
 struct Recording {
     inner: LocalTransport,
     calls: Arc<Mutex<Vec<String>>>,
+    /// While closed, writing a file waits (a test changes the world in the middle of an import).
+    gate: Arc<AtomicBool>,
 }
 
 impl Recording {
@@ -139,6 +142,9 @@ impl Transport for Recording {
             "create_file {}",
             Path::new(remote).file_name().unwrap().to_string_lossy()
         ));
+        while self.gate.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         self.inner.create_file(local, remote)
     }
     fn delete_created_file(&self, remote: &str, cues: usize) -> VvResult<String> {
@@ -172,6 +178,7 @@ struct World {
     playlist: String,
     calls: Arc<Mutex<Vec<String>>>,
     probe: Arc<FixedProbe>,
+    gate: Arc<AtomicBool>,
     cookie: String,
     bearer: String,
 }
@@ -258,8 +265,9 @@ async fn world_with(template: bool, playlist_items: bool) -> World {
 
     let calls = Arc::new(Mutex::new(Vec::new()));
     let probe = Arc::new(FixedProbe::new(false));
+    let gate = Arc::new(AtomicBool::new(false));
     let factory: TransportFactory = {
-        let (calls, probe) = (calls.clone(), probe.clone());
+        let (calls, probe, gate) = (calls.clone(), probe.clone(), gate.clone());
         Arc::new(move |config: &AppConfig| {
             Box::new(Recording {
                 inner: LocalTransport::new(
@@ -270,6 +278,7 @@ async fn world_with(template: bool, playlist_items: bool) -> World {
                     std::env::temp_dir(),
                 ),
                 calls: calls.clone(),
+                gate: gate.clone(),
             })
         })
     };
@@ -322,6 +331,7 @@ async fn world_with(template: bool, playlist_items: bool) -> World {
         playlist,
         calls,
         probe,
+        gate,
         cookie,
         bearer,
     }
@@ -820,6 +830,55 @@ async fn a_playlist_that_changed_while_the_files_were_written_is_not_overwritten
     assert_eq!(view["steps"][0]["status"], "stale", "{view}");
     assert!(other.puts().is_empty() && w.api.puts().is_empty());
     assert_eq!(w.files(), ["Sample.pro"]);
+}
+
+#[tokio::test]
+async fn a_playlist_that_changes_while_the_files_are_being_written_is_not_overwritten() {
+    let w = world().await;
+    w.gate.store(true, Ordering::SeqCst);
+    let (code, made) = w
+        .step(
+            VERSES,
+            json!({"references": ["John 3:16-18"], "playlist_id": w.playlist, "header": "Worship"}),
+        )
+        .await;
+    assert_eq!(code, 200, "{made}");
+    // The import is in the middle of writing its file; now somebody changes the playlist.
+    for _ in 0..400 {
+        if w.engine_calls()
+            .iter()
+            .any(|c| c.starts_with("create_file"))
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let other = Arc::new(FakeApi::new(w.host.clone(), Loading::Immediately));
+    let mut items = w.api.stored(&w.playlist);
+    items.push(FakeApi::header_item("Closing", 0.4));
+    other.add_playlist("Sunday", None, items);
+    w.rt.propresenter_add_songs
+        .set_api_for_test(Some(other.clone()));
+    w.gate.store(false, Ordering::SeqCst);
+    let id = agent::approve(&w.app, &w.cookie, &made).await;
+    let view = agent::finish(&w.app, &w.cookie, &id).await;
+    assert_eq!(view["status"], "failed", "{view}");
+    let result = &view["steps"][0]["result"];
+    assert_eq!(
+        result["imports"][0]["status"], "created",
+        "the file is made, and a person can undo it"
+    );
+    assert!(
+        result["playlist"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("changed"),
+        "{result}"
+    );
+    assert!(
+        other.puts().is_empty() && w.api.puts().is_empty(),
+        "the playlist was not written"
+    );
 }
 
 #[tokio::test]
