@@ -1,14 +1,16 @@
 import { Fragment, type ReactNode } from "react";
 
 import type { AddSongsController } from "../hooks/useAddSongs";
+import type { PresenterFollowController } from "../hooks/usePresenterFollow";
 import { hasSections, PLACE_END } from "../hooks/useAddSongs";
 import type { AddSongsPlan } from "../propresenterLink";
 import { placeHeading, songStatus, summaryParts } from "./addSongsStatus";
-import { autoPresenterWords, END_OF_PLAYLIST, isStuck, neighbours, playlistLabel, PREFLIGHT_GOES_ON, PREFLIGHT_STATE, PREFLIGHT_TITLE, PREFLIGHT_TITLES, STALE_WORDS, twoHeadersLine } from "./addSongsWording";
+import { ALLOW_TEMPLATE_CHANGE, ALLOW_TEMPLATE_CHANGE_HELP, autoPresenterWords, END_OF_PLAYLIST, isStuck, neighbours, playlistLabel, PREFLIGHT_GOES_ON, PREFLIGHT_STATE, PREFLIGHT_TITLE, PREFLIGHT_TITLES, STALE_WORDS, templateFixWords, twoHeadersLine } from "./addSongsWording";
 import { StatusChip, StatusRow } from "./StatusChips";
 import { ReasonPill, SectionNotice, SettingsSection } from "./sections";
 import { Field } from "./ui/Field";
 import { Select } from "./ui/Select";
+import { Switch } from "./ui/Switch";
 import { cx } from "./ui/cx";
 
 export { GuessNote, Progress, Result } from "./AddSongsJobParts";
@@ -52,17 +54,36 @@ export function PlaylistPicker({ add, title }: { add: AddSongsController; title?
   );
 }
 
+/**
+ * The one setting that lets StagePilot change something in Playback during the import (the Lyrics Bus template of a song that has no cues).
+ * Off by default. Drawn only when the settings can be saved from this window.
+ */
+export function TemplateChangeSwitch({ follow, busy }: { follow: PresenterFollowController; busy: boolean }) {
+  return (
+    <div className="space-y-0.5" data-testid="add-songs-template-change">
+      <Switch aria-describedby="add-songs-template-change-help" checked={follow.allowTemplateChange} disabled={busy || follow.pending === "template"} label={ALLOW_TEMPLATE_CHANGE} onChange={(event) => void follow.setAllowTemplateChange(event.target.checked)} />
+      <p className="text-xs text-ink-muted" id="add-songs-template-change-help">{ALLOW_TEMPLATE_CHANGE_HELP}</p>
+    </div>
+  );
+}
+
 // ---- 3. the preview ----------------------------------------------------------------------------------------------------------
 
 /** One song of the preview: its title, ONE chip, at most one short phrase. The long sentences are the chip's hover text and the screen-reader text. */
 export function PreviewSong({ song, skipped = false }: { song: AddSongsPlan["songs"][number]; skipped?: boolean }) {
   const status = songStatus(song, skipped);
+  const fix = templateFixWords(song.auto_presenter);
   return (
     <StatusRow
       attrs={{ "data-action": song.action, "data-status": status.key }}
       chip={<StatusChip column mark={status.mark} testId="add-songs-status" title={status.detail} tone={status.tone} word={status.word} />}
       detail={status.detail}
-      extra={<p className="break-words text-xs text-ink-muted" data-testid="add-songs-auto-presenter">{autoPresenterWords(song.auto_presenter)}</p>}
+      extra={(
+        <>
+          <p className="break-words text-xs text-ink-muted" data-testid="add-songs-auto-presenter">{autoPresenterWords(song.auto_presenter)}</p>
+          {fix && <p className="break-words text-xs text-ink" data-testid="add-songs-template-fix">{fix}</p>}
+        </>
+      )}
       files={status.files}
       phrase={status.phrase}
       testId="add-songs-preview-song"

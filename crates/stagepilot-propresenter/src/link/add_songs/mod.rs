@@ -20,6 +20,7 @@ mod fallback;
 mod plan;
 mod screen_add;
 mod screen_reason;
+mod template;
 
 pub use apply::{
     ApplyOutcome, ApplyRefusal, ApplyReport, Event, Guard, Prepared, Progress, SongResult,
@@ -29,6 +30,10 @@ pub use as_is::{TitleFound, TitleMatch};
 pub use fallback::{CheckState, Preflight, PreflightCheck};
 pub use plan::{clean_name, copy_file_name, PlanError};
 pub use screen_reason::{LOCKED_WORDS, NO_WINDOW_WORDS};
+pub use template::{
+    could_set_words, will_set_words, TemplateOutcome, TemplateResult, TemplateSetter,
+    TEMPLATE_FAILED, TEMPLATE_NOT_OFFERED, TEMPLATE_REFUSED, TEMPLATE_SET, USER_CUES,
+};
 
 use super::api::ProPresenterApi;
 use super::ProPresenterHost;
@@ -80,6 +85,9 @@ pub struct WantedSong {
     /// Playback's Lyrics Bus lines per slide for this song (1, 2 or 4): the Import dialog's "Lines Per Slide" is set to it so the
     /// imported file's slides match Playback's cue numbers. `None` (not known) leaves ProPresenter's 1.
     pub lines_per_slide: Option<u8>,
+    /// Playback's Lyrics Bus choice for the song (`-1` User Cues, `0` the ProPresenter 1 Line Template); `None` when the Library Link does
+    /// not say (an older helper). Only a song whose choice is User Cues can be offered the template fix.
+    pub lyric_cue_type_id: Option<i64>,
 }
 
 impl WantedSong {
@@ -405,6 +413,9 @@ pub struct AddSongs {
     pub(crate) timing: Timing,
     pub(crate) now: Arc<dyn Fn() -> i64 + Send + Sync>,
     pub(crate) new_uuid: Arc<dyn Fn() -> String + Send + Sync>,
+    /// Sets a song's Lyrics Bus template in Playback during the apply. `None` (the default): the person has not allowed it, so the plan only
+    /// says what could be fixed and nothing is ever asked of Playback.
+    pub(crate) templates: Option<Arc<dyn TemplateSetter>>,
 }
 
 impl AddSongs {
@@ -424,7 +435,15 @@ impl AddSongs {
             timing: Timing::default(),
             now,
             new_uuid,
+            templates: None,
         }
+    }
+
+    /// Allows the `template` step: the setter is asked, before the copy, for every song whose plan offers the fix.
+    #[must_use]
+    pub fn with_template_setter(mut self, setter: Arc<dyn TemplateSetter>) -> Self {
+        self.templates = Some(setter);
+        self
     }
 
     /// Other waits than the product's (tests).

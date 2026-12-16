@@ -754,6 +754,19 @@ impl PlaybackPlugin {
         s.tracker.moment(Instant::now())
     }
 
+    /// How long Playback's heartbeats have said it is not playing, for the one change StagePilot makes on Playback's screen (the
+    /// Lyrics Bus template at import): it waits until Playback has been quiet. `None` when there is no fresh heartbeat (StagePilot is not
+    /// connected to Playback, so it cannot tell) or Playback is playing.
+    pub fn stopped_for(&self) -> Option<Duration> {
+        let s = lock(&self.inner.shared);
+        let heartbeat = s.heartbeat?;
+        if heartbeat.playing {
+            return None;
+        }
+        s.not_playing_since
+            .map(|since| Instant::now().duration_since(since))
+    }
+
     pub fn connection(&self) -> PlaybackConnection {
         self.inner.connection().0
     }

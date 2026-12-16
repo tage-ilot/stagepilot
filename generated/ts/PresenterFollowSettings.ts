@@ -4,4 +4,10 @@
  * The switch for following Playback with the lyrics in ProPresenter. Off by default: with it off, ProPresenter is never
  * triggered. `offset_ms` moves every slide change in time (positive = the slide comes earlier), to be tuned on the rig.
  */
-export type PresenterFollowSettings = { enabled: boolean, offset_ms: number, };
+export type PresenterFollowSettings = { enabled: boolean, offset_ms: number, 
+/**
+ * Lets StagePilot set a song's Lyrics Bus template in Playback during the add-songs import, when the song has none (User Cues, no
+ * cues) and Playback offers the ProPresenter templates. It drives Playback's own screen on the Playback computer, so it is off until
+ * a person switches it on, and it is left out of the saved file while off.
+ */
+allow_template_change?: boolean, };

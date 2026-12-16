@@ -279,7 +279,28 @@ pub struct AutoPresenterVerdict {
     pub code: String,
     pub text: String,
     pub advice: Option<String>,
+    /// `set_template` when StagePilot could make the song work by setting its Lyrics Bus template in Playback during the import (the song
+    /// has no cues, Playback's choice for it is User Cues, and the file's lines per slide match one of Playback's three templates). Left
+    /// out otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub fix: Option<String>,
+    /// The template that fix would set, in Playback's own words (`ProPresenter 1 Line Template`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub template: Option<String>,
+    /// What the preview says about the fix, before it happens: that StagePilot will do it, or that it could and how to switch that on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub fix_words: Option<String>,
+    /// The file's usual lines per slide, when it was read. Not sent anywhere: the fix needs it to name the template.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub lines: Option<usize>,
 }
+
+/// The one fix StagePilot can offer for a song that is not available.
+pub const FIX_SET_TEMPLATE: &str = "set_template";
 
 impl AutoPresenterVerdict {
     pub fn new(readiness: &Readiness, lines: Option<usize>) -> Self {
@@ -288,6 +309,10 @@ impl AutoPresenterVerdict {
             code: readiness.code().into(),
             text: readiness.text(),
             advice: readiness.advice_for(lines),
+            fix: None,
+            template: None,
+            fix_words: None,
+            lines,
         }
     }
 }

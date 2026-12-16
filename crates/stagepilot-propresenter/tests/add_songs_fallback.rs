@@ -49,6 +49,7 @@ fn wanted(ref_id: &str, title: &str, position: u32, id: u64, names: &[&str]) -> 
         as_is: false,
         plan_name: None,
         lines_per_slide: None,
+        lyric_cue_type_id: None,
     }
 }
 

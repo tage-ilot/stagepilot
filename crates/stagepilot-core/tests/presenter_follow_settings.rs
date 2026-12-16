@@ -24,7 +24,8 @@ fn an_older_file_without_it_reads_as_off_and_saves_back_without_it() {
         settings.propresenter.presenter_follow,
         PresenterFollowSettings {
             enabled: false,
-            offset_ms: 0
+            offset_ms: 0,
+            allow_template_change: false
         }
     );
     let saved = settings.to_file_value();
@@ -127,10 +128,29 @@ fn it_is_saved_with_the_settings_and_holds_nothing_secret() {
     settings.propresenter.presenter_follow = PresenterFollowSettings {
         enabled: true,
         offset_ms: 120,
+        allow_template_change: false,
     };
     let saved = settings.to_file_value();
     assert_eq!(
         saved["propresenter"]["presenter_follow"],
         json!({"enabled": true, "offset_ms": 120})
     );
+}
+
+#[test]
+fn letting_stagepilot_set_the_lyrics_bus_is_off_unless_asked_and_saved_only_when_on() {
+    let off = load(json!({"schema_version": 2, "propresenter": {"presenter_follow": {"enabled": true}}})).unwrap();
+    assert!(!off.propresenter.presenter_follow.allow_template_change);
+    assert!(
+        off.to_file_value()["propresenter"]["presenter_follow"]
+            .get("allow_template_change")
+            .is_none(),
+        "left out of the saved file while off"
+    );
+    let on = load(json!({"schema_version": 2, "propresenter": {"presenter_follow": {"allow_template_change": true}}})).unwrap();
+    assert!(on.propresenter.presenter_follow.allow_template_change);
+    let saved = on.to_file_value();
+    assert_eq!(saved["propresenter"]["presenter_follow"], json!({"enabled": false, "offset_ms": 0, "allow_template_change": true}));
+    assert_eq!(load(saved).unwrap(), on);
+    assert!(load(json!({"schema_version": 2, "propresenter": {"presenter_follow": {"allow_template_change": "yes"}}})).is_err());
 }

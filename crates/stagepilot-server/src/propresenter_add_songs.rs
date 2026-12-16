@@ -108,6 +108,10 @@ pub struct AddSongsService {
     api: Mutex<Option<Arc<dyn ProPresenterApi>>>,
     plan: Mutex<Option<LibraryPlan>>,
     timing: Mutex<Timing>,
+    /// Tests: how long Playback has been stopped, instead of what the Playback connection says (`Some(None)`: it cannot say).
+    stopped_for: Mutex<Option<Option<Duration>>>,
+    /// How often, and for how long in all, the cues of a song are looked for in the Library Link data after its template was set.
+    cue_wait: Mutex<(Duration, Duration)>,
 }
 
 impl AddSongsService {
@@ -119,7 +123,33 @@ impl AddSongsService {
             api: Mutex::new(None),
             plan: Mutex::new(None),
             timing: Mutex::new(Timing::default()),
+            stopped_for: Mutex::new(None),
+            cue_wait: Mutex::new((Duration::from_secs(2), Duration::from_secs(20))),
         }
+    }
+
+    /// How long Playback has been stopped, as the Playback connection says (tests answer by hand).
+    pub(crate) fn playback_stopped_for(&self, rt: &Runtime) -> Option<Duration> {
+        if let Some(said) = *self.stopped_for.lock().unwrap_or_else(|p| p.into_inner()) {
+            return said;
+        }
+        rt.playback.stopped_for()
+    }
+
+    /// Tests: what the Playback connection says about how long Playback has been stopped.
+    #[doc(hidden)]
+    pub fn set_stopped_for_for_test(&self, said: Option<Option<Duration>>) {
+        *self.stopped_for.lock().unwrap_or_else(|p| p.into_inner()) = said;
+    }
+
+    pub(crate) fn cue_wait(&self) -> (Duration, Duration) {
+        *self.cue_wait.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Tests: how often and how long the cues are looked for after the template was set.
+    #[doc(hidden)]
+    pub fn set_cue_wait_for_test(&self, poll: Duration, give_up: Duration) {
+        *self.cue_wait.lock().unwrap_or_else(|p| p.into_inner()) = (poll, give_up);
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -255,6 +285,7 @@ fn step_name(step: Step) -> &'static str {
         Step::Check => "check",
         Step::Backup => "backup",
         Step::Library => "library",
+        Step::Template => "template",
         Step::Import => "import",
         Step::Copy => "copy",
         Step::Load => "load",
@@ -682,7 +713,7 @@ fn parse_preview(body: &Bytes) -> Result<PreviewBody, Json> {
 
 // ---- what is asked of Playback -----------------------------------------------------------------------------------------
 
-fn wanted(
+pub(crate) fn wanted(
     song: &LibrarySong,
     plan_name: Option<&str>,
     now: chrono::DateTime<chrono::Utc>,
@@ -711,8 +742,9 @@ fn wanted(
             .is_some_and(|t| t.with_timezone(&chrono::Utc) <= now),
         as_is: false,
         plan_name: plan_name.map(str::to_string),
-        // Playback's answer does not name its lyric template yet (the Library Link would have to serve it): the import leaves 1.
+        // The import leaves ProPresenter's 1 line per slide; the Lyrics Bus choice below says whether StagePilot could set the template.
         lines_per_slide: None,
+        lyric_cue_type_id: song.lyric_cue_type_id,
     }
 }
 
@@ -767,6 +799,28 @@ fn pick_songs(plan: &LibraryPlan, selection: &Selection) -> Result<Vec<WantedSon
     Ok(out)
 }
 
+/// The song of Playback's plan whose setlist-song number is `ref_id`, as the import wants it, with these lyric cues instead of the ones the plan
+/// holds (the cues Playback made when its Lyrics Bus template was set). `None` when the plan does not have the song.
+pub(crate) fn wanted_with_cues(
+    plan: &LibraryPlan,
+    ref_id: &str,
+    cues: Vec<stagepilot_playback::library::LyricCue>,
+) -> Option<WantedSong> {
+    let id: i64 = ref_id.parse().ok()?;
+    let (song, named) = plan
+        .songs
+        .iter()
+        .filter_map(|s| {
+            let named = (s.confidence == Some(MatchConfidence::ByHand)).then_some(s.title.as_str());
+            Some((s.library.as_ref()?, named))
+        })
+        .chain(plan.playback_only.iter().map(|s| (s, None)))
+        .find(|(song, _)| song.setlist_song_id == Some(id))?;
+    let mut song = song.clone();
+    song.set_lyric_cues(cues);
+    Some(wanted(&song, named, chrono::Utc::now()))
+}
+
 /// Songs named by their title alone: `t1`, `t2`... in the order asked, each to be added as it is in ProPresenter's Songs library.
 fn title_songs(titles: &[String]) -> Vec<WantedSong> {
     titles
@@ -786,12 +840,13 @@ fn title_songs(titles: &[String]) -> Vec<WantedSong> {
             as_is: true,
             plan_name: None,
             lines_per_slide: None,
+            lyric_cue_type_id: None,
         })
         .collect()
 }
 
 /// The Playback plan as the window gets it.
-async fn library_plan(rt: &Rt) -> Result<LibraryPlan, Json> {
+pub(crate) async fn library_plan(rt: &Rt) -> Result<LibraryPlan, Json> {
     if let Some(plan) = rt
         .propresenter_add_songs
         .plan
@@ -828,8 +883,10 @@ async fn songs_for(rt: &Rt, selection: &Selection) -> Result<Vec<WantedSong>, Js
     pick_songs(&plan, selection)
 }
 
-/// The engine for the saved ProPresenter computer, when the Link is ready.
-async fn engine(rt: &Rt) -> Result<AddSongs, Json> {
+/// The engine for the saved ProPresenter computer, when the Link is ready. `templates`: this is a person's own add, so (when they allowed
+/// it) the import may set a song's Lyrics Bus template in Playback. A request an AI made never does: the person approved the plan they
+/// were shown, and a screen step on the Playback computer is not part of it.
+async fn engine(rt: &Rt, templates: bool) -> Result<AddSongs, Json> {
     let settings = rt.settings_service.effective_snapshot().propresenter;
     if !settings.enabled {
         return Err(coded(
@@ -851,14 +908,22 @@ async fn engine(rt: &Rt) -> Result<AddSongs, Json> {
     };
     let service = &rt.propresenter_add_songs;
     let timing = *service.timing.lock().unwrap_or_else(|p| p.into_inner());
-    Ok(AddSongs::new(
+    let engine = AddSongs::new(
         host,
         service.api_for(rt),
         service.backup_dir(),
         Arc::new(|| chrono::Utc::now().timestamp()),
         Arc::new(|| uuid::Uuid::new_v4().to_string().to_uppercase()),
     )
-    .with_timing(timing))
+    .with_timing(timing);
+    let allowed = templates && settings.presenter_follow.allow_template_change;
+    Ok(if allowed {
+        engine.with_template_setter(Arc::new(crate::propresenter_template::LyricsBusTemplates::new(
+            rt.clone(),
+        )))
+    } else {
+        engine
+    })
 }
 
 // ---- the routes -----------------------------------------------------------------------------------------------------
@@ -958,7 +1023,7 @@ pub(crate) async fn find_titles(rt: &Rt, titles: Option<&Value>, max: usize) -> 
         Some(Err(error)) => return error,
         None => return invalid("Send titles."),
     };
-    let engine = match engine(rt).await {
+    let engine = match engine(rt, false).await {
         Ok(engine) => engine,
         Err(error) => return error,
     };
@@ -978,7 +1043,7 @@ pub(crate) async fn find_titles(rt: &Rt, titles: Option<&Value>, max: usize) -> 
 /// `GET /api/v1/propresenter-link/add-songs/songs`: the files of ProPresenter's Songs library (`Songs / Firm Foundation.pro`), for the
 /// chooser of "Pick another ProPresenter song". Reads file names only.
 async fn songs_files(State(rt): State<Rt>) -> Json {
-    let engine = match engine(&rt).await {
+    let engine = match engine(&rt, false).await {
         Ok(engine) => engine,
         Err(error) => return error,
     };
@@ -996,7 +1061,7 @@ async fn preview(State(rt): State<Rt>, body: Bytes) -> Json {
         Ok(asked) => asked,
         Err(error) => return error,
     };
-    match preview_for(&rt, asked).await {
+    match preview_for(&rt, asked, true).await {
         Ok((plan, stored)) => {
             rt.propresenter_add_songs.remember(&plan.plan_id, stored);
             ok(serde_json::to_value(&plan).unwrap_or(Value::Null))
@@ -1005,8 +1070,12 @@ async fn preview(State(rt): State<Rt>, body: Bytes) -> Json {
     }
 }
 
-async fn preview_for(rt: &Rt, asked: PreviewBody) -> Result<(Plan, Stored), Json> {
-    let engine = engine(rt).await?;
+async fn preview_for(
+    rt: &Rt,
+    asked: PreviewBody,
+    templates: bool,
+) -> Result<(Plan, Stored), Json> {
+    let engine = engine(rt, templates).await?;
     let songs = songs_for(rt, &asked.selection).await?;
     let request = PlanRequest {
         songs,
@@ -1094,7 +1163,8 @@ async fn apply_for(
     }
     // From here every way out must give the place back.
     let started = async {
-        let (engine, prepared) = prepare(rt, &stored, &plan_id, skip, gate.clone()).await?;
+        let (engine, prepared) =
+            prepare(rt, &stored, &plan_id, skip, gate.clone(), approved.is_none()).await?;
         if let Some(approved) = approved {
             check_agent_plan(rt, &prepared.plan).await?;
             if agent_plan_digest(&prepared.plan) != approved {
@@ -1193,11 +1263,12 @@ async fn prepare(
     plan_id: &str,
     skip: &[String],
     gate: Option<AgentGate>,
+    templates: bool,
 ) -> Result<(AddSongs, Prepared), Json> {
     if song_is_playing(rt) {
         return Err(coded(409, "song_playing", PLAYING_WORDS));
     }
-    let engine = engine(rt).await?;
+    let engine = engine(rt, templates).await?;
     let songs = songs_for(rt, &stored.selection).await?;
     let request = PlanRequest {
         songs,
@@ -1329,7 +1400,7 @@ async fn agent_preview_for(
     rt: &Rt,
     args: &Map<String, Value>,
 ) -> Result<(Plan, Stored), StepError> {
-    let (plan, stored) = preview_for(rt, agent_request(args)?)
+    let (plan, stored) = preview_for(rt, agent_request(args)?, false)
         .await
         .map_err(agent_error)?;
     check_agent_plan(rt, &plan).await.map_err(agent_error)?;

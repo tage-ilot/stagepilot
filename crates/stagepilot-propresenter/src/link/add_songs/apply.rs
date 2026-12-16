@@ -4,9 +4,10 @@ use super::plan::follow_copy;
 use super::plan::{insert_position, item_kind, item_name, item_uuids, items_of};
 use super::screen_add::{ScreenJob, Unavailable};
 use super::screen_reason::{classify_screen_words, is_screen_code, locked_block, no_access_block};
+use super::template::lines_of_fix;
 use super::{
     guesses_of, AddSongs, FallbackKind, FallbackOffer, Plan, PlanError, PlanRequest, SongAction,
-    SongGuess, SongPlan, WantedSong, PLAYBACK_ARRANGEMENT,
+    SongGuess, SongPlan, TemplateOutcome, TemplateResult, WantedSong, PLAYBACK_ARRANGEMENT,
 };
 use crate::follow::prepare::{AutoPresenterVerdict, Readiness};
 use crate::link::api::{retry_while_unauthorised, ApiError, LibraryEntry};
@@ -15,7 +16,7 @@ use crate::pro_file::{build_copy_for_cues, CopyRequest, KeyOutcome, ProError};
 use serde::Serialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Duration;
 use ts_rs::TS;
@@ -81,6 +82,8 @@ pub enum Step {
     Check,
     Backup,
     Library,
+    /// BUILD-21C: the Lyrics Bus template of a song that has no cues, set in Playback before the song's copy is made.
+    Template,
     Import,
     Copy,
     Load,
@@ -172,6 +175,11 @@ pub struct SongResult {
     pub warning: Option<String>,
     /// The way out the copy was made by, when the person chose one.
     pub via: Option<FallbackKind>,
+    /// What came of setting the song's Lyrics Bus template in Playback, for a song the plan offered that fix and the person allowed it. A
+    /// result that is not `template_set` leaves the song imported as before, with the words of its `auto_presenter`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub template: Option<TemplateResult>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
@@ -682,6 +690,20 @@ impl Run<'_> {
     }
 }
 
+/// The song's plan made again after its Lyrics Bus template was set (`changed`), else the plan the person confirmed.
+fn newer_plan<'a>(
+    old: &'a SongPlan,
+    replanned: Option<&'a Plan>,
+    changed: &HashSet<String>,
+) -> &'a SongPlan {
+    if !changed.contains(&old.ref_id) {
+        return old;
+    }
+    replanned
+        .and_then(|plan| plan.songs.iter().find(|s| s.ref_id == old.ref_id))
+        .unwrap_or(old)
+}
+
 fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
@@ -846,6 +868,7 @@ impl AddSongs {
                 offer: None,
                 warning: None,
                 via: None,
+                template: None,
             })
             .collect();
         let mut report = ApplyReport {
@@ -1021,6 +1044,96 @@ impl AddSongs {
             );
         }
 
+        // 3b. BUILD-21C: a song with no cues whose Lyrics Bus Playback can set: set before its copy is made, so the copy is built from the cues
+        // that are there then. Only when the person allowed it (the setter is there). Every result that is not a success leaves the song as
+        // it was planned: imported, lyrics in ProPresenter, hand control, the words of its verdict.
+        let mut refreshed: HashMap<String, WantedSong> = HashMap::new();
+        if let Some(setter) = self.templates.clone() {
+            for song in &work {
+                let Some(lines) = lines_of_fix(&song.auto_presenter) else {
+                    continue;
+                };
+                let Some(wanted) = request.songs.iter().find(|w| w.ref_id == song.ref_id) else {
+                    continue;
+                };
+                let at = results
+                    .iter()
+                    .position(|r| r.ref_id == song.ref_id)
+                    .unwrap_or(0);
+                if let Err(why) = guard.check() {
+                    run.say(
+                        Some(&song.ref_id),
+                        Step::Template,
+                        StepState::Failed,
+                        why.clone(),
+                    );
+                    return Ok(done(
+                        report,
+                        results,
+                        ApplyOutcome::SongPlaying,
+                        format!("{why} The playlist was not changed."),
+                    ));
+                }
+                let template = song.auto_presenter.template.clone().unwrap_or_default();
+                run.say(
+                    Some(&song.ref_id),
+                    Step::Template,
+                    StepState::Running,
+                    format!(
+                        "Setting the Lyrics Bus in Playback to {template} for \"{}\".",
+                        song.title
+                    ),
+                );
+                let outcome = setter.set_template(wanted, lines).await;
+                let result = TemplateResult::of(&outcome, &template);
+                let state = if matches!(outcome, TemplateOutcome::Set { .. }) {
+                    StepState::Done
+                } else {
+                    StepState::Skipped
+                };
+                run.say(Some(&song.ref_id), Step::Template, state, result.text.clone());
+                results[at].template = Some(result);
+                if let TemplateOutcome::Set { wanted: again, .. } = outcome {
+                    refreshed.insert(song.ref_id.clone(), *again);
+                }
+            }
+        }
+        // The songs whose cues are there now are planned again with them (a stale copy of the song is then rebuilt, as for any song with
+        // cues); a song that cannot be planned with them keeps its plan and is made as it was planned.
+        let mut replanned: Option<Plan> = None;
+        let mut changed: HashSet<String> = HashSet::new();
+        if !refreshed.is_empty() {
+            let mut next = request.clone();
+            for wanted in &mut next.songs {
+                if let Some(again) = refreshed.get(&wanted.ref_id) {
+                    *wanted = again.clone();
+                }
+            }
+            match self.preview(&next).await {
+                Ok(newer) => {
+                    for song in &newer.songs {
+                        let usable = !song.action.is_stuck()
+                            && song.action != SongAction::NeedsFallback
+                            && song.action != SongAction::NotASong;
+                        if refreshed.contains_key(&song.ref_id) && usable {
+                            changed.insert(song.ref_id.clone());
+                        }
+                    }
+                    replanned = Some(newer);
+                }
+                Err(_) => {}
+            }
+            refreshed.retain(|ref_id, _| changed.contains(ref_id));
+        }
+        let active: Vec<&SongPlan> = active
+            .iter()
+            .map(|s| newer_plan(s, replanned.as_ref(), &changed))
+            .collect();
+        let work: Vec<&SongPlan> = work
+            .iter()
+            .map(|s| newer_plan(s, replanned.as_ref(), &changed))
+            .collect();
+
         // 4. the files, in order. A song that cannot be done is parked with its reason and its offered default; the others go on.
         let mut stems: HashMap<String, String> = HashMap::new();
         // The arrangement a song in the playlist is expected to read back with: the one the file has selected for a song that goes
@@ -1050,7 +1163,9 @@ impl AddSongs {
                 park(&mut results[at], song, run, block.failure());
                 continue;
             }
-            let wanted = request.songs.iter().find(|w| w.ref_id == song.ref_id);
+            let wanted = refreshed
+                .get(&song.ref_id)
+                .or_else(|| request.songs.iter().find(|w| w.ref_id == song.ref_id));
             let result = match (wanted, song.action) {
                 (Some(_), SongAction::Reuse) => {
                     let stem = song.file.clone().unwrap_or_default();

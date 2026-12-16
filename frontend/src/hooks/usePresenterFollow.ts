@@ -17,11 +17,15 @@ export interface PresenterFollowController {
   enabled: boolean;
   /** The timing offset as saved, in ms (positive shows every slide earlier). */
   offsetMs: number;
-  pending: "switch" | "offset" | "retry" | null;
+  /** Whether StagePilot may set a song's Lyrics Bus template in Playback during the import (`allow_template_change`; off when never set). */
+  allowTemplateChange: boolean;
+  pending: "switch" | "offset" | "template" | "retry" | null;
   /** Turns following on or off. Resolves true when it was saved. */
   setEnabled: (on: boolean) => Promise<boolean>;
   /** Saves the timing offset (a whole number from -2000 to 2000). Resolves true when it was saved. */
   setOffset: (ms: number) => Promise<boolean>;
+  /** Saves whether StagePilot may set the Lyrics Bus template during the import. Resolves true when it was saved. */
+  setAllowTemplateChange: (on: boolean) => Promise<boolean>;
   /** After following was paused by failures: tries ProPresenter again. */
   tryAgain: () => void;
 }
@@ -45,6 +49,7 @@ export function usePresenterFollow(
   // Settings that are loaded and carry no `presenter_follow` mean off (the file leaves the key out while it holds the defaults).
   const enabled = settings ? (saved?.enabled ?? false) : (status?.enabled ?? false);
   const offsetMs = settings ? (saved?.offset_ms ?? 0) : (status?.offset_ms ?? 0);
+  const allowTemplateChange = saved?.allow_template_change ?? false;
   const active = canConfigure && wanted;
   // A save that is running. The reading stops looking while it runs (and once after), so an old answer never overwrites a newer one.
   const saving = useRef(false);
@@ -76,7 +81,7 @@ export function usePresenterFollow(
     };
   }, [active, enabled, read]);
 
-  const save = useCallback(async (kind: "switch" | "offset", change: { enabled?: boolean; offset_ms?: number }, failure: string): Promise<boolean> => {
+  const save = useCallback(async (kind: "switch" | "offset" | "template", change: { enabled?: boolean; offset_ms?: number; allow_template_change?: boolean }, failure: string): Promise<boolean> => {
     if (!canConfigure || saving.current) return false;
     saving.current = true;
     setPending(kind);
@@ -87,7 +92,14 @@ export function usePresenterFollow(
       const follow = now.settings.propresenter.presenter_follow ?? { enabled: false, offset_ms: 0 };
       const next = await updateSettings({
         ...now.settings,
-        propresenter: { ...now.settings.propresenter, presenter_follow: { enabled: change.enabled ?? follow.enabled, offset_ms: change.offset_ms ?? follow.offset_ms } },
+        propresenter: {
+          ...now.settings.propresenter,
+          presenter_follow: {
+            enabled: change.enabled ?? follow.enabled,
+            offset_ms: change.offset_ms ?? follow.offset_ms,
+            allow_template_change: change.allow_template_change ?? follow.allow_template_change ?? false,
+          },
+        },
       });
       onSettings(next);
       saving.current = false;
@@ -108,6 +120,8 @@ export function usePresenterFollow(
     return save("offset", { offset_ms: ms }, "The timing offset could not be saved.");
   }, [save]);
 
+  const setAllowTemplateChange = useCallback((on: boolean) => save("template", { allow_template_change: on }, "The setting could not be saved."), [save]);
+
   const tryAgain = useCallback(() => {
     if (!canConfigure) return;
     setPending("retry");
@@ -118,5 +132,5 @@ export function usePresenterFollow(
       .finally(() => setPending(null));
   }, [canConfigure]);
 
-  return { status, error, enabled, offsetMs, pending, setEnabled, setOffset, tryAgain };
+  return { status, error, enabled, offsetMs, allowTemplateChange, pending, setEnabled, setOffset, setAllowTemplateChange, tryAgain };
 }

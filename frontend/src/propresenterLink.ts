@@ -27,6 +27,7 @@ export type { AddSongsSongResult } from "../../generated/ts/AddSongsSongResult";
 export type { AddSongsSongStatus } from "../../generated/ts/AddSongsSongStatus";
 export type { AddSongsStep } from "../../generated/ts/AddSongsStep";
 export type { AddSongsStepState } from "../../generated/ts/AddSongsStepState";
+export type { AddSongsTemplateResult } from "../../generated/ts/AddSongsTemplateResult";
 export type { LinkMode } from "../../generated/ts/LinkMode";
 export type { TitleFound } from "../../generated/ts/TitleFound";
 export type { LinkState } from "../../generated/ts/LinkState";

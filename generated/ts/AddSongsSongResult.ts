@@ -3,6 +3,7 @@ import type { AddSongsFallbackKind } from "./AddSongsFallbackKind";
 import type { AddSongsGuess } from "./AddSongsGuess";
 import type { AddSongsOffer } from "./AddSongsOffer";
 import type { AddSongsSongStatus } from "./AddSongsSongStatus";
+import type { AddSongsTemplateResult } from "./AddSongsTemplateResult";
 import type { AutoPresenterVerdict } from "./AutoPresenterVerdict";
 
 export type AddSongsSongResult = { auto_presenter: AutoPresenterVerdict, ref_id: string, title: string, status: AddSongsSongStatus, 
@@ -33,4 +34,9 @@ warning: string | null,
 /**
  * The way out the copy was made by, when the person chose one.
  */
-via: AddSongsFallbackKind | null, };
+via: AddSongsFallbackKind | null, 
+/**
+ * What came of setting the song's Lyrics Bus template in Playback, for a song the plan offered that fix and the person allowed it. A
+ * result that is not `template_set` leaves the song imported as before, with the words of its `auto_presenter`.
+ */
+template?: AddSongsTemplateResult, };

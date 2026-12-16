@@ -2227,6 +2227,12 @@ pub struct PresenterFollowSettings {
     pub enabled: bool,
     #[serde(default)]
     pub offset_ms: i32,
+    /// Lets StagePilot set a song's Lyrics Bus template in Playback during the add-songs import, when the song has none (User Cues, no
+    /// cues) and Playback offers the ProPresenter templates. It drives Playback's own screen on the Playback computer, so it is off until
+    /// a person switches it on, and it is left out of the saved file while off.
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[ts(optional, as = "Option<bool>")]
+    pub allow_template_change: bool,
 }
 
 impl PresenterFollowSettings {
