@@ -22,8 +22,6 @@ use versevision_pp::process::FixedProbe;
 use versevision_pp::transport::{LocalTransport, Transport};
 use versevision_web::{BibleHandle, TransportFactory};
 
-
-
 pub const VERSES: &str = "import_verses_to_propresenter";
 pub const POINTS: &str = "import_sermon_points_to_propresenter";
 pub const SAMPLE: &[u8] = include_bytes!("../fixtures/versevision/Sample.pro");

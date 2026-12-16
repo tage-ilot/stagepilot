@@ -2,9 +2,10 @@
 
 use crate::remote_types::{RemoteContext, RemoteOpen};
 use crate::{
-    agent_habits, agent_lengths, agent_routines, agent_uploads,
+    agent_habits, agent_lengths, agent_routines,
     agent_setup::{RuntimeSteps, UPDATE_LENGTHS},
     agent_tools::{self, Ctx},
+    agent_uploads,
     app::{cookie_value, loopback, peer_of, COOKIE_NAME},
     mcp_route,
     playback_routes::restore_allowed,
@@ -197,7 +198,8 @@ fn segment(path: &str) -> bool {
 }
 
 fn agent_path(path: &str) -> bool {
-    matches!(path, TOOLS | WHOAMI | mcp_route::PATH | agent_uploads::PATH) || path.strip_prefix(CALL).is_some_and(segment)
+    matches!(path, TOOLS | WHOAMI | mcp_route::PATH | agent_uploads::PATH)
+        || path.strip_prefix(CALL).is_some_and(segment)
 }
 
 fn bearer(headers: &HeaderMap) -> Option<Option<&str>> {

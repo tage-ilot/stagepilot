@@ -47,8 +47,10 @@ const PASSAGES_PER_LINE: usize = 6;
 const MAX_PASSAGE_LINES: usize = 3;
 const UNDO_MEDIA: &str = "A person can undo this import from VerseVision's history (Configuration > Presentation > VerseVision): that removes the presentation and the copies this import made in Media/Assets. StagePilot does not undo it for an AI.";
 const NO_UPLOAD: &str = "You have no uploaded file with that id (it may have expired or been used). Send it again with upload_media_chunk or PUT /api/v1/agent/uploads.";
-const GONE: &str = "An uploaded file is gone or changed since it was checked. Upload it again and ask again.";
-const NO_CONVERTER: &str = "this computer has no video converter, so a movie that cannot just be re-wrapped is left out";
+const GONE: &str =
+    "An uploaded file is gone or changed since it was checked. Upload it again and ask again.";
+const NO_CONVERTER: &str =
+    "this computer has no video converter, so a movie that cannot just be re-wrapped is left out";
 
 // ---- the request ----------------------------------------------------------------------------------------------------
 
@@ -143,7 +145,10 @@ fn parse(args: &Map<String, Value>) -> Result<Request, StepError> {
         });
     }
     let notes = a.notes_upload_id.as_deref().map(upload_id).transpose()?;
-    if notes.as_ref().is_some_and(|n| items.iter().any(|i| &i.id == n)) {
+    if notes
+        .as_ref()
+        .is_some_and(|n| items.iter().any(|i| &i.id == n))
+    {
         return err("The notes file is also listed among the pictures and videos.");
     }
     if notes.is_none() && items.iter().any(|i| i.place.is_some()) {
@@ -211,7 +216,10 @@ pub(crate) fn ids_in(steps: &[(String, Map<String, Value>)]) -> Vec<String> {
             continue;
         }
         if let Some(rows) = args.get("uploads").and_then(Value::as_array) {
-            ids.extend(rows.iter().filter_map(|r| r["upload_id"].as_str().map(String::from)));
+            ids.extend(
+                rows.iter()
+                    .filter_map(|r| r["upload_id"].as_str().map(String::from)),
+            );
         }
         if let Some(n) = args.get("notes_upload_id").and_then(Value::as_str) {
             ids.push(n.to_string());
@@ -475,14 +483,23 @@ fn plan_notes(
         return err("The notes would make more than 60 slides. Send shorter notes.");
     }
     let mut passages: Vec<(usize, String)> = Vec::new();
-    for d in result
-        .decisions
-        .iter()
-        .filter(|d| d.slide_count > 0 && matches!(d.kind, DecisionKind::Verse | DecisionKind::Point))
-    {
-        if let Some(last) = result.slide_plan.slides.get(d.first_slide + d.slide_count - 1) {
-            if !passages.iter().any(|(n, _)| *n == last.source_passage_index) {
-                let label = if d.title.is_empty() { &d.text } else { &d.title };
+    for d in result.decisions.iter().filter(|d| {
+        d.slide_count > 0 && matches!(d.kind, DecisionKind::Verse | DecisionKind::Point)
+    }) {
+        if let Some(last) = result
+            .slide_plan
+            .slides
+            .get(d.first_slide + d.slide_count - 1)
+        {
+            if !passages
+                .iter()
+                .any(|(n, _)| *n == last.source_passage_index)
+            {
+                let label = if d.title.is_empty() {
+                    &d.text
+                } else {
+                    &d.title
+                };
                 passages.push((last.source_passage_index, clean_text(label, 40, false)));
             }
         }
@@ -593,14 +610,21 @@ fn plan_all(
         .iter()
         .map(|i| (items[*i].final_name.clone(), items[*i].final_sha.clone()))
         .collect();
-    for (i, stored) in kept_ids.iter().zip(plan_copies(Path::new(&folder), &wanted)) {
+    for (i, stored) in kept_ids
+        .iter()
+        .zip(plan_copies(Path::new(&folder), &wanted))
+    {
         items[*i].stored = Some(stored);
     }
     // What the presentation is called, and whether this very import is already in the library.
     let stem = items
         .iter()
         .find(|i| i.kept())
-        .map(|i| i.final_name.rsplit_once('.').map_or(i.final_name.clone(), |(s, _)| s.to_string()))
+        .map(|i| {
+            i.final_name
+                .rsplit_once('.')
+                .map_or(i.final_name.clone(), |(s, _)| s.to_string())
+        })
         .unwrap_or_default();
     let title = match &request.title {
         Some(t) => t.clone(),
@@ -612,13 +636,18 @@ fn plan_all(
     for plan in items.iter().filter(|i| i.kept()) {
         source.push_str(&format!(
             "{}|{}|{}\n",
-            plan.final_sha.clone().unwrap_or_else(|| format!("reencode-of-{}", plan.sha)),
+            plan.final_sha
+                .clone()
+                .unwrap_or_else(|| format!("reencode-of-{}", plan.sha)),
             anchor_word(plan.anchor),
             plan.final_name
         ));
     }
     let lib = work.library();
-    let exists = !work.transport.find_presentation(&name, Some(&lib)).is_empty();
+    let exists = !work
+        .transport
+        .find_presentation(&name, Some(&lib))
+        .is_empty();
     let mut ours = false;
     if exists {
         let fingerprint = source_fingerprint(&source);
@@ -627,7 +656,9 @@ fn plan_all(
                 && r.mode == "new"
                 && r.target_name == name
                 && r.source_sha256 == fingerprint
-                && r.library.as_deref().is_some_and(|l| l.eq_ignore_ascii_case(&lib))
+                && r.library
+                    .as_deref()
+                    .is_some_and(|l| l.eq_ignore_ascii_case(&lib))
         });
         if !ours {
             return err(format!(
@@ -687,7 +718,8 @@ async fn prepare_all(
     owner: Option<i64>,
 ) -> Result<Prepared, StepError> {
     let request = parse(args)?;
-    let root = upload_root(rt).map_err(|_| StepError("The uploads folder could not be used.".into()))?;
+    let root =
+        upload_root(rt).map_err(|_| StepError("The uploads folder could not be used.".into()))?;
     let (asked, rt2) = (request.clone(), rt.clone());
     let prep = with_work(rt, false, move |work, handle| {
         plan_all(&rt2, &root, owner, work, handle, &asked)
@@ -695,9 +727,9 @@ async fn prepare_all(
     .await??;
     guard(rt, prep.pp_running).await?;
     let playlist = match &request.playlist {
-        Some((id, header)) => Some(
-            plan_playlist(rt, id, header.as_deref(), std::slice::from_ref(&prep.name)).await?,
-        ),
+        Some((id, header)) => {
+            Some(plan_playlist(rt, id, header.as_deref(), std::slice::from_ref(&prep.name)).await?)
+        }
         None => None,
     };
     let kept: Vec<&ItemPlan> = prep.items.iter().filter(|i| i.kept()).collect();
@@ -712,7 +744,10 @@ async fn prepare_all(
         for line in n.passages.chunks(PASSAGES_PER_LINE).take(MAX_PASSAGE_LINES) {
             changes.push(fit(format!(
                 "   {}",
-                line.iter().map(|(i, l)| format!("{i}: {l}")).collect::<Vec<_>>().join(" | ")
+                line.iter()
+                    .map(|(i, l)| format!("{i}: {l}"))
+                    .collect::<Vec<_>>()
+                    .join(" | ")
             )));
         }
     }
@@ -723,7 +758,10 @@ async fn prepare_all(
             .size
             .map(|(w, h)| format!(", {w}x{h}"))
             .unwrap_or_default();
-        let secs = plan.seconds.map(|s| format!(", {s:.0} s")).unwrap_or_default();
+        let secs = plan
+            .seconds
+            .map(|s| format!(", {s:.0} s"))
+            .unwrap_or_default();
         let caption = plan
             .item
             .caption
@@ -763,17 +801,27 @@ async fn prepare_all(
         }
     }
     if changes.len() > PREVIEW_LINES {
-        return err("That is too much to be shown in full for checking. Send fewer files or shorter notes.");
+        return err(
+            "That is too much to be shown in full for checking. Send fewer files or shorter notes.",
+        );
     }
     if prep.items.iter().any(|i| matches!(i.fate, Fate::Reencode)) {
         warnings.push("Converting a movie can take minutes and uses a lot of the processor; it only starts when the timer is idle and the screen is clear.".into());
     }
-    if prep.items.iter().any(|i| i.kept() && i.stored.as_ref().is_some_and(|s| s.1)) {
+    if prep
+        .items
+        .iter()
+        .any(|i| i.kept() && i.stored.as_ref().is_some_and(|s| s.1))
+    {
         warnings.push("Files are copied into ProPresenter's Media/Assets folder; nothing there is overwritten.".into());
     }
-    warnings.push("The uploaded files are deleted from StagePilot once this request has ended.".into());
+    warnings
+        .push("The uploaded files are deleted from StagePilot once this request has ended.".into());
     if !prep.pp_running {
-        warnings.push("ProPresenter is not open, so it lists the new presentation the next time it opens.".into());
+        warnings.push(
+            "ProPresenter is not open, so it lists the new presentation the next time it opens."
+                .into(),
+        );
     }
     let mut playlist_adds = 0;
     if let Some((plan, _)) = &playlist {
@@ -939,7 +987,11 @@ async fn work(
             progress_rt.versevision_agent.progress(
                 &job,
                 &if matches!(plan.fate, Fate::Reencode) {
-                    format!("Converting file {} of {} (this can take minutes).", n + 1, kept.len())
+                    format!(
+                        "Converting file {} of {} (this can take minutes).",
+                        n + 1,
+                        kept.len()
+                    )
                 } else {
                     format!("Reading file {} of {}.", n + 1, kept.len())
                 },
@@ -1005,10 +1057,12 @@ async fn work(
                 let copies: Vec<Value> = kept
                     .iter()
                     .filter_map(|p| p.stored.as_ref())
-                    .map(|(stored, created)| json!({
-                        "file": format!("Media/Assets/{stored}"),
-                        "status": if *created { "copied" } else { "already there, reused" },
-                    }))
+                    .map(|(stored, created)| {
+                        json!({
+                            "file": format!("Media/Assets/{stored}"),
+                            "status": if *created { "copied" } else { "already there, reused" },
+                        })
+                    })
                     .collect();
                 let left_out: Vec<Value> = prep
                     .items
@@ -1051,7 +1105,9 @@ async fn work(
                 "undo": UNDO_MEDIA,
             }))
         }
-        Err(StepError(why)) => return JobState::Failed(json!({"message": why, "undo": UNDO_MEDIA})),
+        Err(StepError(why)) => {
+            return JobState::Failed(json!({"message": why, "undo": UNDO_MEDIA}))
+        }
     };
     let mut ok = true;
     if let Err(why) = gate.check() {
@@ -1096,7 +1152,9 @@ pub(crate) async fn owns_all(rt: &Arc<Runtime>, token: i64, ids: Vec<String>) ->
     if ids.is_empty() {
         return true;
     }
-    let Ok(root) = upload_root(rt) else { return false };
+    let Ok(root) = upload_root(rt) else {
+        return false;
+    };
     let rt = rt.clone();
     tokio::task::spawn_blocking(move || {
         ids.iter()

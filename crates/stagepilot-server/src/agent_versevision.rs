@@ -74,7 +74,8 @@ const TRIES: u32 = 15;
 const TRY_WAIT: Duration = Duration::from_secs(1);
 
 pub(crate) const CHANGED: &str = "The ProPresenter library, the playlist or the text changed since this was checked. Check it and ask the AI to propose again.";
-pub(crate) const TIMER_RUNNING: &str = "Stop the timer first; setup changes are not made while it is running.";
+pub(crate) const TIMER_RUNNING: &str =
+    "Stop the timer first; setup changes are not made while it is running.";
 pub(crate) const NO_TEMPLATE: &str = "VerseVision has no presentation template yet. Open VerseVision (Configuration > Presentation > VerseVision), set up its template once, then ask again.";
 pub(crate) const NO_LIBRARY: &str = "StagePilot cannot see ProPresenter's library folder on this computer. VerseVision writes into the library of the computer StagePilot runs on, so StagePilot has to run on the ProPresenter computer.";
 const NO_TRANSLATION: &str = "Say which translation to use (for example ESV), or choose a default translation in VerseVision's Config page.";

@@ -370,9 +370,17 @@ fn judge(path: &Path, size: u64) -> Result<(Kind, &'static str), String> {
                 return Err("That is not a picture, a video or plain-text notes.".into());
             }
             let front: String = text.chars().take(2048).collect::<String>().to_lowercase();
-            if ["<!doctype", "<html", "<script", "<body", "<?xml", "<svg", "<iframe"]
-                .iter()
-                .any(|marker| front.contains(marker))
+            if [
+                "<!doctype",
+                "<html",
+                "<script",
+                "<body",
+                "<?xml",
+                "<svg",
+                "<iframe",
+            ]
+            .iter()
+            .any(|marker| front.contains(marker))
             {
                 return Err(
                     "That is a web page or markup, not notes. Send the notes as plain text.".into(),
@@ -417,7 +425,11 @@ fn create_private(path: &Path) -> std::io::Result<std::fs::File> {
 }
 
 fn remove(root: &Path, id: &str) {
-    for path in [ready_path(root, id), part_path(root, id), meta_path(root, id)] {
+    for path in [
+        ready_path(root, id),
+        part_path(root, id),
+        meta_path(root, id),
+    ] {
         let _ = std::fs::remove_file(path);
     }
 }
@@ -541,7 +553,9 @@ impl AgentUploads {
         for id in &idle {
             remove(root, id);
         }
-        state.partial.retain(|p| p.touched + PARTIAL_IDLE_SECS > now);
+        state
+            .partial
+            .retain(|p| p.touched + PARTIAL_IDLE_SECS > now);
     }
 
     pub(crate) fn sweep_now(&self, root: &Path) {
@@ -640,7 +654,9 @@ impl AgentUploads {
             .open(part_path(root, id))
             .and_then(|mut f| f.write_all(data));
         if wrote.is_err() {
-            return Err("The disk is full or cannot be written, so the file was not stored.".into());
+            return Err(
+                "The disk is full or cannot be written, so the file was not stored.".into(),
+            );
         }
         Ok(())
     }
@@ -733,7 +749,8 @@ impl AgentUploads {
     ) -> Result<(Staged, Vec<u8>), Gone> {
         let staged = self.find(root, token, id).ok_or(Gone::Missing)?;
         let bytes = std::fs::read(ready_path(root, id)).map_err(|_| Gone::Missing)?;
-        if bytes.len() as u64 != staged.bytes || hex::encode(Sha256::digest(&bytes)) != staged.sha256
+        if bytes.len() as u64 != staged.bytes
+            || hex::encode(Sha256::digest(&bytes)) != staged.sha256
         {
             return Err(Gone::Changed);
         }
@@ -769,8 +786,20 @@ impl AgentUploads {
         let mut gone: Vec<String> = Vec::new();
         {
             let mut state = lock(&self.state);
-            gone.extend(state.ready.iter().filter(|s| s.token == token).map(|s| s.id.clone()));
-            gone.extend(state.partial.iter().filter(|p| p.token == token).map(|p| p.id.clone()));
+            gone.extend(
+                state
+                    .ready
+                    .iter()
+                    .filter(|s| s.token == token)
+                    .map(|s| s.id.clone()),
+            );
+            gone.extend(
+                state
+                    .partial
+                    .iter()
+                    .filter(|p| p.token == token)
+                    .map(|p| p.id.clone()),
+            );
             state.ready.retain(|s| s.token != token);
             state.partial.retain(|p| p.token != token);
         }
@@ -870,7 +899,10 @@ pub(crate) async fn put_upload(
             .map(|(_, v)| v.into_owned())
     });
     let Some(raw) = name else {
-        return plain_reply(400, "Say the file name: PUT /api/v1/agent/uploads?name=photo.jpg");
+        return plain_reply(
+            400,
+            "Say the file name: PUT /api/v1/agent/uploads?name=photo.jpg",
+        );
     };
     let name = match plain_name(&raw) {
         Ok(name) => name,
@@ -892,7 +924,10 @@ pub(crate) async fn put_upload(
         );
     }
     let Ok(_slot) = rt.agent_uploads.streams.try_acquire() else {
-        return plain_reply(429, "Two uploads are already being received. Wait for one to finish.");
+        return plain_reply(
+            429,
+            "Two uploads are already being received. Wait for one to finish.",
+        );
     };
     let Ok(root) = upload_root(&rt) else {
         return UNAVAILABLE.into_response();
@@ -928,10 +963,20 @@ pub(crate) async fn put_upload(
         )
         .await;
         let done = match next {
-            Err(_) => return fail("The upload stopped arriving, so it was dropped.".into(), 408).await,
+            Err(_) => {
+                return fail(
+                    "The upload stopped arriving, so it was dropped.".into(),
+                    408,
+                )
+                .await
+            }
             Ok(None) => true,
             Ok(Some(Err(_))) => {
-                return fail("The upload could not be read, so it was dropped.".into(), 400).await
+                return fail(
+                    "The upload could not be read, so it was dropped.".into(),
+                    400,
+                )
+                .await
             }
             Ok(Some(Ok(bytes))) => {
                 buffer.extend_from_slice(&bytes);
@@ -1200,7 +1245,10 @@ mod tests {
         assert_eq!(plain_name("/etc/passwd.png").unwrap(), "passwd.png");
         assert_eq!(plain_name("C:\\Users\\me\\photo.jpg").unwrap(), "photo.jpg");
         assert_eq!(plain_name("a\0b.png").unwrap(), "a_b.png");
-        assert_eq!(plain_name("tab\there\nnew.png").unwrap(), "tab_here_new.png");
+        assert_eq!(
+            plain_name("tab\there\nnew.png").unwrap(),
+            "tab_here_new.png"
+        );
         // Leading dots go (no hidden files, no `..`); dots only is no name.
         assert_eq!(plain_name("...hidden.png").unwrap(), "hidden.png");
         assert!(plain_name("...").is_err());
@@ -1233,13 +1281,28 @@ mod tests {
 
     #[test]
     fn what_a_file_is_comes_from_its_bytes() {
-        assert!(matches!(sniff(b"\x89PNG\r\n\x1a\n...."), Sniffed::Picture("png")));
+        assert!(matches!(
+            sniff(b"\x89PNG\r\n\x1a\n...."),
+            Sniffed::Picture("png")
+        ));
         assert!(matches!(sniff(b"PK\x03\x04abc"), Sniffed::Refused(_)));
         assert!(matches!(sniff(b"%PDF-1.7"), Sniffed::Refused(_)));
-        assert!(matches!(sniff(b"RIFF\0\0\0\0WEBPVP8 "), Sniffed::Refused(_)));
-        assert!(matches!(sniff(b"\0\0\0\x18ftypheic\0\0\0\0"), Sniffed::Refused(_)));
-        assert!(matches!(sniff(b"\0\0\0\x18ftypqt  \0\0\0\0"), Sniffed::Video("mov")));
-        assert!(matches!(sniff(b"\0\0\0\x18ftypisom\0\0\0\0"), Sniffed::Video("mp4")));
+        assert!(matches!(
+            sniff(b"RIFF\0\0\0\0WEBPVP8 "),
+            Sniffed::Refused(_)
+        ));
+        assert!(matches!(
+            sniff(b"\0\0\0\x18ftypheic\0\0\0\0"),
+            Sniffed::Refused(_)
+        ));
+        assert!(matches!(
+            sniff(b"\0\0\0\x18ftypqt  \0\0\0\0"),
+            Sniffed::Video("mov")
+        ));
+        assert!(matches!(
+            sniff(b"\0\0\0\x18ftypisom\0\0\0\0"),
+            Sniffed::Video("mp4")
+        ));
         assert!(matches!(sniff(b"<html><body>hi"), Sniffed::Text));
     }
 }

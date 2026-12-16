@@ -12,8 +12,8 @@ use tokio::time::{sleep, timeout_at, Instant};
 use crate::{
     proposals::{
         clean_text, step_digest, AgentProposalView, Approval, CreateError, NewProposal, NewStep,
-        Preview, ProposalStatus, Run, RunStep, Source, StepStatus, EXCERPT_CHARS, LABEL_CHARS, REASON_CHARS,
-        RESULT_CHARS, STALE_MESSAGE, TITLE_CHARS, WEB_STOPPED, WHEN_CHARS, WHY_CHARS,
+        Preview, ProposalStatus, Run, RunStep, Source, StepStatus, EXCERPT_CHARS, LABEL_CHARS,
+        REASON_CHARS, RESULT_CHARS, STALE_MESSAGE, TITLE_CHARS, WEB_STOPPED, WHEN_CHARS, WHY_CHARS,
     },
     registry::sanitize,
     store::{now, Store},

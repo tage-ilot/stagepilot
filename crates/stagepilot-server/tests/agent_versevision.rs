@@ -3,15 +3,14 @@
 //! folder, ProPresenter "closed"), an in-memory Bible, StagePilot's in-memory ProPresenter playlist API. No real library, no
 //! real Bible service. Every guard of the PR body's table has a test here that fails without it.
 
-
 use serde_json::{json, Value};
 use stagepilot_core::state::TimerStatus;
+use stagepilot_propresenter::link::api::fake::{FakeApi, Loading};
+use stagepilot_propresenter::link::api::ApiError;
 use stagepilot_propresenter::link::api::Layers;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
-use stagepilot_propresenter::link::api::fake::{FakeApi, Loading};
-use stagepilot_propresenter::link::api::ApiError;
 
 #[path = "support/agent.rs"]
 mod agent;
@@ -855,7 +854,14 @@ async fn the_capabilities_list_the_four_tools_and_the_status_and_history_read_ba
     );
     assert_eq!(
         found["agent_can_propose"],
-        json!([VERSES, POINTS, "import_media_to_propresenter", "upload_media_chunk", "list_uploads", "delete_upload"])
+        json!([
+            VERSES,
+            POINTS,
+            "import_media_to_propresenter",
+            "upload_media_chunk",
+            "list_uploads",
+            "delete_upload"
+        ])
     );
     let (_, reader) = agent::token(&w.app, &w.rt, "read").await;
     let (_, read_view) = agent::tool(&w.app, &reader, "list_capabilities", json!({})).await;
