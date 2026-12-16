@@ -1254,3 +1254,28 @@ async fn connections(rt: &Arc<Runtime>, args: ConnectionArgs, b: &mut Bounds) ->
 pub fn clear_agent_read_cache_for_test(rt: &Runtime) {
     rt.agent.reads.clear();
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use stagepilot_agent::tokens::Scope;
+
+    #[test]
+    fn an_answer_that_is_too_big_loses_items_from_the_end_and_says_so() {
+        let mut b = Bounds::for_scope(Scope::Read);
+        let items: Vec<Value> = (0..400)
+            .map(|n| json!({"id": n, "title": "x".repeat(1000)}))
+            .collect();
+        let mut answer = json!({"configured": true, "items": items});
+        fit(&mut answer, "items", &mut b);
+        assert!(b.truncated);
+        assert!(serde_json::to_vec(&answer).unwrap().len() <= ANSWER_BUDGET);
+        let kept = answer["items"].as_array().unwrap();
+        assert!(kept.len() < 400 && kept.len() > 100);
+        assert_eq!(kept[0]["id"], 0, "the start of the plan is what stays");
+        let mut small = json!({"items": [1, 2, 3]});
+        let mut b = Bounds::for_scope(Scope::Read);
+        fit(&mut small, "items", &mut b);
+        assert!(!b.truncated && small["items"].as_array().unwrap().len() == 3);
+    }
+}
