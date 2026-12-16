@@ -35,7 +35,7 @@ use std::{
 };
 use tokio::runtime::Handle;
 use versevision_bible::{
-    FileKeyStore, KeyStore, RegistryBuilder, ScriptureCache, SERVICE_VERSIONS,
+    FileKeyStore, InstallationAuth, KeyStore, RegistryBuilder, ScriptureCache, SERVICE_VERSIONS,
 };
 use versevision_core::{
     config::{AppConfig, BibleSource},
@@ -1341,6 +1341,8 @@ async fn run(rt: &Arc<Runtime>, id: &str, prepared: Prepared) -> JobState {
                 target: None,
                 report: &item.report,
                 run_id: None,
+                graphics: None,
+                playlist: None,
             };
             let outcome = apply_reviewed(
                 &mut ctx,
