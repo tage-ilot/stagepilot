@@ -25,6 +25,10 @@ dashboard), so you can also bookmark it.
   that computer and the local network.
 - There is no "start at login" for VerseVision: it runs whenever StagePilot runs.
 
+## For an AI client (MCP)
+
+An AI client that is connected to StagePilot (Agent Access) can ask for verses and sermon points to be put into ProPresenter's library, but only while a person has switched on **Allow MCP actions**. It uses VerseVision's own engine inside StagePilot, never this page, and only writes new presentation files and, if asked, adds them to a playlist section; nothing is shown or started. It can also read what VerseVision can do (`get_versevision_status`) and its history (`list_versevision_imports`). Every import is in the history of this page, where a person can undo it. See [agent-api.md](agent-api.md).
+
 ## Where its files live
 
 Under StagePilot's settings folder, in `versevision/` (created the first time the page is opened):

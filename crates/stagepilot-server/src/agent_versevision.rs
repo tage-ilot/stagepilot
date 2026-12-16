@@ -1214,19 +1214,25 @@ async fn prepare_all(
         Kind::Verses => format!("{} Bible passage(s)", planning.items.len()),
         Kind::Points => "the sermon points".to_string(),
     };
+    let into_playlist = match &playlist {
+        Some((p, _)) => format!(" and add them to playlist '{}'", p.name),
+        None => String::new(),
+    };
     let summary = if nothing {
         format!(
             "No change needed: {what} are already in ProPresenter's library '{}'.",
             planning.library
         )
+    } else if writes == 0 {
+        format!(
+            "{what} are already in ProPresenter's library '{}'; add them to playlist '{}'.",
+            planning.library,
+            playlist.as_ref().map_or("", |(p, _)| p.name.as_str())
+        )
     } else {
         format!(
-            "Put {what} into ProPresenter's library '{}' as {writes} new presentation(s){}.",
-            planning.library,
-            match &playlist {
-                Some((p, _)) => format!(" and add them to playlist '{}'", p.name),
-                None => String::new(),
-            }
+            "Put {what} into ProPresenter's library '{}' as {writes} new presentation(s){into_playlist}.",
+            planning.library
         )
     };
     let digest = digest_of(&planning, &request, playlist.as_ref().map(|(p, _)| p));
@@ -1508,10 +1514,14 @@ async fn imports(rt: &Arc<Runtime>, limit: usize, b: &mut Bounds) -> Answer {
 }
 
 async fn status(rt: &Arc<Runtime>, b: &mut Bounds) -> Answer {
-    let facts = with_work(rt, false, |work, _| {
+    let installation = Installation::new(rt.clone());
+    let facts = with_work(rt, false, move |work, _| {
         let service = match &work.bible {
+            // "Enrolled" is enough to say here: reading the credential itself can raise a system dialog.
             BibleHandle::Sources(sources) => Some((
-                sources.service_available(),
+                installation
+                    .installation_id()
+                    .is_some_and(|id| !id.is_empty()),
                 match sources.source() {
                     BibleSource::Auto => {
                         "automatic: your own keys first, else StagePilot's shared Bible service"
