@@ -233,6 +233,14 @@ def main():
     assert identity == {"name": "Contract", "scopes": ["read"]}
     answer, _ = call("POST", f"{AGENT}/tools/get_service_plan", 200, auth=secret, body={"arguments": {}})
     assert answer["configured"] and answer["songs"][0]["title"] == "Battle Belongs"
+    call("GET", "/api/v1/state", 401, cookie=cookie, auth=secret)
+    call("GET", f"{ADMIN}/tokens", 401, cookie=cookie, auth=secret)
+    tokens, _ = call("GET", f"{ADMIN}/tokens", 200, cookie=cookie)
+    assert len(tokens) == 1 and tokens[0]["id"] == created["id"]
+    assert {"secret", "hash"}.isdisjoint(tokens[0])
+    audit, _ = call("GET", f"{ADMIN}/audit?limit=1", 200, cookie=cookie)
+    assert len(audit) == 1 and audit[0]["tool"] == "get_service_plan" and audit[0]["ok"]
+    assert secret not in json.dumps((answer, tokens, audit))
     # "Read everything": the whole plan, the team, every connection and the Library Link, read scope only.
     names = {t["name"] for t in tools}
     assert {"get_planning_center_plan_details", "get_planning_center_team", "get_planning_center_song", "list_playback_library_setlists",
@@ -252,14 +260,6 @@ def main():
     assert [c["name"] for c in details["connections"]][:3] == ["planning_center", "playback", "playback_library"] and len(details["connections"]) == 12
     assert all(v in ("set", "not set") for c in details["connections"] for v in c["saved_access"].values())
     call("POST", f"{AGENT}/tools/get_connection_details", 422, auth=secret, body={"arguments": {"name": "secrets"}})
-    call("GET", "/api/v1/state", 401, cookie=cookie, auth=secret)
-    call("GET", f"{ADMIN}/tokens", 401, cookie=cookie, auth=secret)
-    tokens, _ = call("GET", f"{ADMIN}/tokens", 200, cookie=cookie)
-    assert len(tokens) == 1 and tokens[0]["id"] == created["id"]
-    assert {"secret", "hash"}.isdisjoint(tokens[0])
-    audit, _ = call("GET", f"{ADMIN}/audit?limit=1", 200, cookie=cookie)
-    assert len(audit) == 1 and audit[0]["tool"] == "get_service_plan" and audit[0]["ok"]
-    assert secret not in json.dumps((answer, tokens, audit))
     # Habits: a read token may ask what is usual (thin history is a normal answer) and list preferences, never write one.
     suggested, _ = call("POST", f"{AGENT}/tools/suggest_setup", 200, auth=secret, body={"arguments": {}})
     assert suggested["learning"] == "on" and suggested["candidates"] == [] and "Fewer than 3" in suggested["not_enough_history"]
