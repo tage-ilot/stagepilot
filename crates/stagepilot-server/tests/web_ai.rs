@@ -2356,6 +2356,48 @@ async fn the_remote_mcp_challenge_is_exact_and_identical_for_missing_bad_expired
     );
 }
 
+/// An `/mcp` call the way the tunnel delivers it: the TCP peer is the local tunnel client, the real caller is in
+/// `CF-Connecting-IP`.
+async fn mcp_from(env: &Env, from: Option<&str>, bearer: &str) -> Answer {
+    let auth = format!("Bearer {bearer}");
+    let mut headers = vec![
+        ("accept", "application/json, text/event-stream"),
+        ("authorization", auth.as_str()),
+    ];
+    if let Some(from) = from {
+        headers.push(("cf-connecting-ip", from));
+    }
+    env.call(
+        "POST",
+        "/mcp",
+        &headers,
+        Body::Json(json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}})),
+    )
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stranger_sending_wrong_tokens_can_never_lock_a_valid_remote_client_out() {
+    let env = Env::on().await;
+    let conn = env.connect("propose").await;
+    let bad = format!("spa_{}", "A".repeat(43));
+    // A stranger on the internet sends far more wrong tokens than every failure budget allows.
+    let mut stranger = Vec::new();
+    for _ in 0..150 {
+        stranger.push(mcp_from(&env, Some("198.51.100.9"), &bad).await.status);
+    }
+    assert_eq!(stranger[0], 401, "the first wrong tokens are plainly refused");
+    assert_eq!(*stranger.last().unwrap(), 429, "the stranger is slowed down");
+    // The real client, from another address, from the stranger's own address, and with no address header at
+    // all, is answered every time.
+    for from in [Some("203.0.113.5"), Some("198.51.100.9"), None] {
+        let answer = mcp_from(&env, from, &conn.access).await;
+        assert_eq!(answer.status, 200, "valid client from {from:?}: {}", answer.text);
+    }
+    // And a second stranger is judged on their own, not on the first one's record.
+    assert_eq!(mcp_from(&env, Some("198.51.100.77"), &bad).await.status, 401);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_token_made_by_a_person_works_remotely_only_when_they_ticked_the_box_and_always_on_the_lan(
 ) {

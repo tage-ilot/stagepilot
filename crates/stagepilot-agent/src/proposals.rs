@@ -1292,6 +1292,11 @@ impl Store {
 pub const MCP_APPROVED: &str = "Approved automatically because Allow MCP actions was on.";
 /// What a run says when the switch was turned off while it ran.
 pub const MCP_STOPPED: &str = "MCP actions were switched off; the remaining steps did not run.";
+/// What a run says when the person revoked the AI's access (Revoke MCP Access) before or while it ran.
+pub const REVOKED_STOPPED: &str = "Access for this AI was revoked; the remaining steps did not run.";
+/// What a routine's run says when "Allow agentic routines" was switched off before or while it ran.
+pub const ROUTINES_STOPPED: &str =
+    "Allow agentic routines was switched off; the remaining steps did not run.";
 
 /// "Allow MCP actions": OFF unless a person switched it on.
 pub(crate) fn mcp_actions_on(db: &Connection) -> rusqlite::Result<bool> {

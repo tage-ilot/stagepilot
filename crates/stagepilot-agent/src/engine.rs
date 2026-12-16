@@ -515,6 +515,9 @@ mod tests {
         timing: Option<(Duration, Duration)>,
         gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
         entered: Mutex<Option<Arc<tokio::sync::Notify>>>,
+        /// Called at the end of every dry run / every poll: lets a test change the world at that exact moment.
+        on_dry_run: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+        on_poll: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
     }
 
     const TOOLS: &[&str] = &["alpha", "beta", "job"];
@@ -566,6 +569,9 @@ mod tests {
             Box::pin(async move {
                 if args.get("n") == Some(&json!(404)) {
                     return Err(StepError("That does not exist.".into()));
+                }
+                if let Some(hook) = &*self.on_dry_run.lock().unwrap() {
+                    hook();
                 }
                 let version = *self.version.lock().unwrap();
                 let after = if tool == "job" {
@@ -619,6 +625,9 @@ mod tests {
         fn poll<'a>(&'a self, _: &'a str, _: &'a Job) -> BoxFuture<'a, JobPoll> {
             Box::pin(async move {
                 let n = self.polls.fetch_add(1, Ordering::SeqCst) + 1;
+                if let Some(hook) = &*self.on_poll.lock().unwrap() {
+                    hook();
+                }
                 if self.long_job || n <= 2 {
                     JobPoll::Running(format!("Adding song {n} of 9."))
                 } else {
@@ -1659,5 +1668,106 @@ mod tests {
         // Done requests make room again.
         while run_next(&store, &fake).await.unwrap() {}
         assert!(with(20).await.is_ok());
+    }
+
+    // ---- the owner's cut-off is read again when an action executes (review finding 2) --------------------------
+
+    fn ran(fake: &Fake) -> Vec<String> {
+        fake.ran.lock().unwrap().clone()
+    }
+
+    #[tokio::test]
+    async fn revoking_after_the_switch_approved_a_run_stops_it_before_any_step() {
+        let store = Store::open(None).unwrap();
+        let id = token(&store);
+        let fake = Fake::default();
+        store.set_mcp_actions(true, "dashboard", now()).unwrap();
+        let made = make_live(&store, &fake, id, &["alpha", "beta"]).await.ok().unwrap();
+        assert_eq!(made.view.status, "approved");
+        // The person presses Revoke MCP Access: the run is queued, not started.
+        assert_eq!(store.revoke_all(now()).unwrap(), 1);
+        assert!(run_next(&store, &fake).await.unwrap());
+        assert!(ran(&fake).is_empty(), "revoked access must not run: {:?}", ran(&fake));
+        let view = store.proposal(&made.view.id, None, now()).unwrap().unwrap();
+        assert_eq!(view.status, "failed", "{:?}", view.summary);
+        assert!(view.summary.as_deref().unwrap().contains(crate::proposals::REVOKED_STOPPED));
+    }
+
+    #[tokio::test]
+    async fn a_request_a_person_approved_does_not_run_after_that_ai_was_revoked() {
+        let store = Store::open(None).unwrap();
+        let id = token(&store);
+        let fake = Fake::default();
+        let waiting = propose(&store, &fake, id, "A", input(json!([step("alpha")])), now())
+            .await
+            .ok()
+            .unwrap();
+        store
+            .approve(&waiting.view.id, Some(&waiting.digest), &[], now())
+            .unwrap();
+        store.revoke_all(now()).unwrap();
+        assert!(run_next(&store, &fake).await.unwrap());
+        assert!(ran(&fake).is_empty(), "{:?}", ran(&fake));
+    }
+
+    #[tokio::test]
+    async fn revoking_mid_run_stops_before_the_next_step_and_the_run_ends_partial() {
+        let store = Store::open(None).unwrap();
+        let id = token(&store);
+        let fake = Fake::default();
+        store.set_mcp_actions(true, "dashboard", now()).unwrap();
+        let made = make_live(&store, &fake, id, &["alpha", "beta"]).await.ok().unwrap();
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let entered = Arc::new(tokio::sync::Notify::new());
+        *fake.gate.lock().unwrap() = Some(gate.clone());
+        *fake.entered.lock().unwrap() = Some(entered.clone());
+        tokio::join!(async { run_next(&store, &fake).await.unwrap() }, async {
+            entered.notified().await;
+            store.revoke_all(now()).unwrap();
+            *fake.gate.lock().unwrap() = None;
+            gate.notify_one();
+        });
+        assert_eq!(ran(&fake), ["alpha"], "the step after the revoke must not start");
+        let view = store.proposal(&made.view.id, None, now()).unwrap().unwrap();
+        assert_eq!(view.status, "partial", "{:?}", view.summary);
+    }
+
+    #[tokio::test]
+    async fn revoking_while_a_step_is_being_checked_stops_it_before_it_executes() {
+        // The first check passes, the dry run (which can wait for the network) is slow, and the person
+        // revokes in that gap: the check just before `execute` must catch it.
+        let store = Arc::new(Store::open(None).unwrap());
+        let id = token(&store);
+        let fake = Fake::default();
+        store.set_mcp_actions(true, "dashboard", now()).unwrap();
+        let made = make_live(&store, &fake, id, &["alpha"]).await.ok().unwrap();
+        let revoker = store.clone();
+        *fake.on_dry_run.lock().unwrap() = Some(Box::new(move || {
+            revoker.revoke_all(now()).unwrap();
+        }));
+        assert!(run_next(&store, &fake).await.unwrap());
+        assert!(ran(&fake).is_empty(), "{:?}", ran(&fake));
+        let view = store.proposal(&made.view.id, None, now()).unwrap().unwrap();
+        assert_eq!(view.status, "failed", "{:?}", view.summary);
+    }
+
+    #[tokio::test]
+    async fn a_running_job_is_not_followed_to_the_end_once_access_is_revoked() {
+        let store = Arc::new(Store::open(None).unwrap());
+        let id = token(&store);
+        let mut fake = Fake::default();
+        fake.long_job = true;
+        fake.timing = Some((Duration::from_millis(5), Duration::from_secs(30)));
+        store.set_mcp_actions(true, "dashboard", now()).unwrap();
+        let made = make_live(&store, &fake, id, &["job"]).await.ok().unwrap();
+        let revoker = store.clone();
+        *fake.on_poll.lock().unwrap() = Some(Box::new(move || {
+            revoker.revoke_all(now()).unwrap();
+        }));
+        let finished = tokio::time::timeout(Duration::from_secs(3), run_next(&store, &fake)).await;
+        assert!(finished.is_ok(), "the run kept polling a job after the revoke");
+        assert!(fake.polls.load(Ordering::SeqCst) <= 2);
+        let view = store.proposal(&made.view.id, None, now()).unwrap().unwrap();
+        assert_eq!(view.status, "failed", "{:?}", view.summary);
     }
 }
