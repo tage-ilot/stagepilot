@@ -983,6 +983,7 @@ async fn work(
         let kept: Vec<&ItemPlan> = prep.items.iter().filter(|i| i.kept()).collect();
         let mut graphics: Vec<(Graphic, Anchor)> = Vec::new();
         for (n, plan) in kept.iter().enumerate() {
+            progress_rt.versevision_agent.pause("file", n);
             gate_in.check().map_err(|why| (why, false))?;
             progress_rt.versevision_agent.progress(
                 &job,
@@ -1021,6 +1022,7 @@ async fn work(
             }
             graphics.push((graphic, plan.anchor));
         }
+        progress_rt.versevision_agent.pause("copy", 0);
         gate_in.check().map_err(|why| (why, false))?;
         progress_rt
             .versevision_agent
