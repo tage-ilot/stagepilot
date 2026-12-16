@@ -12,7 +12,7 @@ use tokio::time::{sleep, timeout_at, Instant};
 use crate::{
     proposals::{
         clean_text, step_digest, AgentProposalView, Approval, CreateError, NewProposal, NewStep,
-        Preview, ProposalStatus, Run, Source, StepStatus, EXCERPT_CHARS, LABEL_CHARS, REASON_CHARS,
+        Preview, ProposalStatus, Run, RunStep, Source, StepStatus, EXCERPT_CHARS, LABEL_CHARS, REASON_CHARS,
         RESULT_CHARS, STALE_MESSAGE, TITLE_CHARS, WEB_STOPPED, WHEN_CHARS, WHY_CHARS,
     },
     registry::sanitize,
@@ -122,6 +122,11 @@ pub trait SetupSteps: Send + Sync {
 
     /// Read the job once. The engine bounds polling and spaces the reads.
     fn poll<'a>(&'a self, tool: &'a str, job: &'a Job) -> BoxFuture<'a, JobPoll>;
+
+    /// The request ended (done, partly done or failed): let go of what its steps held, such as staged upload files.
+    fn ended<'a>(&'a self, _steps: &'a [RunStep]) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -534,6 +539,7 @@ pub async fn run_next(store: &Store, steps: &dyn SetupSteps) -> rusqlite::Result
         (Some(text), n) => (ProposalStatus::Partial, format!("{n} step(s) done. {text}")),
     };
     store.finish(&run.id, status, &summary, now())?;
+    steps.ended(&run.steps).await;
     Ok(true)
 }
 

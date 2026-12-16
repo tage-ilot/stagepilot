@@ -75,6 +75,7 @@ base64 = "0.22.1"
 hmac = "0.12"
 subtle = "2.6.1"
 getrandom = "0.3"
+fs4 = { version = "1.1.1", default-features = false, features = ["sync"] }
 
 [dev-dependencies]
 # The Companion's own server, run in-process by the pairing tests.

@@ -13,7 +13,7 @@
 use crate::{
     agent_setup::id_ok,
     agent_tools::{pp_configured, Answer, Bounds, NO_PP},
-    propresenter_add_songs::{song_is_playing, PLAYING_WORDS},
+    propresenter_add_songs::{song_is_playing, AgentGate, PLAYING_WORDS},
     versevision_addon::{
         create_private_dir, dirs_under, load_config, transport_factory, Installation,
     },
@@ -62,34 +62,34 @@ const MAX_REFERENCES: usize = 20;
 const MAX_POINTS: usize = 30;
 const REFERENCE_CHARS: usize = 60;
 const POINT_CHARS: usize = 300;
-const TITLE_CHARS: usize = 100;
+pub(crate) const TITLE_CHARS: usize = 100;
 const HEADER_CHARS: usize = 80;
 const MAX_TITLE_WORDS: usize = 6;
 const MAX_SLIDES: usize = 60;
 /// The engine shows at most 60 lines of a preview, 200 characters each: a longer one is refused, never cut.
-const PREVIEW_LINES: usize = 56;
-const LINE_CHARS: usize = 190;
+pub(crate) const PREVIEW_LINES: usize = 56;
+pub(crate) const LINE_CHARS: usize = 190;
 const HISTORY_SHOWN: usize = 20;
 const TRIES: u32 = 15;
 const TRY_WAIT: Duration = Duration::from_secs(1);
 
 pub(crate) const CHANGED: &str = "The ProPresenter library, the playlist or the text changed since this was checked. Check it and ask the AI to propose again.";
-const TIMER_RUNNING: &str = "Stop the timer first; setup changes are not made while it is running.";
-const NO_TEMPLATE: &str = "VerseVision has no presentation template yet. Open VerseVision (Configuration > Presentation > VerseVision), set up its template once, then ask again.";
-const NO_LIBRARY: &str = "StagePilot cannot see ProPresenter's library folder on this computer. VerseVision writes into the library of the computer StagePilot runs on, so StagePilot has to run on the ProPresenter computer.";
+pub(crate) const TIMER_RUNNING: &str = "Stop the timer first; setup changes are not made while it is running.";
+pub(crate) const NO_TEMPLATE: &str = "VerseVision has no presentation template yet. Open VerseVision (Configuration > Presentation > VerseVision), set up its template once, then ask again.";
+pub(crate) const NO_LIBRARY: &str = "StagePilot cannot see ProPresenter's library folder on this computer. VerseVision writes into the library of the computer StagePilot runs on, so StagePilot has to run on the ProPresenter computer.";
 const NO_TRANSLATION: &str = "Say which translation to use (for example ESV), or choose a default translation in VerseVision's Config page.";
-const UNDO: &str = "A person can undo an import from VerseVision's history (Configuration > Presentation > VerseVision). StagePilot does not undo it for an AI.";
-const NOTHING_SHOWN: &str = "This only writes files into ProPresenter's library. Nothing is shown on a screen or triggered.";
-const BUSY: &str =
+pub(crate) const UNDO: &str = "A person can undo an import from VerseVision's history (Configuration > Presentation > VerseVision). StagePilot does not undo it for an AI.";
+pub(crate) const NOTHING_SHOWN: &str = "This only writes files into ProPresenter's library. Nothing is shown on a screen or triggered.";
+pub(crate) const BUSY: &str =
     "Another VerseVision import is running. Wait until it has finished, then try again.";
 
-fn err<T>(text: impl Into<String>) -> Result<T, StepError> {
+pub(crate) fn err<T>(text: impl Into<String>) -> Result<T, StepError> {
     Err(StepError(text.into()))
 }
 
 // ---- what the runtime keeps ----------------------------------------------------------------------
 
-enum JobState {
+pub(crate) enum JobState {
     Running(String),
     Done(Value),
     Failed(Value),
@@ -193,7 +193,7 @@ impl VersevisionAgent {
         self.hooks.lock().unwrap_or_else(|p| p.into_inner()).tries = Some((tries, wait));
     }
 
-    fn listing_wait(&self) -> (u32, Duration) {
+    pub(crate) fn listing_wait(&self) -> (u32, Duration) {
         self.hooks
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -202,7 +202,7 @@ impl VersevisionAgent {
     }
 
     /// Takes the one place for an import; `false` while another runs (here or on the page).
-    fn begin(&self, id: &str) -> bool {
+    pub(crate) fn begin(&self, id: &str) -> bool {
         if self.page_is_busy() {
             return false;
         }
@@ -221,7 +221,7 @@ impl VersevisionAgent {
         true
     }
 
-    fn progress(&self, id: &str, message: &str) {
+    pub(crate) fn progress(&self, id: &str, message: &str) {
         let mut runs = self.runs.lock().unwrap_or_else(|p| p.into_inner());
         if let Some((_, state)) = runs.jobs.iter_mut().find(|(job, _)| job == id) {
             if matches!(state, JobState::Running(_)) {
@@ -230,7 +230,7 @@ impl VersevisionAgent {
         }
     }
 
-    fn finish(&self, id: &str, outcome: JobState) {
+    pub(crate) fn finish(&self, id: &str, outcome: JobState) {
         let mut runs = self.runs.lock().unwrap_or_else(|p| p.into_inner());
         if let Some((_, state)) = runs.jobs.iter_mut().find(|(job, _)| job == id) {
             *state = outcome;
@@ -254,10 +254,10 @@ impl VersevisionAgent {
 }
 
 /// Lets go of the one place for an import, even if the job panics.
-struct Release {
-    rt: Arc<Runtime>,
-    id: String,
-    done: bool,
+pub(crate) struct Release {
+    pub(crate) rt: Arc<Runtime>,
+    pub(crate) id: String,
+    pub(crate) done: bool,
 }
 
 impl Drop for Release {
@@ -273,12 +273,12 @@ impl Drop for Release {
 
 // ---- one piece of work: VerseVision's folders, settings, ProPresenter's files, the Bible source -------
 
-struct Work {
-    dirs: Dirs,
-    config: AppConfig,
-    clock: Arc<dyn Clock>,
-    transport: Box<dyn Transport>,
-    bible: BibleHandle,
+pub(crate) struct Work {
+    pub(crate) dirs: Dirs,
+    pub(crate) config: AppConfig,
+    pub(crate) clock: Arc<dyn Clock>,
+    pub(crate) transport: Box<dyn Transport>,
+    pub(crate) bible: BibleHandle,
 }
 
 impl Work {
@@ -323,7 +323,7 @@ impl Work {
         })
     }
 
-    fn ctx(&self) -> Ctx {
+    pub(crate) fn ctx(&self) -> Ctx {
         Ctx::new(
             self.clock.clone(),
             SharedUuids::random(),
@@ -332,21 +332,21 @@ impl Work {
         )
     }
 
-    fn history(&self) -> HistoryStore {
+    pub(crate) fn history(&self) -> HistoryStore {
         HistoryStore::new(self.dirs.history_path(), self.clock.clone())
     }
 
-    fn library(&self) -> String {
+    pub(crate) fn library(&self) -> String {
         self.config.output.library.clone()
     }
 
-    fn library_present(&self) -> bool {
+    pub(crate) fn library_present(&self) -> bool {
         std::path::Path::new(&self.transport.library_folder(&self.library())).is_dir()
     }
 }
 
 /// Runs `work` on a thread that may block (VerseVision's file and ProPresenter calls block), with VerseVision opened for it.
-async fn with_work<T: Send + 'static>(
+pub(crate) async fn with_work<T: Send + 'static>(
     rt: &Arc<Runtime>,
     create: bool,
     work: impl FnOnce(&Work, &Handle) -> T + Send + 'static,
@@ -362,7 +362,7 @@ async fn with_work<T: Send + 'static>(
 }
 
 /// A VerseVision error in words that cannot carry a path or a key: its own sentence when it has no path in it.
-fn vv_words(error: &versevision_pp::errors::VvError) -> String {
+pub(crate) fn vv_words(error: &versevision_pp::errors::VvError) -> String {
     let text = error.message.trim();
     if text.is_empty() || text.contains(['/', '\\']) || text.len() > 200 {
         "VerseVision could not do that. Open VerseVision's page and check its template, its Bible settings and ProPresenter."
@@ -375,7 +375,7 @@ fn vv_words(error: &versevision_pp::errors::VvError) -> String {
 // ---- what the AI writes: checked, plain text ----------------------------------------------------
 
 /// One line of plain text for a slide, a title or a header: no line breaks, no markup characters, no hidden characters.
-fn plain(text: &str, max: usize, what: &str) -> Result<String, StepError> {
+pub(crate) fn plain(text: &str, max: usize, what: &str) -> Result<String, StepError> {
     let one = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if one.is_empty() {
         return err(format!("{what} is empty."));
@@ -460,7 +460,7 @@ struct Request {
     playlist: Option<(String, Option<String>)>,
 }
 
-fn playlist_of(
+pub(crate) fn playlist_of(
     playlist_id: Option<String>,
     header: Option<String>,
 ) -> Result<Option<(String, Option<String>)>, StepError> {
@@ -819,15 +819,15 @@ fn plan_all(work: &Work, handle: &Handle, request: &Request) -> Result<Planning,
 
 // ---- the playlist: the same API steps add-songs uses (read, one whole-list write, read back) ----------
 
-struct PlaylistPlan {
-    id: String,
-    name: String,
-    header: Option<String>,
-    at: usize,
-    hash: String,
+pub(crate) struct PlaylistPlan {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) header: Option<String>,
+    pub(crate) at: usize,
+    pub(crate) hash: String,
     /// The presentations (by name) that are not in the playlist yet.
-    to_add: Vec<String>,
-    place: String,
+    pub(crate) to_add: Vec<String>,
+    pub(crate) place: String,
 }
 
 fn item_name(item: &Value) -> &str {
@@ -838,7 +838,7 @@ fn item_kind(item: &Value) -> &str {
     item["type"].as_str().unwrap_or_default()
 }
 
-async fn plan_playlist(
+pub(crate) async fn plan_playlist(
     rt: &Arc<Runtime>,
     id: &str,
     header: Option<&str>,
@@ -974,7 +974,7 @@ fn backup_playlist(
 }
 
 /// Adds the presentations to the playlist the way adding songs does: one write of the whole list, then read back.
-async fn add_to_playlist(
+pub(crate) async fn add_to_playlist(
     rt: &Arc<Runtime>,
     plan: &PlaylistPlan,
     library: &str,
@@ -1049,7 +1049,7 @@ async fn add_to_playlist(
 
 // ---- the guards every import goes through ------------------------------------------------------------
 
-async fn guard(rt: &Arc<Runtime>, pp_running: bool) -> Result<(), StepError> {
+pub(crate) async fn guard(rt: &Arc<Runtime>, pp_running: bool) -> Result<(), StepError> {
     if rt
         .store
         .with_state(|s| s.timer.status == TimerStatus::Running)
@@ -1262,6 +1262,7 @@ pub(crate) async fn start(
     tool: &str,
     args: &Map<String, Value>,
     approved: &Preview,
+    proposal: &str,
 ) -> Result<StepOutcome, StepError> {
     let prepared = prepare_all(rt, tool, args).await?;
     if approved.content_digest != prepared.preview.content_digest {
@@ -1284,13 +1285,14 @@ pub(crate) async fn start(
     }
     let task_rt = rt.clone();
     let task_id = id.clone();
+    let gate = AgentGate::new(rt, proposal);
     tokio::spawn(async move {
         let mut release = Release {
             rt: task_rt.clone(),
             id: task_id.clone(),
             done: false,
         };
-        let state = run(&task_rt, &task_id, prepared).await;
+        let state = run(&task_rt, &task_id, prepared, gate).await;
         task_rt.versevision_agent.finish(&task_id, state);
         release.done = true;
     });
@@ -1302,7 +1304,7 @@ pub(crate) fn poll(rt: &Runtime, id: &str) -> JobPoll {
 }
 
 /// Does what the preview said: write the files with VerseVision's own apply, then the playlist.
-async fn run(rt: &Arc<Runtime>, id: &str, prepared: Prepared) -> JobState {
+async fn run(rt: &Arc<Runtime>, id: &str, prepared: Prepared, gate: AgentGate) -> JobState {
     let Prepared {
         planning, playlist, ..
     } = prepared;
@@ -1310,10 +1312,17 @@ async fn run(rt: &Arc<Runtime>, id: &str, prepared: Prepared) -> JobState {
     let names: Vec<String> = planning.items.iter().map(|i| i.name.clone()).collect();
     let agent = rt.clone();
     let job = id.to_string();
+    let gate_for_files = gate.clone();
     let written = with_work(rt, true, move |work, _| {
         let mut rows: Vec<Value> = Vec::new();
         let mut stopped: Option<String> = None;
         for item in &planning.items {
+            // Revoke MCP Access, or Allow MCP actions going off, ends the import at the next presentation.
+            if stopped.is_none() {
+                if let Err(why) = gate_for_files.check() {
+                    stopped = Some(why);
+                }
+            }
             if item.existing == Existing::Ours {
                 rows.push(json!({
                     "presentation": item.name, "status": "no change needed",
@@ -1385,6 +1394,12 @@ async fn run(rt: &Arc<Runtime>, id: &str, prepared: Prepared) -> JobState {
     }
     let mut result = json!({"imports": rows, "undo": UNDO});
     let mut ok = true;
+    if let Err(why) = gate.check() {
+        return JobState::Failed(json!({
+            "message": format!("{why} The presentations written so far stay in the library; the playlist was not changed."),
+            "imports": result["imports"], "undo": UNDO,
+        }));
+    }
     if let Some((plan, _)) = &playlist {
         rt.versevision_agent.progress(id, "Adding to the playlist.");
         let outcome = add_to_playlist(rt, plan, &library, &names).await;
@@ -1440,7 +1455,7 @@ pub(crate) async fn act(
             if !args.is_empty() {
                 return Err(ToolError::InvalidArguments);
             }
-            status(rt, &mut b).await?
+            status(rt, caller, &mut b).await?
         }
         IMPORTS => {
             #[derive(Deserialize)]
@@ -1515,7 +1530,25 @@ async fn imports(rt: &Arc<Runtime>, limit: usize, b: &mut Bounds) -> Answer {
     }))
 }
 
-async fn status(rt: &Arc<Runtime>, b: &mut Bounds) -> Answer {
+/// What importing pictures and videos can do here: a yes or no for the converter (never a path), the caps, and what this access has staged.
+fn media_status(rt: &Arc<Runtime>, caller: &Caller, ready: bool, b: &mut Bounds) -> Value {
+    let staged = crate::agent_uploads::upload_root(rt)
+        .map(|root| rt.agent_uploads.list(&root, caller.token_id))
+        .unwrap_or_default();
+    let now = chrono::Utc::now().timestamp();
+    json!({
+        "import_available": ready,
+        "video_converter_found": versevision_pp::mov::can_encode(),
+        "limits": crate::agent_uploads::limits(),
+        "upload_with": "PUT /api/v1/agent/uploads?name=<file name> (the whole file as the body) or upload_media_chunk; then import_media_to_propresenter inside propose_setup",
+        "staged": staged.iter().map(|s| json!({
+            "upload_id": s.id, "name": b.text(&s.name), "kind": s.kind.word(),
+            "bytes": s.bytes, "expires_in_minutes": ((s.expires - now).max(0) + 59) / 60,
+        })).collect::<Vec<_>>(),
+    })
+}
+
+async fn status(rt: &Arc<Runtime>, caller: &Caller, b: &mut Bounds) -> Answer {
     let installation = Installation::new(rt.clone());
     let facts = with_work(rt, false, move |work, _| {
         let service = match &work.bible {
@@ -1587,6 +1620,7 @@ async fn status(rt: &Arc<Runtime>, b: &mut Bounds) -> Answer {
         },
         "recent_imports": recent.iter().map(|r| b.text(r)).collect::<Vec<_>>(),
         "message": if to_do.is_empty() { "VerseVision is ready.".to_string() } else { format!("Set up first: {}", to_do.join(" ")) },
-        "steps": [IMPORT_VERSES, IMPORT_POINTS],
+        "steps": [IMPORT_VERSES, IMPORT_POINTS, crate::agent_versevision_media::IMPORT_MEDIA],
+        "media": media_status(rt, caller, template && library_ok, b),
     }))
 }

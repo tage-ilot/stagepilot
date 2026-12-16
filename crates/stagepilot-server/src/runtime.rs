@@ -77,6 +77,8 @@ pub struct Runtime {
     pub propresenter_add_songs: Arc<crate::propresenter_add_songs::AddSongsService>,
     /// What the AI tools need of VerseVision (`agent_versevision`): its folder, the one import at a time, the jobs.
     pub versevision_agent: Arc<crate::agent_versevision::VersevisionAgent>,
+    /// The staging area for pictures, videos and notes an AI sends for VerseVision (`agent_uploads`).
+    pub agent_uploads: Arc<crate::agent_uploads::AgentUploads>,
     /// Following Playback with the song's lyrics in ProPresenter: the switch, the bindings, the follower and its status.
     pub propresenter_follow: Arc<crate::propresenter_follow::FollowService>,
     /// The network scan for ProPresenter's API (`propresenter_scan`): one at a time, nothing saved.
@@ -461,6 +463,7 @@ impl Runtime {
                 add_songs_backup_dir,
             )),
             versevision_agent: Arc::new(crate::agent_versevision::VersevisionAgent::default()),
+            agent_uploads: Arc::new(crate::agent_uploads::AgentUploads::default()),
             propresenter_follow: Arc::new(crate::propresenter_follow::FollowService::new(
                 follow_bindings,
             )),

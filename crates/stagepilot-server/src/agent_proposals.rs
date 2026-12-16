@@ -175,6 +175,27 @@ pub(crate) async fn act(
             if !store.mcp_actions().map_err(unavailable)? {
                 return Ok(off_answer());
             }
+            // Pictures, videos and notes named in a media step must be files THIS access uploaded.
+            let named: Vec<(String, Map<String, Value>)> = args
+                .get("steps")
+                .and_then(Value::as_array)
+                .map(|rows| {
+                    rows.iter()
+                        .filter_map(|row| {
+                            Some((
+                                row.get("tool")?.as_str()?.to_string(),
+                                row.get("args")?.as_object()?.clone(),
+                            ))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let ids = crate::agent_versevision_media::ids_in(&named);
+            if !crate::agent_versevision_media::owns_all(rt, caller.token_id, ids).await {
+                return Err(ToolError::Rejected(
+                    crate::agent_versevision_media::NOT_YOURS.into(),
+                ));
+            }
             let steps = RuntimeSteps(rt.clone());
             match propose_with(
                 &store,

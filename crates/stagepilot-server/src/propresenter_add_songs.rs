@@ -376,7 +376,14 @@ pub(crate) struct AgentGate {
 }
 
 impl AgentGate {
-    fn check(&self) -> Result<(), String> {
+    pub(crate) fn new(rt: &Rt, run: &str) -> Self {
+        Self {
+            rt: rt.clone(),
+            run: run.to_string(),
+        }
+    }
+
+    pub(crate) fn check(&self) -> Result<(), String> {
         // Fail closed: if the agent store cannot be read, nothing more is added on an AI's behalf.
         let unavailable = || "Agent Access is unavailable.".to_string();
         let store = self.rt.agent.store().map_err(|_| unavailable())?;
