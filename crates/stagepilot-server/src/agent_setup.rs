@@ -4,7 +4,7 @@
 
 use crate::{
     agent_habits::Source,
-    agent_lengths,
+    agent_lengths, agent_lights,
     agent_tools::{library_configured, pp_configured, NO_LIBRARY, NO_PCO, NO_PP},
     agent_versevision, agent_versevision_media,
     app::{apply_settings, run_action},
@@ -46,6 +46,12 @@ pub const TOOLS: &[&str] = &[
     IMPORT_VERSES,
     IMPORT_POINTS,
     IMPORT_MEDIA,
+    agent_lights::UPDATE_CUE_MAP,
+    agent_lights::UPDATE_PADS,
+    agent_lights::UPDATE_SETTINGS,
+    agent_lights::RESTORE_CUE_MAP,
+    agent_lights::RESTORE_PADS,
+    agent_lights::RESTORE_SETTINGS,
 ];
 
 /// Warnings a step's check always carries and that are no news (the second only when the screen
@@ -459,6 +465,7 @@ impl SetupSteps for RuntimeSteps {
             }
             IMPORT_VERSES | IMPORT_POINTS => return agent_versevision::prepare(tool, args),
             IMPORT_MEDIA => return agent_versevision_media::prepare(args),
+            t if agent_lights::STEPS.contains(&t) => return agent_lights::prepare(t, args),
             _ => return err("That is not a setup step."),
         };
         Ok(value.as_object().cloned().unwrap_or_default())
@@ -495,6 +502,9 @@ impl SetupSteps for RuntimeSteps {
                     agent_versevision::preview(&self.0, tool, args).await
                 }
                 IMPORT_MEDIA => agent_versevision_media::preview(&self.0, args).await,
+                t if agent_lights::STEPS.contains(&t) => {
+                    agent_lights::dry_run(&self.0, t, args).await
+                }
                 _ => err("That is not a setup step."),
             }
         })
@@ -575,6 +585,9 @@ impl SetupSteps for RuntimeSteps {
                     agent_versevision::start(rt, tool, args, preview, run).await
                 }
                 IMPORT_MEDIA => agent_versevision_media::start(rt, args, preview, run).await,
+                t if agent_lights::STEPS.contains(&t) => {
+                    agent_lights::execute(rt, t, args, preview, run).await
+                }
                 _ => err("That is not a setup step."),
             }
         })
@@ -612,6 +625,7 @@ impl SetupSteps for RuntimeSteps {
             ADD_SONGS => propresenter_add_songs::AGENT_PLAN_CHANGED,
             UPDATE_LENGTHS => agent_lengths::CHANGED,
             IMPORT_VERSES | IMPORT_POINTS | IMPORT_MEDIA => agent_versevision::CHANGED,
+            t if agent_lights::STEPS.contains(&t) => agent_lights::CHANGED,
             _ => stagepilot_agent::proposals::STALE_MESSAGE,
         }
     }

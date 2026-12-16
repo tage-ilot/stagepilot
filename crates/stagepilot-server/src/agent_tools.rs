@@ -2,8 +2,8 @@
 //! settings objects, wire payloads, or diagnostic messages is an agent response type.
 
 use crate::{
-    agent_habits, agent_lengths, agent_proposals, agent_reads, agent_routines, agent_setup,
-    agent_uploads, agent_versevision,
+    agent_habits, agent_lengths, agent_lights, agent_proposals, agent_reads, agent_routines,
+    agent_setup, agent_uploads, agent_versevision,
     app::backend_healthy,
     pco_routes::picker_plugin,
     propresenter_add_songs::{find_titles, read_playlists},
@@ -46,6 +46,7 @@ macro_rules! tools {
                 find.input_schema = json!({"type":"object","additionalProperties":false,"required":["titles"],"properties":{"titles":{"type":"array","minItems":1,"maxItems":25,"items":{"type":"string","maxLength":120}}}});
                 tools.push(find);
                 tools.extend(agent_reads::specs());
+                tools.extend(agent_lights::specs());
                 tools.extend(agent_versevision::specs());
                 tools.extend(agent_uploads::specs());
                 tools.extend(agent_proposals::specs());
@@ -79,6 +80,8 @@ macro_rules! tools {
                     })
                 } else if agent_reads::NAMES.contains(&name) {
                     Box::pin(agent_reads::act(&self.0, caller, name, args))
+                } else if agent_lights::NAMES.contains(&name) {
+                    Box::pin(agent_lights::act(&self.0, caller, name, args))
                 } else if agent_uploads::NAMES.contains(&name) {
                     Box::pin(agent_uploads::act(&self.0, caller, name, args))
                 } else if agent_versevision::NAMES.contains(&name) {
@@ -534,8 +537,16 @@ async fn list_capabilities(rt: &Runtime, b: &mut Bounds) -> Answer {
                     agent_uploads::DELETE_UPLOAD,
                 ],
             ),
+            // The saved cues, pads and note settings are data: an AI may read and edit them whether or not Lighting is
+            // connected. It can never fire, test, record, release or change the connection (see agent_lights).
             Capability::new("lights", lights, lights_connected, NO_LIGHTS)
-                .reads(&["get_lights_status"]),
+                .reads(&[
+                    "get_lights_status",
+                    agent_lights::GET_CUE_MAP,
+                    agent_lights::GET_PADS,
+                    agent_lights::GET_SETTINGS,
+                ])
+                .proposes(scope, &agent_lights::STEPS),
             Capability::new("lightkey", lightkey, lightkey_online, NO_LIGHTS)
                 .reads(&["get_lights_status"]),
             Capability::new("midi", midi_configured(rt), midi_connected, NO_MIDI)
