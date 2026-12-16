@@ -31,6 +31,8 @@ pub const API_VERSION: &str = "2018-11-01";
 pub const SERVICE_TYPES_PATH: &str = "services/v2/service_types";
 pub const MAX_PAGE_SIZE: usize = 100;
 pub const MAX_PAGES: usize = 100;
+/// One detail answer is never larger than this many bytes (the AI tools read, they do not mirror).
+const DETAIL_BODY_CAP: usize = 2 * 1024 * 1024;
 /// Where and why a 200 collection response was rejected, with no response value in it: the JSON
 /// path (for example `data[3].attributes.title`) and a fixed reason word.
 pub(crate) fn describe_rejection<T>(bytes: &[u8]) -> (String, &'static str)
@@ -137,6 +139,36 @@ pub trait PcoApi: Send + Sync {
         expected_length: Option<i64>,
         write_allowed: &(dyn Fn() -> bool + Send + Sync),
     ) -> Result<ItemResource, PcoError>;
+
+    /// The whole plan for an AI to read: times, items with their song, arrangement and notes, and
+    /// the plan notes. Read-only; a client that cannot do this says so.
+    async fn read_plan_details(
+        &self,
+        _service_type_id: &str,
+        _plan_id: &str,
+    ) -> Result<crate::details::PlanDetails, PcoError> {
+        Err(PcoError::Unexpected(
+            "This Planning Center client cannot read plan details.".into(),
+        ))
+    }
+
+    /// The people scheduled on a plan: names, positions and status only.
+    async fn read_plan_team(
+        &self,
+        _service_type_id: &str,
+        _plan_id: &str,
+    ) -> Result<crate::details::TeamRead, PcoError> {
+        Err(PcoError::Unexpected(
+            "This Planning Center client cannot read a plan's team.".into(),
+        ))
+    }
+
+    /// A song with its arrangements and attachment names.
+    async fn read_song(&self, _song_id: &str) -> Result<crate::details::SongDetails, PcoError> {
+        Err(PcoError::Unexpected(
+            "This Planning Center client cannot read songs.".into(),
+        ))
+    }
 
     async fn close(&self);
 }
@@ -440,6 +472,248 @@ impl PcoClient {
         }
         // Both attempts either returned or continued past the single retry.
         Err(PcoError::Unexpected("unreachable".into()))
+    }
+
+    // ---- read-only detail reads (AI tools) -----------------------------------------------------
+
+    /// One GET, JSON, at most `DETAIL_BODY_CAP` bytes. Errors never carry a body, URL or header.
+    async fn read_value(&self, url: Url) -> Result<serde_json::Value, PcoError> {
+        let mut response = self
+            .send_authorized(reqwest::Method::GET, url, None)
+            .await
+            .map_err(|failure| {
+                failure.into_pco("Planning Center did not respond before the request timeout.")
+            })?;
+        match response.status().as_u16() {
+            401 => {
+                return Err(PcoError::Authentication(
+                    "Planning Center rejected the configured application ID or secret.".into(),
+                ))
+            }
+            403 => {
+                return Err(PcoError::Permission(
+                    "The Planning Center user cannot access the requested Services resource."
+                        .into(),
+                ))
+            }
+            429 => {
+                return Err(PcoError::RateLimit {
+                    retry_after_seconds: parse_retry_after(response.headers().get("retry-after")),
+                })
+            }
+            s if !(200..300).contains(&s) => return Err(PcoError::Api { status: s }),
+            _ => {}
+        }
+        let invalid = || PcoError::response("Planning Center returned an invalid response.");
+        if response
+            .content_length()
+            .is_some_and(|n| n > DETAIL_BODY_CAP as u64)
+        {
+            return Err(invalid());
+        }
+        let mut body: Vec<u8> = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|error| {
+            if error.is_timeout() {
+                PcoError::Timeout(
+                    "Planning Center did not respond before the request timeout.".into(),
+                )
+            } else {
+                invalid()
+            }
+        })? {
+            if body.len() + chunk.len() > DETAIL_BODY_CAP {
+                return Err(invalid());
+            }
+            body.extend_from_slice(&chunk);
+        }
+        serde_json::from_slice(&body).map_err(|_| invalid())
+    }
+
+    /// Up to `cap` records of a collection (and what was included with them), following Planning
+    /// Center's own next-page links on the same origin, at most `MAX_READ_PAGES` pages.
+    async fn read_pages(
+        &self,
+        path: &str,
+        params: Vec<(&'static str, String)>,
+        cap: usize,
+    ) -> Result<(Vec<serde_json::Value>, Vec<serde_json::Value>, bool), PcoError> {
+        let mut first = params;
+        first.push(("per_page", MAX_PAGE_SIZE.min(cap + 1).to_string()));
+        let mut url = with_params(&self.join(path)?, Some(&first));
+        let mut data: Vec<serde_json::Value> = Vec::new();
+        let mut included: Vec<serde_json::Value> = Vec::new();
+        for _ in 0..crate::details::MAX_READ_PAGES {
+            let document = self.read_value(url.clone()).await?;
+            let page = document
+                .get("data")
+                .and_then(serde_json::Value::as_array)
+                .ok_or_else(|| {
+                    PcoError::response("Planning Center returned an invalid response.")
+                })?;
+            data.extend(page.iter().cloned());
+            if let Some(more) = document
+                .get("included")
+                .and_then(serde_json::Value::as_array)
+            {
+                included.extend(more.iter().cloned());
+            }
+            let next = document
+                .pointer("/links/next")
+                .and_then(serde_json::Value::as_str)
+                .filter(|link| !link.is_empty())
+                .map(str::to_string);
+            if data.len() > cap {
+                data.truncate(cap);
+                return Ok((data, included, true));
+            }
+            match next {
+                Some(link) => url = self.validated_next_url(&link)?,
+                None => return Ok((data, included, false)),
+            }
+        }
+        // Pages ran out before the list did.
+        Ok((data, included, true))
+    }
+
+    async fn plan_details_read(
+        &self,
+        service_type_id: &str,
+        plan_id: &str,
+    ) -> Result<crate::details::PlanDetails, PcoError> {
+        use crate::details::*;
+        Self::validate_identifier(service_type_id, "service type")?;
+        Self::validate_identifier(plan_id, "plan")?;
+        let base = format!("services/v2/service_types/{service_type_id}/plans/{plan_id}");
+        let document = self.read_value(self.join(&base)?).await?;
+        let plan = document
+            .get("data")
+            .and_then(parse_overview)
+            .ok_or_else(|| {
+                PcoError::response("Planning Center returned an invalid plan response.")
+            })?;
+        let (items, included, items_more) = self
+            .read_pages(
+                &format!("{base}/items"),
+                vec![("include", "song,arrangement,item_notes".to_string())],
+                MAX_ITEMS,
+            )
+            .await?;
+        let mut truncated = items_more;
+        let mut unavailable = Vec::new();
+        let times = match self
+            .read_pages(
+                &format!("{base}/plan_times"),
+                vec![("order", "starts_at".to_string())],
+                MAX_TIMES,
+            )
+            .await
+        {
+            Ok((data, _, more)) => {
+                truncated |= more;
+                parse_times(&data)
+            }
+            Err(error) if hidden(&error) => {
+                unavailable.push("times");
+                Vec::new()
+            }
+            Err(error) => return Err(error),
+        };
+        let notes = match self
+            .read_pages(&format!("{base}/notes"), Vec::new(), MAX_PLAN_NOTES)
+            .await
+        {
+            Ok((data, _, more)) => {
+                truncated |= more;
+                parse_plan_notes(&data)
+            }
+            Err(error) if hidden(&error) => {
+                unavailable.push("notes");
+                Vec::new()
+            }
+            Err(error) => return Err(error),
+        };
+        Ok(PlanDetails {
+            plan,
+            times,
+            items: parse_items(&items, &included),
+            notes,
+            truncated,
+            unavailable,
+        })
+    }
+
+    async fn plan_team_read(
+        &self,
+        service_type_id: &str,
+        plan_id: &str,
+    ) -> Result<crate::details::TeamRead, PcoError> {
+        use crate::details::*;
+        Self::validate_identifier(service_type_id, "service type")?;
+        Self::validate_identifier(plan_id, "plan")?;
+        let (data, included, more) = self
+            .read_pages(
+                &format!(
+                    "services/v2/service_types/{service_type_id}/plans/{plan_id}/team_members"
+                ),
+                vec![("include", "team".to_string())],
+                MAX_TEAM,
+            )
+            .await?;
+        Ok(TeamRead {
+            members: parse_team(&data, &included),
+            truncated: more,
+        })
+    }
+
+    async fn song_read(&self, song_id: &str) -> Result<crate::details::SongDetails, PcoError> {
+        use crate::details::*;
+        Self::validate_identifier(song_id, "song")?;
+        let base = format!("services/v2/songs/{song_id}");
+        let document = self.read_value(self.join(&base)?).await?;
+        let song = document.get("data").and_then(parse_song).ok_or_else(|| {
+            PcoError::response("Planning Center returned an invalid song response.")
+        })?;
+        let mut truncated = false;
+        let mut unavailable = Vec::new();
+        let arrangements = match self
+            .read_pages(
+                &format!("{base}/arrangements"),
+                Vec::new(),
+                MAX_ARRANGEMENTS,
+            )
+            .await
+        {
+            Ok((data, _, more)) => {
+                truncated |= more;
+                parse_arrangements(&data)
+            }
+            Err(error) if hidden(&error) => {
+                unavailable.push("arrangements");
+                Vec::new()
+            }
+            Err(error) => return Err(error),
+        };
+        let attachments = match self
+            .read_pages(&format!("{base}/attachments"), Vec::new(), MAX_ATTACHMENTS)
+            .await
+        {
+            Ok((data, _, more)) => {
+                truncated |= more;
+                parse_attachments(&data)
+            }
+            Err(error) if hidden(&error) => {
+                unavailable.push("attachments");
+                Vec::new()
+            }
+            Err(error) => return Err(error),
+        };
+        Ok(SongDetails {
+            song,
+            arrangements,
+            attachments,
+            truncated,
+            unavailable,
+        })
     }
 
     // ---- collections -----------------------------------------------------------------------------
@@ -1020,7 +1294,35 @@ impl PcoApi for PcoClient {
         .await
     }
 
+    async fn read_plan_details(
+        &self,
+        service_type_id: &str,
+        plan_id: &str,
+    ) -> Result<crate::details::PlanDetails, PcoError> {
+        self.plan_details_read(service_type_id, plan_id).await
+    }
+
+    async fn read_plan_team(
+        &self,
+        service_type_id: &str,
+        plan_id: &str,
+    ) -> Result<crate::details::TeamRead, PcoError> {
+        self.plan_team_read(service_type_id, plan_id).await
+    }
+
+    async fn read_song(&self, song_id: &str) -> Result<crate::details::SongDetails, PcoError> {
+        self.song_read(song_id).await
+    }
+
     async fn close(&self) {}
+}
+
+/// A part Planning Center will not show to this connection (no permission, or not there).
+fn hidden(error: &PcoError) -> bool {
+    matches!(
+        error,
+        PcoError::Permission(_) | PcoError::Api { status: 404 }
+    )
 }
 
 // ---- helpers (module level so tests can reach them) --------------------------------------------------
