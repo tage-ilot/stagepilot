@@ -59,6 +59,7 @@ fn lib_song(
         key_changed_at: None,
         has_waveform: false,
         bpm: Some(70.0),
+        metadata: Default::default(),
         scan_length_s: None,
         countdown_length_s: None,
         length_source: None,
@@ -100,6 +101,7 @@ fn lib_plan(songs: Vec<LibrarySong>) -> LibraryPlan {
                 plan_key: None,
                 status: PlanMatch::Matched,
                 confidence: None,
+                matched_by_planning_center_id: false,
                 library: Some(song),
                 candidate: None,
                 pair_choices: vec![],
@@ -1639,7 +1641,15 @@ async fn agent_add_songs_approves_the_worship_section_and_reports_each_song() {
         .as_str()
         .unwrap()
         .contains("Worship"));
-    assert_eq!(made["steps"][0]["changes"].as_array().unwrap().len(), 3);
+    // One line per song, then the song information each copy will carry (AG-19c).
+    let changes = made["steps"][0]["changes"].as_array().unwrap();
+    assert!(changes.len() > 3, "{changes:?}");
+    assert!(changes[..3]
+        .iter()
+        .all(|c| !c.as_str().unwrap().contains("song information")));
+    assert!(changes[3..]
+        .iter()
+        .all(|c| c.as_str().unwrap().contains("song information")));
     assert!(made["steps"][0]["warnings"]
         .to_string()
         .contains("45 seconds"));
@@ -2090,4 +2100,168 @@ async fn a_saved_add_songs_routine_adds_that_weeks_songs_at_once_only_while_both
         }),
         "{warnings:?}"
     );
+}
+
+// ---- AG-17: an AI reads the Songs library's file names and one playlist's items ----------------------------------------
+
+#[tokio::test]
+async fn an_ai_reads_the_songs_library_names_and_a_playlists_items_and_changes_nothing() {
+    let w = world(Loading::Immediately).await;
+    let (_, reader) = agent::token(&w.app, &w.rt, "read").await;
+    let (code, library) = agent::tool(
+        &w.app,
+        &reader,
+        "list_propresenter_library_songs",
+        json!({}),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{library}");
+    assert_eq!(library["available"], true, "{library}");
+    let files: Vec<&str> = library["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f.as_str().unwrap())
+        .collect();
+    assert_eq!(
+        files,
+        [
+            "Songs / Alpha.pro",
+            "Songs / Beta.pro",
+            "Songs / Echo (Live).pro",
+            "Songs / Echo (Studio).pro"
+        ],
+        "names only, sorted"
+    );
+    assert_eq!(library["more_not_shown"], 0);
+    // Narrowed, case-insensitively; and a page can start later.
+    let (_, echo) = agent::tool(
+        &w.app,
+        &reader,
+        "list_propresenter_library_songs",
+        json!({"contains": "ECHO"}),
+    )
+    .await;
+    assert_eq!(echo["matching"], 2, "{echo}");
+    let (_, later) = agent::tool(
+        &w.app,
+        &reader,
+        "list_propresenter_library_songs",
+        json!({"offset": 3}),
+    )
+    .await;
+    assert_eq!(
+        later["files"],
+        json!(["Songs / Echo (Studio).pro"]),
+        "{later}"
+    );
+    // The playlist's items, in order, with only a kind and a name.
+    let (code, items) = agent::tool(
+        &w.app,
+        &reader,
+        "get_propresenter_playlist_items",
+        json!({"playlist_id": w.playlist}),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{items}");
+    let rows: Vec<(String, String)> = items["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            (
+                i["kind"].as_str().unwrap().into(),
+                i["name"].as_str().unwrap().into(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("header", "Welcome"),
+            ("song", "Alpha"),
+            ("header", "Worship"),
+            ("header", "Message")
+        ]
+        .map(|(k, n)| (k.to_string(), n.to_string()))
+    );
+    assert!(
+        !items.to_string().contains("uuid"),
+        "no ProPresenter ids beyond the playlist's own: {items}"
+    );
+    // Nothing was written anywhere.
+    assert!(w.api.puts().is_empty());
+    // A playlist ProPresenter does not list, and bad input, are refused with a reason.
+    for args in [
+        json!({"playlist_id": "made-up-id"}),
+        json!({}),
+        json!({"playlist_id": ""}),
+        json!({"playlist_id": w.playlist, "x": 1}),
+    ] {
+        let (code, body) = agent::tool(
+            &w.app,
+            &reader,
+            "get_propresenter_playlist_items",
+            args.clone(),
+        )
+        .await;
+        assert!(code.is_client_error(), "{args}: {body}");
+    }
+    let (code, _) = agent::tool(
+        &w.app,
+        &reader,
+        "list_propresenter_library_songs",
+        json!({"offset": -1}),
+    )
+    .await;
+    assert!(code.is_client_error());
+    // Both are reads: they are on the read scope and are not steps.
+    let (_, caps) = agent::tool(&w.app, &reader, "list_capabilities", json!({})).await;
+    assert!(
+        caps.to_string().contains("list_propresenter_library_songs"),
+        "{caps}"
+    );
+}
+
+#[tokio::test]
+async fn the_library_list_and_the_playlist_items_are_capped_and_say_how_many_more_are_not_shown() {
+    let w = world(Loading::Immediately).await;
+    let mut host = FakeHost::new();
+    for n in 0..130 {
+        host = host.with_file(
+            "Songs",
+            &format!("Song {n:03}.pro"),
+            &song_file("Alpha", 1001, 0xA1000000),
+        );
+    }
+    w.rt.propresenter_link
+        .set_local_host_for_test(Arc::new(host));
+    let long = w.api.add_playlist(
+        "Long",
+        None,
+        (0..160)
+            .map(|n| FakeApi::header_item(&format!("H{n}"), 0.1))
+            .collect(),
+    );
+    let (_, reader) = agent::token(&w.app, &w.rt, "read").await;
+    let (_, library) = agent::tool(
+        &w.app,
+        &reader,
+        "list_propresenter_library_songs",
+        json!({}),
+    )
+    .await;
+    assert_eq!(library["files"].as_array().unwrap().len(), 100, "{library}");
+    assert_eq!(library["more_not_shown"], 30, "{library}");
+    assert_eq!(library["truncated"], true);
+    let (_, items) = agent::tool(
+        &w.app,
+        &reader,
+        "get_propresenter_playlist_items",
+        json!({"playlist_id": long}),
+    )
+    .await;
+    assert_eq!(items["items"].as_array().unwrap().len(), 150, "{items}");
+    assert_eq!(items["more_not_shown"], 10, "{items}");
+    assert_eq!(items["item_count"], 160);
 }

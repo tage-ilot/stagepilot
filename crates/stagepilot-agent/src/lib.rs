@@ -1,5 +1,6 @@
 //! Transport-independent StagePilot Agent Access.
 
+pub mod connection_snapshots;
 pub mod engine;
 pub mod habits;
 pub mod journal;

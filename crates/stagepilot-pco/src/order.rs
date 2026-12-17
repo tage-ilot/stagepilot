@@ -224,6 +224,10 @@ pub struct OrderRecord {
     /// The AI request that made it, when one did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proposal_id: Option<String>,
+    /// Item fields an AI request wrote (description line, note line, key), with what each one held before. Empty for
+    /// an order record. A record holds order OR fields, never both (`order` and `before`/`after` are empty here).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<crate::item_fields::FieldUndo>,
 }
 
 /// Where the records live. The server keeps them in a small file beside the settings.
@@ -309,12 +313,12 @@ struct Held {
 }
 
 pub struct OrderService {
-    state: StateStore,
-    factory: PcoClientFactory,
-    effective: Arc<dyn Fn() -> PcoSettings + Send + Sync>,
+    pub(crate) state: StateStore,
+    pub(crate) factory: PcoClientFactory,
+    pub(crate) effective: Arc<dyn Fn() -> PcoSettings + Send + Sync>,
     pub is_playing: Arc<dyn Fn() -> bool + Send + Sync>,
-    records: Arc<dyn OrderRecords>,
-    lock: tokio::sync::Mutex<()>,
+    pub(crate) records: Arc<dyn OrderRecords>,
+    pub(crate) lock: tokio::sync::Mutex<()>,
     held: Mutex<Option<Held>>,
 }
 
@@ -323,7 +327,7 @@ fn sha(text: &str) -> String {
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn explain(error: &PcoError) -> String {
+pub(crate) fn explain(error: &PcoError) -> String {
     match error {
         PcoError::Permission(_) | PcoError::Authentication(_) | PcoError::Api { status: 401 | 403 } => {
             DENIED_MESSAGE.into()
@@ -344,7 +348,7 @@ fn explain(error: &PcoError) -> String {
 }
 
 /// A refusal Planning Center made on purpose: nothing was written.
-fn definite(error: &PcoError) -> bool {
+pub(crate) fn definite(error: &PcoError) -> bool {
     matches!(
         error,
         PcoError::Permission(_)
@@ -373,11 +377,11 @@ impl OrderService {
         }
     }
 
-    fn client(&self) -> Result<Arc<dyn PcoApi>, PcoError> {
+    pub(crate) fn client(&self) -> Result<Arc<dyn PcoApi>, PcoError> {
         (self.factory)(&(self.effective)())
     }
 
-    fn connected(&self) -> Result<(), OrderError> {
+    pub(crate) fn connected(&self) -> Result<(), OrderError> {
         if self.state.snapshot().planning_center_status != ConnectionStatus::Connected {
             return value(NOT_CONNECTED);
         }
@@ -388,7 +392,7 @@ impl OrderService {
         self.records.load()
     }
 
-    fn save_records(&self, records: Vec<OrderRecord>) -> Result<(), OrderError> {
+    pub(crate) fn save_records(&self, records: Vec<OrderRecord>) -> Result<(), OrderError> {
         let mut records = records;
         if records.len() > MAX_RECORDS {
             records.drain(..records.len() - MAX_RECORDS);
@@ -490,6 +494,7 @@ impl OrderService {
             written_at: Utc::now(),
             pending: true,
             proposal_id: proposal_id.map(str::to_string),
+            fields: vec![],
         };
         records.push(record.clone());
         self.save_records(records)?;
@@ -563,7 +568,7 @@ impl OrderService {
         })
     }
 
-    fn forget(&self, record: &OrderRecord) {
+    pub(crate) fn forget(&self, record: &OrderRecord) {
         let kept: Vec<OrderRecord> = self
             .records
             .load()
@@ -887,9 +892,19 @@ impl OrderService {
     }
 
     /// The record an AI request made, for its restore step.
+    /// The item-field record an AI request made (notes line, key), for its restore step.
+    pub fn field_record_for(&self, proposal_id: &str) -> Option<OrderRecord> {
+        self.records
+            .load()
+            .into_iter()
+            .rev()
+            .find(|r| r.proposal_id.as_deref() == Some(proposal_id) && !r.fields.is_empty())
+    }
+
     pub fn record_for(&self, proposal_id: &str, target: Option<&Target>) -> Option<OrderRecord> {
         self.records.load().into_iter().rev().find(|r| {
             r.proposal_id.as_deref() == Some(proposal_id)
+                && r.fields.is_empty()
                 && target.is_none_or(|t| {
                     r.service_type_id == t.service_type_id && r.plan_id == t.plan_id
                 })

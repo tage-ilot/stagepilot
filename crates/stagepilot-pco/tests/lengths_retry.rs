@@ -17,8 +17,9 @@ use stagepilot_core::state::{ApplicationState, ConnectionStatus, ServicePlan, So
 use stagepilot_core::state_service::StateService;
 use stagepilot_core::store::StateStore;
 use stagepilot_pco::client::default_factory;
-use stagepilot_pco::lengths::{LengthService, ReloadOutcome};
+use stagepilot_pco::lengths::{LengthError, LengthService, ReloadOutcome};
 use stagepilot_pco::models::PcoSettings;
+use stagepilot_pco::order::Target;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -335,4 +336,154 @@ async fn conflict_after_second_preview_preserves_original_undo() {
     let record = rig.settings.snapshot().planning_center_length_undo[0].clone();
     assert_eq!((record.old_length, record.new_length), (100, 101));
     assert_eq!(rig.remote("0"), 999);
+}
+
+// ---- AG-17: a restore an AI's request starts can be stopped before every write ----------------------------------------
+
+#[tokio::test]
+async fn a_guarded_restore_writes_nothing_when_refused() {
+    let rig = Rig::new(None, 1).await;
+    rig.fresh_update(110).await;
+    assert_eq!(rig.remote("0"), 110);
+    let before = rig.patches();
+    let result = rig
+        .service
+        .restore_guarded(
+            &target(),
+            &rig.service.restore_candidates(&target()),
+            async { Ok(()) },
+            Arc::new(|| false),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rig.patches(), before, "a refused restore sends no write");
+    assert_eq!(rig.remote("0"), 110);
+    assert!(rig.service.undo_available(), "the restore point is kept");
+    assert_ne!(result.status, stagepilot_pco::lengths::RunStatus::Done);
+    // The same restore, now allowed, puts the old length back and clears the record.
+    let result = rig
+        .service
+        .restore_guarded(
+            &target(),
+            &rig.service.restore_candidates(&target()),
+            async { Ok(()) },
+            Arc::new(|| true),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rig.remote("0"), 100);
+    assert!(!rig.service.undo_available());
+    assert_eq!(result.status, stagepilot_pco::lengths::RunStatus::Done);
+}
+
+#[tokio::test]
+async fn a_guarded_restore_leaves_a_length_someone_changed_since_and_says_so() {
+    let rig = Rig::new(None, 1).await;
+    rig.fresh_update(110).await;
+    rig.set_remote("0", 125);
+    let result = rig
+        .service
+        .restore_guarded(
+            &target(),
+            &rig.service.restore_candidates(&target()),
+            async { Ok(()) },
+            Arc::new(|| true),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rig.remote("0"), 125, "the newer edit is never overwritten");
+    assert!(
+        result
+            .items
+            .iter()
+            .any(|i| i.status == stagepilot_pco::lengths::ItemStatus::Skipped
+                && i.reason
+                    .as_deref()
+                    .is_some_and(|r| r.contains("Someone changed"))),
+        "{:?}",
+        result.items
+    );
+}
+
+fn target() -> Target {
+    Target {
+        service_type_id: "type".into(),
+        plan_id: "plan".into(),
+    }
+}
+
+#[tokio::test]
+async fn guarded_restore_revalidates_and_rereads_candidates_after_acquiring_the_lock() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let rig = Rig::new(None, 1).await;
+    rig.fresh_update(110).await;
+    let target = target();
+    let expected = rig.service.restore_candidates(&target);
+    let before = rig.patches();
+    let release = tokio::sync::Notify::new();
+    let mut holding = std::pin::pin!(rig.service.restore_guarded(
+        &target,
+        &expected,
+        async {
+            release.notified().await;
+            Err(LengthError::Value("The target changed.".into()))
+        },
+        Arc::new(|| true)
+    ));
+    assert!(futures_util::poll!(&mut holding).is_pending());
+
+    let validated = AtomicBool::new(false);
+    let mut queued = std::pin::pin!(rig.service.restore_guarded(
+        &target,
+        &expected,
+        async {
+            validated.store(true, Ordering::SeqCst);
+            Ok(())
+        },
+        Arc::new(|| true)
+    ));
+    assert!(futures_util::poll!(&mut queued).is_pending());
+    assert!(!validated.load(Ordering::SeqCst));
+    let mut settings = rig.settings.snapshot();
+    settings.planning_center_length_undo[0].old_length = 95;
+    rig.settings.save(settings).unwrap();
+
+    release.notify_one();
+    assert!(matches!(holding.await, Err(LengthError::Value(m)) if m == "The target changed."));
+    assert!(
+        matches!(queued.await, Err(LengthError::Value(m)) if m.contains("saved restore points changed"))
+    );
+    assert!(validated.load(Ordering::SeqCst));
+    assert_eq!(rig.patches(), before);
+    assert_eq!(rig.remote("0"), 110);
+    assert_eq!(rig.service.restore_candidates(&target)[0].old_length, 95);
+}
+
+#[tokio::test]
+async fn a_guarded_restore_stops_before_the_next_write_and_keeps_its_restore_point() {
+    let rig = Rig::new(None, 2).await;
+    rig.update(&rig.plan, &[Some(110.), Some(120.)]).await;
+    let target = target();
+    let expected = rig.service.restore_candidates(&target);
+    let remote = rig.remote.clone();
+    let before = rig.patches();
+    let result = rig
+        .service
+        .restore_guarded(
+            &target,
+            &expected,
+            async { Ok(()) },
+            Arc::new(move || remote.lock().unwrap()["0"] == 110),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.status, stagepilot_pco::lengths::RunStatus::Partial);
+    assert_eq!(rig.patches(), before + 1);
+    assert_eq!(rig.remote("0"), 100);
+    assert_eq!(rig.remote("1"), 120);
+    assert_eq!(
+        rig.service.restore_candidates(&target),
+        vec![expected[1].clone()]
+    );
 }

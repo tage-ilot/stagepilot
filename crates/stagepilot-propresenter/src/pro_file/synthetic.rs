@@ -18,6 +18,23 @@ pub struct SyntheticSong {
     key: Option<(KeyScale, String)>,
     seed: u32,
     unknown: bool,
+    notes: Option<String>,
+    ccli: Option<SyntheticCcli>,
+    user_key_only: bool,
+}
+
+/// What a made-up song's `ccli` record holds (`display` and the artwork are there so a test can see them survive a copy).
+#[derive(Debug, Clone, Default)]
+pub struct SyntheticCcli {
+    pub author: Option<String>,
+    pub artist_credits: Option<String>,
+    pub song_title: Option<String>,
+    pub publisher: Option<String>,
+    pub copyright_year: Option<u32>,
+    pub song_number: Option<u32>,
+    pub display: bool,
+    pub album: Option<String>,
+    pub artwork: bool,
 }
 
 /// `8-4-4-4-12` uuid text made from two numbers.
@@ -37,6 +54,9 @@ impl SyntheticSong {
             key: None,
             seed: 0xA000_0000,
             unknown: true,
+            notes: None,
+            ccli: None,
+            user_key_only: false,
         }
     }
 
@@ -108,6 +128,27 @@ impl SyntheticSong {
         self
     }
 
+    /// The song's `notes` (field 7).
+    #[must_use]
+    pub fn notes(mut self, notes: &str) -> Self {
+        self.notes = Some(notes.to_string());
+        self
+    }
+
+    /// The song's `ccli` record (field 14).
+    #[must_use]
+    pub fn ccli(mut self, ccli: SyntheticCcli) -> Self {
+        self.ccli = Some(ccli);
+        self
+    }
+
+    /// The key is written as the user's key only (`music.user`, 2 and 4): `music.original` stays blank.
+    #[must_use]
+    pub fn user_key_only(mut self) -> Self {
+        self.user_key_only = true;
+        self
+    }
+
     /// No unknown fields (the default has some, at the top and inside a group).
     #[must_use]
     pub fn without_unknown_fields(mut self) -> Self {
@@ -138,6 +179,9 @@ impl SyntheticSong {
         out.extend(len_record(4, &varint_record(1, 1_600_000_000)));
         out.extend(len_record(5, &varint_record(1, 1_600_000_001)));
         out.extend(len_record(6, b"a category"));
+        if let Some(notes) = &self.notes {
+            out.extend(len_record(7, notes.as_bytes()));
+        }
         if let Some(i) = self.selected {
             out.extend(len_record(10, &uuid_message(&self.arrangement_uuid(i))));
         }
@@ -189,6 +233,34 @@ impl SyntheticSong {
         for cue in cues {
             out.extend(cue);
         }
+        if let Some(c) = &self.ccli {
+            let mut record = Vec::new();
+            let mut text = |n: u32, v: &Option<String>| {
+                if let Some(v) = v {
+                    record.extend(len_record(n, v.as_bytes()));
+                }
+            };
+            text(1, &c.author);
+            text(2, &c.artist_credits);
+            text(3, &c.song_title);
+            text(4, &c.publisher);
+            if let Some(year) = c.copyright_year {
+                record.extend(varint_record(5, u64::from(year)));
+            }
+            if let Some(number) = c.song_number {
+                record.extend(varint_record(6, u64::from(number)));
+            }
+            if c.display {
+                record.extend(varint_record(7, 1));
+            }
+            if let Some(album) = &c.album {
+                record.extend(len_record(8, album.as_bytes()));
+            }
+            if c.artwork {
+                record.extend(len_record(9, &[0x89, b'P', b'N', b'G', 0, 1, 2]));
+            }
+            out.extend(len_record(14, &record));
+        }
         if let Some(id) = self.multitracks {
             let mut record = varint_record(1, id);
             record.extend(len_record(2, b"customer"));
@@ -196,8 +268,13 @@ impl SyntheticSong {
             out.extend(len_record(21, &record));
         }
         if let Some((scale, text)) = &self.key {
-            let mut music = len_record(1, text.as_bytes());
-            music.extend(len_record(3, &scale.to_message()));
+            let mut music = Vec::new();
+            if !self.user_key_only {
+                music.extend(len_record(1, text.as_bytes()));
+                music.extend(len_record(3, &scale.to_message()));
+            } else {
+                music.extend(len_record(2, text.as_bytes()));
+            }
             music.extend(len_record(4, &scale.to_message()));
             out.extend(len_record(23, &music));
         }

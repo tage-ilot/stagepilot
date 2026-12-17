@@ -179,6 +179,73 @@ pub trait PcoApi: Send + Sync {
         ))
     }
 
+    /// Every item of one plan with the fields the item fill looks at (description, key, arrangement, item notes).
+    /// Read-only.
+    async fn read_item_fields(
+        &self,
+        _service_type_id: &str,
+        _plan_id: &str,
+    ) -> Result<Vec<crate::item_fields::ItemFields>, PcoError> {
+        Err(PcoError::Unexpected(
+            "This Planning Center client cannot read a plan's item fields.".into(),
+        ))
+    }
+
+    /// The service type's existing item note categories. Read-only; StagePilot never creates one.
+    async fn list_item_note_categories(
+        &self,
+        _service_type_id: &str,
+    ) -> Result<Vec<crate::item_fields::NoteCategory>, PcoError> {
+        Err(PcoError::Unexpected(
+            "This Planning Center client cannot read item note categories.".into(),
+        ))
+    }
+
+    /// `PATCH .../items/{item_id}` with the item's description or key. Never a title, length, song or anything else.
+    /// `write_allowed` is asked before every request.
+    async fn patch_plan_item(
+        &self,
+        _service_type_id: &str,
+        _plan_id: &str,
+        _item_id: &str,
+        _patch: &crate::item_fields::ItemPatch,
+        _write_allowed: &(dyn Fn() -> Result<(), String> + Send + Sync),
+    ) -> Result<(), PcoError> {
+        Err(PcoError::Unexpected(
+            "This Planning Center client cannot change an item.".into(),
+        ))
+    }
+
+    /// `POST .../items/{item_id}/item_notes` in an existing category. Returns the new note's id.
+    async fn create_item_note(
+        &self,
+        _service_type_id: &str,
+        _plan_id: &str,
+        _item_id: &str,
+        _category_id: &str,
+        _content: &str,
+        _write_allowed: &(dyn Fn() -> Result<(), String> + Send + Sync),
+    ) -> Result<String, PcoError> {
+        Err(PcoError::Unexpected(
+            "This Planning Center client cannot add an item note.".into(),
+        ))
+    }
+
+    /// `PATCH .../items/{item_id}/item_notes/{note_id}`: the note's text only (a category cannot be changed).
+    async fn update_item_note(
+        &self,
+        _service_type_id: &str,
+        _plan_id: &str,
+        _item_id: &str,
+        _note_id: &str,
+        _content: &str,
+        _write_allowed: &(dyn Fn() -> Result<(), String> + Send + Sync),
+    ) -> Result<(), PcoError> {
+        Err(PcoError::Unexpected(
+            "This Planning Center client cannot change an item note.".into(),
+        ))
+    }
+
     /// The whole plan for an AI to read: times, items with their song, arrangement and notes, and
     /// the plan notes. Read-only; a client that cannot do this says so.
     async fn read_plan_details(
@@ -206,6 +273,16 @@ pub trait PcoApi: Send + Sync {
     async fn read_song(&self, _song_id: &str) -> Result<crate::details::SongDetails, PcoError> {
         Err(PcoError::Unexpected(
             "This Planning Center client cannot read songs.".into(),
+        ))
+    }
+
+    /// Read shared arrangements and the keys that belong to each of them. Never writes.
+    async fn read_song_arrangements(
+        &self,
+        _song_id: &str,
+    ) -> Result<crate::details::SongArrangements, PcoError> {
+        Err(PcoError::Unexpected(
+            "This Planning Center client cannot read song arrangements.".into(),
         ))
     }
 
@@ -522,11 +599,24 @@ impl PcoClient {
         body: &serde_json::Value,
         write_allowed: &(dyn Fn() -> Result<(), String> + Send + Sync),
     ) -> Result<Vec<u8>, PcoError> {
+        self.write_json(reqwest::Method::POST, path, body, write_allowed)
+            .await
+    }
+
+    /// The same for a `PATCH` (an item's description or key, an item note's text). Never any other method.
+    async fn write_json(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: &serde_json::Value,
+        write_allowed: &(dyn Fn() -> Result<(), String> + Send + Sync),
+    ) -> Result<Vec<u8>, PcoError> {
+        debug_assert!(method == reqwest::Method::POST || method == reqwest::Method::PATCH);
         for attempt in 0..2 {
             write_allowed().map_err(PcoError::Configuration)?;
             let url = self.join(path)?;
             let response = self
-                .send_authorized(reqwest::Method::POST, url, Some(body))
+                .send_authorized(method.clone(), url, Some(body))
                 .await
                 .map_err(|failure| {
                     failure.into_pco("Planning Center timed out; the change may not be confirmed.")
@@ -625,13 +715,30 @@ impl PcoClient {
         params: Vec<(&'static str, String)>,
         cap: usize,
     ) -> Result<(Vec<serde_json::Value>, Vec<serde_json::Value>, bool), PcoError> {
+        self.read_pages_counted(path, params, cap, false)
+            .await
+            .map(|(data, included, omitted)| (data, included, omitted.is_some()))
+    }
+
+    async fn read_pages_counted(
+        &self,
+        path: &str,
+        params: Vec<(&'static str, String)>,
+        cap: usize,
+        strict_collection: bool,
+    ) -> Result<CountedPage, PcoError> {
         let mut first = params;
         first.push(("per_page", MAX_PAGE_SIZE.min(cap + 1).to_string()));
         let mut url = with_params(&self.join(path)?, Some(&first));
         let mut data: Vec<serde_json::Value> = Vec::new();
         let mut included: Vec<serde_json::Value> = Vec::new();
+        let collection = url.path().to_string();
+        let mut total = None;
         for _ in 0..crate::details::MAX_READ_PAGES {
             let document = self.read_value(url.clone()).await?;
+            total = total.or(document
+                .pointer("/meta/total_count")
+                .and_then(serde_json::Value::as_u64));
             let page = document
                 .get("data")
                 .and_then(serde_json::Value::as_array)
@@ -651,16 +758,29 @@ impl PcoClient {
                 .filter(|link| !link.is_empty())
                 .map(str::to_string);
             if data.len() > cap {
+                let seen = data.len();
                 data.truncate(cap);
-                return Ok((data, included, true));
+                return Ok((
+                    data,
+                    included,
+                    Some(omission_note(seen, cap, total, next.is_some())),
+                ));
             }
             match next {
-                Some(link) => url = self.validated_next_url(&link)?,
-                None => return Ok((data, included, false)),
+                Some(link) => {
+                    url = self.validated_next_url(&link)?;
+                    if strict_collection && url.path() != collection {
+                        return Err(PcoError::response(
+                            "Planning Center changed collections while paging.",
+                        ));
+                    }
+                }
+                None => return Ok((data, included, None)),
             }
         }
         // Pages ran out before the list did.
-        Ok((data, included, true))
+        let note = omission_note(data.len(), data.len(), total, true);
+        Ok((data, included, Some(note)))
     }
 
     async fn plan_details_read(
@@ -1467,6 +1587,128 @@ impl PcoApi for PcoClient {
         Ok(document.data)
     }
 
+    async fn read_item_fields(
+        &self,
+        service_type_id: &str,
+        plan_id: &str,
+    ) -> Result<Vec<crate::item_fields::ItemFields>, PcoError> {
+        Self::validate_identifier(service_type_id, "service type")?;
+        Self::validate_identifier(plan_id, "plan")?;
+        let path = format!("services/v2/service_types/{service_type_id}/plans/{plan_id}/items");
+        let (data, included, more) = self
+            .read_pages(
+                &path,
+                vec![("include", "item_notes".to_string())],
+                crate::order::MAX_ITEMS,
+            )
+            .await?;
+        if more {
+            return Err(PcoError::response(
+                "This plan has more items than StagePilot reads at once.",
+            ));
+        }
+        Ok(crate::item_fields::parse_item_fields(&data, &included))
+    }
+
+    async fn list_item_note_categories(
+        &self,
+        service_type_id: &str,
+    ) -> Result<Vec<crate::item_fields::NoteCategory>, PcoError> {
+        Self::validate_identifier(service_type_id, "service type")?;
+        let (data, _, _) = self
+            .read_pages(
+                &format!("services/v2/service_types/{service_type_id}/item_note_categories"),
+                Vec::new(),
+                100,
+            )
+            .await?;
+        Ok(crate::item_fields::parse_categories(&data))
+    }
+
+    async fn patch_plan_item(
+        &self,
+        service_type_id: &str,
+        plan_id: &str,
+        item_id: &str,
+        patch: &crate::item_fields::ItemPatch,
+        write_allowed: &(dyn Fn() -> Result<(), String> + Send + Sync),
+    ) -> Result<(), PcoError> {
+        let path = Self::item_path(service_type_id, plan_id, item_id)?;
+        let mut attributes = serde_json::Map::new();
+        if let Some(text) = &patch.description {
+            if text.chars().count() > crate::item_fields::MAX_DESCRIPTION {
+                return Err(PcoError::configuration("The description is too long."));
+            }
+            attributes.insert("description".into(), text.clone().into());
+        }
+        if let Some(key) = &patch.key_id {
+            Self::validate_identifier(key, "key")?;
+            attributes.insert("key_id".into(), key.clone().into());
+        }
+        if attributes.len() != 1 {
+            return Err(PcoError::configuration(
+                "An item change names exactly one field.",
+            ));
+        }
+        let body = serde_json::json!({"data": {"type": "Item", "attributes": attributes}});
+        self.write_json(reqwest::Method::PATCH, &path, &body, write_allowed)
+            .await
+            .map(|_| ())
+    }
+
+    async fn create_item_note(
+        &self,
+        service_type_id: &str,
+        plan_id: &str,
+        item_id: &str,
+        category_id: &str,
+        content: &str,
+        write_allowed: &(dyn Fn() -> Result<(), String> + Send + Sync),
+    ) -> Result<String, PcoError> {
+        let path = format!(
+            "{}/item_notes",
+            Self::item_path(service_type_id, plan_id, item_id)?
+        );
+        Self::validate_identifier(category_id, "note category")?;
+        if content.chars().count() > crate::item_fields::MAX_NOTE {
+            return Err(PcoError::configuration("The note is too long."));
+        }
+        let body = serde_json::json!({"data": {"type": "ItemNote", "attributes": {
+            "content": content, "item_note_category_id": category_id}}});
+        let bytes = self
+            .write_json(reqwest::Method::POST, &path, &body, write_allowed)
+            .await?;
+        let invalid = || PcoError::response("Planning Center returned an invalid note response.");
+        let document: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+        let id = crate::details::id_of(&document["data"]).ok_or_else(invalid)?;
+        Self::validate_identifier(&id, "note")?;
+        Ok(id)
+    }
+
+    async fn update_item_note(
+        &self,
+        service_type_id: &str,
+        plan_id: &str,
+        item_id: &str,
+        note_id: &str,
+        content: &str,
+        write_allowed: &(dyn Fn() -> Result<(), String> + Send + Sync),
+    ) -> Result<(), PcoError> {
+        Self::validate_identifier(note_id, "note")?;
+        let path = format!(
+            "{}/item_notes/{note_id}",
+            Self::item_path(service_type_id, plan_id, item_id)?
+        );
+        if content.chars().count() > crate::item_fields::MAX_NOTE {
+            return Err(PcoError::configuration("The note is too long."));
+        }
+        let body =
+            serde_json::json!({"data": {"type": "ItemNote", "attributes": {"content": content}}});
+        self.write_json(reqwest::Method::PATCH, &path, &body, write_allowed)
+            .await
+            .map(|_| ())
+    }
+
     async fn read_plan_details(
         &self,
         service_type_id: &str,
@@ -1487,7 +1729,101 @@ impl PcoApi for PcoClient {
         self.song_read(song_id).await
     }
 
+    async fn read_song_arrangements(
+        &self,
+        song_id: &str,
+    ) -> Result<crate::details::SongArrangements, PcoError> {
+        use crate::details::*;
+        Self::validate_identifier(song_id, "song")?;
+        let base = format!("services/v2/songs/{song_id}");
+        // Check visibility of the parent first, even if a child collection would answer 200.
+        let song = self.read_value(self.join(&base)?).await?;
+        let invalid = || PcoError::response("Planning Center returned an invalid song collection.");
+        if song["data"]["type"] != "Song" || id_of(&song["data"]).as_deref() != Some(song_id) {
+            return Err(invalid());
+        }
+        let (data, _, arrangements_note) = self
+            .read_pages_counted(
+                &format!("{base}/arrangements"),
+                Vec::new(),
+                MAX_ARRANGEMENTS,
+                true,
+            )
+            .await?;
+        let mut truncated = arrangements_note.is_some();
+        let mut arrangements = Vec::new();
+        let mut seen = HashSet::new();
+        for entry in &data {
+            let arrangement = parse_arrangements(std::slice::from_ref(entry))
+                .pop()
+                .ok_or_else(invalid)?;
+            if entry["type"] != "Arrangement" || !seen.insert(arrangement.id.clone()) {
+                return Err(invalid());
+            }
+            Self::validate_identifier(&arrangement.id, "arrangement")?;
+            let omitted = sequence_omitted(entry);
+            let sequence_note = (omitted > 0).then(|| format!("{omitted} more not shown"));
+            let (keys, keys_note, keys_available) = match self
+                .read_pages_counted(
+                    &format!("{base}/arrangements/{}/keys", arrangement.id),
+                    Vec::new(),
+                    MAX_ARRANGEMENT_KEYS,
+                    true,
+                )
+                .await
+            {
+                Ok((data, _, note)) => {
+                    let mut keys = Vec::new();
+                    let mut seen = HashSet::new();
+                    for entry in &data {
+                        let key = parse_key(entry).ok_or_else(invalid)?;
+                        if entry["type"] != "Key" || !seen.insert(key.id.clone()) {
+                            return Err(invalid());
+                        }
+                        Self::validate_identifier(&key.id, "key")?;
+                        keys.push(key);
+                    }
+                    (keys, note, true)
+                }
+                Err(error) if hidden(&error) => (
+                    vec![],
+                    Some("Planning Center did not show the keys for this arrangement.".into()),
+                    false,
+                ),
+                Err(error) => return Err(error),
+            };
+            truncated |= sequence_note.is_some() || (keys_available && keys_note.is_some());
+            arrangements.push(ArrangementWithKeys {
+                arrangement,
+                sequence_note,
+                keys,
+                keys_available,
+                keys_note,
+            });
+        }
+        Ok(SongArrangements {
+            song_id: song_id.into(),
+            arrangements,
+            arrangements_note,
+            truncated,
+        })
+    }
+
     async fn close(&self) {}
+}
+
+type CountedPage = (
+    Vec<serde_json::Value>,
+    Vec<serde_json::Value>,
+    Option<String>,
+);
+
+fn omission_note(seen: usize, shown: usize, total: Option<u64>, has_next: bool) -> String {
+    match total.filter(|n| *n >= seen as u64 + u64::from(has_next)) {
+        Some(n) => format!("{} more not shown", n - shown as u64),
+        None if has_next => format!("At least {} more not shown", seen - shown + 1),
+        None => format!("{} more not shown", seen - shown),
+    }
 }
 
 /// A part Planning Center will not show to this connection (no permission, or not there).

@@ -443,7 +443,7 @@ fn timer_idle(rt: &Runtime) -> bool {
 
 /// Nothing is changed while the timer runs, or while Lighting is playing a song's cues, recording or holding lights.
 /// Read now, never remembered.
-async fn ensure_quiet(rt: &Runtime) -> Result<(), StepError> {
+pub(crate) async fn ensure_quiet(rt: &Runtime) -> Result<(), StepError> {
     if !timer_idle(rt) {
         return err(TIMER_RUNNING);
     }

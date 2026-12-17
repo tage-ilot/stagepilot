@@ -52,7 +52,12 @@ chosen_file: string | null,
 /**
  * Plain lines about this song: how sections were matched, what happens to the key.
  */
-notes: Array<string>, mapping: Array<AddSongsMapping>, 
+notes: Array<string>, 
+/**
+ * For a song that is copied: each song-information field of the copy (original key, album, artist, notes, CCLI) with where its
+ * value comes from or that it is left blank, and what to check. Empty when no copy is made.
+ */
+metadata: Array<string>, mapping: Array<AddSongsMapping>, 
 /**
  * Sections that fit more than one group and were given one: check them in ProPresenter. Never blocks.
  */

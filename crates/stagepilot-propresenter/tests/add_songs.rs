@@ -73,6 +73,7 @@ fn wanted(ref_id: &str, title: &str, position: u32, id: Option<u64>, names: &[&s
         plan_name: None,
         lines_per_slide: None,
         lyric_cue_type_id: None,
+        metadata: Default::default(),
     }
 }
 
@@ -93,6 +94,7 @@ fn titled(ref_id: &str, title: &str, position: u32) -> WantedSong {
         plan_name: None,
         lines_per_slide: None,
         lyric_cue_type_id: None,
+        metadata: Default::default(),
     }
 }
 

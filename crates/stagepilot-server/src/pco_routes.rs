@@ -602,6 +602,54 @@ pub async fn update_settings(State(rt): State<Rt>, body: Bytes) -> Response {
     respond(ok(response))
 }
 
+/// What a saved-settings change from an AI does to Planning Center: exactly the person's save of the settings form with
+/// no credential in it. The App ID, the key, the sign-in method and every secret stay as they are (`requested` carries
+/// only the public settings; the others are taken from what is saved), and the running connection follows the saved
+/// settings the way it does for a person: the plan is read again, nothing is written to Planning Center. `Ok(Some(_))`
+/// is a warning in words (the new settings were saved but the connection did not take them).
+pub(crate) async fn apply_public_settings(
+    rt: &Rt,
+    requested: PersistentPlanningCenterSettings,
+) -> Result<Option<String>, String> {
+    let _serialised = rt.pco.lock.lock().await;
+    let previous = rt.settings_service.snapshot().planning_center;
+    let public = PersistentPlanningCenterSettings {
+        connection_method: previous.connection_method,
+        app_id: previous.app_id.clone(),
+        ..requested
+    };
+    let unchanged = public == previous;
+    if !unchanged {
+        save_planning_center(rt, public, None, false).await?;
+    }
+    let mut warning: Option<String> = None;
+    match rt.pco.plugin() {
+        Some(plugin) => {
+            let effective = rt.pco.effective();
+            if !(unchanged && plugin.is_running_with(&effective)) {
+                let outcome = plugin.reconfigure(effective).await;
+                if !outcome.accepted {
+                    warning = Some(outcome.message);
+                }
+            }
+        }
+        None if rt
+            .settings_service
+            .effective_runtime_settings()
+            .integration_modes
+            .service_source
+            == ServiceSource::PlanningCenter =>
+        {
+            match apply_service_source(rt).await {
+                Ok(w) => warning = w,
+                Err(message) => return Err(message.to_string()),
+            }
+        }
+        None => {}
+    }
+    Ok(warning)
+}
+
 pub async fn test_connection(State(rt): State<Rt>, body: Bytes) -> Response {
     let (app_id, secret) = {
         let mut b = match Body::parse(&body) {

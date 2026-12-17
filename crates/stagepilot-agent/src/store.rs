@@ -73,7 +73,7 @@ impl Store {
             [],
             |r| r.get(0),
         )?;
-        if version > 9 {
+        if version > 10 {
             return Err(rusqlite::Error::InvalidQuery);
         }
         if version < 1 {
@@ -111,6 +111,9 @@ impl Store {
         }
         if version < 9 {
             crate::order_snapshots::migrate_v9(&tx)?;
+        }
+        if version < 10 {
+            crate::connection_snapshots::migrate_v10(&tx)?;
         }
         // A restart never silently re-runs anything that was approved or running.
         crate::proposals::recover_and_trim(&tx, now())?;

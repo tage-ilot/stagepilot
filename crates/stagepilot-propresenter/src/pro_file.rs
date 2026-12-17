@@ -12,7 +12,8 @@
 //!   was, so a copy differs from the song only where it has to. The same input, uuid source and clock give the same bytes.
 //!
 //! Field numbers (ProPresenter 19 `presentation.proto`): `Presentation` 2 uuid, 3 name, 4 last_date_used,
-//! 5 last_modified_date, 10 selected_arrangement, 11 arrangements, 12 cue_groups, 13 cues, 21 multi_tracks_licensing, 23 music.
+//! 5 last_modified_date, 7 notes, 10 selected_arrangement, 11 arrangements, 12 cue_groups, 13 cues, 14 ccli, 21 multi_tracks_licensing,
+//! 23 music. What a copy may fill besides the arrangement and the key (notes, ccli, music.original) is in [`metadata`].
 
 use std::collections::HashMap;
 
@@ -1296,6 +1297,8 @@ pub struct Copy {
     pub uuid: String,
     /// The song had no blank Count Off group, so the copy has a new one (one blank slide) in front of its groups.
     pub added_count_off: bool,
+    /// What each song-information field came to (empty when the request had no metadata): its value and where it comes from.
+    pub metadata: Vec<metadata::Resolved>,
 }
 
 /// Puts `new` where `number` belongs: replacing the records of that number, or before the first record of a higher number.
@@ -1363,6 +1366,8 @@ pub struct CopyRequest<'a> {
     pub arrangement_name: &'a str,
     /// Seconds since the epoch for `last_date_used` and `last_modified_date`.
     pub now: i64,
+    /// The song information that may fill what the file leaves blank (AG-19c); `None` writes none.
+    pub metadata: Option<&'a metadata::CopyMetadata>,
 }
 
 /// Makes the bytes of a copy of `source`: all its arrangements kept, one more added from the sections and selected, the key
@@ -1644,6 +1649,15 @@ pub fn build_copy_for_cues(
     }
     // 4. the key
     let key = write_key(&mut top, request.key)?;
+    // 4a. the song information the file leaves blank
+    let metadata = match request.metadata {
+        Some(meta) if !meta.is_empty() => {
+            let resolved = metadata::resolve(&metadata::Existing::of_top(&top), meta);
+            metadata::write(&mut top, &resolved)?;
+            resolved
+        }
+        _ => Vec::new(),
+    };
     // 4b. the licence number, when it is to change
     if let Some(id) = licence.filter(|id| song.multitracks_id != Some(*id)) {
         set_licence_id(&mut top, id)?;
@@ -1651,6 +1665,11 @@ pub fn build_copy_for_cues(
     let bytes = join(&top);
     // 5. it must read back as intended
     let check = Song::read(&bytes)?;
+    if !metadata.is_empty() && !split(&bytes).is_some_and(|t| metadata::reads_back(&t, &metadata)) {
+        return Err(ProError::CopyCheckFailed(
+            "the song information did not read back".into(),
+        ));
+    }
     let selected_ok = check
         .selected_arrangement()
         .is_some_and(|a| a.name == request.arrangement_name && a.group_ids.len() == mapping.len());
@@ -1688,8 +1707,11 @@ pub fn build_copy_for_cues(
         key,
         uuid: check.uuid,
         added_count_off,
+        metadata,
     })
 }
+
+pub mod metadata;
 
 #[doc(hidden)]
 pub mod synthetic;

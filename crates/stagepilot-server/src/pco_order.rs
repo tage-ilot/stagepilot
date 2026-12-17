@@ -156,7 +156,7 @@ pub(crate) struct Named {
 }
 
 /// The plan, once it is known to be the one named.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Resolved {
     pub target: Target,
     pub title: String,
@@ -217,6 +217,29 @@ pub(crate) fn write_guard(rt: &Rt, gate: Option<AgentGate>) -> WriteAllowed {
 }
 
 pub(crate) async fn resolve(rt: &Runtime, named: &Named) -> Result<Resolved, String> {
+    resolve_named(rt, named, true).await
+}
+
+pub(crate) async fn resolve_named(
+    rt: &Runtime,
+    named: &Named,
+    writing: bool,
+) -> Result<Resolved, String> {
+    resolve_with(rt, named, writing, false).await
+}
+
+/// For a length restore, do not trust the dashboard's cached list or a loaded plan that no longer
+/// appears in the fresh list. A failed listing cannot prove the target is still the same plan.
+pub(crate) async fn resolve_fresh(rt: &Runtime, named: &Named) -> Result<Resolved, String> {
+    resolve_with(rt, named, true, true).await
+}
+
+async fn resolve_with(
+    rt: &Runtime,
+    named: &Named,
+    writing: bool,
+    fresh: bool,
+) -> Result<Resolved, String> {
     if rt.live_service_source() == ServiceSource::Demo {
         return Err(DEMO.into());
     }
@@ -226,13 +249,32 @@ pub(crate) async fn resolve(rt: &Runtime, named: &Named) -> Result<Resolved, Str
     if rt.store.snapshot().planning_center_status != ConnectionStatus::Connected {
         return Err(order::NOT_CONNECTED.into());
     }
-    let loaded: Option<ServicePlan> = rt.store.snapshot().plan;
+    let loaded: Option<ServicePlan> = if fresh {
+        None
+    } else {
+        rt.store.snapshot().plan
+    };
     // Every plan the dashboard's picker shows on the named date (the loaded one included), to tell a day with more than
     // one service from a day with one.
-    let plugin = picker_plugin(rt);
-    let listed = match plugin.as_ref().and_then(|p| p.plan_picker()) {
-        Some(picker) => picker.upcoming_plans().await.ok().map(|l| l.plans),
-        None => None,
+    let listed = if fresh {
+        let unavailable = || {
+            "Planning Center could not verify the current service list. Try again later."
+                .to_string()
+        };
+        Some(
+            rt.pco
+                .plugin()
+                .ok_or_else(unavailable)?
+                .fresh_picker_plans()
+                .await
+                .map_err(|_| unavailable())?,
+        )
+    } else {
+        let plugin = picker_plugin(rt);
+        match plugin.as_ref().and_then(|p| p.plan_picker()) {
+            Some(picker) => picker.upcoming_plans().await.ok().map(|l| l.plans),
+            None => None,
+        }
     };
     struct Candidate {
         id: String,
@@ -266,6 +308,9 @@ pub(crate) async fn resolve(rt: &Runtime, named: &Named) -> Result<Resolved, Str
         }
     }
     let Some(found) = candidates.iter().find(|c| c.id == named.plan_id) else {
+        if fresh {
+            return Err("That plan is not in the current service list. Use list_planning_center_service_types_and_plans for ids.".into());
+        }
         return Err("That plan is not the loaded plan or one in the list of upcoming services. Use list_planning_center_service_types_and_plans for ids.".into());
     };
     if found.date != named.expected_date {
@@ -296,7 +341,11 @@ pub(crate) async fn resolve(rt: &Runtime, named: &Named) -> Result<Resolved, Str
         .iter()
         .filter(|c| c.date == named.expected_date)
         .count();
-    if same_day > 1 && named.expected_service_type.is_none() && named.expected_title.is_none() {
+    if writing
+        && same_day > 1
+        && named.expected_service_type.is_none()
+        && named.expected_title.is_none()
+    {
         return Err(format!(
             "More than one plan is dated {}. Say which one with expected_service_type or expected_title. Nothing was changed.",
             named.expected_date

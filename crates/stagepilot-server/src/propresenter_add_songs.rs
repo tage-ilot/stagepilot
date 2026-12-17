@@ -35,6 +35,9 @@ use stagepilot_propresenter::link::add_songs::{
 };
 use stagepilot_propresenter::link::api::{ApiError, HttpApi, ProPresenterApi};
 use stagepilot_propresenter::link::status::LinkState;
+use stagepilot_propresenter::pro_file::metadata::{
+    CopyMetadata, PlanningCenterFacts, PlaybackFacts,
+};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -753,6 +756,32 @@ pub(crate) fn wanted(
         // The import leaves ProPresenter's 1 line per slide; the Lyrics Bus choice below says whether StagePilot could set the template.
         lines_per_slide: None,
         lyric_cue_type_id: song.lyric_cue_type_id,
+        metadata: CopyMetadata {
+            playback: playback_facts(song),
+            planning_center: None,
+            planning_center_problem: None,
+        },
+    }
+}
+
+/// What Playback says about the song that goes into the copy's song information (the engine cleans the text again).
+fn playback_facts(song: &LibrarySong) -> PlaybackFacts {
+    let mut meters: Vec<String> = Vec::new();
+    for signature in song.metadata.time_signatures.iter().flatten() {
+        let text = format!("{}/{}", signature.beats_per_bar, signature.beat_unit);
+        if !meters.contains(&text) {
+            meters.push(text);
+        }
+    }
+    PlaybackFacts {
+        key: song.key.clone(),
+        original_key: song.key_original.clone(),
+        artist: song.metadata.artist.clone(),
+        album: song.metadata.album.clone(),
+        bpm: song.bpm,
+        meter: (!meters.is_empty())
+            .then(|| meters.into_iter().take(3).collect::<Vec<_>>().join(", ")),
+        arrangement: song.arrangement.clone(),
     }
 }
 
@@ -849,6 +878,7 @@ fn title_songs(titles: &[String]) -> Vec<WantedSong> {
             plan_name: None,
             lines_per_slide: None,
             lyric_cue_type_id: None,
+            metadata: CopyMetadata::default(),
         })
         .collect()
 }
@@ -888,7 +918,102 @@ async fn songs_for(rt: &Rt, selection: &Selection) -> Result<Vec<WantedSong>, Js
         return Ok(title_songs(titles));
     }
     let plan = library_plan(rt).await?;
-    pick_songs(&plan, selection)
+    let mut songs = pick_songs(&plan, selection)?;
+    with_planning_center(rt, &plan, &mut songs).await;
+    Ok(songs)
+}
+
+/// The Planning Center song a Playback song of the plan goes with: the plan song's own number when the loaded plan has it, else
+/// the number Playback itself holds for the song. `None` when neither says (the song has no paired Planning Center song).
+fn planning_center_song_of(rt: &Rt, plan: &LibraryPlan, song: &WantedSong) -> Option<String> {
+    let ref_of = |s: &LibrarySong| {
+        s.setlist_song_id
+            .map_or_else(|| format!("pos{}", s.position), |id| id.to_string())
+    };
+    let paired = plan
+        .songs
+        .iter()
+        .find(|p| p.library.as_ref().is_some_and(|l| ref_of(l) == song.ref_id));
+    let from_plan = paired.and_then(|p| {
+        rt.store.snapshot().plan.and_then(|loaded| {
+            loaded
+                .songs
+                .iter()
+                .find(|s| crate::playback_library::plan_song_key(s) == p.key)
+                .and_then(|s| s.source_song_id.clone())
+        })
+    });
+    let library = paired
+        .and_then(|p| p.library.as_ref())
+        .or_else(|| plan.playback_only.iter().find(|l| ref_of(l) == song.ref_id));
+    from_plan
+        .or_else(|| library.and_then(|l| l.metadata.planning_center_song_id.clone()))
+        .filter(|id| {
+            !id.is_empty()
+                && id.len() <= 32
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        })
+}
+
+const PCO_SONG_WAIT: Duration = Duration::from_secs(6);
+const PCO_SONGS_MAX: usize = 30;
+
+/// Reads (never writes) the paired Planning Center song of every song to be copied, for the CCLI facts a copy takes only where
+/// neither the song file nor Playback has them. A song that cannot be read gets a plain sentence for the preview, nothing else.
+async fn with_planning_center(rt: &Rt, plan: &LibraryPlan, songs: &mut [WantedSong]) {
+    let wanted_ids: Vec<(usize, String)> = songs
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| !s.as_is)
+        .filter_map(|(i, s)| planning_center_song_of(rt, plan, s).map(|id| (i, id)))
+        .collect();
+    if wanted_ids.is_empty() {
+        return;
+    }
+    let say = |why: &str| format!("Planning Center's CCLI facts are not used: {why}");
+    if rt.live_service_source() == stagepilot_core::config::ServiceSource::Demo
+        || !rt.pco.effective().is_configured()
+    {
+        for (i, _) in &wanted_ids {
+            songs[*i].metadata.planning_center_problem =
+                Some(say("Planning Center is not connected."));
+        }
+        return;
+    }
+    let Ok(client) = (rt.pco.factory)(&rt.pco.effective()) else {
+        for (i, _) in &wanted_ids {
+            songs[*i].metadata.planning_center_problem = Some(say(
+                "the Planning Center connection is not set up correctly.",
+            ));
+        }
+        return;
+    };
+    let mut seen: BTreeMap<String, Option<PlanningCenterFacts>> = BTreeMap::new();
+    for (i, id) in wanted_ids {
+        if !seen.contains_key(&id) && seen.len() < PCO_SONGS_MAX {
+            let read = tokio::time::timeout(PCO_SONG_WAIT, client.read_song(&id)).await;
+            seen.insert(
+                id.clone(),
+                read.ok()
+                    .and_then(Result::ok)
+                    .map(|details| PlanningCenterFacts {
+                        ccli_number: details.song.ccli_number,
+                        author: details.song.author,
+                        copyright: details.song.copyright,
+                    }),
+            );
+        }
+        match seen.get(&id).cloned().flatten() {
+            Some(facts) => songs[i].metadata.planning_center = Some(facts),
+            None => {
+                songs[i].metadata.planning_center_problem =
+                    Some(say("the song could not be read just now."));
+            }
+        }
+    }
+    client.close().await;
 }
 
 /// The engine for the saved ProPresenter computer, when the Link is ready. `templates`: this is a person's own add, so (when they allowed
@@ -1048,18 +1173,42 @@ pub(crate) async fn find_titles(rt: &Rt, titles: Option<&Value>, max: usize) -> 
     }
 }
 
+/// The file names of ProPresenter's Songs library (`Songs / Firm Foundation.pro`), sorted, for an AI's read tool: the same list
+/// the route below sends, with the same cap and nothing else about the files.
+pub(crate) async fn library_song_files(rt: &Rt) -> Result<Vec<String>, Json> {
+    let engine = engine(rt, false).await?;
+    match engine.songs_files().await {
+        Ok(files) => Ok(files.into_iter().take(MAX_SONG_FILES).collect()),
+        Err(error) => Err(plan_error(&error)),
+    }
+}
+
+/// The items of one ProPresenter playlist as ProPresenter answers them (`{id, items}`), read only.
+pub(crate) async fn playlist_value(rt: &Rt, playlist_id: &str) -> Result<Value, Json> {
+    if !rt
+        .settings_service
+        .effective_snapshot_propresenter()
+        .enabled
+    {
+        return Err(coded(
+            409,
+            "no_propresenter",
+            crate::propresenter_link::NO_COMPUTER,
+        ));
+    }
+    rt.propresenter_add_songs
+        .api_for(rt)
+        .playlist(playlist_id)
+        .await
+        .map_err(|error| plan_error(&PlanError::Api(error)))
+}
+
 /// `GET /api/v1/propresenter-link/add-songs/songs`: the files of ProPresenter's Songs library (`Songs / Firm Foundation.pro`), for the
 /// chooser of "Pick another ProPresenter song". Reads file names only.
 async fn songs_files(State(rt): State<Rt>) -> Json {
-    let engine = match engine(&rt, false).await {
-        Ok(engine) => engine,
-        Err(error) => return error,
-    };
-    match engine.songs_files().await {
-        Ok(files) => {
-            ok(json!({"files": files.into_iter().take(MAX_SONG_FILES).collect::<Vec<_>>()}))
-        }
-        Err(error) => plan_error(&error),
+    match library_song_files(&rt).await {
+        Ok(files) => ok(json!({"files": files})),
+        Err(error) => error,
     }
 }
 
@@ -1341,7 +1490,7 @@ fn agent_plan_digest(plan: &Plan) -> String {
         "identity": [json!(s.ref_id), json!(s.title), json!(s.position), json!(s.content_id), json!(s.content_type_id)],
         "action": s.action, "already": s.already_in_playlist, "file": s.file,
         "source": s.source_file, "template": s.template_file, "import_as": s.import_as,
-        "via": s.via, "key": s.key, "mapping": s.mapping,
+        "via": s.via, "key": s.key, "mapping": s.mapping, "metadata": s.metadata,
     })).collect();
     // No plan_id, preflight timing, external version or advice in the content identity.
     sha(&json!({"playlist": plan.playlist, "songs": songs}).to_string())
@@ -1418,6 +1567,9 @@ async fn agent_preview_for(
     Ok((plan, stored))
 }
 
+/// The most lines of one list (`changes`, `warnings`) the approver is shown (`stagepilot-agent`'s own limit is 60).
+const AGENT_LIST_MAX: usize = 58;
+
 pub(crate) async fn agent_add_preview(
     rt: &Rt,
     args: &Map<String, Value>,
@@ -1427,7 +1579,7 @@ pub(crate) async fn agent_add_preview(
     if plan.preflight.is_some() {
         warnings.push(SCREEN_STEPS_NOTE.to_string());
     }
-    let changes = plan
+    let mut changes: Vec<String> = plan
         .songs
         .iter()
         .map(|song| {
@@ -1446,6 +1598,35 @@ pub(crate) async fn agent_add_preview(
             format!("{}: {action}.", clean_text(&song.title, 120, false))
         })
         .collect();
+    // What each copy will carry besides its sections and key, and where each value comes from: one line each, the fields left
+    // blank in one line. The list the approver sees is short, so what does not fit is said, never silently cut.
+    let mut info: Vec<String> = Vec::new();
+    for song in plan.songs.iter().filter(|s| !s.already_in_playlist) {
+        let title = clean_text(&song.title, 50, false);
+        let (blank, shown): (Vec<&String>, Vec<&String>) = song
+            .metadata
+            .iter()
+            .partition(|l| l.ends_with(": left blank."));
+        info.extend(
+            shown
+                .iter()
+                .map(|l| format!("{title}: song information: {l}")),
+        );
+        if !blank.is_empty() {
+            let names: Vec<&str> = blank.iter().filter_map(|l| l.split(':').next()).collect();
+            info.push(format!(
+                "{title}: song information left blank: {}.",
+                names.join(", ")
+            ));
+        }
+    }
+    let room = AGENT_LIST_MAX.saturating_sub(changes.len() + 1);
+    if info.len() > room {
+        warnings.push(
+            "More song information lines than this list can hold: the preview in StagePilot shows all of them.".to_string(),
+        );
+    }
+    changes.extend(info.into_iter().take(room));
     Ok(Preview {
         summary: format!(
             "Add {} song(s) to playlist '{}' {}.",

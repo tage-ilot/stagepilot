@@ -85,7 +85,7 @@ sentences that used to sit there are here:
   confirmation dialog says this, and it stays). "Scan Playback Library" reads the order from the Library Link instead: Playback
   is not touched and can keep playing, and the button reads it again whenever it is pressed.
 - **The song arrangement ledger.** Songs always stay in order: a song you paired by hand goes with the song you picked, and for the
-  songs you did not decide the plan's Nth song is started by Playback's Nth song once the skipped and the paired songs are set aside. Songs never change places, and StagePilot does not reorder anything for you. When the plan and
+  songs you did not decide the plan's Nth song is started by Playback's Nth song once the skipped and the paired songs are set aside. The ledger never changes places and never writes to Playback; the one thing that reorders is the **Reorder Services** button (below), which puts the Planning Center plan in Playback's order and nothing else. When the plan and
   Playback list some songs in a different order, the pair is stamped **Check order**: turn on Skip for a song that is only on
   one side, or change the order in Playback or Planning Center. Titles are compared by their words; a pair that is only alike is
   marked for you to check. Lengths are where Playback's countdown ends (the start of its last measure).
@@ -556,6 +556,14 @@ Endpoints under `/api/v1/playback-api/planning-center-lengths`:
 - `POST /preview`: read-only target-plan rows and a short-lived preview token.
 - `POST /confirm`: `{ "token": "…", "confirm": true }`.
 - `POST /restore`: `{ "confirm": true }`.
+
+**Reorder Services** (the Song order section's second Services button, beside **Update Services**; the same code as the AI's `reorder_planning_center_plan_items`). It uses the same category picker (the arrow chooses the service type; the button works on that type's next upcoming plan, the earliest date from today on) and the same steps: **Preview** (nothing is written), **Confirm**, a result line, **Restore**. The window names the plan by its id, date, service type and title, so the server only ever changes that one plan. The preview says `Plan: <title>, <service type>, <date>`, how many items move, the server's note on how many of the plan's items are in Playback's setlist (the others keep their places, in their old order relative to each other), and every item as `Stays at N` or `Moves from N to M`; when nothing would move it says `Planning Center already matches Playback.` and offers no write. The button is greyed out, with the reason as its tooltip and its screen-reader description, when Services is not connected, Playback is playing, a song scan is running or failed, no song order has been read yet (`Press Scan Playback Library first to read Playback's order.`), or the setlist or plan changed since the scan. The server also refuses while the timer runs or Playback plays, when Planning Center does not allow the change (`Planning Center did not allow this change...`) and when Playback has no setlist for the plan's date; the window shows that sentence. A preview is single use and lasts 5 minutes: if the plan changed since (or the preview was used), the window says `The plan changed since this preview. Press Reorder Services to check it again.` and writes nothing. Restore appears after a reorder in the same window and puts the old order back only if the plan still is in the order that was written (otherwise it says the plan was changed since and leaves it alone). Nothing is added, deleted or sent to Playback. A Viewer window draws no button. The saved scan remembers the plan's songs in their places, so after a reorder of the loaded plan StagePilot may say the plan changed and ask for a new scan before Update Services or another reorder.
+
+Endpoints under `/api/v1/playback-api/planning-center-order` (same guards as `planning-center-lengths`: the origin rule, the PIN, a Viewer is refused):
+
+- `POST /preview`: `{ "plan_id", "expected_date", "expected_service_type"?, "expected_title"?, "match": "playback_order" }`; answers `{ token, plan, moved, message, note, items: [{ id, title, item_type, from, to }], expires_in_seconds }`.
+- `POST /confirm`: `{ "token": "…", "confirm": true }`; answers `{ outcome: done | unchanged | skipped | unconfirmed, message, moved, order_now }`.
+- `POST /restore`: `{ "confirm": true }`; answers `{ results: [ ...the same shape ] }`.
 
 Song-scan progress is smoothed locally with a monotonic, time-driven fill. Real
 step events raise a blended target without setting the fill directly. The fill

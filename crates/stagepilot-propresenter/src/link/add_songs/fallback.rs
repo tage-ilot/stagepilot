@@ -195,6 +195,7 @@ impl AddSongs {
                 }
                 plan.guesses = super::guesses_of(&mapping);
                 plan.action = super::SongAction::Copy;
+                plan.metadata = super::plan::metadata_lines(wanted, Some(&bytes));
                 plan.auto_presenter = super::plan::preview_follow_copy(wanted, &bytes, Some(id));
                 plan.via = Some(if matches!(chosen, Fallback::Pick(_)) {
                     FallbackKind::Pick

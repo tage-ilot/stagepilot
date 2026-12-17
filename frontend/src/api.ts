@@ -9,6 +9,9 @@ import type {
   DashboardAccess,
   HealthResponse,
   LengthPreview,
+  OrderDone,
+  OrderPreview,
+  OrderRequest,
   LibraryPlan,
   LibraryStatus,
   PermissionAnswer,
@@ -410,6 +413,12 @@ export const chooseLengthCategory = (service_type_id: string) => requestJson<Pla
 export const previewPlanLengths = () => requestJson<LengthPreview>(`${lengthPath}/preview`, { method: "POST" });
 export const confirmPlanLengths = (token: string) => requestJson<PlaybackStatusResponse>(`${lengthPath}/confirm`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token, confirm: true }) });
 export const restorePlanLengths = () => requestJson<PlaybackStatusResponse>(`${lengthPath}/restore`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ confirm: true }) });
+// Reorder the plan to Playback's order: the Song order section's second button, beside the one above (same guards, same shape).
+const orderPath = "/api/v1/playback-api/planning-center-order";
+const orderHeaders = { "Content-Type": "application/json" };
+export const previewPlanOrder = (request: OrderRequest) => requestJson<OrderPreview>(`${orderPath}/preview`, { method: "POST", headers: orderHeaders, body: JSON.stringify(request) });
+export const confirmPlanOrder = (token: string) => requestJson<OrderDone>(`${orderPath}/confirm`, { method: "POST", headers: orderHeaders, body: JSON.stringify({ token, confirm: true }) });
+export const restorePlanOrder = () => requestJson<{ results: OrderDone[] }>(`${orderPath}/restore`, { method: "POST", headers: orderHeaders, body: JSON.stringify({ confirm: true }) });
 export const getMidiMessages = () => requestJson<MidiMonitorResponse>("/api/v1/midi/messages");
 export const refreshMidiInputs = () =>
   requestJson<MidiInputsResponse>("/api/v1/midi/inputs/refresh", { method: "POST" });

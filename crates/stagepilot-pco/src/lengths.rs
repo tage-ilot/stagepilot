@@ -8,6 +8,7 @@
 use crate::client::{extract_songs, PcoApi, PcoClientFactory};
 use crate::errors::PcoError;
 use crate::models::{PcoSettings, ServiceType};
+use crate::order::Target;
 use crate::plugin::preferred_candidate;
 use chrono::Utc;
 use futures_util::future::BoxFuture;
@@ -18,6 +19,7 @@ use stagepilot_core::settings::{PlanningCenterLengthUndo, SettingsService};
 use stagepilot_core::state::{ConnectionStatus, ServicePlan, TimerStatus};
 use stagepilot_core::state_service::StateService;
 use stagepilot_core::store::StateStore;
+use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -605,7 +607,42 @@ impl LengthService {
     pub async fn restore(&self) {
         let _guard = self.lock.lock().await;
         let records = self.settings.snapshot().planning_center_length_undo;
-        self.restore_records(&records, &[]).await;
+        let unused: WriteAllowed = Arc::new(|| true);
+        self.restore_records(&records, &[], &unused).await;
+    }
+
+    /// Only the restore points for the verified service type and plan, in their saved order.
+    pub fn restore_candidates(&self, target: &Target) -> Vec<PlanningCenterLengthUndo> {
+        self.settings.with_persistent(|p| {
+            p.planning_center_length_undo
+                .iter()
+                .filter(|r| {
+                    r.service_type_id == target.service_type_id && r.plan_id == target.plan_id
+                })
+                .cloned()
+                .collect()
+        })
+    }
+
+    /// Restore one plan, revalidating its identity and candidates under the write lock.
+    /// `allowed` is asked before every write. Items edited since are skipped as in `restore`.
+    pub async fn restore_guarded(
+        &self,
+        target: &Target,
+        expected: &[PlanningCenterLengthUndo],
+        revalidate: impl Future<Output = Result<(), LengthError>> + Send,
+        allowed: WriteAllowed,
+    ) -> Result<LengthUpdateResult, LengthError> {
+        let _guard = self.lock.lock().await;
+        revalidate.await?;
+        let records = self.restore_candidates(target);
+        if records.is_empty() || records != expected {
+            return Err(LengthError::Value(
+                "The saved restore points changed; preview again.".into(),
+            ));
+        }
+        self.restore_records(&records, &[], &allowed).await;
+        Ok(self.result())
     }
 
     pub async fn restore_scoped(
@@ -628,7 +665,8 @@ impl LengthService {
                     .into(),
             ));
         }
-        self.restore_records(&targets, undo).await;
+        let unused: WriteAllowed = Arc::new(|| true);
+        self.restore_records(&targets, undo, &unused).await;
         let mut result = self.result();
         if targets.len() != undo.len() {
             result.message.push_str(
@@ -638,14 +676,18 @@ impl LengthService {
         Ok(result)
     }
 
-    async fn restore_records(&self, records: &[PlanningCenterLengthUndo], scoped: &[LengthUndo]) {
+    async fn restore_records(
+        &self,
+        records: &[PlanningCenterLengthUndo],
+        scoped: &[LengthUndo],
+        allowed: &WriteAllowed,
+    ) {
         *lk(&self.result) = LengthUpdateResult {
             operation: Operation::Restore,
             status: RunStatus::Running,
             ..Default::default()
         };
-        let unused: WriteAllowed = Arc::new(|| true);
-        self.apply(records, true, &unused, scoped).await;
+        self.apply(records, true, allowed, scoped).await;
     }
 
     fn push_item(&self, item: LengthItemResult) -> usize {
@@ -825,7 +867,7 @@ impl LengthService {
                     "Playback started; stop it before changing plan times.",
                 ));
             }
-            if !restore && !(allowed() && (self.plan_current)().await) {
+            if !(allowed() && (restore || (self.plan_current)().await)) {
                 return Err(PcoError::configuration(
                     "The scan or Playback changed; preview again.",
                 ));
@@ -896,7 +938,7 @@ impl LengthService {
                     &record.item_id,
                     target,
                     Some(expected),
-                    &move || !playing() && (restore || allowed()),
+                    &move || !playing() && allowed(),
                 )
                 .await?;
             accepted = true;

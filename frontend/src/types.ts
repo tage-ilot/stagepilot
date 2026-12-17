@@ -736,6 +736,14 @@ export interface PlaybackSettingsInput {
 export interface LengthRow { item_id: string; title: string; old_length: number | null; new_length: number | null; status: "updated" | "restored" | "skipped" | "failed"; reason: string | null }
 export interface LengthPreview { token: string; category: string; plan_title: string; plan_date: string; items: LengthRow[]; message: string }
 
+/** One plan item's place before and after a reorder (1-based). */
+export interface OrderRow { id: string; title: string; item_type: string; from: number; to: number }
+/** `POST /api/v1/playback-api/planning-center-order/preview`: what putting the plan in Playback's order would do. */
+export interface OrderPreview { token: string; plan: string; moved: number; message: string; note: string; items: OrderRow[]; expires_in_seconds: number }
+/** The answer of a confirm, and one entry of a restore. */
+export interface OrderDone { outcome: "done" | "unchanged" | "skipped" | "unconfirmed"; message: string; moved: number; order_now: string[] }
+export interface OrderRequest { plan_id: string; expected_date: string; expected_service_type: string; expected_title?: string; match: "playback_order" }
+
 export interface PlaybackApiSettings extends PlaybackSettingsInput {
   discovery_duration_seconds?: number | null;
   planning_center_update_service_type_id?: string | null;

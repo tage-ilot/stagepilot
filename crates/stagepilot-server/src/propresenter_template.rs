@@ -161,10 +161,14 @@ impl LyricsBusTemplates {
         };
         let count = u32::try_from(cues.len()).unwrap_or(u32::MAX);
         match wanted_with_cues(&plan, &wanted.ref_id, cues) {
-            Some(again) => TemplateOutcome::Set {
-                cues: count,
-                wanted: Box::new(again),
-            },
+            Some(mut again) => {
+                // The song information was resolved for the first look (Planning Center included); the cues are all that changed.
+                again.metadata = wanted.metadata.clone();
+                TemplateOutcome::Set {
+                    cues: count,
+                    wanted: Box::new(again),
+                }
+            }
             None => TemplateOutcome::Failed(
                 "The template was set, but the song is not in Playback's plan any more.".into(),
             ),

@@ -548,6 +548,7 @@ impl AddSongs {
             chosen_by: None,
             chosen_file: None,
             notes: Vec::new(),
+            metadata: Vec::new(),
             mapping: Vec::new(),
             guesses: Vec::new(),
             sections: u32::try_from(wanted.sections.len()).unwrap_or(u32::MAX),
@@ -726,6 +727,7 @@ impl AddSongs {
         taken.insert(lower(&import_as));
         let copy = claim_copy_name(&import_as, taken);
         plan.action = SongAction::ImportThenCopy;
+        plan.metadata = metadata_lines(wanted, None);
         plan.notes.insert(
             0,
             format!(
@@ -878,6 +880,7 @@ impl AddSongs {
             .map(clean_name)
             .filter(|name| !name.is_empty());
         plan.action = SongAction::Copy;
+        plan.metadata = metadata_lines(wanted, Some(&chosen.bytes));
         plan.auto_presenter = preview_follow_copy(wanted, &chosen.bytes, None);
         plan.file = Some(claim_copy_name(named.as_deref().unwrap_or(base), taken));
         plan.source = Some(format!("{} / {}", chosen.entry.library, chosen.entry.file));
@@ -930,6 +933,7 @@ pub(super) fn preview_follow_copy(
             key: wanted.key.as_deref(),
             arrangement_name: PLAYBACK_ARRANGEMENT,
             now: 0,
+            metadata: None,
         },
         licence,
         &wanted.cues,
@@ -990,6 +994,13 @@ fn confidence_line(m: &Mapped) -> Option<String> {
         )),
         How::Missing => Some(format!("\"{}\": no group has that name.", m.section)),
     }
+}
+
+/// The preview's song-information lines for a copy made from `source` (`None`: the file is imported first, so it is not there to
+/// read). The copy builder resolves the same way ([`crate::pro_file::metadata::resolve`]), so the lines are what the copy gets.
+pub(super) fn metadata_lines(wanted: &WantedSong, source: Option<&[u8]>) -> Vec<String> {
+    let existing = source.and_then(crate::pro_file::metadata::Existing::of_bytes);
+    crate::pro_file::metadata::describe(existing.as_ref(), &wanted.metadata)
 }
 
 fn key_note(key: Option<&str>) -> Option<String> {

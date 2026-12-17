@@ -2,8 +2,9 @@
 //! settings objects, wire payloads, or diagnostic messages is an agent response type.
 
 use crate::{
-    agent_habits, agent_lengths, agent_lights, agent_order, agent_pco_order, agent_proposals,
-    agent_reads, agent_routines, agent_setup, agent_uploads, agent_versevision,
+    agent_connections, agent_habits, agent_lengths, agent_lights, agent_order, agent_parity,
+    agent_pco_order, agent_proposals, agent_reads, agent_routines, agent_setup, agent_uploads,
+    agent_versevision,
     app::backend_healthy,
     pco_routes::picker_plugin,
     propresenter_add_songs::{find_titles, read_playlists},
@@ -48,6 +49,7 @@ macro_rules! tools {
                 tools.extend(agent_reads::specs());
                 tools.extend(agent_lights::specs());
                 tools.extend(agent_order::specs());
+                tools.extend(agent_parity::specs());
                 tools.extend(agent_versevision::specs());
                 tools.extend(agent_uploads::specs());
                 tools.extend(agent_proposals::specs());
@@ -85,6 +87,8 @@ macro_rules! tools {
                     Box::pin(agent_lights::act(&self.0, caller, name, args))
                 } else if agent_order::NAMES.contains(&name) {
                     Box::pin(agent_order::act(&self.0, caller, name, args))
+                } else if agent_parity::NAMES.contains(&name) {
+                    Box::pin(agent_parity::act(&self.0, caller, name, args))
                 } else if agent_uploads::NAMES.contains(&name) {
                     Box::pin(agent_uploads::act(&self.0, caller, name, args))
                 } else if agent_versevision::NAMES.contains(&name) {
@@ -126,7 +130,7 @@ tools! {
     get_planning_center_lengths_status: "Planning Center lengths", "Preview which saved lengths would change, or see why the update is not available. Never writes.";
     get_propresenter_status: "ProPresenter status", "Read the connection, available timers and looks.";
     list_propresenter_playlists: "ProPresenter playlists", "Read playlists and headers on the configured ProPresenter computer.";
-    get_auto_presenter_status: "Auto-Presenter status", "Read whether Auto-Presenter is following a song, and its position.";
+    get_auto_presenter_status: "Auto-Presenter status", "Read live Auto-Presenter state and position, plus per-song readiness, fix advice and what Lyrics Bus template fits.";
     get_lights_status: "Lighting status", "Read lighting output and Lightkey replay status.";
     get_midi_status: "MIDI status", "Read the MIDI input selection and recent notes.";
     get_settings_summary: "Settings summary", "Read a limited set of StagePilot settings and credential-presence flags.";
@@ -165,19 +169,19 @@ impl Bounds {
         text
     }
 
-    pub(crate) fn list<T, U>(
+    pub(crate) fn list<'a, T, U>(
         &mut self,
-        items: &[T],
-        project: impl FnMut(&mut Self, &T) -> U,
+        items: &'a [T],
+        project: impl FnMut(&mut Self, &'a T) -> U,
     ) -> Vec<U> {
         self.list_with_limit(items, LIST_LIMIT, project)
     }
 
-    pub(crate) fn list_with_limit<T, U>(
+    pub(crate) fn list_with_limit<'a, T, U>(
         &mut self,
-        items: &[T],
+        items: &'a [T],
         limit: usize,
-        mut project: impl FnMut(&mut Self, &T) -> U,
+        mut project: impl FnMut(&mut Self, &'a T) -> U,
     ) -> Vec<U> {
         self.truncated |= items.len() > limit;
         items
@@ -294,6 +298,15 @@ impl Capability {
         self
     }
 
+    /// Also these steps (the connection settings steps are offered whether or not the connection is set up yet).
+    fn also_proposes(mut self, scope: Scope, steps: &[&'static str]) -> Self {
+        if scope.allows(Scope::Propose) {
+            self.agent_can_propose.extend_from_slice(steps);
+            self.can_propose = !self.agent_can_propose.is_empty();
+        }
+        self
+    }
+
     fn proposes(mut self, scope: Scope, steps: &[&'static str]) -> Self {
         if scope.allows(Scope::Propose) {
             self.agent_can_propose = steps.to_vec();
@@ -304,6 +317,9 @@ impl Capability {
 }
 
 /// Said to every agent in plain words, whatever its token may do.
+/// The one duty `list_capabilities` states: a key that was already set is changed only with the user told.
+const AGENT_MUST_TELL: &str = "When set_planning_center_item_key changes a key that was already set, tell the user in your answer, for example \"I changed the key of Song X from G to Ab\" (the step result lists changed_keys and gives the sentence).";
+
 const AGENT_CANNOT_DO: [&str; 8] = [
     "Start, stop, or move the timer.",
     "Fire triggers, or change what is live on the screens, layers, or lights.",
@@ -347,6 +363,8 @@ struct Capabilities<'a> {
     /// switch, where it is, and what it lets you do. Only the person can turn a switch on.
     turn_on_hints: Vec<&'static str>,
     agent_cannot_do: [&'static str; 8],
+    /// What the AI must say to the person after it acts (not a limit, a duty).
+    agent_must_tell_the_user: [&'static str; 1],
 }
 
 /// The plan steps that can be asked for now: the picker exists, and reloading has a source.
@@ -354,6 +372,7 @@ fn service_steps(rt: &Runtime) -> Vec<&'static str> {
     let mut steps = Vec::new();
     if picker_plugin(rt).is_some() {
         steps.push(agent_setup::SELECT_PLAN);
+        steps.push(agent_setup::UNPIN_PLAN);
     }
     if rt.live_service_source() == ServiceSource::Demo || rt.pco.effective().is_configured() {
         steps.push(agent_setup::RELOAD_PLAN);
@@ -456,6 +475,7 @@ async fn list_capabilities(rt: &Runtime, b: &mut Bounds) -> Answer {
                 agent_reads::PLAN_DETAILS,
                 agent_reads::TEAM,
                 agent_reads::PCO_SONG,
+                agent_reads::PCO_ARRANGEMENTS,
             ])
             .proposes(
                 scope,
@@ -464,14 +484,16 @@ async fn list_capabilities(rt: &Runtime, b: &mut Bounds) -> Answer {
                 } else {
                     &[]
                 },
-            ),
+            )
+            .also_proposes(scope, &agent_connections::STEPS),
             Capability::new(
                 "playback",
                 playback_configured(rt),
                 playback.playback_api.connected,
                 NO_PLAYBACK,
             )
-            .reads(&["get_playback_status"]),
+            .reads(&["get_playback_status"])
+            .also_proposes(scope, &agent_connections::STEPS),
             Capability::new("playback_library", library_set, library_online, NO_LIBRARY)
                 .reads(&[
                     "get_playback_library_plan",
@@ -482,6 +504,7 @@ async fn list_capabilities(rt: &Runtime, b: &mut Bounds) -> Answer {
                     agent_reads::ACCESS,
                     agent_order::GET,
                     agent_order::CHOICES,
+                    agent_parity::GAP_REPORT,
                 ])
                 .proposes(
                     scope,
@@ -496,6 +519,8 @@ async fn list_capabilities(rt: &Runtime, b: &mut Bounds) -> Answer {
                     "get_propresenter_status",
                     "list_propresenter_playlists",
                     FIND_SONGS,
+                    agent_parity::LIBRARY_SONGS,
+                    agent_parity::PLAYLIST_ITEMS,
                 ])
                 .proposes(
                     scope,
@@ -504,7 +529,8 @@ async fn list_capabilities(rt: &Runtime, b: &mut Bounds) -> Answer {
                     } else {
                         &[]
                     },
-                ),
+                )
+                .also_proposes(scope, &agent_connections::STEPS),
             Capability::new(
                 "auto_presenter",
                 pp_configured(rt) && pp.presenter_follow.enabled,
@@ -555,7 +581,8 @@ async fn list_capabilities(rt: &Runtime, b: &mut Bounds) -> Answer {
             Capability::new("lightkey", lightkey, lightkey_online, NO_LIGHTS)
                 .reads(&["get_lights_status"]),
             Capability::new("midi", midi_configured(rt), midi_connected, NO_MIDI)
-                .reads(&["get_midi_status"]),
+                .reads(&["get_midi_status"])
+                .also_proposes(scope, &agent_connections::STEPS),
             Capability::new(
                 "timer",
                 true,
@@ -566,6 +593,7 @@ async fn list_capabilities(rt: &Runtime, b: &mut Bounds) -> Answer {
             .reads(&["get_overview"]),
         ],
         agent_cannot_do: AGENT_CANNOT_DO,
+        agent_must_tell_the_user: [AGENT_MUST_TELL],
     })
 }
 
@@ -904,14 +932,19 @@ fn setlist(b: &mut Bounds, s: &LibrarySetlist) -> Setlist {
     }
 }
 #[derive(Serialize)]
-struct LibraryTrack {
+struct LibraryTrack<'a> {
+    #[serde(flatten)]
+    recording: agent_reads::RecordingRead<'a>,
+    bpm: Option<f64>,
     content_id: Option<u64>,
     title: String,
     position: u32,
     countdown_seconds: Option<f64>,
 }
-fn track(b: &mut Bounds, s: &LibrarySong) -> LibraryTrack {
+fn track<'a>(b: &mut Bounds, s: &'a LibrarySong) -> LibraryTrack<'a> {
     LibraryTrack {
+        recording: agent_reads::recording(b, &s.metadata),
+        bpm: s.bpm,
         content_id: s.content_id,
         title: b.text(&s.title),
         position: s.position,
@@ -919,21 +952,22 @@ fn track(b: &mut Bounds, s: &LibrarySong) -> LibraryTrack {
     }
 }
 #[derive(Serialize)]
-struct MatchedSong {
+struct MatchedSong<'a> {
+    pairing_reason: Option<&'static str>,
     key: String,
     title: String,
     plan_position: u32,
     plan_seconds: Option<u32>,
     status: PlanMatch,
-    library: Option<LibraryTrack>,
+    library: Option<LibraryTrack<'a>>,
 }
 #[derive(Serialize)]
-struct LibraryPlan {
+struct LibraryPlan<'a> {
     state: LibraryState,
     stale: bool,
     setlist: Option<Setlist>,
-    songs: Vec<MatchedSong>,
-    playback_only: Vec<LibraryTrack>,
+    songs: Vec<MatchedSong<'a>>,
+    playback_only: Vec<LibraryTrack<'a>>,
 }
 async fn get_playback_library_plan(rt: &Runtime, b: &mut Bounds) -> Answer {
     let settings = rt
@@ -947,11 +981,14 @@ async fn get_playback_library_plan(rt: &Runtime, b: &mut Bounds) -> Answer {
         .playback_library
         .plan(&settings, loaded.as_ref(), false)
         .await;
-    present(LibraryPlan {
+    let mut answer = present(LibraryPlan {
         state: p.state,
         stale: p.stale,
         setlist: p.setlist.as_ref().map(|s| setlist(b, s)),
         songs: b.list(&p.songs, |b, s| MatchedSong {
+            pairing_reason: s
+                .matched_by_planning_center_id
+                .then_some("planning_center_song_id"),
             key: b.text(&s.key),
             title: b.text(&s.title),
             plan_position: s.plan_position,
@@ -960,7 +997,18 @@ async fn get_playback_library_plan(rt: &Runtime, b: &mut Bounds) -> Answer {
             library: s.library.as_ref().map(|s| track(b, s)),
         }),
         playback_only: b.list(&p.playback_only, track),
-    })
+    })?;
+    for (key, total) in [
+        ("playback_only", p.playback_only.len()),
+        ("songs", p.songs.len()),
+    ] {
+        agent_reads::fit(&mut answer, key, b);
+        let shown = answer[key].as_array().map_or(0, Vec::len);
+        if total > shown {
+            answer[format!("{key}_note")] = json!(format!("{} more not shown", total - shown));
+        }
+    }
+    Ok(answer)
 }
 
 #[derive(Serialize)]
@@ -1035,16 +1083,22 @@ struct AutoPresenter {
 async fn get_auto_presenter_status(rt: &Runtime, b: &mut Bounds) -> Answer {
     let settings = rt.settings_service.effective_snapshot_propresenter();
     if !settings.enabled || !settings.presenter_follow.enabled {
-        return absent(NO_FOLLOW);
+        let mut answer = absent(NO_FOLLOW)?;
+        answer["offset_ms"] = json!(settings.presenter_follow.offset_ms);
+        answer["per_song"] = agent_parity::auto_presenter_songs(rt, b);
+        return Ok(answer);
     }
     let s = rt.propresenter_follow.current_status();
-    present(AutoPresenter {
+    let mut answer = present(AutoPresenter {
         state: s.state,
         offset_ms: settings.presenter_follow.offset_ms,
         song_title: s.song_title.as_deref().map(|s| b.text(s)),
         section: s.section.as_ref().map(|s| b.text(&s.name)),
         slide: s.slide,
-    })
+    })?;
+    // Song by song: whether each is followed and why not (the same list the Auto-Presenter page shows).
+    answer["per_song"] = agent_parity::auto_presenter_songs(rt, b);
+    Ok(answer)
 }
 
 #[derive(Serialize)]

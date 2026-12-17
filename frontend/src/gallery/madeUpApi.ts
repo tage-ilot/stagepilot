@@ -18,6 +18,16 @@ export function installMadeUpApi(): void {
       });
     }
     if (path === "/api/v1/planning-center/plans/upcoming") return json(galleryServiceList());
+    // Reorder Services: a made-up preview, a made-up confirmation and a made-up restore (nothing is asked of Planning Center).
+    if (path === "/api/v1/playback-api/planning-center-order/preview") {
+      return json({
+        token: "made-up", plan: "Plan: Sunday Morning, Weekend Services, 2026-11-22", moved: 2, message: "", expires_in_seconds: 300,
+        note: "3 of the plan's items are in Playback's setlist; the other 1 keep their places.",
+        items: [{ id: "a", title: "Welcome", item_type: "item", from: 1, to: 1 }, { id: "b", title: "Holy Forever", item_type: "song", from: 3, to: 2 }, { id: "c", title: "Goodness of God", item_type: "song", from: 2, to: 3 }, { id: "d", title: "Give Thanks", item_type: "song", from: 4, to: 4 }],
+      });
+    }
+    if (path === "/api/v1/playback-api/planning-center-order/confirm") return json({ outcome: "done", message: "Moved 2 items in Planning Center. StagePilot read the plan back in the new order.", moved: 2, order_now: ["a", "b", "c", "d"] });
+    if (path === "/api/v1/playback-api/planning-center-order/restore") return json({ results: [{ outcome: "done", message: "Put the old order back in Planning Center (2 items).", moved: 2, order_now: ["a", "c", "b", "d"] }] });
     if (path.startsWith("/api/")) return json({ error: "The section gallery has no backend." }, 404);
     return real(input, init);
   };

@@ -300,6 +300,28 @@ pub(super) struct Failure {
     do_this: Option<String>,
 }
 
+/// One sentence for the job's "Made ..." line: which song-information fields the copy got from where (nothing when it got none).
+fn filled_words(filled: &[crate::pro_file::metadata::Resolved]) -> String {
+    let written: Vec<String> = filled
+        .iter()
+        .filter(|r| r.writes())
+        .filter_map(|r| {
+            r.source.map(|source| {
+                format!(
+                    "{} ({})",
+                    r.field.label().to_lowercase(),
+                    source.from_words()
+                )
+            })
+        })
+        .collect();
+    if written.is_empty() {
+        String::new()
+    } else {
+        format!(" Song information filled in: {}.", written.join(", "))
+    }
+}
+
 fn failure(code: &'static str, text: impl Into<String>) -> Failure {
     Failure {
         code,
@@ -1968,7 +1990,7 @@ impl AddSongs {
             move || gen()
         };
         let now = (self.now)();
-        let (bytes, mapping, key, added_count_off) = {
+        let (bytes, mapping, key, added_count_off, filled) = {
             let (library, file) = if song.action == SongAction::ImportThenCopy {
                 let name = song.import_as.clone().unwrap_or_default();
                 run.say(ref_id, Step::Import, StepState::Running, format!("Importing the song through ProPresenter's Search as \"{name}\". This takes a few seconds."));
@@ -2055,6 +2077,7 @@ impl AddSongs {
                     key: wanted.key.as_deref(),
                     arrangement_name: PLAYBACK_ARRANGEMENT,
                     now,
+                    metadata: Some(&wanted.metadata),
                 },
                 licence,
                 &wanted.cues,
@@ -2067,7 +2090,13 @@ impl AddSongs {
                 ),
                 other => failure("copy_failed", other.words()),
             })?;
-            (copy.bytes, copy.mapping, copy.key, copy.added_count_off)
+            (
+                copy.bytes,
+                copy.mapping,
+                copy.key,
+                copy.added_count_off,
+                copy.metadata,
+            )
         };
         let guesses = guesses_of(&mapping);
         let digest = sha256_hex(&bytes);
@@ -2085,6 +2114,7 @@ impl AddSongs {
                         KeyOutcome::Unknown(k) => format!(" Playback's key \"{k}\" is not one StagePilot knows, so the song's own key stays."),
                         KeyOutcome::NotGiven => String::new(),
                     };
+                    let info = filled_words(&filled);
                     let count_off = if added_count_off {
                         " The song had no blank Count Off group, so the copy has one (one blank slide) at its start."
                     } else {
@@ -2094,7 +2124,7 @@ impl AddSongs {
                         ref_id,
                         Step::Copy,
                         StepState::Done,
-                        format!("Made \"{name}\" in the Playback library.{key}{count_off}"),
+                        format!("Made \"{name}\" in the Playback library.{key}{info}{count_off}"),
                     );
                     let verdict = crate::pro_file::Song::read(&bytes)
                         .map(|copy| follow_copy(wanted, &copy))

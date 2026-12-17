@@ -76,6 +76,7 @@ fn user_cues_song() -> WantedSong {
         plan_name: None,
         lines_per_slide: None,
         lyric_cue_type_id: Some(-1),
+        metadata: Default::default(),
     };
     song.follow = Some(song_input(&song, &[]));
     song

@@ -38,12 +38,24 @@ pub const OTHER_PLAN: &str = "plan-2";
 // ---- the fake Planning Center ---------------------------------------------------------------------------------------
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct NoteRow {
+    pub id: String,
+    pub category: String,
+    pub content: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Row {
     pub id: String,
     pub title: String,
     pub kind: String,
     pub length: Option<i64>,
     pub song: Option<String>,
+    pub description: Option<String>,
+    pub key_id: Option<String>,
+    pub key_name: Option<String>,
+    pub arrangement: Option<String>,
+    pub notes: Vec<NoteRow>,
 }
 
 pub fn row(id: &str, title: &str, kind: &str, length: Option<i64>) -> Row {
@@ -53,6 +65,11 @@ pub fn row(id: &str, title: &str, kind: &str, length: Option<i64>) -> Row {
         kind: kind.into(),
         length,
         song: (kind == "song").then(|| format!("s-{id}")),
+        description: None,
+        key_id: None,
+        key_name: None,
+        arrangement: (kind == "song").then(|| "arr1".to_string()),
+        notes: vec![],
     }
 }
 
@@ -86,17 +103,61 @@ pub struct PcoState {
     pub next: u32,
     /// A console edit that moves the plan's order the moment the next item list is read.
     pub shuffle_on_read: Option<Vec<String>>,
+    /// (song id, arrangement id) -> the Keys that arrangement has: (key id, name).
+    pub keys: BTreeMap<(String, String), Vec<(String, String)>>,
+    /// The service type's item note categories: (id, name).
+    pub categories: Vec<(String, String)>,
+    /// The Nth item PATCH / note write (0-based) answers 500 without applying anything.
+    pub fail_write_at: Option<usize>,
+    pub item_writes: usize,
+    /// Every item PATCH / note write answers 403.
+    pub forbid_writes: bool,
+    /// A hook run after the Nth item write was applied (a person editing at the same moment, a revoke).
+    pub on_item_write: Option<Arc<dyn Fn(usize) + Send + Sync>>,
+    /// Planning Center song id -> more attributes its Song answers with (`ccli_number`, `author`, `copyright`).
+    pub song_facts: BTreeMap<String, Value>,
 }
 
 pub type Pco = Arc<Mutex<PcoState>>;
 
 fn item_json(row: &Row, sequence: usize) -> Value {
     let mut value = json!({"type": "Item", "id": row.id, "vendor_private": PCO_CANARY,
-        "attributes": {"title": row.title, "item_type": row.kind, "sequence": sequence, "length": row.length}});
+        "attributes": {"title": row.title, "item_type": row.kind, "sequence": sequence, "length": row.length,
+            "description": row.description, "key_name": row.key_name}});
+    let mut relationships = serde_json::Map::new();
     if let Some(song) = &row.song {
-        value["relationships"] = json!({"song": {"data": {"type": "Song", "id": song}}});
+        relationships.insert("song".into(), json!({"data": {"type": "Song", "id": song}}));
+    }
+    if let Some(arrangement) = &row.arrangement {
+        relationships.insert(
+            "arrangement".into(),
+            json!({"data": {"type": "Arrangement", "id": arrangement}}),
+        );
+    }
+    if let Some(key) = &row.key_id {
+        relationships.insert("key".into(), json!({"data": {"type": "Key", "id": key}}));
+    }
+    if !row.notes.is_empty() {
+        relationships.insert(
+            "item_notes".into(),
+            json!({"data": row.notes.iter().map(|n| json!({"type": "ItemNote", "id": n.id})).collect::<Vec<_>>()}),
+        );
+    }
+    if !relationships.is_empty() {
+        value["relationships"] = Value::Object(relationships);
     }
     value
+}
+
+fn notes_included(rows: &[Row]) -> Vec<Value> {
+    rows.iter()
+        .flat_map(|r| r.notes.iter())
+        .map(|n| {
+            json!({"type": "ItemNote", "id": n.id,
+                "attributes": {"content": n.content, "category_name": n.category},
+                "relationships": {"item_note_category": {"data": {"type": "ItemNoteCategory", "id": n.category}}}})
+        })
+        .collect()
 }
 
 async fn pco_handler(State(pco): State<Pco>, request: AxumRequest) -> Response {
@@ -135,6 +196,17 @@ async fn pco_handler(State(pco): State<Pco>, request: AxumRequest) -> Response {
         }).collect();
         return respond(200, page(plans));
     }
+    if path.ends_with("/item_note_categories") {
+        return respond(
+            200,
+            page(
+                s.categories
+                    .iter()
+                    .map(|(id, name)| json!({"type": "ItemNoteCategory", "id": id, "attributes": {"name": name}}))
+                    .collect(),
+            ),
+        );
+    }
     if path.ends_with("/plan_times") {
         return respond(
             200,
@@ -146,6 +218,67 @@ async fn pco_handler(State(pco): State<Pco>, request: AxumRequest) -> Response {
     if let Some(rest) = path.split("/plans/").nth(1) {
         let mut parts = rest.split('/');
         let plan = parts.next().unwrap_or_default().to_string();
+        let tail: Vec<&str> = parts.clone().collect();
+        if let ["items", item, "item_notes"] | ["items", item, "item_notes", _] = tail.as_slice() {
+            let item = item.to_string();
+            let note_id = tail.get(3).map(|n| n.to_string());
+            s.posts.push((path.clone(), body.clone()));
+            let index = s.item_writes;
+            s.item_writes += 1;
+            if s.forbid_writes {
+                return respond(403, json!({}));
+            }
+            if s.fail_write_at == Some(index) {
+                return respond(500, json!({}));
+            }
+            let content = body["data"]["attributes"]["content"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            let category = body["data"]["attributes"]["item_note_category_id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            s.next += 1;
+            let new_id = format!("note{}", s.next);
+            let Some(row) = s
+                .items
+                .get_mut(&plan)
+                .and_then(|l| l.iter_mut().find(|r| r.id == item))
+            else {
+                return respond(404, json!({}));
+            };
+            let made = match (method.as_str(), &note_id) {
+                ("POST", None) => {
+                    row.notes.push(NoteRow {
+                        id: new_id.clone(),
+                        category,
+                        content,
+                    });
+                    Some(new_id)
+                }
+                ("PATCH", Some(id)) => match row.notes.iter_mut().find(|n| &n.id == id) {
+                    Some(n) => {
+                        n.content = content;
+                        Some(id.clone())
+                    }
+                    None => None,
+                },
+                _ => None,
+            };
+            let hook = s.on_item_write.clone();
+            drop(s);
+            if let Some(hook) = hook {
+                hook(index);
+            }
+            return match made {
+                Some(id) => respond(
+                    if method == "POST" { 201 } else { 200 },
+                    json!({"data": {"type": "ItemNote", "id": id}}),
+                ),
+                None => respond(404, json!({})),
+            };
+        }
         match (parts.next(), parts.next()) {
             (Some("items"), None) if method == "GET" => {
                 if let Some(order) = s.shuffle_on_read.take() {
@@ -155,15 +288,14 @@ async fn pco_handler(State(pco): State<Pco>, request: AxumRequest) -> Response {
                     });
                 }
                 let list = s.items.get(&plan).cloned().unwrap_or_default();
-                return respond(
-                    200,
-                    page(
-                        list.iter()
-                            .enumerate()
-                            .map(|(i, r)| item_json(r, i + 1))
-                            .collect(),
-                    ),
+                let mut answer = page(
+                    list.iter()
+                        .enumerate()
+                        .map(|(i, r)| item_json(r, i + 1))
+                        .collect(),
                 );
+                answer["included"] = json!(notes_included(&list));
+                return respond(200, answer);
             }
             (Some("items"), None) if method == "POST" => {
                 s.posts.push((path.clone(), body.clone()));
@@ -191,6 +323,11 @@ async fn pco_handler(State(pco): State<Pco>, request: AxumRequest) -> Response {
                     kind,
                     length: attrs["length"].as_i64(),
                     song,
+                    description: None,
+                    key_id: None,
+                    key_name: None,
+                    arrangement: None,
+                    notes: vec![],
                 };
                 let list = s.items.entry(plan.clone()).or_default();
                 list.push(made.clone());
@@ -206,13 +343,52 @@ async fn pco_handler(State(pco): State<Pco>, request: AxumRequest) -> Response {
                 let id = id.to_string();
                 if method == "PATCH" {
                     s.posts.push((path.clone(), body.clone()));
-                    let length = body["data"]["attributes"]["length"].as_i64();
+                    let attrs = body["data"]["attributes"].clone();
+                    let touches_item =
+                        attrs.get("description").is_some() || attrs.get("key_id").is_some();
+                    if touches_item {
+                        let index = s.item_writes;
+                        s.item_writes += 1;
+                        if s.forbid_writes {
+                            return respond(403, json!({}));
+                        }
+                        if s.fail_write_at == Some(index) {
+                            return respond(500, json!({}));
+                        }
+                    }
+                    let keys = s.keys.clone();
                     if let Some(row) = s
                         .items
                         .get_mut(&plan)
                         .and_then(|l| l.iter_mut().find(|r| r.id == id))
                     {
-                        row.length = length;
+                        if attrs.get("length").is_some() {
+                            row.length = attrs["length"].as_i64();
+                        }
+                        if let Some(text) = attrs.get("description") {
+                            row.description = text.as_str().map(str::to_string);
+                        }
+                        if let Some(key) = attrs.get("key_id").and_then(Value::as_str) {
+                            let found = keys.iter().find_map(|((_, _), list)| {
+                                list.iter().find(|(k, _)| k == key).map(|(_, n)| n.clone())
+                            });
+                            row.key_id = Some(key.to_string());
+                            row.key_name = found;
+                        }
+                    }
+                    if touches_item {
+                        let hook = s.on_item_write.clone();
+                        let index = s.item_writes - 1;
+                        let list = s.items.get(&plan).cloned().unwrap_or_default();
+                        let answer = match list.iter().position(|r| r.id == id) {
+                            Some(i) => respond(200, json!({"data": item_json(&list[i], i + 1)})),
+                            None => respond(404, json!({})),
+                        };
+                        drop(s);
+                        if let Some(hook) = hook {
+                            hook(index);
+                        }
+                        return answer;
                     }
                 }
                 let list = s.items.get(&plan).cloned().unwrap_or_default();
@@ -264,20 +440,48 @@ async fn pco_handler(State(pco): State<Pco>, request: AxumRequest) -> Response {
         }
     }
     if let Some(rest) = path.strip_prefix("/services/v2/songs/") {
-        let mut parts = rest.split('/');
-        let id = parts.next().unwrap_or_default();
-        return match (parts.next(), s.songs.get(id)) {
-            (None, Some(title)) => respond(
-                200,
-                json!({"data": {"type": "Song", "id": id, "attributes": {"title": title, "author": "Writer"}}}),
-            ),
-            (Some("arrangements"), Some(_)) => respond(
+        let parts: Vec<&str> = rest.split('/').collect();
+        let id = parts[0];
+        return match (
+            parts.get(1).copied(),
+            parts.get(2).copied(),
+            parts.get(3).copied(),
+            s.songs.get(id),
+        ) {
+            (None, _, _, Some(title)) => {
+                let mut attributes = json!({"title": title, "author": "Writer"});
+                if let Some(more) = s.song_facts.get(id).and_then(Value::as_object) {
+                    for (key, value) in more {
+                        attributes[key] = value.clone();
+                    }
+                }
+                respond(
+                    200,
+                    json!({"data": {"type": "Song", "id": id, "attributes": attributes}}),
+                )
+            }
+            (Some("arrangements"), None, _, Some(_)) => respond(
                 200,
                 page(vec![
                     json!({"type": "Arrangement", "id": "arr1", "attributes": {"name": "Default"}}),
                 ]),
             ),
-            (Some("attachments"), Some(_)) => respond(200, page(vec![])),
+            (Some("arrangements"), Some(arr), Some("keys"), Some(_)) => {
+                let keys = s
+                    .keys
+                    .get(&(id.to_string(), arr.to_string()))
+                    .cloned()
+                    .unwrap_or_default();
+                respond(
+                    200,
+                    page(
+                        keys.iter()
+                            .map(|(kid, name)| json!({"type": "Key", "id": kid, "attributes": {"name": name, "starting_key": name}}))
+                            .collect(),
+                    ),
+                )
+            }
+            (Some("attachments"), _, _, Some(_)) => respond(200, page(vec![])),
             _ => respond(404, json!({})),
         };
     }
@@ -305,6 +509,13 @@ pub async fn start_pco(initial: Vec<(String, Vec<Row>)>) -> (Pco, Url, NaiveDate
         starts_at: tomorrow.format("%Y-%m-%dT12:00:00Z").to_string(),
         next: 100,
         shuffle_on_read: None,
+        keys: BTreeMap::new(),
+        categories: vec![],
+        fail_write_at: None,
+        item_writes: 0,
+        forbid_writes: false,
+        on_item_write: None,
+        song_facts: BTreeMap::new(),
     };
     let pco: Pco = Arc::new(Mutex::new(state));
     let app = Router::new().fallback(pco_handler).with_state(pco.clone());
