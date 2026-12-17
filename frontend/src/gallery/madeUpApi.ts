@@ -1,4 +1,7 @@
+import { playbackOf } from "./fixtures";
 import { galleryServiceList } from "./servicePlanSample";
+
+const READY_STATUS = { song_order: [101, 102, 103, 104], song_lengths: [312, 251, null, 190], song_count: 4, plan_song_count: 4, captured_at: "2026-11-22T07:30:00Z", planning_center_connected: true, planning_center_update_service_type_id: "42" };
 
 /**
  * The gallery has no backend. The only requests its blocks can make are the helper setup boxes asking for their one-time command
@@ -18,16 +21,36 @@ export function installMadeUpApi(): void {
       });
     }
     if (path === "/api/v1/planning-center/plans/upcoming") return json(galleryServiceList());
-    // Reorder Services: a made-up preview, a made-up confirmation and a made-up restore (nothing is asked of Planning Center).
-    if (path === "/api/v1/playback-api/planning-center-order/preview") {
+    // Update Services: made-up song times, and the made-up order of the same plan. The order answers follow the plan's id (the sample names it).
+    const lengthsBase = "/api/v1/playback-api/planning-center-lengths";
+    const lengthsStatus = (message: string, undo: boolean) => playbackOf({ ...READY_STATUS, planning_center_undo_available: undo, planning_center_lengths: { status: "done", message, items: [], reload: "verified" } });
+    if (path === `${lengthsBase}/preview`) {
       return json({
-        token: "made-up", plan: "Plan: Sunday Morning, Weekend Services, 2026-11-22", moved: 2, message: "", expires_in_seconds: 300,
-        note: "3 of the plan's items are in Playback's setlist; the other 1 keep their places.",
-        items: [{ id: "a", title: "Welcome", item_type: "item", from: 1, to: 1 }, { id: "b", title: "Holy Forever", item_type: "song", from: 3, to: 2 }, { id: "c", title: "Goodness of God", item_type: "song", from: 2, to: 3 }, { id: "d", title: "Give Thanks", item_type: "song", from: 4, to: 4 }],
+        token: "made-up-lengths", category: "Weekend Services", plan_title: "Sunday Morning", plan_date: "2026-11-22", message: "",
+        items: [
+          { item_id: "b", title: "Holy Forever", old_length: 312, new_length: 338, status: "updated", reason: null },
+          { item_id: "c", title: "Goodness of God", old_length: 240, new_length: 251, status: "updated", reason: null },
+          { item_id: "d", title: "Give Thanks", old_length: 200, new_length: null, status: "skipped", reason: "No measured Playback length." },
+        ],
       });
     }
-    if (path === "/api/v1/playback-api/planning-center-order/confirm") return json({ outcome: "done", message: "Moved 2 items in Planning Center. StagePilot read the plan back in the new order.", moved: 2, order_now: ["a", "b", "c", "d"] });
-    if (path === "/api/v1/playback-api/planning-center-order/restore") return json({ results: [{ outcome: "done", message: "Put the old order back in Planning Center (2 items).", moved: 2, order_now: ["a", "c", "b", "d"] }] });
+    if (path === `${lengthsBase}/confirm`) return json(lengthsStatus("Updated 2 songs in Planning Center: Holy Forever 5:12 -> 5:38, Goodness of God 4:00 -> 4:11. StagePilot reloaded the plan and verified the song times.", true));
+    if (path === `${lengthsBase}/restore`) return json(lengthsStatus("Restored 2 songs in Planning Center.", false));
+    const orderBase = "/api/v1/playback-api/planning-center-order";
+    const body = () => { try { return JSON.parse(String(init?.body ?? "{}")) as { plan_id?: string; token?: string }; } catch { return {}; } };
+    if (path === `${orderBase}/preview`) {
+      const plan = body().plan_id ?? "";
+      if (plan === "g-order-fails") return json({ detail: "Playback has no setlist for 2026-11-22. Choose one first, or send item_ids_in_order." }, 409);
+      const places = plan === "g-order-none" ? [[1, 1], [2, 2], [3, 3], [4, 4]] : [[1, 1], [3, 2], [2, 3], [4, 4]];
+      const titles = ["Welcome", "Holy Forever", "Goodness of God", "Give Thanks"];
+      const items = titles.map((title, n) => ({ id: "abcd"[n]!, title, item_type: n === 0 ? "item" : "song", from: places[n]![0]!, to: places[n]![1]! }));
+      return json({ token: `made-up-order:${plan}`, plan: "Plan: Sunday Morning, Weekend Services, 2026-11-22", moved: plan === "g-order-none" ? 0 : 2, message: "", expires_in_seconds: 300, note: "", items });
+    }
+    if (path === `${orderBase}/confirm`) {
+      if (body().token === "made-up-order:g-reorder-fails") return json({ detail: "Planning Center did not allow this change. The account or token used by StagePilot can't edit this plan." }, 409);
+      return json({ outcome: "done", message: "Reordered 2 items in Planning Center and read the plan back in the new order.", moved: 2, order_now: ["a", "b", "c", "d"] });
+    }
+    if (path === `${orderBase}/restore`) return json({ results: [{ outcome: "done", message: "Put the old order back in Planning Center (2 items).", moved: 2, order_now: ["a", "c", "b", "d"] }] });
     if (path.startsWith("/api/")) return json({ error: "The section gallery has no backend." }, 404);
     return real(input, init);
   };

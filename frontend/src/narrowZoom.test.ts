@@ -5,7 +5,6 @@ import lightingPanel from "./components/LightingSetupPanel.tsx?raw";
 import toast from "./components/ui/Toast.tsx?raw";
 import connectionMethod from "./components/ui/ConnectionMethod.tsx?raw";
 import lengths from "./components/PlanningCenterLengths.tsx?raw";
-import order from "./components/PlanningCenterOrder.tsx?raw";
 // vitest stubs CSS modules, so read the stylesheet from disk (node types are not in the app tsconfig).
 // @ts-expect-error node builtin without types
 import { readFileSync } from "node:fs";
@@ -47,7 +46,6 @@ describe("5.6 narrow screens", () => {
     expect(backendPanel).toContain("<ConnectionMethod");
     expect(connectionMethod).toContain("min-h-ds-touch-target");
     expect(lengths).toContain("coarse:min-w-ds-touch-target");
-    expect(order).toContain("coarse:min-w-ds-touch-target");
     expect(lightingPanel).toContain("coarse:after:-inset-y-[9px]");
   });
 

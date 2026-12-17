@@ -758,6 +758,92 @@ async fn a_person_previews_confirms_and_restores_the_same_reorder() {
     r.runtime.stop().await;
 }
 
+/// A person's reorder through the routes, confirmed and read back; the plan is in Playback's order afterwards.
+async fn reordered_by_a_person(r: &Rig) {
+    let (code, preview) = r
+        .call(
+            "POST",
+            &format!("{BASE}/preview"),
+            Some(r.args(json!({"match": "playback_order"}))),
+        )
+        .await;
+    assert_eq!(code, 200, "{preview}");
+    let token = preview["token"].as_str().unwrap().to_string();
+    let (code, done) = r
+        .call(
+            "POST",
+            &format!("{BASE}/confirm"),
+            Some(json!({"token": token, "confirm": true})),
+        )
+        .await;
+    assert_eq!(code, 200, "{done}");
+    assert_eq!(done["outcome"], "done", "{done}");
+    assert_eq!(r.remote(PLAN), ids(&MATCHED));
+    r.until_connected().await;
+}
+
+/// One Update Services press writes the order first and the song times second; the one Restore then puts the order back AFTER the times
+/// were written, so the order restore must not care about lengths or titles (only the item ids and their order).
+#[tokio::test]
+async fn restore_puts_the_order_back_after_the_song_times_were_written() {
+    let r = the_rig().await;
+    reordered_by_a_person(&r).await;
+    // The song times are written afterwards (by item id), as the same press does: lengths change, and so does a title.
+    {
+        let mut pco = r.pco.lock().unwrap();
+        for row in pco.items.get_mut(PLAN).unwrap().iter_mut() {
+            if row.kind == "song" {
+                row.length = Some(row.length.unwrap_or(0) + 23);
+            }
+        }
+        pco.items.get_mut(PLAN).unwrap()[1].title = "Renamed since".into();
+    }
+    let (code, back) = r
+        .call(
+            "POST",
+            &format!("{BASE}/restore"),
+            Some(json!({"confirm": true})),
+        )
+        .await;
+    assert_eq!(code, 200, "{back}");
+    assert_eq!(back["results"][0]["outcome"], "done", "{back}");
+    assert_eq!(
+        r.remote(PLAN),
+        ids(&PLAN_ORDER),
+        "the old order is back although lengths and a title changed"
+    );
+    no_delete_or_stepping(&r);
+    r.runtime.stop().await;
+}
+
+/// The other side: an item moved by a person after the reorder (the song times written too) is refused, and the person's plan is left alone.
+#[tokio::test]
+async fn restore_leaves_the_plan_alone_when_a_person_moved_an_item_after_the_reorder_and_the_times()
+{
+    let r = the_rig().await;
+    reordered_by_a_person(&r).await;
+    {
+        let mut pco = r.pco.lock().unwrap();
+        let list = pco.items.get_mut(PLAN).unwrap();
+        list[1].length = Some(400);
+        list.swap(0, 6);
+    }
+    let by_hand = r.remote(PLAN);
+    let writes = r.pco_writes().len();
+    let (code, back) = r
+        .call(
+            "POST",
+            &format!("{BASE}/restore"),
+            Some(json!({"confirm": true})),
+        )
+        .await;
+    assert_eq!(code, 200, "{back}");
+    assert_eq!(back["results"][0]["outcome"], "skipped", "{back}");
+    assert_eq!(r.remote(PLAN), by_hand, "the person's move is kept");
+    assert_eq!(r.pco_writes().len(), writes, "nothing was written");
+    r.runtime.stop().await;
+}
+
 #[tokio::test]
 async fn a_persons_route_refuses_the_wrong_date() {
     let r = the_rig().await;

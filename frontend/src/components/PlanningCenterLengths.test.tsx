@@ -63,8 +63,8 @@ describe("explicit Planning Center split button", () => {
     show(); fireEvent.click(update()); const dialog = await screen.findByRole("dialog"); expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole("button", { name: "Update Services" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument()); expect(api.confirmPlanLengths).toHaveBeenCalledWith("preview");
-    expect(screen.getByText(/Updated 1 songs/)).toBeVisible(); fireEvent.click(screen.getByRole("button", { name: "Restore Services times" }));
-    await screen.findByText(/Restored 1 songs/); expect(screen.queryByRole("button", { name: "Restore Services times" })).not.toBeInTheDocument();
+    expect(screen.getByText(/Updated 1 songs/)).toBeVisible(); fireEvent.click(screen.getByRole("button", { name: "Restore Services" }));
+    await screen.findByText(/Restored 1 songs/); expect(screen.queryByRole("button", { name: "Restore Services" })).not.toBeInTheDocument();
   });
   it("already matches offers no write action", async () => {
     vi.mocked(api.previewPlanLengths).mockResolvedValue({ ...preview, message: "Planning Center already matches Playback to the second.", items: [{ ...preview.items[0]!, status: "skipped", reason: "Already the same." }] });
@@ -109,7 +109,7 @@ describe("after a successful write the update is not offered again", () => {
   it("lengths_applied disables Update, keeps Restore working, and a new scan brings it back", () => {
     const view = render(<PlanningCenterLengths status={ready({ lengths_applied: true, planning_center_undo_available: true })} />);
     expect(update()).toBeDisabled(); expect(screen.getByText(/already has these lengths/)).toBeVisible();
-    expect(screen.getByRole("button", { name: "Restore Services times" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Restore Services" })).toBeEnabled();
     view.rerender(<PlanningCenterLengths status={ready({ lengths_applied: false, planning_center_undo_available: true, captured_at: "2026-10-08T12:00:00Z" })} />);
     expect(update()).toBeEnabled();
   });

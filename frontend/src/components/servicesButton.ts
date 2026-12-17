@@ -1,2 +1,2 @@
-// The one look of the Services (Planning Center) buttons in the Song order section: Update Services and Reorder Services.
+// The one look of the Services (Planning Center) buttons in the Song order section: Update Services.
 export const servicesButton = "min-h-ds-touch-target touch-manipulation rounded-ds-lg border border-integration-services-soft/30 bg-integration-services-soft/10 px-3 py-2 text-sm font-semibold text-integration-services-text transition-colors duration-[140ms] motion-reduce:transition-none can-hover:bg-integration-services-soft/20 disabled:cursor-not-allowed disabled:border-edge disabled:bg-surface-900 disabled:text-ink-muted";
