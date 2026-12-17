@@ -2,8 +2,8 @@
 //! settings objects, wire payloads, or diagnostic messages is an agent response type.
 
 use crate::{
-    agent_habits, agent_lengths, agent_lights, agent_order, agent_pco_order, agent_proposals,
-    agent_reads, agent_routines, agent_setup, agent_uploads, agent_versevision,
+    agent_connections, agent_habits, agent_lengths, agent_lights, agent_order, agent_pco_order,
+    agent_proposals, agent_reads, agent_routines, agent_setup, agent_uploads, agent_versevision,
     app::backend_healthy,
     pco_routes::picker_plugin,
     propresenter_add_songs::{find_titles, read_playlists},
@@ -294,6 +294,15 @@ impl Capability {
         self
     }
 
+    /// Also these steps (the connection settings steps are offered whether or not the connection is set up yet).
+    fn also_proposes(mut self, scope: Scope, steps: &[&'static str]) -> Self {
+        if scope.allows(Scope::Propose) {
+            self.agent_can_propose.extend_from_slice(steps);
+            self.can_propose = !self.agent_can_propose.is_empty();
+        }
+        self
+    }
+
     fn proposes(mut self, scope: Scope, steps: &[&'static str]) -> Self {
         if scope.allows(Scope::Propose) {
             self.agent_can_propose = steps.to_vec();
@@ -464,14 +473,16 @@ async fn list_capabilities(rt: &Runtime, b: &mut Bounds) -> Answer {
                 } else {
                     &[]
                 },
-            ),
+            )
+            .also_proposes(scope, &agent_connections::STEPS),
             Capability::new(
                 "playback",
                 playback_configured(rt),
                 playback.playback_api.connected,
                 NO_PLAYBACK,
             )
-            .reads(&["get_playback_status"]),
+            .reads(&["get_playback_status"])
+            .also_proposes(scope, &agent_connections::STEPS),
             Capability::new("playback_library", library_set, library_online, NO_LIBRARY)
                 .reads(&[
                     "get_playback_library_plan",
@@ -504,7 +515,8 @@ async fn list_capabilities(rt: &Runtime, b: &mut Bounds) -> Answer {
                     } else {
                         &[]
                     },
-                ),
+                )
+                .also_proposes(scope, &agent_connections::STEPS),
             Capability::new(
                 "auto_presenter",
                 pp_configured(rt) && pp.presenter_follow.enabled,
@@ -555,7 +567,8 @@ async fn list_capabilities(rt: &Runtime, b: &mut Bounds) -> Answer {
             Capability::new("lightkey", lightkey, lightkey_online, NO_LIGHTS)
                 .reads(&["get_lights_status"]),
             Capability::new("midi", midi_configured(rt), midi_connected, NO_MIDI)
-                .reads(&["get_midi_status"]),
+                .reads(&["get_midi_status"])
+                .also_proposes(scope, &agent_connections::STEPS),
             Capability::new(
                 "timer",
                 true,

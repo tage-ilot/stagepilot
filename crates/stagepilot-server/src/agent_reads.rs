@@ -7,6 +7,7 @@
 //! instruction, and goes through the same `Bounds` and `redact` layers as every other tool.
 
 use crate::{
+    agent_connections,
     agent_setup::id_ok,
     agent_tools::{
         library_configured, lights_configured, midi_configured, playback_configured, pp_configured,
@@ -18,7 +19,10 @@ use crate::{
 use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
-use stagepilot_agent::registry::{Caller, ToolError, ToolSpec};
+use stagepilot_agent::{
+    connection_snapshots::ConnKind,
+    registry::{Caller, ToolError, ToolSpec},
+};
 use stagepilot_core::{
     config::{LightingMethod, PlaybackLibrarySettings, ServiceSource, SetlistId},
     state::{ConnectionStatus, ServicePlan},
@@ -66,7 +70,7 @@ const DETAIL_WAIT: Duration = Duration::from_millis(3000);
 const SECTIONS_SHOWN: usize = 64;
 const SONGS_PAGE: usize = 25;
 const SONGS_PAGE_MAX: usize = 50;
-const CONNECTION_NAMES: [&str; 12] = [
+const CONNECTION_NAMES: [&str; 13] = [
     "planning_center",
     "playback",
     "playback_library",
@@ -79,6 +83,7 @@ const CONNECTION_NAMES: [&str; 12] = [
     "timer",
     "remote_access",
     "dashboard_access",
+    "general",
 ];
 
 // ---- a short memory, so asking twice does not ask the service twice -------------------------------
@@ -1008,7 +1013,7 @@ async fn connections(rt: &Arc<Runtime>, args: ConnectionArgs, b: &mut Bounds) ->
         .is_some_and(|name| !CONNECTION_NAMES.contains(&name))
     {
         return Err(reject(
-            "Unknown connection. Use one of: planning_center, playback, playback_library, propresenter, auto_presenter, versevision, lights, lightkey, midi, timer, remote_access, dashboard_access.",
+            "Unknown connection. Use one of: planning_center, playback, playback_library, propresenter, auto_presenter, versevision, lights, lightkey, midi, timer, remote_access, dashboard_access, general.",
         ));
     }
     let want = |name: &str| args.name.as_deref().is_none_or(|only| only == name);
@@ -1242,6 +1247,36 @@ async fn connections(rt: &Arc<Runtime>, args: ConnectionArgs, b: &mut Bounds) ->
                 "allow_mcp_actions": mcp_actions},
             "saved_access": {"pin": presence(pin_set)},
         }));
+    }
+    if want("general") {
+        list.push(json!({
+            "name": "general", "configured": true, "connected": true,
+            "host": null, "port": null, "version": null, "last_successful_check": null, "last_error": null,
+            "settings_on": {"timezone": rt.settings_service.snapshot().timezone}, "saved_access": {},
+        }));
+    }
+    // What an AI may change in each connection, its current value, what is allowed, and the version code to send back.
+    for entry in &mut list {
+        let which = match entry["name"].as_str() {
+            Some("planning_center") => Some(agent_connections::Named::Changeable(
+                ConnKind::PlanningCenter,
+            )),
+            Some("propresenter") => {
+                Some(agent_connections::Named::Changeable(ConnKind::ProPresenter))
+            }
+            Some("playback") => Some(agent_connections::Named::Changeable(ConnKind::Playback)),
+            Some("midi") => Some(agent_connections::Named::Changeable(ConnKind::Midi)),
+            Some("general") => Some(agent_connections::Named::Changeable(ConnKind::General)),
+            Some("lights") => Some(agent_connections::Named::Lights),
+            Some("auto_presenter") => Some(agent_connections::Named::Presentation),
+            _ => None,
+        };
+        if let (Some(which), Some(map)) = (which, entry.as_object_mut()) {
+            map.insert(
+                "ai_settings".into(),
+                agent_connections::describe(rt, &which),
+            );
+        }
     }
     let mut answer = json!({"configured": true, "connections": list,
         "note": "Credentials are only ever shown as set or not set."});

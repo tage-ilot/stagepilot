@@ -139,6 +139,7 @@ def proposals(cookie):
     assert secret not in json.dumps((made, shown, mine, listed))
     routines(cookie, secret, pid, loaded)
     lights(cookie, secret)
+    connections(cookie, secret)
     # Back to the default, as the SDK client after this profile and the replay expect.
     assert call("PUT", f"{ADMIN}/mcp-actions", 200, cookie=cookie, body={"enabled": False})[0] == {"enabled": False}
     call("DELETE", f"{ADMIN}/tokens/{created['id']}", 204, cookie=cookie)
@@ -192,6 +193,66 @@ def lights(cookie, secret):
         {"tool": "restore_lights_pads", "args": {"proposal_id": made["proposal_id"]}, "why": "Undo it."}]}
     again, _ = call("POST", f"{AGENT}/tools/propose_setup", 200, auth=secret, body={"arguments": restore})
     assert again["status"] == "approved", again
+
+
+def connections(cookie, secret):
+    """Connection settings for the AI: saved values only, a private-address rule, never a credential or anything live."""
+    details, _ = call("POST", f"{AGENT}/tools/get_connection_details", 200, auth=secret, body={"arguments": {}})
+    by = {c["name"]: c for c in details["connections"]}
+    general = by["general"]["ai_settings"]
+    assert set(general["may_change"]) == {"timezone"} and len(general["version"]) == 16, general
+    assert by["lights"]["ai_settings"]["may_change"] == {} and "release held lights" in by["lights"]["ai_settings"]["why_not"]
+    assert "app_id" not in json.dumps(by["planning_center"]["ai_settings"]), by["planning_center"]["ai_settings"]
+    assert "auto_scan" not in by["playback"]["ai_settings"]["may_change"] and "look_id" not in by["propresenter"]["ai_settings"]["may_change"]
+    caps, _ = call("POST", f"{AGENT}/tools/list_capabilities", 200, auth=secret, body={"arguments": {}})
+    for name in ("planning_center", "playback", "propresenter", "midi"):
+        steps = next(c for c in caps["connections"] if c["name"] == name)["agent_can_propose"]
+        assert {"update_connection_settings", "restore_connection_settings"} <= set(steps), (name, steps)
+
+    def ask(connection, version, values):
+        step = {"tool": "update_connection_settings", "why": "x", "args": {"connection": connection, "version": version, "values": values}}
+        return {"title": "Connections", "reason": "x", "steps": [step]}
+
+    pb = by["playback"]["ai_settings"]["version"]
+    for host in ("8.8.8.8", "example.com", "user:pw@10.0.0.5", "http://10.0.0.5", "10.0.0.5:8080"):
+        call("POST", f"{AGENT}/tools/propose_setup", 422, auth=secret, body={"arguments": ask("playback", pb, {"host": host})})
+    for values in ({"auto_scan": True}, {"key": "x"}, {"secret": "x"}):
+        detail, _ = call("POST", f"{AGENT}/tools/propose_setup", 422, auth=secret, body={"arguments": ask("playback", pb, values)})
+        assert "not a setting an AI may change" in detail["detail"], detail
+    detail, _ = call("POST", f"{AGENT}/tools/propose_setup", 422, auth=secret,
+                     body={"arguments": ask("lights", pb, {"enabled": True})})
+    assert "release held lights" in detail["detail"], detail
+    # An AI's bearer is refused on the routes that configure a connection, whatever the class.
+    for method, path in (("POST", "/api/v1/propresenter/settings"), ("POST", "/api/v1/propresenter/test"),
+                         ("POST", "/api/v1/planning-center/settings"), ("POST", "/api/v1/planning-center/test"),
+                         ("PUT", "/api/v1/settings"), ("PUT", "/api/v1/playback-api/settings"),
+                         ("PUT", "/api/v1/playback-library/settings"), ("POST", "/api/v1/midi/input-selection"),
+                         ("POST", "/api/v1/playback-api/find"), ("POST", "/api/v1/remote-access/enable")):
+        call(method, path, 401, auth=secret, body={})
+    # A real change and its restore: the time zone (a saved value; nothing is sent anywhere).
+    zone = "America/Chicago" if by["general"]["settings_on"]["timezone"] != "America/Chicago" else "UTC"
+    before = by["general"]["settings_on"]["timezone"]
+    made, _ = call("POST", f"{AGENT}/tools/propose_setup", 200, auth=secret, body={"arguments": ask("general", general["version"], {"timezone": zone})})
+    assert made["status"] == "approved" and "saves settings only" in json.dumps(made), made
+    for _ in range(100):
+        shown, _ = call("GET", f"{ADMIN}/proposals/{made['proposal_id']}", 200, cookie=cookie)
+        if shown["status"] not in ("approved", "running"):
+            break
+        time.sleep(0.1)
+    assert shown["status"] == "done", shown
+    after, _ = call("POST", f"{AGENT}/tools/get_connection_details", 200, auth=secret, body={"arguments": {"name": "general"}})
+    assert after["connections"][0]["settings_on"]["timezone"] == zone, after
+    restore = {"title": "Undo", "reason": "Put it back.", "steps": [
+        {"tool": "restore_connection_settings", "args": {"proposal_id": made["proposal_id"]}, "why": "Undo it."}]}
+    again, _ = call("POST", f"{AGENT}/tools/propose_setup", 200, auth=secret, body={"arguments": restore})
+    for _ in range(100):
+        shown, _ = call("GET", f"{ADMIN}/proposals/{again['proposal_id']}", 200, cookie=cookie)
+        if shown["status"] not in ("approved", "running"):
+            break
+        time.sleep(0.1)
+    assert shown["status"] == "done", shown
+    back, _ = call("POST", f"{AGENT}/tools/get_connection_details", 200, auth=secret, body={"arguments": {"name": "general"}})
+    assert back["connections"][0]["settings_on"]["timezone"] == before, back
 
 
 def revoke_all(cookie):
@@ -328,7 +389,7 @@ def main():
         unset, _ = call("POST", f"{AGENT}/tools/{tool}", 200, auth=secret, body={"arguments": arguments})
         assert unset["configured"] is False and unset["reason"].startswith("Not set up:"), (tool, unset)
     details, _ = call("POST", f"{AGENT}/tools/get_connection_details", 200, auth=secret, body={"arguments": {}})
-    assert [c["name"] for c in details["connections"]][:3] == ["planning_center", "playback", "playback_library"] and len(details["connections"]) == 12
+    assert [c["name"] for c in details["connections"]][:3] == ["planning_center", "playback", "playback_library"] and len(details["connections"]) == 13
     assert all(v in ("set", "not set") for c in details["connections"] for v in c["saved_access"].values())
     call("POST", f"{AGENT}/tools/get_connection_details", 422, auth=secret, body={"arguments": {"name": "secrets"}})
     # VerseVision: what it can import and what it did; a demo StagePilot has no template yet, said in plain words.
