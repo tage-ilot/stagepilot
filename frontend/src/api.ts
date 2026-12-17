@@ -47,6 +47,9 @@ import type {
   PlanningCenterTestResponse,
   PlanSelectionResponse,
   UpcomingServicePlans,
+  TitleDone,
+  TitlePreview,
+  TitleRequest,
   ProPresenterOperationResponse,
   ProPresenterSettingsInput,
   ProPresenterStatusResponse,
@@ -419,6 +422,11 @@ const orderHeaders = { "Content-Type": "application/json" };
 export const previewPlanOrder = (request: OrderRequest) => requestJson<OrderPreview>(`${orderPath}/preview`, { method: "POST", headers: orderHeaders, body: JSON.stringify(request) });
 export const confirmPlanOrder = (token: string) => requestJson<OrderDone>(`${orderPath}/confirm`, { method: "POST", headers: orderHeaders, body: JSON.stringify({ token, confirm: true }) });
 export const restorePlanOrder = () => requestJson<{ results: OrderDone[] }>(`${orderPath}/restore`, { method: "POST", headers: orderHeaders, body: JSON.stringify({ confirm: true }) });
+// The song names of the plan changed to Playback's: the second switch of the Update Services window (same guards, same shape).
+const titlesPath = "/api/v1/playback-api/planning-center-titles";
+export const previewPlanTitles = (request: TitleRequest) => requestJson<TitlePreview>(`${titlesPath}/preview`, { method: "POST", headers: orderHeaders, body: JSON.stringify(request) });
+export const confirmPlanTitles = (token: string) => requestJson<TitleDone>(`${titlesPath}/confirm`, { method: "POST", headers: orderHeaders, body: JSON.stringify({ token, confirm: true }) });
+export const restorePlanTitles = () => requestJson<{ results: TitleDone[] }>(`${titlesPath}/restore`, { method: "POST", headers: orderHeaders, body: JSON.stringify({ confirm: true }) });
 export const getMidiMessages = () => requestJson<MidiMonitorResponse>("/api/v1/midi/messages");
 export const refreshMidiInputs = () =>
   requestJson<MidiInputsResponse>("/api/v1/midi/inputs/refresh", { method: "POST" });

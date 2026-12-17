@@ -7,7 +7,7 @@ import { PlanningCenterLengths } from "./PlanningCenterLengths";
 import { orderReason } from "./planningCenterOrderWords";
 
 // Update Services with the reorder inside its dialog: a switch (on) that is drawn only when the plan is not in Playback's order.
-vi.mock("../api", () => ({ getLengthCategories: vi.fn(), chooseLengthCategory: vi.fn(), previewPlanLengths: vi.fn(), confirmPlanLengths: vi.fn(), restorePlanLengths: vi.fn(), getUpcomingServicePlans: vi.fn(), previewPlanOrder: vi.fn(), confirmPlanOrder: vi.fn(), restorePlanOrder: vi.fn() }));
+vi.mock("../api", () => ({ getLengthCategories: vi.fn(), chooseLengthCategory: vi.fn(), previewPlanLengths: vi.fn(), confirmPlanLengths: vi.fn(), restorePlanLengths: vi.fn(), getUpcomingServicePlans: vi.fn(), previewPlanOrder: vi.fn(), confirmPlanOrder: vi.fn(), restorePlanOrder: vi.fn(), previewPlanTitles: vi.fn(), confirmPlanTitles: vi.fn(), restorePlanTitles: vi.fn() }));
 
 const ready = (extra: Partial<PlaybackStatusResponse> = {}) => playbackStatus({ planning_center_connected: true, captured_at: "2026-10-07T12:00:00Z", song_order: [1, 2], song_lengths: [268, null], discovery: "done", planning_center_update_service_type_id: "type", ...extra });
 const lengths: LengthPreview = { token: "lengths-token", category: "Sunday Service", plan_title: "Sunday", plan_date: "2026-10-11", message: "", items: [{ item_id: "one", title: "Worship", old_length: 245, new_length: 268, status: "updated", reason: null }, { item_id: "two", title: "Second", old_length: 240, new_length: null, status: "skipped", reason: "No measured Playback length." }] };

@@ -433,6 +433,75 @@ async fn preview_shows_each_song_with_the_rounded_measured_length() {
     assert_eq!(r.patches(), 0, "a preview never writes");
 }
 
+/// The Update Services window must open when the song times are done (or the scan has none), so the order and the song names can still be
+/// offered: the PREVIEW answers 200 in those two cases. The CONFIRM stays as strict as ever and writes nothing.
+#[tokio::test]
+async fn the_preview_opens_when_the_lengths_are_already_applied_but_the_confirm_is_still_refused() {
+    let r = rig().await;
+    r.choose().await;
+    let preview = r.preview().await;
+    let token = preview["token"].as_str().unwrap().to_string();
+    let (code, body) = r
+        .call(
+            "POST",
+            &format!("{BASE}/confirm"),
+            Some(json!({"token": token, "confirm": true})),
+        )
+        .await;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert!(r.runtime.playback.lengths_applied());
+    let writes = r.patches();
+    // A new preview now answers (it names the plan and its rows) ...
+    let again = r.preview().await;
+    assert_eq!(again["plan_title"], "Sunday", "{again}");
+    // ... but the old reason still refuses to write, with its words.
+    let (code, body) = r
+        .call(
+            "POST",
+            &format!("{BASE}/confirm"),
+            Some(json!({"token": again["token"], "confirm": true})),
+        )
+        .await;
+    assert_eq!(code, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body["detail"]
+            .as_str()
+            .unwrap()
+            .contains("already has these lengths"),
+        "{body}"
+    );
+    assert_eq!(r.patches(), writes, "nothing was written");
+}
+
+#[tokio::test]
+async fn the_preview_opens_when_the_scan_has_no_lengths_but_the_confirm_is_still_refused() {
+    let r = rig_with(|c| c.song_lengths = vec![None; 4]).await;
+    r.choose().await;
+    let preview = r.preview().await;
+    assert_eq!(preview["plan_title"], "Sunday", "{preview}");
+    assert!(
+        preview["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|i| i["status"] != "updated"),
+        "{preview}"
+    );
+    let (code, body) = r
+        .call(
+            "POST",
+            &format!("{BASE}/confirm"),
+            Some(json!({"token": preview["token"], "confirm": true})),
+        )
+        .await;
+    assert_eq!(code, StatusCode::CONFLICT, "{body}");
+    assert!(
+        body["detail"].as_str().unwrap().contains("no song lengths"),
+        "{body}"
+    );
+    assert_eq!(r.patches(), 0);
+}
+
 #[tokio::test]
 async fn confirm_with_the_wrong_token_is_a_409_and_writes_nothing() {
     let r = rig().await;

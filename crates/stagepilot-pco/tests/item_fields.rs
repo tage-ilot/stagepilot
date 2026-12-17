@@ -68,10 +68,12 @@ async fn an_item_patch_carries_exactly_one_field_and_a_429_is_waited_out_once() 
     let both = ItemPatch {
         description: Some("x".into()),
         key_id: Some("k1".into()),
+        title: None,
     };
     let none = ItemPatch {
         description: None,
         key_id: None,
+        title: None,
     };
     for bad in [
         both,
