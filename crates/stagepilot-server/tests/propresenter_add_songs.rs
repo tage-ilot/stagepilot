@@ -1641,7 +1641,15 @@ async fn agent_add_songs_approves_the_worship_section_and_reports_each_song() {
         .as_str()
         .unwrap()
         .contains("Worship"));
-    assert_eq!(made["steps"][0]["changes"].as_array().unwrap().len(), 3);
+    // One line per song, then the song information each copy will carry (AG-19c).
+    let changes = made["steps"][0]["changes"].as_array().unwrap();
+    assert!(changes.len() > 3, "{changes:?}");
+    assert!(changes[..3]
+        .iter()
+        .all(|c| !c.as_str().unwrap().contains("song information")));
+    assert!(changes[3..]
+        .iter()
+        .all(|c| c.as_str().unwrap().contains("song information")));
     assert!(made["steps"][0]["warnings"]
         .to_string()
         .contains("45 seconds"));

@@ -114,6 +114,8 @@ pub struct PcoState {
     pub forbid_writes: bool,
     /// A hook run after the Nth item write was applied (a person editing at the same moment, a revoke).
     pub on_item_write: Option<Arc<dyn Fn(usize) + Send + Sync>>,
+    /// Planning Center song id -> more attributes its Song answers with (`ccli_number`, `author`, `copyright`).
+    pub song_facts: BTreeMap<String, Value>,
 }
 
 pub type Pco = Arc<Mutex<PcoState>>;
@@ -446,10 +448,18 @@ async fn pco_handler(State(pco): State<Pco>, request: AxumRequest) -> Response {
             parts.get(3).copied(),
             s.songs.get(id),
         ) {
-            (None, _, _, Some(title)) => respond(
-                200,
-                json!({"data": {"type": "Song", "id": id, "attributes": {"title": title, "author": "Writer"}}}),
-            ),
+            (None, _, _, Some(title)) => {
+                let mut attributes = json!({"title": title, "author": "Writer"});
+                if let Some(more) = s.song_facts.get(id).and_then(Value::as_object) {
+                    for (key, value) in more {
+                        attributes[key] = value.clone();
+                    }
+                }
+                respond(
+                    200,
+                    json!({"data": {"type": "Song", "id": id, "attributes": attributes}}),
+                )
+            }
             (Some("arrangements"), None, _, Some(_)) => respond(
                 200,
                 page(vec![
@@ -505,6 +515,7 @@ pub async fn start_pco(initial: Vec<(String, Vec<Row>)>) -> (Pco, Url, NaiveDate
         item_writes: 0,
         forbid_writes: false,
         on_item_write: None,
+        song_facts: BTreeMap::new(),
     };
     let pco: Pco = Arc::new(Mutex::new(state));
     let app = Router::new().fallback(pco_handler).with_state(pco.clone());

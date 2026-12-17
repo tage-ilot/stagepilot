@@ -232,6 +232,45 @@ a key for these songs, so nobody should expect to see it there**; StagePilot sho
 whose text StagePilot does not know (`Eb`, `F#`, `Bb`, `Am`, `C♯ minor` are known) leaves the song's own key alone and the
 preview says so.
 
+**Song information in the copy (original key, album, artist, notes, CCLI).** When a copy is made, StagePilot fills the song
+information the source file leaves blank, and the preview lists each field with where its value comes from (`from Playback`,
+`from MultiTracks file`, `from Planning Center`) and what stays blank. One rule decides every field, and the preview and the
+copy use the same code:
+
+1. a value the song file already has (the MultiTracks import) always stays;
+2. else Playback's value is written;
+3. else, for the CCLI facts only, the paired Planning Center song's value is written (read only; StagePilot never writes to
+   Planning Center), and the preview says to check it;
+4. else the field stays blank.
+
+Planning Center never overwrites anything. When it says something else than the value that is used, the preview names it
+(`Planning Center has a different CCLI number (X); the MultiTracks file's (Y) is used.`).
+
+| Field | In the `.pro` | From |
+|---|---|---|
+| Original key | `music.original` (23.1 and 23.3) | Playback's original key |
+| Album | `ccli.album` (14.8) | Playback |
+| Artist | `ccli.artist_credits` (14.2) | Playback |
+| Notes | `notes` (7): one line `[StagePilot] Key Eb (original G) \| 72 BPM \| Meter 4/4 \| Arrangement Default` (ProPresenter has no tempo field, so this is the only home for it) | Playback; a blank field is filled, StagePilot's own earlier single line is renewed, a person's text is never touched |
+| CCLI number | `ccli.song_number` (14.6) | the file, else Planning Center's `ccli_number` |
+| Author | `ccli.author` (14.1) | the file, else Planning Center's `author` |
+| Publisher | `ccli.publisher` (14.4) | the file, else Planning Center's copyright line without its year |
+| Copyright year | `ccli.copyright_year` (14.5) | the file, else the year in Planning Center's copyright line |
+
+`ccli.display` (whether ProPresenter shows the copyright on the screen and reports the song to CCLI), the song title, the
+artwork, `category` and `music_key` are never read or changed: they stay exactly as the base file has them. The copy has the
+same fields as the song it is made from, plus only the blanks that were filled.
+
+**Check a CCLI number that comes from Planning Center.** A wrong number can file a wrong usage report with CCLI when
+ProPresenter's CCLI reporting is on. The preview says `CCLI number from Planning Center: check it.` for every number taken from
+Planning Center. The paired Planning Center song is the loaded plan's own song, else the song Playback links to; a song with no
+pair, or one Planning Center cannot answer for, gets no Planning Center facts and the preview says which.
+
+The "No change needed" match is unchanged: it compares sections and key only, so a copy that is already there is not made
+again because this information would differ. A changed song still gets a new numbered copy. Text from Playback and Planning
+Center is cleaned (no control or direction characters, one line, a length limit). The field numbers come from the community
+`presentation.proto`; the real file has not been looked at (see the PR for what a rig look must confirm).
+
 **What it never does.** It never deletes, renames or overwrites a file or a playlist item; it never edits a file in `Songs`
 (only ProPresenter's own import adds one there); it touches only the Playback library folder, the Songs library (through
 ProPresenter's import) and **one** named playlist. It does not delete playlists (ProPresenter has no such call). When the

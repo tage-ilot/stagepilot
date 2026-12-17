@@ -97,7 +97,8 @@ export function songDetail(song: AddSongsSong): string {
   // A guess is told once: the engine's mapping line may already say it.
   const guessed = song.guesses.map(guessLine).filter((line) => !matched.some((said) => said.includes(line.split(" (Playback")[0]!)));
   const lines = [...matched, ...guessed].map((line) => (/[.!?)]$/.test(line) ? line : `${line}.`));
-  return [sentence, ...used, ...lines].join(" ");
+  // What the copy carries besides sections and key (original key, album, artist, notes, CCLI) and where each value comes from.
+  return [sentence, ...used, ...lines, ...song.metadata].join(" ");
 }
 
 /** One song of the preview: its chip, its one phrase, and (for Pick one) its files. */

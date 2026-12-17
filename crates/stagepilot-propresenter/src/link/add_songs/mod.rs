@@ -88,6 +88,10 @@ pub struct WantedSong {
     /// Playback's Lyrics Bus choice for the song (`-1` User Cues, `0` the ProPresenter 1 Line Template); `None` when the Library Link does
     /// not say (an older helper). Only a song whose choice is User Cues can be offered the template fix.
     pub lyric_cue_type_id: Option<i64>,
+    /// The song information that fills what the copy's source file leaves blank: Playback's first, Planning Center's CCLI facts
+    /// only where neither the file nor Playback has the field. Used only when a copy is made. Never part of the "No change needed"
+    /// match (a copy that is there is not made again because this differs).
+    pub metadata: crate::pro_file::metadata::CopyMetadata,
 }
 
 impl WantedSong {
@@ -348,6 +352,9 @@ pub struct SongPlan {
     pub chosen_file: Option<String>,
     /// Plain lines about this song: how sections were matched, what happens to the key.
     pub notes: Vec<String>,
+    /// For a song that is copied: each song-information field of the copy (original key, album, artist, notes, CCLI) with where its
+    /// value comes from or that it is left blank, and what to check. Empty when no copy is made.
+    pub metadata: Vec<String>,
     pub mapping: Vec<MappingLine>,
     /// Sections that fit more than one group and were given one: check them in ProPresenter. Never blocks.
     pub guesses: Vec<SongGuess>,

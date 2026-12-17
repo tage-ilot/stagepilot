@@ -243,6 +243,7 @@ fn a_section_no_group_has_is_missing_and_the_copy_is_not_made() {
         key: None,
         arrangement_name: "Playback",
         now: 1,
+        metadata: None,
     };
     match build_copy(&source, &request, &mut ids()) {
         Err(ProError::Unmapped(map)) => {
@@ -395,6 +396,7 @@ fn a_copy_adds_playback_selects_it_and_keeps_everything_else() {
         key: Some("Eb"),
         arrangement_name: "Playback",
         now: 1_800_000_000,
+        metadata: None,
     };
     let copy = build_copy(&source, &request, &mut ids()).unwrap();
     assert!(copy.mapping.iter().all(Mapped::is_mapped));
@@ -458,6 +460,7 @@ fn every_inner_uuid_is_new_and_the_song_is_still_consistent() {
         key: None,
         arrangement_name: "Playback",
         now: 5,
+        metadata: None,
     };
     let copy = build_copy(&source, &request, &mut ids()).unwrap();
     let out = String::from_utf8_lossy(&copy.bytes).into_owned();
@@ -509,6 +512,7 @@ fn unknown_fields_and_messages_survive_byte_for_byte() {
         key: Some("G"),
         arrangement_name: "Playback",
         now: 9,
+        metadata: None,
     };
     let copy = build_copy(&source, &request, &mut ids()).unwrap();
     let before = split(&source).unwrap();
@@ -580,6 +584,7 @@ fn the_same_inputs_make_the_same_bytes() {
         key: Some("Am"),
         arrangement_name: "Playback",
         now: 100,
+        metadata: None,
     };
     let a = build_copy(&source, &request, &mut ids()).unwrap();
     let b = build_copy(&source, &request, &mut ids()).unwrap();
@@ -613,6 +618,7 @@ fn an_unknown_key_text_leaves_the_key_alone_and_says_so() {
         key: Some("H#"),
         arrangement_name: "Playback",
         now: 3,
+        metadata: None,
     };
     let copy = build_copy(&source, &request, &mut ids()).unwrap();
     assert_eq!(copy.key, KeyOutcome::Unknown("H#".into()));
@@ -644,6 +650,7 @@ fn a_song_with_no_music_gets_one_and_a_minor_key_is_written() {
         key: Some("F#m"),
         arrangement_name: "Playback",
         now: 3,
+        metadata: None,
     };
     let copy = build_copy(&source, &request, &mut ids()).unwrap();
     let song = Song::read(&copy.bytes).unwrap();
@@ -692,6 +699,7 @@ fn a_new_playback_copy_of_a_copy_keeps_the_earlier_playback_arrangement_too() {
             key: Some("D"),
             arrangement_name: "Playback",
             now: 10,
+            metadata: None,
         },
         &mut ids(),
     )
@@ -703,6 +711,7 @@ fn a_new_playback_copy_of_a_copy_keeps_the_earlier_playback_arrangement_too() {
             key: Some("D"),
             arrangement_name: "Playback",
             now: 11,
+            metadata: None,
         },
         &mut ids(),
     )
@@ -862,6 +871,7 @@ fn four_blank_count_off_groups_are_guessed_not_refused() {
         key: None,
         arrangement_name: "Playback",
         now: 1,
+        metadata: None,
     };
     let copy =
         build_copy(&source, &request, &mut ids()).expect("a song with four blank groups builds");
@@ -939,6 +949,7 @@ fn a_section_with_no_group_of_that_name_still_blocks_and_guesses_never_hide_it()
         key: None,
         arrangement_name: "Playback",
         now: 1,
+        metadata: None,
     };
     assert!(matches!(
         build_copy(&source, &request, &mut ids()),
@@ -971,6 +982,7 @@ fn a_copy_can_say_playbacks_number_and_changes_nothing_else_than_that_number() {
         key: Some("Eb"),
         arrangement_name: "Playback",
         now: 5,
+        metadata: None,
     };
     let plain = build_copy(&source, &request, &mut ids()).unwrap();
     let carried = build_copy_for(&source, &request, Some(28_708), &mut ids()).unwrap();
@@ -1038,6 +1050,7 @@ fn a_song_with_no_blank_group_gets_one_blank_slide_in_front_for_count_off() {
             key: None,
             arrangement_name: "Playback",
             now: 9,
+            metadata: None,
         },
         Some(28_708),
         &mut ids(),
@@ -1082,6 +1095,7 @@ fn a_song_that_has_a_blank_group_keeps_it_and_adds_none() {
             key: None,
             arrangement_name: "Playback",
             now: 9,
+            metadata: None,
         },
         None,
         &mut ids(),
@@ -1106,6 +1120,7 @@ fn count_off_in_the_middle_of_the_list_is_not_made_up() {
                 key: None,
                 arrangement_name: "Playback",
                 now: 9,
+                metadata: None,
             },
             None,
             &mut ids(),

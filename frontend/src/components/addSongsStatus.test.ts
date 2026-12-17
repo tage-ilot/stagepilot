@@ -80,6 +80,13 @@ describe("every status of the preview is ONE chip and at most one short phrase",
     expect(songDetail(song({ action: "copy", file: "Holy Forever (1)" }))).toMatch(/^New copy/);
   });
 
+  it("tells the person each song-information field of a copy and where its value comes from", () => {
+    const detail = songDetail(song({ action: "copy", file: "Holy Forever (1)", metadata: ["Artist: Phil Wickham (from Playback).", "CCLI number: 7115744 (from Planning Center).", "CCLI number from Planning Center: check it. A wrong number can file a wrong usage report with CCLI."] }));
+    expect(detail).toContain("Artist: Phil Wickham (from Playback).");
+    expect(detail).toContain("CCLI number from Planning Center: check it.");
+    expect(songDetail(song({ action: "copy", file: "Holy Forever (1)" }))).not.toContain("CCLI");
+  });
+
   it("a song left out of the import is Skipped, whatever it was", () => {
     expect(songStatus(song({ action: "blocked", reason: "x" }), true)).toMatchObject({ key: "skipped", word: "Skipped", phrase: null });
   });
