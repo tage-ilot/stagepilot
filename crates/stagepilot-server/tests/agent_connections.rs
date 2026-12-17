@@ -1513,6 +1513,10 @@ async fn midi_input_settings_open_a_read_only_input_and_never_an_output() {
         preview.contains("MIDI velocity for stop_timer: 105 to not set."),
         "{preview}"
     );
+    assert!(
+        !preview.contains("restart_current") && !preview.contains("velocity for next"),
+        "an action that was not named is not part of the change: {preview}"
+    );
     let after = b.saved();
     let mut expected = before.midi.clone();
     expected.input_name = Some("Second Test In".into());
@@ -1789,4 +1793,36 @@ async fn nothing_is_changed_while_playback_is_playing_a_song() {
     );
     r.playback.state.lock().unwrap().playing = false;
     r.runtime.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_that_lands_after_the_check_but_before_the_write_is_not_overwritten() {
+    let b = RigB::new().await;
+    let at = b.sinks();
+    let version = b.version("general").await;
+    // A person's save holds the settings lock; the AI's request is checked, approved, and waits for it.
+    let guard = b.rt.reconcile.lock().await;
+    let (code, made) = agent::propose(
+        &b.app,
+        &b.bearer,
+        UPDATE,
+        json!({"connection": "general", "version": version, "values": {"timezone": "America/Chicago"}}),
+    )
+    .await;
+    assert_eq!(code.as_u16(), 200, "{made}");
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let mut by_hand = b.saved();
+    by_hand.timezone = "Europe/Paris".into();
+    b.rt.settings_service.save(by_hand).unwrap();
+    drop(guard);
+    let view = agent::finish(&b.app, &b.cookie, made["proposal_id"].as_str().unwrap()).await;
+    let status = view["steps"][0]["status"].as_str().unwrap();
+    assert!(matches!(status, "failed" | "stale"), "{view}");
+    assert_eq!(
+        b.saved().timezone,
+        "Europe/Paris",
+        "the person's change stands and nothing was written over it"
+    );
+    b.assert_nothing_was_sent(&at, "a change under the lock");
+    b.rt.stop().await;
 }
