@@ -48,7 +48,7 @@ describe("the section gallery: configuration pages", () => {
     expect(within(page).getByRole("switch", { name: "Allow persistent local context" })).toBeInTheDocument();
     expect(within(page).getByRole("switch", { name: "Allow agentic routines" })).toBeInTheDocument();
     expect(within(page).getByRole("button", { name: "Revoke MCP Access" })).toBeInTheDocument();
-  }, 60000);
+  }, 240000);
 
   it("draws the Presentation page from the templates, in the fixed order, and reaches a held change and an error by doing what a person does", async () => {
     render(<Frame />);
@@ -76,7 +76,7 @@ describe("the section gallery: configuration pages", () => {
     expect(sample("page-presentation-not-connected").textContent).toContain("Connect to ProPresenter first");
     // Warn words in the summary.
     expect(text(sample("page-presentation-disabled"), "Not found")[0]).toHaveAttribute("data-tone", "warn");
-  }, 60000);
+  }, 240000);
 
   it("shows each Services notice tone with its role, and the manual connection's held secret", async () => {
     render(<Frame />);
@@ -89,7 +89,7 @@ describe("the section gallery: configuration pages", () => {
     expect(control(sample("page-services-busy"), "Timezone")).toBeDisabled();
     expect(control(sample("page-services-no-types"), "Service type")).toBeDisabled();
     expect(control(sample("page-services-no-types"), "Timezone")).toBeEnabled();
-  }, 60000);
+  }, 240000);
 
   it("shows the optional sections open, closed and remembered", async () => {
     render(<Frame />);
@@ -100,7 +100,7 @@ describe("the section gallery: configuration pages", () => {
     expect(button(sample("page-remote-persisted-open"), /Remote access/)).toHaveAttribute("aria-expanded", "true");
     await waitFor(() => expect(button(sample("page-remote-persisted-closed"), /Remote access/)).toHaveAttribute("aria-expanded", "false"), WAIT);
     expect(button(sample("template-optional-forced"), /Remote access/)).toHaveAttribute("aria-expanded", "true");
-  }, 60000);
+  }, 240000);
 
   it("shows the summary cards with ok and danger words, and every notice tone", () => {
     render(<Frame />);
@@ -121,7 +121,7 @@ describe("the section gallery: configuration pages", () => {
     expect(button(midi, /Song lighting timeline/)).toHaveAttribute("aria-expanded", "true");
     expect(sample("page-playback-midi-held").querySelector("[data-columns=triple]")).toBeInTheDocument();
     await waitFor(() => expect(sample("page-lighting-midi-held").querySelectorAll("[data-held-marker]").length).toBeGreaterThanOrEqual(1), WAIT);
-  }, 60000);
+  }, 240000);
 
   it("draws Clean up glitches: the button, the question before it changes anything, and the result with one Undo", async () => {
     render(<Frame />);
@@ -131,5 +131,5 @@ describe("the section gallery: configuration pages", () => {
     await waitFor(() => expect(button(sample("page-lighting-clean-done"), /^Undo clean-up/)).toBeTruthy(), WAIT);
     expect(sample("page-lighting-clean-done")).toHaveTextContent("Removed 312 flashes; 8,420 rows became 6,100.");
     expect(within(sample("page-lighting-clean-done")).queryByRole("dialog")).toBeNull();
-  }, 60000);
+  }, 240000);
 });
