@@ -11,7 +11,7 @@ import { SONG_FILE_KEY_PREFIX } from "../hooks/songFilePicks";
  * One thing a person does on a page: type into a field by its label, pick an option, or press a button by its words. The gallery runs
  * these on the REAL page after it is drawn, so a held change or an error is reached the way a person reaches it, not painted on.
  */
-export type Step = { type: [label: string, value: string] } | { pick: [label: string, value: string] } | { press: string } | { toggle: string } | { check: string } | { key: [label: string, key: string] };
+export type Step = { type: [label: string, value: string] } | { pick: [label: string, value: string] } | { press: string } | { dialog: string } | { see: string } | { toggle: string } | { check: string } | { key: [label: string, key: string] };
 
 const nativeValue = (element: HTMLInputElement | HTMLSelectElement, value: string) => {
   const proto = element instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype;
@@ -51,6 +51,16 @@ function runStep(root: HTMLElement, step: Step): boolean {
     if (!input || input.disabled) return false;
     input.click();
     return true;
+  }
+  if ("see" in step) {
+    // Waits for words to be drawn (an answer that comes after the dialog opened).
+    return Array.from(root.querySelectorAll("label, p, h2, h3")).some((node) => node.textContent?.includes(step.see));
+  }
+  if ("dialog" in step) {
+    // A button of the open dialog (the page's own button of the same words is not the one pressed).
+    const button = Array.from(root.querySelectorAll('[role="dialog"] button')).find((candidate) => candidate.textContent?.trim().startsWith(step.dialog) && !(candidate as HTMLButtonElement).disabled) as HTMLButtonElement | undefined;
+    button?.click();
+    return Boolean(button);
   }
   if ("press" in step) {
     const button = Array.from(root.querySelectorAll("button")).find((candidate) => candidate.textContent?.replace(/[\u25B8\u25BE]/g, "").trim().startsWith(step.press) && !candidate.disabled);
