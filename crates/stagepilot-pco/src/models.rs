@@ -328,6 +328,33 @@ impl Resource for ItemResource {
     }
 }
 
+/// What a new plan item is. The only item kinds StagePilot ever creates (never a media item, never a copy).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum NewItemKind {
+    /// A section heading (`item_type: header`).
+    Header,
+    /// A plain item with a title.
+    Plain,
+    /// An item that links one song of the Planning Center library (and, when given, one of its arrangements).
+    Song {
+        song_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        arrangement_id: Option<String>,
+    },
+}
+
+/// One item to add to a plan (`POST .../items`). Item-level fields only: never a description, notes, key or the song's
+/// own record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewPlanItem {
+    pub title: String,
+    #[serde(flatten)]
+    pub kind: NewItemKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length: Option<i64>,
+}
+
 /// The single-resource document `{"data": {...}}` returned by `GET/PATCH .../items/{id}`.
 #[derive(Debug, Deserialize)]
 pub struct ItemDocument {

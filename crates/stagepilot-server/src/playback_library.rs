@@ -663,6 +663,14 @@ impl PlaybackLibrary {
             })
     }
 
+    /// The pair a person confirmed for `song`, if any.
+    pub fn pair_of(&self, song: &Song) -> Option<crate::playback_pairs::StoredPair> {
+        self.pairs.lock().unwrap_or_else(|p| p.into_inner()).find(
+            &normalise_title(&song.title),
+            song.source_song_id.as_deref(),
+        )
+    }
+
     /// Forgets the pair of `song`; `Ok(false)` when it had none.
     pub fn undo_pair(&self, song: &Song) -> Result<bool, String> {
         self.pairs.lock().unwrap_or_else(|p| p.into_inner()).undo(

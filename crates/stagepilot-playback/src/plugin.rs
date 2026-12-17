@@ -1120,6 +1120,77 @@ impl PlaybackPlugin {
         Ok(true)
     }
 
+    /// The saved song order exactly as it is now (order, lengths, version, setlist, source and times), so a later call
+    /// can put it back.
+    pub fn saved_order(&self) -> SavedOrder {
+        let c = lock(&self.inner.shared).config.clone();
+        SavedOrder {
+            song_order: c.song_order,
+            captured_version: c.captured_version,
+            setlist_id: c.setlist_id,
+            scan_plan_key: c.scan_plan_key,
+            captured_at: c.captured_at,
+            song_lengths: c.song_lengths,
+            discovery_duration_seconds: c.discovery_duration_seconds,
+            lengths_measured_at: c.lengths_measured_at,
+            order_source: c.order_source,
+        }
+    }
+
+    /// Put a saved order back as it was. Nothing is sent to Playback. Returns `Ok(false)` (nothing written) while a
+    /// scan or an update runs, or Playback is playing; `Err` for an order that cannot stand (empty, no version).
+    pub async fn restore_saved_order(&self, saved: SavedOrder) -> Result<bool, PlaybackError> {
+        let inner = &self.inner;
+        let _life = inner.lifecycle.lock().await;
+        if inner.check_idle().is_err() {
+            return Ok(false);
+        }
+        if lock(&inner.shared).heartbeat.is_some_and(|h| h.playing) {
+            return Ok(false);
+        }
+        let Some(version) = saved.captured_version else {
+            return Err(PlaybackError::Invalid(
+                "The earlier order has no version, so it cannot be put back.".into(),
+            ));
+        };
+        if saved.song_order.is_empty() || saved.song_order.len() != saved.song_lengths.len() {
+            return Err(PlaybackError::Invalid(
+                "There was no saved order before, so there is nothing to put back.".into(),
+            ));
+        }
+        let mut config = lock(&inner.shared).config.clone();
+        config.scan_plan_key = saved.scan_plan_key.clone();
+        config.song_order = saved.song_order.clone();
+        config.captured_version = Some(version);
+        config.setlist_id = saved.setlist_id.clone();
+        config.captured_at = saved.captured_at;
+        config.song_lengths = saved.song_lengths.clone();
+        config.discovery_duration_seconds = saved.discovery_duration_seconds;
+        config.lengths_measured_at = saved.lengths_measured_at;
+        config.order_source = saved.order_source;
+        // The record of an earlier Planning Center write described the order that is gone.
+        config.lengths_applied_key = None;
+        config
+            .skipped_song_ids
+            .retain(|id| saved.song_order.contains(id));
+        inner.save_playback(config.clone())?;
+        let mut s = lock(&inner.shared);
+        s.config = config.clone();
+        s.discovery_total = saved.song_order.len();
+        s.mapper
+            .install_order(
+                &saved.song_order,
+                version,
+                config.setlist_id.as_ref().map(from_cfg),
+            )
+            .map_err(PlaybackError::Save)?;
+        s.mapper.set_skips(&[], &config.skipped_plan_song_ids);
+        s.mapper.set_pairs(&config.paired_song_ids);
+        let heartbeat = s.heartbeat;
+        s.mapper.observe(heartbeat, &[], None);
+        Ok(true)
+    }
+
     /// Apply new effective settings (Python `reconfigure`).
     pub async fn reconfigure(&self) -> Result<(), PlaybackError> {
         let _life = self.inner.lifecycle.lock().await;
@@ -2342,6 +2413,20 @@ impl Inner {
         s.mapper.observe(heartbeat, &[], None);
         Ok(())
     }
+}
+
+/// A saved song order as it was, to put back (`PlaybackPlugin::restore_saved_order`).
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SavedOrder {
+    pub song_order: Vec<i64>,
+    pub captured_version: Option<i64>,
+    pub setlist_id: Option<stagepilot_core::config::SetlistId>,
+    pub scan_plan_key: Option<String>,
+    pub captured_at: Option<DateTime<Utc>>,
+    pub song_lengths: Vec<Option<f64>>,
+    pub discovery_duration_seconds: Option<f64>,
+    pub lengths_measured_at: Option<DateTime<Utc>>,
+    pub order_source: Option<stagepilot_core::config::OrderSource>,
 }
 
 /// What saving the Library Link's order came to.

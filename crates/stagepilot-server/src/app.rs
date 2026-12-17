@@ -94,6 +94,7 @@ pub fn build_app(runtime: Rt, options: AppOptions) -> Router {
         ))
         .route("/ws", get(ws_state))
         .merge(crate::playback_routes::routes())
+        .merge(crate::pco_order::routes())
         .merge(crate::playback_library::routes())
         // "Set up the Playback computer": the same, for the Playback helper (LAN only, with the key inside).
         .merge(crate::playback_helper_install::api_routes())

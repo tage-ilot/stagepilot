@@ -6,6 +6,7 @@ pub mod journal;
 pub mod lights_snapshots;
 pub mod mcp;
 pub mod oauth;
+pub mod order_snapshots;
 pub mod proposals;
 pub mod registry;
 pub mod routines;
