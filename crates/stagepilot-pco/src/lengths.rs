@@ -8,6 +8,7 @@
 use crate::client::{extract_songs, PcoApi, PcoClientFactory};
 use crate::errors::PcoError;
 use crate::models::{PcoSettings, ServiceType};
+use crate::order::Target;
 use crate::plugin::preferred_candidate;
 use chrono::Utc;
 use futures_util::future::BoxFuture;
@@ -18,6 +19,7 @@ use stagepilot_core::settings::{PlanningCenterLengthUndo, SettingsService};
 use stagepilot_core::state::{ConnectionStatus, ServicePlan, TimerStatus};
 use stagepilot_core::state_service::StateService;
 use stagepilot_core::store::StateStore;
+use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -609,16 +611,32 @@ impl LengthService {
         self.restore_records(&records, &[], &unused).await;
     }
 
-    /// The same restore as `restore`, for a caller that must be able to stop it: `allowed` is asked before every write
-    /// (an AI's request asks the owner's cut-off here). Items edited since are skipped and reported, as in `restore`.
+    /// Only the restore points for the verified service type and plan, in their saved order.
+    pub fn restore_candidates(&self, target: &Target) -> Vec<PlanningCenterLengthUndo> {
+        self.settings.with_persistent(|p| {
+            p.planning_center_length_undo
+                .iter()
+                .filter(|r| {
+                    r.service_type_id == target.service_type_id && r.plan_id == target.plan_id
+                })
+                .cloned()
+                .collect()
+        })
+    }
+
+    /// Restore one plan, revalidating its identity and candidates under the write lock.
+    /// `allowed` is asked before every write. Items edited since are skipped as in `restore`.
     pub async fn restore_guarded(
         &self,
+        target: &Target,
         expected: &[PlanningCenterLengthUndo],
+        revalidate: impl Future<Output = Result<(), LengthError>> + Send,
         allowed: WriteAllowed,
     ) -> Result<LengthUpdateResult, LengthError> {
         let _guard = self.lock.lock().await;
-        let records = self.settings.snapshot().planning_center_length_undo;
-        if records != expected {
+        revalidate.await?;
+        let records = self.restore_candidates(target);
+        if records.is_empty() || records != expected {
             return Err(LengthError::Value(
                 "The saved restore points changed; preview again.".into(),
             ));

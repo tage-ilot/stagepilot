@@ -113,6 +113,44 @@ struct RestoreArgs {
     proposal_id: String,
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct NamedArgs {
+    plan_id: String,
+    expected_date: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expected_service_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expected_title: Option<String>,
+}
+
+impl NamedArgs {
+    pub fn parse(args: Map<String, Value>) -> Result<Self, StepError> {
+        let mut a: Self = strict(args)?;
+        (a.expected_date, a.expected_service_type, a.expected_title) = check_naming(
+            &a.plan_id,
+            &a.expected_date,
+            a.expected_service_type.take(),
+            a.expected_title.take(),
+        )
+        .map_err(StepError)?;
+        Ok(a)
+    }
+
+    pub fn named(&self) -> Named {
+        naming(
+            &self.plan_id,
+            &self.expected_date,
+            &self.expected_service_type,
+            &self.expected_title,
+        )
+    }
+
+    pub fn as_map(&self) -> Map<String, Value> {
+        to_map(self)
+    }
+}
+
 fn naming(
     plan_id: &str,
     date: &str,

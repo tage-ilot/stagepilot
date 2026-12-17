@@ -1225,6 +1225,9 @@ fn describe(tool: &str, args: &Map<String, Value>, variable: &[String]) -> Strin
             }
         }
         UPDATE_LENGTHS => "Update the song lengths in Planning Center".into(),
+        "restore_planning_center_song_lengths" => {
+            "Restore saved song lengths for the same named Planning Center plan".into()
+        }
         _ => "A step StagePilot does not know".into(),
     }
 }

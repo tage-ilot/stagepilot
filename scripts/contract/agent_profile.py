@@ -68,7 +68,11 @@ def proposals(cookie):
     """A propose token asks, the person's Allow MCP actions switch decides: off creates nothing, on runs at once."""
     created, _ = call("POST", f"{ADMIN}/tokens", 201, body={"name": "Proposer", "scope": "propose"}, cookie=cookie)
     secret = created["secret"]
-    names = {t["name"] for t in call("GET", f"{AGENT}/tools", 200, auth=secret)[0]}
+    tools = {t["name"]: t for t in call("GET", f"{AGENT}/tools", 200, auth=secret)[0]}
+    names = set(tools)
+    restore_args = tools["propose_setup"]["input_schema"]["properties"]["steps"]["items"]["then"]["properties"]["args"]
+    assert restore_args["required"] == ["plan_id", "expected_date"] and not restore_args["additionalProperties"]
+    assert {"expected_title", "expected_service_type"} <= restore_args["properties"].keys()
     assert {"propose_setup", "get_proposal", "list_proposals", "cancel_proposal", "find_propresenter_songs", "get_planning_center_lengths_status"} <= names and {"upload_media_chunk", "list_uploads", "delete_upload"} <= names and len(names) == 47
     reader, _ = call("POST", f"{ADMIN}/tokens", 201, body={"name": "Reader", "scope": "read"}, cookie=cookie)
     call("POST", f"{AGENT}/tools/propose_setup", 403, auth=reader["secret"], body={"arguments": {}})
@@ -111,6 +115,10 @@ def proposals(cookie):
     refused = {"title": "Sunday", "reason": "Usual.", "steps": [{"tool": "start_timer", "args": {}, "why": "x"}]}
     detail, _ = call("POST", f"{AGENT}/tools/propose_setup", 422, auth=secret, body={"arguments": refused})
     assert "not a setup tool" in detail["detail"]
+    restore = {"title": "Restore", "reason": "Put back the saved times.", "steps": [
+        {"tool": "restore_planning_center_song_lengths", "args": {}, "why": "Correct the service times."}]}
+    detail, _ = call("POST", f"{AGENT}/tools/propose_setup", 422, auth=secret, body={"arguments": restore})
+    assert "plan_id" in detail["detail"], detail
     vv_steps = [{"tool": "import_verses_to_propresenter", "args": {"references": ["John 3:16"]}, "why": "The sermon text."}]
     detail, _ = call("POST", f"{AGENT}/tools/propose_setup", 422, auth=secret, body={"arguments": {"title": "Verses", "reason": "Sermon.", "steps": vv_steps}})
     assert "template" in detail["detail"], detail
