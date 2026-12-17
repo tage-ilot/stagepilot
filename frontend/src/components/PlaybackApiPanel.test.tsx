@@ -632,7 +632,7 @@ describe("No dead primary button without a visible fix", () => {
     panel(controller({ status }));
     const footer = document.querySelector("[data-save-bar]") as HTMLElement;
     // A switched-off Connect is not dead: it says what to do (the hint on the button). The same for the greyed-out song scan (its reason).
-    const disabled = screen.getAllByRole("button").filter((button) => (button as HTMLButtonElement).disabled && !footer.contains(button) && !button.closest('[aria-label="Services song times"]') && !button.closest("[data-part=connect-wrap][title]") && !button.closest("[data-part=song-scan][title]"));
+    const disabled = screen.getAllByRole("button").filter((button) => (button as HTMLButtonElement).disabled && !footer.contains(button) && !button.closest('[aria-label="Services song times"], [aria-label="Services song order"]') && !button.closest("[data-part=connect-wrap][title]") && !button.closest("[data-part=song-scan][title]"));
     expect(disabled.map((b) => b.textContent)).toEqual([]);
     expect(screen.getAllByRole("button").some((b) => /^Search$|Searching/.test(b.textContent ?? "") && !(b as HTMLButtonElement).disabled)).toBe(true);
   });

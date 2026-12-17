@@ -7,6 +7,7 @@ import type { ServicePlan } from "../types";
 import { PlaybackLibrarySongs } from "./PlaybackLibrarySongs";
 import { PlaybackLiveLink } from "./PlaybackLiveLink";
 import { PlanningCenterLengths } from "./PlanningCenterLengths";
+import { PlanningCenterOrder } from "./PlanningCenterOrder";
 import { ScanProgress } from "./ScanProgress";
 import { PlaybackArrangement } from "./PlaybackArrangement";
 import { Button } from "./ui/Button";
@@ -75,6 +76,7 @@ export function PlaybackApiPanel({ playback, draft, library, plan = null, timeZo
               : !orderSaved && notice && <SectionNotice tone="warning" variant="line">{notice}</SectionNotice>}
         </ScanProgress></div>
         <PlanningCenterLengths onStatus={playback?.acceptStatus} scanLabel={scan.label} status={status} />
+        <PlanningCenterOrder canChange={library?.canPair !== false} fallbackServiceTypeId={plan?.service_type_id ?? null} onStatus={playback?.acceptStatus} scanLabel={scan.label} status={status} />
       </div>
       {mismatch && <SectionNotice tone="info" variant="line">{mismatch}</SectionNotice>}
       <PlaybackArrangement draft={draft} library={library} status={status} />

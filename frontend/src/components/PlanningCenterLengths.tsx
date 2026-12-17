@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { chooseLengthCategory, confirmPlanLengths, getLengthCategories, previewPlanLengths, restorePlanLengths } from "../api";
+import { servicesButton } from "./servicesButton";
 import { Dialog } from "./ui/Dialog";
 import { SCAN_PLAYBACK_API, STALE_PLAN_NOTICE, STALE_SETLIST_NOTICE } from "./playbackStatus";
 import type { LengthPreview, PlaybackStatusResponse, PlanningCenterServiceType } from "../types";
 
-const button = "min-h-ds-touch-target touch-manipulation rounded-ds-lg border border-integration-services-soft/30 bg-integration-services-soft/10 px-3 py-2 text-sm font-semibold text-integration-services-text transition-colors duration-[140ms] motion-reduce:transition-none can-hover:bg-integration-services-soft/20 disabled:cursor-not-allowed disabled:border-edge disabled:bg-surface-900 disabled:text-ink-muted";
+const button = servicesButton;
 const duration = (n: number | null) => n === null ? "Unknown" : `${Math.floor(n / 60)}:${String(n % 60).padStart(2, "0")}`;
 /** `scanLabel`: the words of the Song order section's one scan button (Scan Playback API or Scan Playback Library), so the reason names it. */
 export function lengthUpdateReason(status: PlaybackStatusResponse, scanLabel: string = SCAN_PLAYBACK_API): string | null {
