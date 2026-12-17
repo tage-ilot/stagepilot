@@ -731,6 +731,8 @@ async fn restore(State(rt): State<Rt>, body: Bytes) -> Json {
 pub(crate) async fn reload_if_loaded(rt: &Rt, plan_id: &str) {
     let loaded = rt.store.snapshot().plan.is_some_and(|p| p.id == plan_id);
     if loaded && timer_idle(rt) {
+        // A reorder StagePilot just made must not read as a different plan to the song scan (Playback's order and the lengths still hold).
+        rt.playback.follow_next_reload(plan_id);
         let _ = crate::app::run_action(rt, stagepilot_core::events::ActionName::ReloadPlan).await;
     }
 }
