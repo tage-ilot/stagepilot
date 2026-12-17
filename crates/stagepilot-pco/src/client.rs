@@ -140,6 +140,45 @@ pub trait PcoApi: Send + Sync {
         write_allowed: &(dyn Fn() -> bool + Send + Sync),
     ) -> Result<ItemResource, PcoError>;
 
+    /// Every item of one plan (headers, plain items and songs), in Planning Center's order. Read-only.
+    async fn list_plan_items(
+        &self,
+        _service_type_id: &str,
+        _plan_id: &str,
+    ) -> Result<Vec<ItemResource>, PcoError> {
+        Err(PcoError::Unexpected(
+            "This Planning Center client cannot list a plan's items.".into(),
+        ))
+    }
+
+    /// Put the plan's items in this order: `POST .../plans/{plan_id}/item_reorder` with the item ids in the wanted
+    /// order. Never adds or removes an item. `write_allowed` is asked before every request; an error text from it is
+    /// the reason nothing was sent.
+    async fn reorder_plan_items(
+        &self,
+        _service_type_id: &str,
+        _plan_id: &str,
+        _item_ids: &[String],
+        _write_allowed: &(dyn Fn() -> Result<(), String> + Send + Sync),
+    ) -> Result<(), PcoError> {
+        Err(PcoError::Unexpected(
+            "This Planning Center client cannot reorder a plan.".into(),
+        ))
+    }
+
+    /// Add one item at the end of the plan: `POST .../plans/{plan_id}/items`. Returns the item Planning Center made.
+    async fn create_plan_item(
+        &self,
+        _service_type_id: &str,
+        _plan_id: &str,
+        _item: &NewPlanItem,
+        _write_allowed: &(dyn Fn() -> Result<(), String> + Send + Sync),
+    ) -> Result<ItemResource, PcoError> {
+        Err(PcoError::Unexpected(
+            "This Planning Center client cannot add an item to a plan.".into(),
+        ))
+    }
+
     /// The whole plan for an AI to read: times, items with their song, arrangement and notes, and
     /// the plan notes. Read-only; a client that cannot do this says so.
     async fn read_plan_details(
@@ -471,6 +510,55 @@ impl PcoClient {
             return Ok(item);
         }
         // Both attempts either returned or continued past the single retry.
+        Err(PcoError::Unexpected("unreachable".into()))
+    }
+
+    /// One `POST` with a JSON body: the only way StagePilot adds an item or reorders a plan. `write_allowed` is asked
+    /// before every attempt. A 429 is waited out once (Retry-After); 401/403 is a permission answer; any other
+    /// non-2xx is an error carrying only the status. Never a response body, URL or header in an error.
+    async fn write_post(
+        &self,
+        path: &str,
+        body: &serde_json::Value,
+        write_allowed: &(dyn Fn() -> Result<(), String> + Send + Sync),
+    ) -> Result<Vec<u8>, PcoError> {
+        for attempt in 0..2 {
+            write_allowed().map_err(PcoError::Configuration)?;
+            let url = self.join(path)?;
+            let response = self
+                .send_authorized(reqwest::Method::POST, url, Some(body))
+                .await
+                .map_err(|failure| {
+                    failure.into_pco("Planning Center timed out; the change may not be confirmed.")
+                })?;
+            let status = response.status().as_u16();
+            if status == 401 || status == 403 {
+                return Err(PcoError::Permission(PERMISSION_WRITE.into()));
+            }
+            if status == 429 {
+                let delay = parse_retry_after(response.headers().get("retry-after"));
+                if let (0, Some(seconds)) = (attempt, delay) {
+                    tokio::time::sleep(StdDuration::from_secs(seconds.min(60))).await;
+                    continue;
+                }
+                return Err(PcoError::RateLimit {
+                    retry_after_seconds: delay,
+                });
+            }
+            if !(200..300).contains(&status) {
+                return Err(PcoError::Api { status });
+            }
+            let bytes = response
+                .bytes()
+                .await
+                .map_err(|_| PcoError::response("Planning Center returned an invalid response."))?;
+            if bytes.len() > DETAIL_BODY_CAP {
+                return Err(PcoError::response(
+                    "Planning Center returned an invalid response.",
+                ));
+            }
+            return Ok(bytes.to_vec());
+        }
         Err(PcoError::Unexpected("unreachable".into()))
     }
 
@@ -1292,6 +1380,91 @@ impl PcoApi for PcoClient {
             write_allowed,
         )
         .await
+    }
+
+    async fn list_plan_items(
+        &self,
+        service_type_id: &str,
+        plan_id: &str,
+    ) -> Result<Vec<ItemResource>, PcoError> {
+        Self::validate_identifier(service_type_id, "service type")?;
+        Self::validate_identifier(plan_id, "plan")?;
+        self.list_items(service_type_id, plan_id).await
+    }
+
+    async fn reorder_plan_items(
+        &self,
+        service_type_id: &str,
+        plan_id: &str,
+        item_ids: &[String],
+        write_allowed: &(dyn Fn() -> Result<(), String> + Send + Sync),
+    ) -> Result<(), PcoError> {
+        Self::validate_identifier(service_type_id, "service type")?;
+        Self::validate_identifier(plan_id, "plan")?;
+        for id in item_ids {
+            Self::validate_identifier(id, "item")?;
+        }
+        let body = serde_json::json!({"data": {"type": "PlanItemReorder",
+            "attributes": {"sequence": item_ids}}});
+        self.write_post(
+            &format!("services/v2/service_types/{service_type_id}/plans/{plan_id}/item_reorder"),
+            &body,
+            write_allowed,
+        )
+        .await
+        .map(|_| ())
+    }
+
+    async fn create_plan_item(
+        &self,
+        service_type_id: &str,
+        plan_id: &str,
+        item: &NewPlanItem,
+        write_allowed: &(dyn Fn() -> Result<(), String> + Send + Sync),
+    ) -> Result<ItemResource, PcoError> {
+        Self::validate_identifier(service_type_id, "service type")?;
+        Self::validate_identifier(plan_id, "plan")?;
+        let mut attributes = serde_json::Map::new();
+        match &item.kind {
+            NewItemKind::Header => {
+                attributes.insert("title".into(), item.title.clone().into());
+                attributes.insert("item_type".into(), "header".into());
+            }
+            NewItemKind::Plain => {
+                attributes.insert("title".into(), item.title.clone().into());
+            }
+            NewItemKind::Song {
+                song_id,
+                arrangement_id,
+            } => {
+                Self::validate_identifier(song_id, "song")?;
+                attributes.insert("song_id".into(), song_id.clone().into());
+                if let Some(arrangement) = arrangement_id {
+                    Self::validate_identifier(arrangement, "arrangement")?;
+                    attributes.insert("arrangement_id".into(), arrangement.clone().into());
+                }
+            }
+        }
+        if let Some(length) = item.length {
+            if !(0..=86_400).contains(&length) {
+                return Err(PcoError::configuration("Invalid plan item length."));
+            }
+            attributes.insert("length".into(), length.into());
+        }
+        let body = serde_json::json!({"data": {"type": "Item", "attributes": attributes}});
+        let bytes = self
+            .write_post(
+                &format!("services/v2/service_types/{service_type_id}/plans/{plan_id}/items"),
+                &body,
+                write_allowed,
+            )
+            .await?;
+        let invalid = || PcoError::response("Planning Center returned an invalid item response.");
+        let document: ItemDocument = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+        if !document.data.valid() {
+            return Err(invalid());
+        }
+        Ok(document.data)
     }
 
     async fn read_plan_details(

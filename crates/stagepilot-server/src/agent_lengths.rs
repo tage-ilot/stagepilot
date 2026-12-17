@@ -177,7 +177,24 @@ fn validate(prepared: &PreparedLengths) -> Result<usize, StepError> {
     Ok(count)
 }
 
-pub(crate) async fn preview(rt: &Runtime, args: &Map<String, Value>) -> Result<Preview, StepError> {
+pub(crate) async fn preview(
+    rt: &Runtime,
+    args: &Map<String, Value>,
+    earlier: &[stagepilot_agent::engine::Planned],
+) -> Result<Preview, StepError> {
+    category(args)?;
+    if crate::agent_order::follows_order_change(earlier) {
+        // The song order (or the plan's order) is about to change in this same request: the lengths are worked out from
+        // it when the step runs, strictly.
+        return Ok(Preview {
+            summary: "Update the song lengths in Planning Center from the song order set above."
+                .into(),
+            changes: vec![],
+            warnings: vec![WRITE_WARNING.into(), crate::agent_order::PLACEHOLDER.into()],
+            writes_external: true,
+            content_digest: None,
+        });
+    }
     let prepared = prepare(rt, category(args)?).await?;
     let count = validate(&prepared)?;
     Ok(Preview {
@@ -240,7 +257,9 @@ pub(crate) async fn execute(
 ) -> Result<StepOutcome, StepError> {
     let prepared = prepare(rt, category(args)?).await?;
     let count = validate(&prepared)?;
-    if approved.content_digest.as_deref() != Some(&digest(&prepared)) {
+    if !crate::agent_order::is_placeholder(approved)
+        && approved.content_digest.as_deref() != Some(&digest(&prepared))
+    {
         return Err(StepError(CHANGED.into()));
     }
     let allowed = length_write_guard(rt, prepared.scan_signature.clone());

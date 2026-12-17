@@ -2,8 +2,8 @@
 //! settings objects, wire payloads, or diagnostic messages is an agent response type.
 
 use crate::{
-    agent_habits, agent_lengths, agent_lights, agent_proposals, agent_reads, agent_routines,
-    agent_setup, agent_uploads, agent_versevision,
+    agent_habits, agent_lengths, agent_lights, agent_order, agent_pco_order, agent_proposals,
+    agent_reads, agent_routines, agent_setup, agent_uploads, agent_versevision,
     app::backend_healthy,
     pco_routes::picker_plugin,
     propresenter_add_songs::{find_titles, read_playlists},
@@ -47,6 +47,7 @@ macro_rules! tools {
                 tools.push(find);
                 tools.extend(agent_reads::specs());
                 tools.extend(agent_lights::specs());
+                tools.extend(agent_order::specs());
                 tools.extend(agent_versevision::specs());
                 tools.extend(agent_uploads::specs());
                 tools.extend(agent_proposals::specs());
@@ -82,6 +83,8 @@ macro_rules! tools {
                     Box::pin(agent_reads::act(&self.0, caller, name, args))
                 } else if agent_lights::NAMES.contains(&name) {
                     Box::pin(agent_lights::act(&self.0, caller, name, args))
+                } else if agent_order::NAMES.contains(&name) {
+                    Box::pin(agent_order::act(&self.0, caller, name, args))
                 } else if agent_uploads::NAMES.contains(&name) {
                     Box::pin(agent_uploads::act(&self.0, caller, name, args))
                 } else if agent_versevision::NAMES.contains(&name) {
@@ -457,7 +460,7 @@ async fn list_capabilities(rt: &Runtime, b: &mut Bounds) -> Answer {
             .proposes(
                 scope,
                 if pco.is_configured() {
-                    &[agent_setup::UPDATE_LENGTHS]
+                    &agent_pco_order::PROPOSES
                 } else {
                     &[]
                 },
@@ -477,11 +480,13 @@ async fn list_capabilities(rt: &Runtime, b: &mut Bounds) -> Answer {
                     agent_reads::SONGS,
                     agent_reads::SONG,
                     agent_reads::ACCESS,
+                    agent_order::GET,
+                    agent_order::CHOICES,
                 ])
                 .proposes(
                     scope,
                     if library_set {
-                        &[agent_setup::CHOOSE_SETLIST]
+                        &agent_order::PROPOSES
                     } else {
                         &[]
                     },

@@ -9,6 +9,7 @@ pub mod errors;
 pub mod lengths;
 pub mod models;
 pub mod oauth;
+pub mod order;
 pub mod plan_cache;
 pub mod plugin;
 pub mod production_guard;

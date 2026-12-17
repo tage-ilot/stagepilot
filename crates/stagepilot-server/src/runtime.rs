@@ -38,6 +38,8 @@ pub struct Runtime {
     activation: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// The Planning Center song-length writer: preview, confirm and restore (B5).
     pub lengths: Arc<LengthService>,
+    /// The Planning Center reorder and add-item writer (shared by a person's routes and an AI's steps).
+    pub order: Arc<stagepilot_pco::order::OrderService>,
     /// MIDI input, lights and ProPresenter.
     pub outputs: Arc<Outputs>,
     /// `PluginManager.reconcile_lock`: serialises live connection changes made by routes.
@@ -372,6 +374,7 @@ impl Runtime {
                     ),
                 )
             };
+        let memory_only = options.memory_tokens;
         let pco = PcoRuntime::new(settings_service.clone(), options);
         if settings.integration_modes.service_source == ServiceSource::Demo {
             let demo = Arc::new(
@@ -407,6 +410,13 @@ impl Runtime {
             &pco,
             &playback,
         ));
+        let order = Arc::new(crate::pco_order::order_service(
+            &store,
+            &pco,
+            &playback,
+            (!memory_only)
+                .then(|| crate::pco_order::default_records_path(settings_service.environ())),
+        ));
         let helper_updater = Arc::new(
             crate::helper_update::HelperUpdater::new(
                 Arc::new(crate::helper_update::LiveEnvironment {
@@ -432,6 +442,7 @@ impl Runtime {
             oauth_stop: tokio::sync::watch::channel(false).0,
             activation: Mutex::new(None),
             lengths,
+            order,
             outputs,
             reconcile: tokio::sync::Mutex::new(()),
             sessions: DashboardSessionStore::new(),

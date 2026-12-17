@@ -4,7 +4,7 @@
 
 use crate::{
     agent_habits::Source,
-    agent_lengths, agent_lights,
+    agent_lengths, agent_lights, agent_order, agent_pco_order,
     agent_tools::{library_configured, pp_configured, NO_LIBRARY, NO_PCO, NO_PP},
     agent_versevision, agent_versevision_media,
     app::{apply_settings, run_action},
@@ -52,6 +52,14 @@ pub const TOOLS: &[&str] = &[
     agent_lights::RESTORE_CUE_MAP,
     agent_lights::RESTORE_PADS,
     agent_lights::RESTORE_SETTINGS,
+    agent_order::SET_PAIR,
+    agent_order::CLEAR_PAIR,
+    agent_order::SET_SKIPS,
+    agent_order::SCAN,
+    agent_order::RESTORE,
+    agent_pco_order::REORDER,
+    agent_pco_order::ADD,
+    agent_pco_order::RESTORE,
 ];
 
 /// Warnings a step's check always carries and that are no news (the second only when the screen
@@ -394,6 +402,18 @@ impl RuntimeSteps {
     }
 }
 
+/// The add step's arguments with `use_song_order` replaced by the song numbers it means, right now.
+async fn with_song_order(
+    rt: &Arc<Runtime>,
+    args: &Map<String, Value>,
+) -> Result<Map<String, Value>, StepError> {
+    let ids = agent_order::song_order_ids(rt).await?;
+    let mut ready = args.clone();
+    ready.remove("use_song_order");
+    ready.insert("setlist_song_ids".into(), json!(ids));
+    Ok(ready)
+}
+
 impl SetupSteps for RuntimeSteps {
     fn tools(&self) -> &'static [&'static str] {
         TOOLS
@@ -455,6 +475,22 @@ impl SetupSteps for RuntimeSteps {
                 json!({"setlist_id": a.setlist_id})
             }
             ADD_SONGS => {
+                if args.contains_key("use_song_order") {
+                    // "Use the song order": the songs are the plan's songs as the Song order section pairs them, in
+                    // plan order, worked out when the step is checked and again when it runs.
+                    if args.get("use_song_order") != Some(&json!(true))
+                        || ["setlist_song_ids", "content_ids", "titles"]
+                            .iter()
+                            .any(|k| args.contains_key(*k))
+                    {
+                        return err("use_song_order is true and is sent instead of setlist_song_ids, content_ids or titles.");
+                    }
+                    let mut probe = args.clone();
+                    probe.remove("use_song_order");
+                    probe.insert("setlist_song_ids".into(), json!([1]));
+                    propresenter_add_songs::validate_agent_add(&probe)?;
+                    return Ok(args);
+                }
                 propresenter_add_songs::validate_agent_add(&args)?;
                 return Ok(args);
             }
@@ -466,6 +502,8 @@ impl SetupSteps for RuntimeSteps {
             IMPORT_VERSES | IMPORT_POINTS => return agent_versevision::prepare(tool, args),
             IMPORT_MEDIA => return agent_versevision_media::prepare(args),
             t if agent_lights::STEPS.contains(&t) => return agent_lights::prepare(t, args),
+            t if agent_order::STEPS.contains(&t) => return agent_order::prepare(t, args),
+            t if agent_pco_order::STEPS.contains(&t) => return agent_pco_order::prepare(t, args),
             _ => return err("That is not a setup step."),
         };
         Ok(value.as_object().cloned().unwrap_or_default())
@@ -494,16 +532,40 @@ impl SetupSteps for RuntimeSteps {
                 }
                 CHOOSE_SETLIST => {
                     let a: SetlistArgs = strict(args.clone())?;
+                    if earlier.iter().any(|p| p.tool == CHOOSE_SETLIST) {
+                        return err("One request chooses the Playback setlist once. Put the second choice in a new request.");
+                    }
                     self.setlist_preview(a.setlist_id, earlier).await
                 }
-                ADD_SONGS => propresenter_add_songs::agent_add_preview(&self.0, args).await,
-                UPDATE_LENGTHS => agent_lengths::preview(&self.0, args).await,
+                ADD_SONGS => {
+                    if args.contains_key("use_song_order") {
+                        if agent_order::follows_order_change(earlier) {
+                            return Ok(Preview {
+                                summary: "Add the plan's songs to the ProPresenter playlist in the song order set above.".into(),
+                                changes: vec![],
+                                warnings: vec![agent_order::PLACEHOLDER.into(), propresenter_add_songs::NO_AGENT_UNDO.into()],
+                                writes_external: true,
+                                content_digest: None,
+                            });
+                        }
+                        let ready = with_song_order(&self.0, args).await?;
+                        return propresenter_add_songs::agent_add_preview(&self.0, &ready).await;
+                    }
+                    propresenter_add_songs::agent_add_preview(&self.0, args).await
+                }
+                UPDATE_LENGTHS => agent_lengths::preview(&self.0, args, earlier).await,
                 IMPORT_VERSES | IMPORT_POINTS => {
                     agent_versevision::preview(&self.0, tool, args).await
                 }
                 IMPORT_MEDIA => agent_versevision_media::preview(&self.0, args).await,
                 t if agent_lights::STEPS.contains(&t) => {
                     agent_lights::dry_run(&self.0, t, args, earlier).await
+                }
+                t if agent_order::STEPS.contains(&t) => {
+                    agent_order::dry_run(&self.0, t, args, earlier).await
+                }
+                t if agent_pco_order::STEPS.contains(&t) => {
+                    agent_pco_order::dry_run(&self.0, t, args, earlier).await
                 }
                 _ => err("That is not a setup step."),
             }
@@ -567,6 +629,8 @@ impl SetupSteps for RuntimeSteps {
                             )));
                         }
                     }
+                    // The copy of the old choice comes first: if it cannot be kept, nothing is changed.
+                    let snapshot = agent_order::keep_setlist(rt, run, a.setlist_id)?;
                     let answer = choose_setlist_for(rt, a.setlist_id, Source::AgentProposal).await;
                     if !answer.0.is_success() {
                         return Err(StepError(words(&answer)));
@@ -577,9 +641,26 @@ impl SetupSteps for RuntimeSteps {
                             None => "Back to the Playback setlist on the plan's date.".to_string(),
                         },
                         "setlist_id": a.setlist_id,
+                        "snapshot": snapshot,
                     })))
                 }
-                ADD_SONGS => propresenter_add_songs::agent_add_start(rt, args, preview, run).await,
+                ADD_SONGS => {
+                    if args.contains_key("use_song_order") {
+                        let ready = with_song_order(rt, args).await?;
+                        // A step checked ahead of an earlier step is checked strictly now: its own fresh preview is the
+                        // one it runs against.
+                        let fresh;
+                        let approved = if agent_order::is_placeholder(preview) {
+                            fresh = propresenter_add_songs::agent_add_preview(rt, &ready).await?;
+                            &fresh
+                        } else {
+                            preview
+                        };
+                        return propresenter_add_songs::agent_add_start(rt, &ready, approved, run)
+                            .await;
+                    }
+                    propresenter_add_songs::agent_add_start(rt, args, preview, run).await
+                }
                 UPDATE_LENGTHS => agent_lengths::execute(rt, args, preview).await,
                 IMPORT_VERSES | IMPORT_POINTS => {
                     agent_versevision::start(rt, tool, args, preview, run).await
@@ -587,6 +668,12 @@ impl SetupSteps for RuntimeSteps {
                 IMPORT_MEDIA => agent_versevision_media::start(rt, args, preview, run).await,
                 t if agent_lights::STEPS.contains(&t) => {
                     agent_lights::execute(rt, t, args, preview, run).await
+                }
+                t if agent_order::STEPS.contains(&t) => {
+                    agent_order::execute(rt, t, args, preview, run).await
+                }
+                t if agent_pco_order::STEPS.contains(&t) => {
+                    agent_pco_order::execute(rt, t, args, preview, run).await
                 }
                 _ => err("That is not a setup step."),
             }
@@ -626,6 +713,8 @@ impl SetupSteps for RuntimeSteps {
             UPDATE_LENGTHS => agent_lengths::CHANGED,
             IMPORT_VERSES | IMPORT_POINTS | IMPORT_MEDIA => agent_versevision::CHANGED,
             t if agent_lights::STEPS.contains(&t) => agent_lights::CHANGED,
+            t if agent_order::STEPS.contains(&t) => agent_order::CHANGED,
+            t if agent_pco_order::STEPS.contains(&t) => agent_pco_order::CHANGED,
             _ => stagepilot_agent::proposals::STALE_MESSAGE,
         }
     }

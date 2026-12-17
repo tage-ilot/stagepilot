@@ -799,7 +799,7 @@ async fn an_unfinished_request_body_expires_with_a_json_error() {
     assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
 }
 
-const READS: [&str; 32] = [
+const READS: [&str; 34] = [
     "find_propresenter_songs",
     "get_planning_center_lengths_status",
     "list_capabilities",
@@ -832,6 +832,8 @@ const READS: [&str; 32] = [
     "get_lights_cue_map",
     "get_lights_pads",
     "get_lights_settings",
+    "get_song_order",
+    "list_song_order_choices",
 ];
 
 async fn read_every_tool(
@@ -1312,6 +1314,7 @@ async fn mcp_session(
             "get_connection_details",
             "list_versevision_imports",
             "get_lights_cue_map",
+            "list_song_order_choices",
         ]
         .contains(&name)
         {
@@ -1375,7 +1378,7 @@ async fn mcp_session(
         assert_eq!(content["mimeType"], mime);
         let text = content["text"].as_str().unwrap();
         if tool.is_empty() {
-            assert!(text.contains(instructions) && text.contains("instructions v10"));
+            assert!(text.contains(instructions) && text.contains("instructions v11"));
         } else if tool == "get_overview" {
             let data: Value = serde_json::from_str(text).unwrap();
             assert_eq!(
