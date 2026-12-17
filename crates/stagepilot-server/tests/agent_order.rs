@@ -6,6 +6,7 @@
 #[path = "support/order_rig.rs"]
 mod order_rig;
 
+use axum::http::StatusCode;
 use order_rig::*;
 use serde_json::{json, Value};
 
@@ -156,6 +157,66 @@ async fn reorder_to_match_playback_moves_only_the_matched_songs_and_restore_puts
     assert_eq!(r.remote(PLAN), ids(&PLAN_ORDER));
     no_delete_or_stepping(&r);
     r.runtime.stop().await;
+}
+
+#[tokio::test]
+async fn a_reorder_and_its_restore_keep_the_song_scan_valid() {
+    let r = the_rig().await;
+    // A person scanned Playback for this plan.
+    let (code, scanned) = r
+        .call(
+            "POST",
+            "/api/v1/playback-api/discover-song-order",
+            Some(json!({"confirm": true})),
+        )
+        .await;
+    assert_eq!(code, StatusCode::OK, "{scanned}");
+    assert_eq!(scanned["discovery"], "done", "{scanned}");
+    assert!(
+        r.runtime.playback.config().scan_plan_key.is_some(),
+        "the scan saved the plan it was made for"
+    );
+    assert!(!r.runtime.playback.plan_changed());
+    let done = r
+        .run(REORDER, r.args(json!({"match": "playback_order"})))
+        .await;
+    assert_eq!(view_status(&done, 0), "done", "{done}");
+    let id = done["id"].as_str().unwrap().to_string();
+    wait_for_plan(&r, &["Song 1", "Song 0", "Song 2", "Song 3"]).await;
+    assert!(
+        !r.runtime.playback.plan_changed(),
+        "a reorder StagePilot made must not make the song scan read as a changed plan"
+    );
+    let back = r.run(PCO_RESTORE, json!({"proposal_id": id})).await;
+    assert_eq!(view_status(&back, 0), "done", "{back}");
+    wait_for_plan(&r, &["Song 0", "Song 1", "Song 2", "Song 3"]).await;
+    assert!(
+        !r.runtime.playback.plan_changed(),
+        "putting the order back follows too"
+    );
+    r.runtime.stop().await;
+}
+
+async fn wait_for_plan(r: &Rig, want: &[&str]) {
+    let want: Vec<String> = want.iter().map(|s| s.to_string()).collect();
+    let mut titles: Vec<String> = Vec::new();
+    for _ in 0..100 {
+        titles = r
+            .runtime
+            .store
+            .snapshot()
+            .plan
+            .unwrap()
+            .songs
+            .iter()
+            .map(|s| s.title.clone())
+            .collect();
+        if titles == want {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(titles, want);
 }
 
 #[tokio::test]

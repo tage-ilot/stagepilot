@@ -160,6 +160,32 @@ pub fn plan_key(plan: &ServicePlan) -> String {
     ]))
 }
 
+/// The parts of a saved scan key (`scan_key`): the update category, the service type, the plan and its song ids in order.
+struct ScanKey {
+    category: Value,
+    service_type: Value,
+    plan_id: String,
+    ids: Vec<String>,
+}
+
+fn parse_scan_key(key: &str) -> Option<ScanKey> {
+    let outer: Value = serde_json::from_str(key).ok()?;
+    let outer = outer.as_array()?;
+    let inner: Value = serde_json::from_str(outer.get(1)?.as_str()?).ok()?;
+    let inner = inner.as_array()?;
+    Some(ScanKey {
+        category: outer.first()?.clone(),
+        service_type: inner.first()?.clone(),
+        plan_id: inner.get(1)?.as_str()?.to_string(),
+        ids: inner
+            .get(2)?
+            .as_array()?
+            .iter()
+            .map(|v| v.as_str().map(str::to_string))
+            .collect::<Option<Vec<_>>>()?,
+    })
+}
+
 fn isoformat(at: DateTime<Utc>) -> String {
     let micros = at.timestamp_subsec_micros();
     let base = at.format("%Y-%m-%dT%H:%M:%S");
@@ -559,6 +585,9 @@ struct Inner {
     lengths_running: AtomicBool,
     progress: Arc<AtomicUsize>,
     song: Arc<AtomicUsize>,
+    /// StagePilot is about to read this plan again after writing to it (a reorder): until the time, a change of only the
+    /// ORDER of the same songs is its own write, not a different plan.
+    follow_reload: Mutex<Option<(String, Instant)>>,
 }
 
 /// Ends a discovery whatever happens to its task. If the task finished normally the state is
@@ -721,6 +750,7 @@ impl PlaybackPlugin {
                 lengths_running: AtomicBool::new(false),
                 progress: Arc::new(AtomicUsize::new(0)),
                 song: Arc::new(AtomicUsize::new(0)),
+                follow_reload: Mutex::new(None),
             }),
         }
     }
@@ -944,7 +974,64 @@ impl PlaybackPlugin {
         let current = self
             .inner
             .scan_key(self.inner.store.snapshot().plan.as_ref());
-        matches!((saved, current), (Some(a), Some(b)) if a != b)
+        match (saved, current) {
+            (Some(a), Some(b)) if a != b => !self.follow_own_reorder(&a, b),
+            _ => false,
+        }
+    }
+
+    /// StagePilot is about to read `plan_id` again because it wrote to it. If that plan is the one the scan was made for and
+    /// the scan is still current, a change of only the ORDER of its songs within the next minute is StagePilot's own reorder:
+    /// the scan (Playback's order and the song lengths) stays valid and follows it. Anything else still reads as a changed plan.
+    pub fn follow_next_reload(&self, plan_id: &str) {
+        let saved = lock(&self.inner.shared).config.scan_plan_key.clone();
+        let follow = saved
+            .as_deref()
+            .and_then(parse_scan_key)
+            .is_some_and(|k| k.plan_id == plan_id)
+            && !self.plan_changed();
+        *lock(&self.inner.follow_reload) = follow.then(|| {
+            (
+                plan_id.to_string(),
+                Instant::now() + Duration::from_secs(60),
+            )
+        });
+    }
+
+    /// True (and the saved key now names the new order) when `current` differs from `saved` only by the order of the same
+    /// songs of the plan `follow_next_reload` was told about.
+    fn follow_own_reorder(&self, saved: &str, current: String) -> bool {
+        let Some(plan_id) = lock(&self.inner.follow_reload)
+            .as_ref()
+            .filter(|(_, until)| Instant::now() < *until)
+            .map(|(id, _)| id.clone())
+        else {
+            return false;
+        };
+        let (Some(was), Some(now)) = (parse_scan_key(saved), parse_scan_key(&current)) else {
+            return false;
+        };
+        let mut was_ids = was.ids.clone();
+        let mut now_ids = now.ids.clone();
+        was_ids.sort();
+        now_ids.sort();
+        if was.plan_id != plan_id
+            || now.plan_id != plan_id
+            || was.category != now.category
+            || was.service_type != now.service_type
+            || was_ids != now_ids
+        {
+            return false;
+        }
+        let mut config = lock(&self.inner.shared).config.clone();
+        config.scan_plan_key = Some(current);
+        if self.inner.save_playback(config.clone()).is_err() {
+            return false;
+        }
+        lock(&self.inner.shared).config = config;
+        // One reload, one follow: a later change of the order is somebody else's.
+        *lock(&self.inner.follow_reload) = None;
+        true
     }
 
     pub fn scan_plan_is_current(&self) -> bool {

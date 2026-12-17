@@ -1094,6 +1094,85 @@ async fn plan_change_and_applied_keys_follow_python() {
     r.plugin.stop().await.unwrap();
 }
 
+async fn reload_with(r: &Rig, plan: ServicePlan) {
+    r.bus
+        .publish(new_event(
+            EventType::ServiceLoaded,
+            "test",
+            EventPayload::Service { plan },
+        ))
+        .await;
+}
+
+#[tokio::test]
+async fn a_reorder_stagepilot_made_does_not_make_the_scan_stale() {
+    let fake = FakePlayback::start().await;
+    songs(&fake);
+    let r = rig(&fake).await;
+    r.load_plan().await;
+    r.plugin.start().await.unwrap();
+    until("connected", || r.plugin.connection().connected).await;
+    r.plugin.discover_song_order().await.unwrap();
+    assert!(!r.plugin.plan_changed());
+    // StagePilot wrote the order and is about to read the plan again.
+    r.plugin.follow_next_reload("plan-1");
+    let mut same = plan();
+    same.songs.reverse();
+    reload_with(&r, same.clone()).await;
+    assert!(
+        !r.plugin.plan_changed(),
+        "the scan follows StagePilot's own reorder"
+    );
+    assert!(
+        !r.plugin.plan_changed(),
+        "and keeps following it (the key was saved)"
+    );
+    // The scan is still the one it was: a different plan afterwards is a change again.
+    let mut other = same;
+    other.songs.pop();
+    reload_with(&r, other).await;
+    assert!(r.plugin.plan_changed());
+    r.plugin.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_reorder_nobody_announced_or_a_different_set_of_songs_is_still_a_change() {
+    let fake = FakePlayback::start().await;
+    songs(&fake);
+    let r = rig(&fake).await;
+    r.load_plan().await;
+    r.plugin.start().await.unwrap();
+    until("connected", || r.plugin.connection().connected).await;
+    r.plugin.discover_song_order().await.unwrap();
+    // Someone else moved the songs: no write of ours was announced.
+    let mut moved = plan();
+    moved.songs.reverse();
+    reload_with(&r, moved.clone()).await;
+    assert!(
+        r.plugin.plan_changed(),
+        "an order change StagePilot did not make is a change"
+    );
+    // Announced, but a song was removed as well: not only an order change.
+    reload_with(&r, plan()).await;
+    assert!(!r.plugin.plan_changed());
+    r.plugin.follow_next_reload("plan-1");
+    let mut fewer = moved;
+    fewer.songs.pop();
+    reload_with(&r, fewer).await;
+    assert!(
+        r.plugin.plan_changed(),
+        "a reorder with a song gone is not our reorder"
+    );
+    // Announced for another plan: no effect.
+    reload_with(&r, plan()).await;
+    r.plugin.follow_next_reload("plan-other");
+    let mut again = plan();
+    again.songs.reverse();
+    reload_with(&r, again).await;
+    assert!(r.plugin.plan_changed());
+    r.plugin.stop().await.unwrap();
+}
+
 // ---- scanning -------------------------------------------------------------------------------
 
 #[tokio::test]
