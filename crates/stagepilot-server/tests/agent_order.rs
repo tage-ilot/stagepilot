@@ -124,18 +124,29 @@ async fn reorder_to_match_playback_moves_only_the_matched_songs_and_restore_puts
     let kept = r.remote_rows(PLAN);
     assert_eq!(kept.len(), 7);
     assert_eq!(kept[1].length, Some(266));
-    // The loaded plan was read again, so the StagePilot plan follows.
-    let titles: Vec<String> = r
-        .runtime
-        .store
-        .snapshot()
-        .plan
-        .unwrap()
-        .songs
+    // The loaded plan is read again by a background reload, so wait for it (it is not instant on a slow runner).
+    let want: Vec<String> = ["Song 1", "Song 0", "Song 2", "Song 3"]
         .iter()
-        .map(|s| s.title.clone())
+        .map(|s| s.to_string())
         .collect();
-    assert_eq!(titles, ["Song 1", "Song 0", "Song 2", "Song 3"]);
+    let mut titles: Vec<String> = Vec::new();
+    for _ in 0..100 {
+        titles = r
+            .runtime
+            .store
+            .snapshot()
+            .plan
+            .unwrap()
+            .songs
+            .iter()
+            .map(|s| s.title.clone())
+            .collect();
+        if titles == want {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(titles, want);
     let result = &view["steps"][0]["result"];
     assert_eq!(result["restore"]["proposal_id"], id.as_str(), "{result}");
 
