@@ -7,6 +7,7 @@ pub use stagepilot_core::settings::APP_VERSION;
 
 mod agent_habits;
 mod agent_lengths;
+mod agent_lights;
 mod agent_proposals;
 mod agent_reads;
 pub use agent_reads::clear_agent_read_cache_for_test;
@@ -54,6 +55,7 @@ pub mod validation;
 pub mod versevision_addon;
 
 #[doc(hidden)]
+pub use agent_lights::classified_routes_for_test;
 pub use agent_proposals::waiting_request_for_test;
 pub use app::{build_app, default_web_root, AppOptions};
 pub use outputs::OutputBackends;

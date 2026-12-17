@@ -546,6 +546,15 @@ impl LightsPlugin {
     pub fn settings(&self) -> LightsSettings {
         lock(&self.inner.state).settings.clone()
     }
+
+    /// Is a song's cue timeline running right now (cues are being played or waited for)? A read of the plugin's own
+    /// state: it sends nothing. The AI's lighting edits are refused while this is true.
+    pub fn is_playing(&self) -> bool {
+        lock(&self.inner.state)
+            .timeline
+            .as_ref()
+            .is_some_and(|task| !task.is_finished())
+    }
 }
 
 #[async_trait]

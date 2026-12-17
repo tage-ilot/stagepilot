@@ -321,6 +321,29 @@ async fn stop_or_reset_request_cancels_future_lighting_cues() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn is_playing_is_true_while_a_timeline_runs_and_false_after_a_stop_and_it_sends_nothing() {
+    let r = rig(settings(
+        LightingMethod::Midi,
+        vec![midi_cue(250.0, 73, 127, "")],
+        vec![],
+    ));
+    r.plugin.start().await.unwrap();
+    assert!(!r.plugin.is_playing());
+    publish_song_start(&r.bus, 300).await;
+    wait_for("the timeline", || r.plugin.is_playing()).await;
+    r.bus
+        .publish(new_event(
+            EventType::TimerStopRequested,
+            "test",
+            EventPayload::Empty,
+        ))
+        .await;
+    wait_for("the stop", || !r.plugin.is_playing()).await;
+    r.plugin.stop().await.unwrap();
+    assert!(r.midi.messages().is_empty(), "asking never sends");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn restart_cancels_old_timeline_and_starts_exactly_one_new_timeline() {
     let r = rig(settings(
         LightingMethod::Midi,
