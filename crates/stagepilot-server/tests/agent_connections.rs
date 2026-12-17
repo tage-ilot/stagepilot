@@ -818,7 +818,7 @@ async fn capabilities_list_the_steps_and_the_instructions_are_version_twelve() {
     assert!(guide["result"]["contents"][0]["text"]
         .as_str()
         .unwrap()
-        .starts_with("# StagePilot Agent Access (instructions v12)"));
+        .starts_with("# StagePilot Agent Access (instructions v13)"));
     r.runtime.stop().await;
 }
 

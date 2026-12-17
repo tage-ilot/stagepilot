@@ -205,6 +205,8 @@ pub fn template(tool: &str, args: &Map<String, Value>, service_type: &str) -> Op
             }
         }
         RELOAD_PLAN => {}
+        // A timing offset on its own is not a habit: only the switch is learned.
+        AUTO_PRESENTER if !has("enabled") => return None,
         AUTO_PRESENTER => {
             shape.push("enabled");
             if let Some(on) = args.get("enabled").and_then(Value::as_bool) {
@@ -964,6 +966,19 @@ mod tests {
             assert!(!t.values.contains_key("after_header"), "{bad}");
         }
         assert!(template("find_propresenter_songs", &Map::new(), "T1").is_none());
+    }
+
+    #[test]
+    fn a_timing_offset_alone_is_not_learned_as_a_habit_and_the_switch_still_is() {
+        assert!(template(AUTO_PRESENTER, &args(json!({"offset_ms": 150})), "T1").is_none());
+        let with_both = template(
+            AUTO_PRESENTER,
+            &args(json!({"enabled": true, "offset_ms": 150})),
+            "T1",
+        )
+        .unwrap();
+        let switch_only = template(AUTO_PRESENTER, &args(json!({"enabled": true})), "T1").unwrap();
+        assert_eq!(with_both.key, switch_only.key, "the offset is never kept");
     }
 
     #[test]

@@ -50,7 +50,7 @@ const PLAYBACK_BUSY: &str =
 const SAVES_ONLY: &str = "This saves settings only. StagePilot does not test, scan, install, send or fire anything for it. StagePilot's normal status check will reach a saved address, as when a person saves it.";
 const ADDRESS_RULE: &str = "An AI may only use a private network address (for example 192.168.1.20, 10.0.0.5 or this computer's 127.0.0.1) or a name that ends in .local. The saved connection may hold a password or key that StagePilot sends to that address, so any other address has to be set by a person in StagePilot.";
 const LIGHTS_WHY: &str = "Saving the Lighting connection (on or off, the method, the output, the OSC address and port, the Lightkey link) makes StagePilot end a running replay, release held lights, close and reopen the output and reconnect to Lightkey, so an AI may not do it. update_lights_settings saves the MIDI channel and note length, and the cue map and pads have their own steps. A person changes the connection in StagePilot.";
-const PRESENTATION_WHY: &str = "Presentation has no setting an AI may change here: the ProPresenter address, port, timer name and switch are under connection propresenter; the Auto-Presenter switch is the step set_auto_presenter; the ProPresenter Link's folder, permission and helper, and VerseVision's Bible access, are set up by a person in StagePilot.";
+const PRESENTATION_WHY: &str = "Presentation has no setting an AI may change here: the ProPresenter address, port, timer name and switch are under connection propresenter; the Auto-Presenter switch and timing offset are the step set_auto_presenter; the ProPresenter Link's folder, permission and helper, and VerseVision's Bible access, are set up by a person in StagePilot.";
 const MAX_VALUES: usize = 12;
 
 fn err<T>(text: impl Into<String>) -> Result<T, StepError> {
@@ -112,8 +112,8 @@ pub(crate) const ROUTES: &[(&str, &str, Class, &str)] = &[
     ("POST", "/api/v1/planning-center/plan-selection", Class::Setting, "select_planning_center_plan (AG-3a)"),
     ("POST", "/api/v1/planning-center/plans/select", Class::Setting, "select_planning_center_plan (AG-3a)"),
     ("GET", "/api/v1/planning-center/plans/upcoming", Class::Read, "list_planning_center_service_types_and_plans"),
-    ("POST", "/api/v1/planning-center/plans/pin", Class::Setting, "none yet: a person pins a plan in StagePilot"),
-    ("DELETE", "/api/v1/planning-center/plans/pin", Class::Setting, "none yet: a person unpins a plan in StagePilot"),
+    ("POST", "/api/v1/planning-center/plans/pin", Class::Setting, "select_planning_center_plan (AG-3a): the same change"),
+    ("DELETE", "/api/v1/planning-center/plans/pin", Class::Setting, "unpin_planning_center_plan (AG-17)"),
     ("POST", "/api/v1/planning-center/plan/reload", Class::Action, "no AI path through this route; the checked step reload_service_plan (AG-3a) reads the plan again"),
     // ProPresenter
     ("GET", "/api/v1/propresenter", Class::Read, "get_propresenter_status"),
@@ -123,12 +123,12 @@ pub(crate) const ROUTES: &[(&str, &str, Class, &str)] = &[
     ("GET", "/api/v1/propresenter/scan", Class::Action, "no AI path: reads a network scan"),
     ("POST", "/api/v1/propresenter/scan", Class::Action, "no AI path: scans the network"),
     ("POST", "/api/v1/propresenter/scan/cancel", Class::Action, "no AI path: ends a network scan"),
-    ("GET", "/api/v1/propresenter-follow/status", Class::Read, "get_auto_presenter_status"),
+    ("GET", "/api/v1/propresenter-follow/status", Class::Read, "get_auto_presenter_status (per_song)"),
     ("POST", "/api/v1/propresenter-follow/try-again", Class::Action, "no AI path: starts following Playback"),
     ("POST", "/api/v1/propresenter-link/add-songs/apply", Class::Action, "no AI path through this route; the checked step add_songs_to_propresenter_playlist (AG-3b) writes the playlist"),
     ("GET", "/api/v1/propresenter-link/add-songs/jobs/{id}", Class::Read, "get_proposal"),
     ("POST", "/api/v1/propresenter-link/add-songs/preview", Class::Action, "no AI path through this route; propose_setup previews every step"),
-    ("GET", "/api/v1/propresenter-link/add-songs/songs", Class::Read, "find_propresenter_songs"),
+    ("GET", "/api/v1/propresenter-link/add-songs/songs", Class::Read, "list_propresenter_library_songs"),
     ("POST", "/api/v1/propresenter-link/add-songs/titles", Class::Action, "no AI path through this route; find_propresenter_songs reads the Songs library"),
     ("POST", "/api/v1/propresenter-link/companion", Class::Admin, "no AI path: pairs the Companion helper"),
     ("DELETE", "/api/v1/propresenter-link/companion", Class::Admin, "no AI path: forgets the Companion helper"),
@@ -136,7 +136,7 @@ pub(crate) const ROUTES: &[(&str, &str, Class, &str)] = &[
     ("POST", "/api/v1/propresenter-link/helper-install", Class::Admin, "no AI path: installs the helper"),
     ("DELETE", "/api/v1/propresenter-link/helper-install", Class::Admin, "no AI path: ends the helper setup"),
     ("POST", "/api/v1/propresenter-link/permission", Class::Action, "no AI path: asks macOS for a permission"),
-    ("GET", "/api/v1/propresenter-link/playlists", Class::Read, "list_propresenter_playlists"),
+    ("GET", "/api/v1/propresenter-link/playlists", Class::Read, "list_propresenter_playlists, get_propresenter_playlist_items"),
     ("GET", "/api/v1/propresenter-link/status", Class::Read, "get_connection_details"),
     // Playback
     ("PUT", "/api/v1/playback-api/arrangement", Class::Setting, "set_song_skips (AG-13)"),
@@ -150,7 +150,7 @@ pub(crate) const ROUTES: &[(&str, &str, Class, &str)] = &[
     ("PUT", "/api/v1/playback-api/planning-center-lengths/category", Class::Setting, "none: the AI names the category in update_planning_center_song_lengths"),
     ("POST", "/api/v1/playback-api/planning-center-lengths/confirm", Class::Action, "no AI path through this route; the checked step update_planning_center_song_lengths (AG-3b) does it"),
     ("POST", "/api/v1/playback-api/planning-center-lengths/preview", Class::Action, "no AI path through this route; propose_setup previews every step"),
-    ("POST", "/api/v1/playback-api/planning-center-lengths/restore", Class::Action, "no AI path: writes to Planning Center"),
+    ("POST", "/api/v1/playback-api/planning-center-lengths/restore", Class::Action, "no AI path through this route; the checked step restore_planning_center_song_lengths (AG-17) does it"),
     ("PUT", "/api/v1/playback-api/settings", Class::Setting, "update_connection_settings (playback: enabled, host, port, fast_transport, learn_order). auto_scan is refused: it lets StagePilot scan the network"),
     ("POST", "/api/v1/playback-api/song-order/refresh-from-library", Class::Setting, "scan_playback_library_order (AG-13)"),
     ("GET", "/api/v1/playback-api/status", Class::Read, "get_playback_status"),

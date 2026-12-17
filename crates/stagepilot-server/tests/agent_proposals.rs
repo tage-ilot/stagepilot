@@ -716,7 +716,11 @@ async fn read_tokens_neither_see_nor_call_the_setup_tools_and_steps_are_not_tool
     assert_eq!(plan["can_propose"], true);
     assert_eq!(
         plan["agent_can_propose"],
-        json!(["select_planning_center_plan", "reload_service_plan"])
+        json!([
+            "select_planning_center_plan",
+            "unpin_planning_center_plan",
+            "reload_service_plan"
+        ])
     );
     let presenter = caps["connections"]
         .as_array()
@@ -1586,7 +1590,7 @@ async fn mcp_instructions_version_six_say_what_on_and_off_mean_and_no_approval_s
     let guide = call("resources/read", json!({"uri": "stagepilot://guide"})).await;
     let guide = guide["contents"][0]["text"].as_str().unwrap();
     assert!(
-        guide.starts_with("# StagePilot Agent Access (instructions v12)"),
+        guide.starts_with("# StagePilot Agent Access (instructions v13)"),
         "{guide}"
     );
     for name in ["prepare_this_sunday", "run_sunday_routine"] {
@@ -1717,6 +1721,307 @@ async fn the_three_switches_have_their_defaults_and_list_capabilities_tells_the_
     assert!(
         message.contains("'Allow MCP actions'") && message.contains("'Allow agentic routines'"),
         "{message}"
+    );
+    env.stop().await;
+}
+
+// ---- AG-17: the Auto-Presenter timing offset and the way back to the upcoming service ---------------------------------
+
+fn one(tool: &str, args: Value) -> Value {
+    json!([{"tool": tool, "args": args, "why": "w"}])
+}
+
+#[tokio::test]
+async fn the_auto_presenter_offset_is_saved_with_the_pages_range_and_never_changes_the_switch() {
+    let env = configured(&NO_CANARY).await;
+    let bearer = env.mint("Claude", "propose").await;
+    let follow = |env: &Env| {
+        let f = env
+            .rt
+            .settings_service
+            .snapshot()
+            .propresenter
+            .presenter_follow;
+        (f.enabled, f.offset_ms, f.allow_template_change)
+    };
+    assert_eq!(follow(&env), (true, 0, false));
+
+    // The offset alone: only the offset changes, the preview says so in words.
+    let proposed = env
+        .propose(
+            &bearer,
+            one("set_auto_presenter", json!({"offset_ms": 250})),
+        )
+        .await;
+    assert!(
+        proposed["steps"][0]["summary"]
+            .to_string()
+            .contains("timing offset to 250 ms"),
+        "{proposed}"
+    );
+    let finished = env.approve_and_settle(&proposed, &[]).await;
+    assert_eq!(finished["status"], "done", "{finished}");
+    assert!(
+        finished["steps"][0]["preview"]["changes"]
+            .to_string()
+            .contains("0 ms now"),
+        "{finished}"
+    );
+    assert_eq!(follow(&env), (true, 250, false));
+    assert_eq!(
+        finished["steps"][0]["result"]["offset_ms"], 250,
+        "{finished}"
+    );
+
+    // It is the very same stored value the dashboard's own save leaves.
+    let mut body = env.human("GET", "/api/v1/settings", None).await.json()["settings"].clone();
+    body["propresenter"]["presenter_follow"] = json!({"enabled": true, "offset_ms": -300});
+    assert_eq!(
+        env.human("PUT", "/api/v1/settings", Some(body))
+            .await
+            .status,
+        200
+    );
+    let by_hand = follow(&env);
+    let proposed = env
+        .propose(
+            &bearer,
+            one(
+                "set_auto_presenter",
+                json!({"offset_ms": -300, "enabled": true}),
+            ),
+        )
+        .await;
+    assert_eq!(
+        env.approve_and_settle(&proposed, &[]).await["status"],
+        "done"
+    );
+    assert_eq!(
+        follow(&env),
+        by_hand,
+        "the AI's save equals the person's save"
+    );
+
+    // The switch alone still works and leaves the offset.
+    let proposed = env
+        .propose(
+            &bearer,
+            one("set_auto_presenter", json!({"enabled": false})),
+        )
+        .await;
+    assert_eq!(
+        env.approve_and_settle(&proposed, &[]).await["status"],
+        "done"
+    );
+    assert_eq!(follow(&env), (false, -300, false));
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn the_auto_presenter_offset_outside_the_range_or_not_a_whole_number_is_refused_and_nothing_changes(
+) {
+    let env = configured(&NO_CANARY).await;
+    let bearer = env.mint("Claude", "propose").await;
+    for (args, reason) in [
+        (json!({"offset_ms": 2001}), "-2000 to 2000"),
+        (json!({"offset_ms": -2001}), "-2000 to 2000"),
+        (json!({"offset_ms": 9_000_000_000i64}), "-2000 to 2000"),
+        (json!({"offset_ms": 1.5}), "not accepted"),
+        (json!({"offset_ms": "100"}), "not accepted"),
+        (json!({}), "enabled"),
+        (json!({"offset_ms": 100, "template": true}), "not accepted"),
+    ] {
+        let (error, body) = env
+            .tool(
+                &bearer,
+                "propose_setup",
+                json!({"title":"t","reason":"r","steps": one("set_auto_presenter", args.clone())}),
+            )
+            .await;
+        assert!(error, "{args}: {body}");
+        assert!(
+            body["message"].as_str().unwrap().contains(reason),
+            "{args}: {body}"
+        );
+    }
+    assert_eq!(
+        env.rt
+            .settings_service
+            .snapshot()
+            .propresenter
+            .presenter_follow
+            .offset_ms,
+        0
+    );
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn the_auto_presenter_offset_is_not_changed_while_the_timer_runs() {
+    let env = configured(&NO_CANARY).await;
+    let bearer = env.mint("Claude", "propose").await;
+    env.rt
+        .store
+        .mutate(|s| s.timer.status = stagepilot_core::state::TimerStatus::Running);
+    let (error, body) = env
+        .tool(
+            &bearer,
+            "propose_setup",
+            json!({"title":"t","reason":"r","steps": one("set_auto_presenter", json!({"offset_ms": 100}))}),
+        )
+        .await;
+    assert!(error, "{body}");
+    assert!(
+        body["message"].as_str().unwrap().contains("Stop the timer"),
+        "{body}"
+    );
+    assert_eq!(
+        env.rt
+            .settings_service
+            .snapshot()
+            .propresenter
+            .presenter_follow
+            .offset_ms,
+        0
+    );
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn unpinning_goes_back_to_the_upcoming_service_like_the_dashboards_button() {
+    let env = configured(&NO_CANARY).await;
+    let bearer = env.mint("Claude", "propose").await;
+    let plans = env.plans(&bearer).await;
+    let upcoming = env.loaded_plan_id();
+    let target = other_plan(&plans, &upcoming);
+
+    // Nothing held: the step says so and changes nothing.
+    let proposed = env
+        .propose(&bearer, one("unpin_planning_center_plan", json!({})))
+        .await;
+    assert!(
+        proposed["steps"][0]["warnings"]
+            .to_string()
+            .contains("No service is held"),
+        "{proposed}"
+    );
+    assert_eq!(
+        env.approve_and_settle(&proposed, &[]).await["status"],
+        "done"
+    );
+    assert_eq!(env.loaded_plan_id(), upcoming);
+
+    // Hold another service, then go back.
+    let held = env
+        .propose(
+            &bearer,
+            one(
+                "select_planning_center_plan",
+                json!({"plan_id": target["id"]}),
+            ),
+        )
+        .await;
+    assert_eq!(env.approve_and_settle(&held, &[]).await["status"], "done");
+    assert_eq!(env.loaded_plan_id(), target["id"].as_str().unwrap());
+    let proposed = env
+        .propose(&bearer, one("unpin_planning_center_plan", json!({})))
+        .await;
+    let finished = env.approve_and_settle(&proposed, &[]).await;
+    assert_eq!(finished["status"], "done", "{finished}");
+    assert!(
+        finished["steps"][0]["preview"]["changes"]
+            .to_string()
+            .contains("Held now"),
+        "{finished}"
+    );
+    assert_eq!(
+        env.loaded_plan_id(),
+        upcoming,
+        "back to the upcoming service"
+    );
+
+    // The dashboard's own button does the same.
+    let again = env
+        .propose(
+            &bearer,
+            one(
+                "select_planning_center_plan",
+                json!({"plan_id": target["id"]}),
+            ),
+        )
+        .await;
+    assert_eq!(env.approve_and_settle(&again, &[]).await["status"], "done");
+    let by_hand = env
+        .human("DELETE", "/api/v1/planning-center/plans/pin", None)
+        .await;
+    assert_eq!(by_hand.status, 200, "{}", by_hand.raw);
+    assert_eq!(env.loaded_plan_id(), upcoming);
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn unpinning_is_refused_while_the_timer_runs_takes_no_arguments_and_a_read_access_cannot_use_it(
+) {
+    let env = configured(&NO_CANARY).await;
+    let bearer = env.mint("Claude", "propose").await;
+    let reader = env.mint_only("Reader", "read").await;
+    let (error, body) = env
+        .tool(
+            &bearer,
+            "propose_setup",
+            json!({"title":"t","reason":"r","steps": one("unpin_planning_center_plan", json!({"plan_id": "x"}))}),
+        )
+        .await;
+    assert!(
+        error && body["message"].as_str().unwrap().contains("not accepted"),
+        "{body}"
+    );
+    // A read access neither lists nor reaches the step.
+    let tools = env.rest_tool(&reader, "propose_setup", json!({})).await;
+    assert_eq!(tools.status, 403, "{}", tools.raw);
+    let id = env.loaded_plan_id();
+    env.rt
+        .store
+        .mutate(|s| s.timer.status = stagepilot_core::state::TimerStatus::Running);
+    let (error, body) = env
+        .tool(
+            &bearer,
+            "propose_setup",
+            json!({"title":"t","reason":"r","steps": one("unpin_planning_center_plan", json!({}))}),
+        )
+        .await;
+    assert!(error, "{body}");
+    assert!(
+        body["message"].as_str().unwrap().contains("Stop the timer"),
+        "{body}"
+    );
+    assert_eq!(env.loaded_plan_id(), id);
+    env.stop().await;
+}
+
+#[tokio::test]
+async fn a_timing_edit_after_preview_makes_the_offset_step_stale() {
+    let env = configured(&NO_CANARY).await;
+    env.mint("Claude", "propose").await;
+    let made = env
+        .waiting(
+            "Claude",
+            one("set_auto_presenter", json!({"offset_ms": 250})),
+        )
+        .await;
+    let mut requested = env.rt.settings_service.snapshot();
+    requested.propresenter.presenter_follow.offset_ms = -50;
+    env.rt.settings_service.save(requested).unwrap();
+    let view = env.approve_and_settle(&made, &[]).await;
+    assert_eq!(view["steps"][0]["status"], "stale", "{view}");
+    assert_eq!(
+        env.rt
+            .settings_service
+            .snapshot()
+            .propresenter
+            .presenter_follow
+            .offset_ms,
+        -50
     );
     env.stop().await;
 }

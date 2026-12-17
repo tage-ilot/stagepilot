@@ -69,7 +69,7 @@ def proposals(cookie):
     created, _ = call("POST", f"{ADMIN}/tokens", 201, body={"name": "Proposer", "scope": "propose"}, cookie=cookie)
     secret = created["secret"]
     names = {t["name"] for t in call("GET", f"{AGENT}/tools", 200, auth=secret)[0]}
-    assert {"propose_setup", "get_proposal", "list_proposals", "cancel_proposal", "find_propresenter_songs", "get_planning_center_lengths_status"} <= names and {"upload_media_chunk", "list_uploads", "delete_upload"} <= names and len(names) == 43
+    assert {"propose_setup", "get_proposal", "list_proposals", "cancel_proposal", "find_propresenter_songs", "get_planning_center_lengths_status"} <= names and {"upload_media_chunk", "list_uploads", "delete_upload"} <= names and len(names) == 46
     reader, _ = call("POST", f"{ADMIN}/tokens", 201, body={"name": "Reader", "scope": "read"}, cookie=cookie)
     call("POST", f"{AGENT}/tools/propose_setup", 403, auth=reader["secret"], body={"arguments": {}})
     call("DELETE", f"{ADMIN}/tokens/{reader['id']}", 204, cookie=cookie)
@@ -359,7 +359,8 @@ def main():
     secret = created["secret"]
     assert secret.startswith("spa_") and len(secret) == 47
     tools, _ = call("GET", f"{AGENT}/tools", 200, auth=secret)
-    assert len(tools) == 34 and len({t["name"] for t in tools}) == len(tools)
+    assert {"list_propresenter_library_songs", "get_propresenter_playlist_items", "get_playback_gap_report"} <= {t["name"] for t in tools}
+    assert len(tools) == 37 and len({t["name"] for t in tools}) == len(tools)
     assert all(t["risk"] == "read" and t["input_schema"]["type"] == "object" for t in tools)
     identity, _ = call("GET", f"{AGENT}/whoami", 200, auth=secret)
     assert identity == {"name": "Contract", "scopes": ["read"]}

@@ -799,7 +799,7 @@ async fn an_unfinished_request_body_expires_with_a_json_error() {
     assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
 }
 
-const READS: [&str; 34] = [
+const READS: [&str; 37] = [
     "find_propresenter_songs",
     "get_planning_center_lengths_status",
     "list_capabilities",
@@ -834,6 +834,9 @@ const READS: [&str; 34] = [
     "get_lights_settings",
     "get_song_order",
     "list_song_order_choices",
+    "get_playback_gap_report",
+    "list_propresenter_library_songs",
+    "get_propresenter_playlist_items",
 ];
 
 async fn read_every_tool(
@@ -845,6 +848,10 @@ async fn read_every_tool(
     assert_eq!(reply.status, 200);
     let specs = reply.json();
     assert_eq!(specs.as_array().unwrap().len(), READS.len());
+    let date = call(app, bearer, "get_service_plan").await.json()["plan"]["date"]
+        .as_str()
+        .unwrap_or("2026-12-20")
+        .to_string();
     let mut output = BTreeMap::new();
     for spec in specs.as_array().unwrap() {
         let name = spec["name"].as_str().unwrap();
@@ -852,6 +859,8 @@ async fn read_every_tool(
         assert_eq!(spec["risk"], "read");
         assert_eq!(spec["input_schema"]["type"], "object");
         let arguments = match name {
+            "get_playback_gap_report" => Some(json!({"expected_date": date})),
+            "get_propresenter_playlist_items" => Some(json!({"playlist_id": "fixture-playlist"})),
             "find_propresenter_songs" => Some(json!({"titles":["Battle Belongs"]})),
             "get_playback_library_setlist" | "get_playback_library_song" => Some(json!({"id":1})),
             "get_planning_center_song" => Some(json!({"song_id":"1"})),
@@ -1290,6 +1299,12 @@ async fn mcp_session(
     let tool_list = client.call("tools/list", json!({})).await;
     let specs = tool_list["tools"].as_array().unwrap();
     assert_eq!(specs.len(), READS.len());
+    let date = client
+        .call("tools/call", json!({"name":"get_service_plan"}))
+        .await["structuredContent"]["plan"]["date"]
+        .as_str()
+        .unwrap_or("2026-12-20")
+        .to_string();
     let mut tools = BTreeMap::new();
     for spec in specs {
         let name = spec["name"].as_str().unwrap();
@@ -1315,6 +1330,9 @@ async fn mcp_session(
             "list_versevision_imports",
             "get_lights_cue_map",
             "list_song_order_choices",
+            "get_playback_gap_report",
+            "list_propresenter_library_songs",
+            "get_propresenter_playlist_items",
         ]
         .contains(&name)
         {
@@ -1332,6 +1350,10 @@ async fn mcp_session(
         assert_eq!(hints["destructiveHint"], false);
         assert_eq!(hints["openWorldHint"], false);
         let params = match name {
+            "get_playback_gap_report" => json!({"name":name,"arguments":{"expected_date":date}}),
+            "get_propresenter_playlist_items" => {
+                json!({"name":name,"arguments":{"playlist_id":"fixture-playlist"}})
+            }
             "find_propresenter_songs" => {
                 json!({"name":name,"arguments":{"titles":["Battle Belongs"]}})
             }
@@ -1378,7 +1400,7 @@ async fn mcp_session(
         assert_eq!(content["mimeType"], mime);
         let text = content["text"].as_str().unwrap();
         if tool.is_empty() {
-            assert!(text.contains(instructions) && text.contains("instructions v12"));
+            assert!(text.contains(instructions) && text.contains("instructions v13"));
         } else if tool == "get_overview" {
             let data: Value = serde_json::from_str(text).unwrap();
             assert_eq!(

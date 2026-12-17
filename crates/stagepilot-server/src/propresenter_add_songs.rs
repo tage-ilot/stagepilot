@@ -1048,18 +1048,42 @@ pub(crate) async fn find_titles(rt: &Rt, titles: Option<&Value>, max: usize) -> 
     }
 }
 
+/// The file names of ProPresenter's Songs library (`Songs / Firm Foundation.pro`), sorted, for an AI's read tool: the same list
+/// the route below sends, with the same cap and nothing else about the files.
+pub(crate) async fn library_song_files(rt: &Rt) -> Result<Vec<String>, Json> {
+    let engine = engine(rt, false).await?;
+    match engine.songs_files().await {
+        Ok(files) => Ok(files.into_iter().take(MAX_SONG_FILES).collect()),
+        Err(error) => Err(plan_error(&error)),
+    }
+}
+
+/// The items of one ProPresenter playlist as ProPresenter answers them (`{id, items}`), read only.
+pub(crate) async fn playlist_value(rt: &Rt, playlist_id: &str) -> Result<Value, Json> {
+    if !rt
+        .settings_service
+        .effective_snapshot_propresenter()
+        .enabled
+    {
+        return Err(coded(
+            409,
+            "no_propresenter",
+            crate::propresenter_link::NO_COMPUTER,
+        ));
+    }
+    rt.propresenter_add_songs
+        .api_for(rt)
+        .playlist(playlist_id)
+        .await
+        .map_err(|error| plan_error(&PlanError::Api(error)))
+}
+
 /// `GET /api/v1/propresenter-link/add-songs/songs`: the files of ProPresenter's Songs library (`Songs / Firm Foundation.pro`), for the
 /// chooser of "Pick another ProPresenter song". Reads file names only.
 async fn songs_files(State(rt): State<Rt>) -> Json {
-    let engine = match engine(&rt, false).await {
-        Ok(engine) => engine,
-        Err(error) => return error,
-    };
-    match engine.songs_files().await {
-        Ok(files) => {
-            ok(json!({"files": files.into_iter().take(MAX_SONG_FILES).collect::<Vec<_>>()}))
-        }
-        Err(error) => plan_error(&error),
+    match library_song_files(&rt).await {
+        Ok(files) => ok(json!({"files": files})),
+        Err(error) => error,
     }
 }
 

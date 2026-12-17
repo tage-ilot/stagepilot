@@ -1104,3 +1104,36 @@ async fn the_tick_and_the_reader_never_copy_the_settings_however_big_they_are() 
     assert!(w.rt.settings_service.copies() <= copies + 1);
     assert_eq!(w.status().await["offset_ms"], 500);
 }
+
+#[path = "support/agent.rs"]
+#[allow(dead_code)]
+mod agent;
+
+#[tokio::test]
+async fn agent_status_projects_song_readiness_and_fix_words_without_lyrics_or_writes() {
+    let w = world(false).await;
+    w.start();
+    w.switch(true, 125).await;
+    let page = loop_status(&w, |s| s["songs"][0]["code"] == "no_cues").await;
+    let (_, reader) = agent::token(&w.app, &w.rt, "read").await;
+    w.api.clear_calls();
+    let (code, status) = agent::tool(&w.app, &reader, "get_auto_presenter_status", json!({})).await;
+    assert_eq!(code, StatusCode::OK, "{status}");
+    assert_eq!(status["offset_ms"], 125);
+    assert_eq!(
+        status["per_song"]["summary"],
+        json!({"total":1,"followable":0})
+    );
+    let row = &status["per_song"]["songs"][0];
+    assert_eq!(
+        row,
+        &json!({
+            "key": page["songs"][0]["key"], "title":"Test Song", "state":"no_cues", "following":null,
+            "reason":page["songs"][0]["text"], "fix_words":page["songs"][0]["advice"],
+            "not_authorised":false, "lines_per_slide":1, "template_that_fits":"ProPresenter 1 Line Template",
+            "playback_lines":null, "extra_slides":false,
+        })
+    );
+    assert!(w.api.triggers().is_empty() && w.api.puts().is_empty());
+    w.rt.propresenter_follow.stop();
+}

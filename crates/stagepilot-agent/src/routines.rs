@@ -1193,6 +1193,10 @@ fn describe(tool: &str, args: &Map<String, Value>, variable: &[String]) -> Strin
         SELECT_PLAN if is_variable("plan") => "Choose the plan (your AI picks it each time)".into(),
         SELECT_PLAN => "Choose the same plan every time".into(),
         RELOAD_PLAN => "Reload the service plan".into(),
+        AUTO_PRESENTER if args.get("enabled").is_none() => match args.get("offset_ms") {
+            Some(ms) => format!("Set the Auto-Presenter timing offset to {ms} ms"),
+            None => "Change Auto-Presenter".into(),
+        },
         AUTO_PRESENTER => format!(
             "Turn Auto-Presenter {}",
             if args

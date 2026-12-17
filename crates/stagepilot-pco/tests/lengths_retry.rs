@@ -336,3 +336,64 @@ async fn conflict_after_second_preview_preserves_original_undo() {
     assert_eq!((record.old_length, record.new_length), (100, 101));
     assert_eq!(rig.remote("0"), 999);
 }
+
+// ---- AG-17: a restore an AI's request starts can be stopped before every write ----------------------------------------
+
+#[tokio::test]
+async fn a_guarded_restore_asks_before_each_write_and_writes_nothing_when_refused() {
+    let rig = Rig::new(None, 1).await;
+    rig.fresh_update(110).await;
+    assert_eq!(rig.remote("0"), 110);
+    let before = rig.patches();
+    let result = rig
+        .service
+        .restore_guarded(
+            &rig.settings.snapshot().planning_center_length_undo,
+            Arc::new(|| false),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rig.patches(), before, "a refused restore sends no write");
+    assert_eq!(rig.remote("0"), 110);
+    assert!(rig.service.undo_available(), "the restore point is kept");
+    assert_ne!(result.status, stagepilot_pco::lengths::RunStatus::Done);
+    // The same restore, now allowed, puts the old length back and clears the record.
+    let result = rig
+        .service
+        .restore_guarded(
+            &rig.settings.snapshot().planning_center_length_undo,
+            Arc::new(|| true),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rig.remote("0"), 100);
+    assert!(!rig.service.undo_available());
+    assert_eq!(result.status, stagepilot_pco::lengths::RunStatus::Done);
+}
+
+#[tokio::test]
+async fn a_guarded_restore_leaves_a_length_someone_changed_since_and_says_so() {
+    let rig = Rig::new(None, 1).await;
+    rig.fresh_update(110).await;
+    rig.set_remote("0", 125);
+    let result = rig
+        .service
+        .restore_guarded(
+            &rig.settings.snapshot().planning_center_length_undo,
+            Arc::new(|| true),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rig.remote("0"), 125, "the newer edit is never overwritten");
+    assert!(
+        result
+            .items
+            .iter()
+            .any(|i| i.status == stagepilot_pco::lengths::ItemStatus::Skipped
+                && i.reason
+                    .as_deref()
+                    .is_some_and(|r| r.contains("Someone changed"))),
+        "{:?}",
+        result.items
+    );
+}

@@ -605,7 +605,26 @@ impl LengthService {
     pub async fn restore(&self) {
         let _guard = self.lock.lock().await;
         let records = self.settings.snapshot().planning_center_length_undo;
-        self.restore_records(&records, &[]).await;
+        let unused: WriteAllowed = Arc::new(|| true);
+        self.restore_records(&records, &[], &unused).await;
+    }
+
+    /// The same restore as `restore`, for a caller that must be able to stop it: `allowed` is asked before every write
+    /// (an AI's request asks the owner's cut-off here). Items edited since are skipped and reported, as in `restore`.
+    pub async fn restore_guarded(
+        &self,
+        expected: &[PlanningCenterLengthUndo],
+        allowed: WriteAllowed,
+    ) -> Result<LengthUpdateResult, LengthError> {
+        let _guard = self.lock.lock().await;
+        let records = self.settings.snapshot().planning_center_length_undo;
+        if records != expected {
+            return Err(LengthError::Value(
+                "The saved restore points changed; preview again.".into(),
+            ));
+        }
+        self.restore_records(&records, &[], &allowed).await;
+        Ok(self.result())
     }
 
     pub async fn restore_scoped(
@@ -628,7 +647,8 @@ impl LengthService {
                     .into(),
             ));
         }
-        self.restore_records(&targets, undo).await;
+        let unused: WriteAllowed = Arc::new(|| true);
+        self.restore_records(&targets, undo, &unused).await;
         let mut result = self.result();
         if targets.len() != undo.len() {
             result.message.push_str(
@@ -638,14 +658,18 @@ impl LengthService {
         Ok(result)
     }
 
-    async fn restore_records(&self, records: &[PlanningCenterLengthUndo], scoped: &[LengthUndo]) {
+    async fn restore_records(
+        &self,
+        records: &[PlanningCenterLengthUndo],
+        scoped: &[LengthUndo],
+        allowed: &WriteAllowed,
+    ) {
         *lk(&self.result) = LengthUpdateResult {
             operation: Operation::Restore,
             status: RunStatus::Running,
             ..Default::default()
         };
-        let unused: WriteAllowed = Arc::new(|| true);
-        self.apply(records, true, &unused, scoped).await;
+        self.apply(records, true, allowed, scoped).await;
     }
 
     fn push_item(&self, item: LengthItemResult) -> usize {
@@ -825,7 +849,7 @@ impl LengthService {
                     "Playback started; stop it before changing plan times.",
                 ));
             }
-            if !restore && !(allowed() && (self.plan_current)().await) {
+            if !(allowed() && (restore || (self.plan_current)().await)) {
                 return Err(PcoError::configuration(
                     "The scan or Playback changed; preview again.",
                 ));
@@ -896,7 +920,7 @@ impl LengthService {
                     &record.item_id,
                     target,
                     Some(expected),
-                    &move || !playing() && (restore || allowed()),
+                    &move || !playing() && allowed(),
                 )
                 .await?;
             accepted = true;

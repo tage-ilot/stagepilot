@@ -36,7 +36,13 @@ pub(crate) const ADD: &str = "add_planning_center_plan_items";
 pub(crate) const RESTORE: &str = "restore_planning_center_plan_items";
 pub(crate) const STEPS: [&str; 3] = [REORDER, ADD, RESTORE];
 /// Everything an AI may propose about a Planning Center plan: the lengths update (`agent_setup`) and these.
-pub(crate) const PROPOSES: [&str; 4] = [crate::agent_setup::UPDATE_LENGTHS, REORDER, ADD, RESTORE];
+pub(crate) const PROPOSES: [&str; 5] = [
+    crate::agent_setup::UPDATE_LENGTHS,
+    crate::agent_setup::RESTORE_LENGTHS,
+    REORDER,
+    ADD,
+    RESTORE,
+];
 
 pub(crate) const CHANGED: &str = "The Planning Center plan changed since this was checked. Read the plan again and ask the AI to propose again.";
 /// Said by a step whose check has to wait for an earlier step of the same request; the executor then checks it again

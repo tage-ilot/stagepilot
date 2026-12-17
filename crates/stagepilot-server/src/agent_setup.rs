@@ -34,6 +34,8 @@ pub const AUTO_PRESENTER: &str = "set_auto_presenter";
 pub const CHOOSE_SETLIST: &str = "choose_playback_setlist";
 pub const ADD_SONGS: &str = "add_songs_to_propresenter_playlist";
 pub const UPDATE_LENGTHS: &str = "update_planning_center_song_lengths";
+pub const UNPIN_PLAN: &str = "unpin_planning_center_plan";
+pub const RESTORE_LENGTHS: &str = agent_lengths::RESTORE_ALL;
 pub const IMPORT_VERSES: &str = agent_versevision::IMPORT_VERSES;
 pub const IMPORT_POINTS: &str = agent_versevision::IMPORT_POINTS;
 pub const IMPORT_MEDIA: &str = agent_versevision_media::IMPORT_MEDIA;
@@ -44,6 +46,8 @@ pub const TOOLS: &[&str] = &[
     CHOOSE_SETLIST,
     ADD_SONGS,
     UPDATE_LENGTHS,
+    UNPIN_PLAN,
+    RESTORE_LENGTHS,
     IMPORT_VERSES,
     IMPORT_POINTS,
     IMPORT_MEDIA,
@@ -107,10 +111,43 @@ struct SelectArgs {
 #[serde(deny_unknown_fields)]
 struct NoArgs {}
 
+/// `set_auto_presenter`: the switch, the timing offset, or both (the two things the Auto-Presenter page saves).
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AutoArgs {
-    enabled: bool,
+    enabled: Option<bool>,
+    offset_ms: Option<i64>,
+}
+
+const OFFSET_RANGE: &str = "offset_ms is a whole number of milliseconds from -2000 to 2000 (positive: the slide comes earlier).";
+const FOLLOWING: &str = "Auto-Presenter is following a song right now; the timing offset is not changed while it does. Wait until the song has ended.";
+
+/// Why a timing change waits: the timer runs, or a song is being followed (it would move slides the audience sees).
+fn offset_blocked(
+    timer_running: bool,
+    follow: stagepilot_propresenter::follow::engine::FollowState,
+) -> Option<&'static str> {
+    use stagepilot_propresenter::follow::engine::FollowState;
+    if timer_running {
+        Some(TIMER_RUNNING)
+    } else if matches!(follow, FollowState::Following | FollowState::Held) {
+        Some(FOLLOWING)
+    } else {
+        None
+    }
+}
+
+fn auto_offset(a: &AutoArgs) -> Result<Option<i32>, StepError> {
+    match a.offset_ms {
+        None => Ok(None),
+        Some(ms) => i32::try_from(ms)
+            .ok()
+            .filter(|ms| {
+                ms.unsigned_abs() <= stagepilot_core::config::PRESENTER_FOLLOW_MAX_OFFSET_MS as u32
+            })
+            .map(Some)
+            .ok_or_else(|| StepError(OFFSET_RANGE.into())),
+    }
 }
 
 #[derive(Deserialize)]
@@ -266,28 +303,135 @@ impl RuntimeSteps {
         })
     }
 
-    fn auto_preview(&self, enabled: bool) -> Result<Preview, StepError> {
+    /// A timing change is not made while the timer runs or a song is being followed: it would move slides the audience sees.
+    fn auto_guard(&self) -> Result<(), StepError> {
+        crate::pco_order::ensure_quiet(&self.0).map_err(StepError)?;
+        let state = self.0.propresenter_follow.current_status().state;
+        match offset_blocked(!self.timer_idle(), state) {
+            Some(why) => err(why),
+            None => Ok(()),
+        }
+    }
+
+    fn auto_preview(&self, a: &AutoArgs) -> Result<Preview, StepError> {
         let rt = &self.0;
         if !pp_configured(rt) {
             return err(NO_PP);
         }
-        let now = rt
-            .settings_service
-            .with_persistent(|p| p.propresenter.presenter_follow.enabled);
+        let offset = auto_offset(a)?;
+        self.auto_guard()?;
+        let (now_on, now_offset) = rt.settings_service.with_persistent(|p| {
+            (
+                p.propresenter.presenter_follow.enabled,
+                p.propresenter.presenter_follow.offset_ms,
+            )
+        });
         let name = |on: bool| if on { "on" } else { "off" };
-        Ok(Preview {
-            summary: format!("Turn Auto-Presenter {}.", name(enabled)),
-            changes: vec![format!("Auto-Presenter is {} now.", name(now))],
-            warnings: if now == enabled {
-                vec![format!(
+        let mut parts = Vec::new();
+        let mut changes = Vec::new();
+        let mut warnings = Vec::new();
+        if let Some(on) = a.enabled {
+            parts.push(format!("turn Auto-Presenter {}", name(on)));
+            changes.push(format!("Auto-Presenter is {} now.", name(now_on)));
+            if now_on == on {
+                warnings.push(format!(
                     "Auto-Presenter is already {}; nothing will change.",
-                    name(enabled)
-                )]
+                    name(on)
+                ));
+            }
+        }
+        if let Some(ms) = offset {
+            parts.push(format!("set the timing offset to {ms} ms"));
+            changes.push(format!("The timing offset is {now_offset} ms now."));
+            if now_offset == ms {
+                warnings.push(format!(
+                    "The timing offset is already {ms} ms; nothing will change."
+                ));
+            }
+        }
+        let mut summary = parts.join(" and ");
+        if let Some(first) = summary.get_mut(0..1) {
+            first.make_ascii_uppercase();
+        }
+        Ok(Preview {
+            summary: format!("{summary}."),
+            changes,
+            warnings,
+            writes_external: false,
+            content_digest: Some(stagepilot_agent::proposals::sha(
+                &json!([a.enabled.map(|_| now_on), offset.map(|_| now_offset)]).to_string(),
+            )),
+        })
+    }
+
+    async fn unpin_preview(&self) -> Result<Preview, StepError> {
+        let rt = &self.0;
+        let Some(plugin) = picker_plugin(rt) else {
+            return err(NO_PCO);
+        };
+        let Some(picker) = plugin.plan_picker() else {
+            return err(NO_PCO);
+        };
+        crate::pco_order::ensure_quiet(rt).map_err(StepError)?;
+        let today = picker.today();
+        let pinned = picker.pin().filter(|p| !p.is_expired(today));
+        let loaded = self.loaded_plan();
+        let upcoming = if pinned.is_some() || loaded.is_none() {
+            let list = picker
+                .upcoming_plans()
+                .await
+                .map_err(|_| StepError("Could not check the upcoming service.".into()))?;
+            let Some(upcoming) = list
+                .plans
+                .into_iter()
+                .find(|p| Some(&p.id) == list.upcoming_id.as_ref())
+            else {
+                return err("No upcoming service could be checked.");
+            };
+            Some(upcoming)
+        } else {
+            None
+        };
+        let digest = stagepilot_agent::proposals::sha(
+            &json!([pinned, loaded, upcoming.as_ref().map(|p| (&p.id, p.date))]).to_string(),
+        );
+        Ok(Preview {
+            summary: "Go back to the upcoming service (stop holding a chosen service).".into(),
+            changes: vec![
+                match &pinned {
+                    Some(p) => format!(
+                        "Held now: \"{}\" ({})",
+                        stagepilot_agent::proposals::clean_text(
+                            p.title.as_deref().unwrap_or("a chosen service"),
+                            90,
+                            false
+                        ),
+                        p.date
+                    ),
+                    None => "No service is held now.".to_string(),
+                },
+                match loaded {
+                    Some((_, title, date)) => format!("Loaded now: \"{title}\" ({date})"),
+                    None => "Nothing is loaded now.".to_string(),
+                },
+                upcoming.map_or_else(
+                    || "Keep the upcoming service.".into(),
+                    |p| {
+                        format!(
+                            "Upcoming: {} ({})",
+                            stagepilot_agent::proposals::clean_text(&p.title, 90, false),
+                            p.date
+                        )
+                    },
+                ),
+            ],
+            warnings: if pinned.is_none() {
+                vec!["No service is held; the upcoming service stays loaded.".to_string()]
             } else {
                 vec![]
             },
             writes_external: false,
-            content_digest: None,
+            content_digest: Some(digest),
         })
     }
 
@@ -465,7 +609,25 @@ impl SetupSteps for RuntimeSteps {
             }
             AUTO_PRESENTER => {
                 let a: AutoArgs = strict(args)?;
-                json!({"enabled": a.enabled})
+                if a.enabled.is_none() && a.offset_ms.is_none() {
+                    return err("Give enabled (true or false), offset_ms (a whole number from -2000 to 2000), or both.");
+                }
+                let mut out = Map::new();
+                if let Some(on) = a.enabled {
+                    out.insert("enabled".into(), json!(on));
+                }
+                if let Some(ms) = auto_offset(&a)? {
+                    out.insert("offset_ms".into(), json!(ms));
+                }
+                return Ok(out);
+            }
+            UNPIN_PLAN => {
+                let NoArgs {} = strict(args)?;
+                json!({})
+            }
+            RESTORE_LENGTHS => {
+                let NoArgs {} = strict(args)?;
+                json!({})
             }
             CHOOSE_SETLIST => {
                 if !args.contains_key("setlist_id") {
@@ -534,8 +696,10 @@ impl SetupSteps for RuntimeSteps {
                 RELOAD_PLAN => self.reload_preview(earlier).await,
                 AUTO_PRESENTER => {
                     let a: AutoArgs = strict(args.clone())?;
-                    self.auto_preview(a.enabled)
+                    self.auto_preview(&a)
                 }
+                UNPIN_PLAN => self.unpin_preview().await,
+                RESTORE_LENGTHS => agent_lengths::restore_all_preview(&self.0),
                 CHOOSE_SETLIST => {
                     let a: SetlistArgs = strict(args.clone())?;
                     if earlier.iter().any(|p| p.tool == CHOOSE_SETLIST) {
@@ -614,19 +778,58 @@ impl SetupSteps for RuntimeSteps {
                 }
                 AUTO_PRESENTER => {
                     let a: AutoArgs = strict(args.clone())?;
+                    let offset = auto_offset(&a)?;
                     let _serialised = rt.reconcile.lock().await;
+                    self.auto_guard()?;
+                    propresenter_add_songs::AgentGate::new(rt, run)
+                        .check()
+                        .map_err(StepError)?;
+                    let fresh = self.auto_preview(&a)?;
+                    if fresh.content_digest != preview.content_digest {
+                        return err(stagepilot_agent::proposals::STALE_MESSAGE);
+                    }
                     let mut requested = rt.settings_service.snapshot();
-                    requested.propresenter.presenter_follow.enabled = a.enabled;
+                    if let Some(on) = a.enabled {
+                        requested.propresenter.presenter_follow.enabled = on;
+                    }
+                    if let Some(ms) = offset {
+                        requested.propresenter.presenter_follow.offset_ms = ms;
+                    }
                     let answer =
                         apply_settings(rt, requested, true, true, Source::AgentProposal).await;
                     if !answer.0.is_success() {
                         return Err(StepError(words(&answer)));
                     }
+                    let now = rt
+                        .settings_service
+                        .with_persistent(|p| p.propresenter.presenter_follow.clone());
                     Ok(StepOutcome::Done(json!({
-                        "message": format!("Auto-Presenter is now {}.", if a.enabled { "on" } else { "off" }),
-                        "enabled": a.enabled,
+                        "message": format!(
+                            "Auto-Presenter is {}; the timing offset is {} ms.",
+                            if now.enabled { "on" } else { "off" },
+                            now.offset_ms
+                        ),
+                        "enabled": now.enabled,
+                        "offset_ms": now.offset_ms,
                     })))
                 }
+                UNPIN_PLAN => {
+                    let _serialised = rt.pco.lock.lock().await;
+                    if self.unpin_preview().await?.content_digest != preview.content_digest {
+                        return err(stagepilot_agent::proposals::STALE_MESSAGE);
+                    }
+                    crate::pco_order::ensure_quiet(rt).map_err(StepError)?;
+                    propresenter_add_songs::AgentGate::new(rt, run)
+                        .check()
+                        .map_err(StepError)?;
+                    let answer = change_selection(rt, None, Source::AgentProposal).await;
+                    let loaded = self.loaded_plan();
+                    outcome(
+                        &answer,
+                        json!({"plan": loaded.map(|(id, title, date)| json!({"id": id, "title": title, "date": date}))}),
+                    )
+                }
+                RESTORE_LENGTHS => agent_lengths::restore_all_execute(rt, preview, run).await,
                 CHOOSE_SETLIST => {
                     let a: SetlistArgs = strict(args.clone())?;
                     if let Some(id) = a.setlist_id {
@@ -722,7 +925,7 @@ impl SetupSteps for RuntimeSteps {
     fn changed(&self, tool: &str) -> &'static str {
         match tool {
             ADD_SONGS => propresenter_add_songs::AGENT_PLAN_CHANGED,
-            UPDATE_LENGTHS => agent_lengths::CHANGED,
+            UPDATE_LENGTHS | RESTORE_LENGTHS => agent_lengths::CHANGED,
             IMPORT_VERSES | IMPORT_POINTS | IMPORT_MEDIA => agent_versevision::CHANGED,
             t if agent_lights::STEPS.contains(&t) => agent_lights::CHANGED,
             t if agent_order::STEPS.contains(&t) => agent_order::CHANGED,
@@ -746,5 +949,56 @@ impl SetupSteps for RuntimeSteps {
 
     fn ended<'a>(&'a self, steps: &'a [RunStep]) -> BoxFuture<'a, ()> {
         Box::pin(agent_versevision_media::ended(&self.0, steps))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use stagepilot_propresenter::follow::engine::FollowState;
+
+    #[test]
+    fn a_timing_change_waits_while_the_timer_runs_or_a_song_is_followed() {
+        assert_eq!(
+            offset_blocked(true, FollowState::Ready),
+            Some(TIMER_RUNNING)
+        );
+        assert_eq!(
+            offset_blocked(false, FollowState::Following),
+            Some(FOLLOWING)
+        );
+        assert_eq!(offset_blocked(false, FollowState::Held), Some(FOLLOWING));
+        assert_eq!(offset_blocked(false, FollowState::Ready), None);
+        assert_eq!(offset_blocked(false, FollowState::Idle), None);
+    }
+
+    fn auto(args: serde_json::Value) -> Result<Option<i32>, StepError> {
+        let a: AutoArgs = strict(args.as_object().unwrap().clone())?;
+        auto_offset(&a)
+    }
+
+    #[test]
+    fn the_offset_has_the_range_the_page_enforces_and_must_be_a_whole_number() {
+        let max = stagepilot_core::config::PRESENTER_FOLLOW_MAX_OFFSET_MS;
+        assert_eq!(max, 2000, "the page's range moved: update OFFSET_RANGE too");
+        assert_eq!(auto(json!({"offset_ms": 2000})).unwrap(), Some(2000));
+        assert_eq!(auto(json!({"offset_ms": -2000})).unwrap(), Some(-2000));
+        assert_eq!(auto(json!({"offset_ms": 0})).unwrap(), Some(0));
+        for bad in [
+            json!(2001),
+            json!(-2001),
+            json!(i64::MAX),
+            json!(i32::MIN),
+            json!(1.5),
+            json!("100"),
+            json!(null),
+        ] {
+            let got = auto(json!({"offset_ms": bad.clone()}));
+            if bad.is_null() {
+                assert_eq!(got.unwrap(), None);
+            } else {
+                assert!(got.is_err(), "{bad} must be refused");
+            }
+        }
     }
 }

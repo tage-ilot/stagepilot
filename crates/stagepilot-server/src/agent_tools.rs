@@ -2,8 +2,9 @@
 //! settings objects, wire payloads, or diagnostic messages is an agent response type.
 
 use crate::{
-    agent_connections, agent_habits, agent_lengths, agent_lights, agent_order, agent_pco_order,
-    agent_proposals, agent_reads, agent_routines, agent_setup, agent_uploads, agent_versevision,
+    agent_connections, agent_habits, agent_lengths, agent_lights, agent_order, agent_parity,
+    agent_pco_order, agent_proposals, agent_reads, agent_routines, agent_setup, agent_uploads,
+    agent_versevision,
     app::backend_healthy,
     pco_routes::picker_plugin,
     propresenter_add_songs::{find_titles, read_playlists},
@@ -48,6 +49,7 @@ macro_rules! tools {
                 tools.extend(agent_reads::specs());
                 tools.extend(agent_lights::specs());
                 tools.extend(agent_order::specs());
+                tools.extend(agent_parity::specs());
                 tools.extend(agent_versevision::specs());
                 tools.extend(agent_uploads::specs());
                 tools.extend(agent_proposals::specs());
@@ -85,6 +87,8 @@ macro_rules! tools {
                     Box::pin(agent_lights::act(&self.0, caller, name, args))
                 } else if agent_order::NAMES.contains(&name) {
                     Box::pin(agent_order::act(&self.0, caller, name, args))
+                } else if agent_parity::NAMES.contains(&name) {
+                    Box::pin(agent_parity::act(&self.0, caller, name, args))
                 } else if agent_uploads::NAMES.contains(&name) {
                     Box::pin(agent_uploads::act(&self.0, caller, name, args))
                 } else if agent_versevision::NAMES.contains(&name) {
@@ -126,7 +130,7 @@ tools! {
     get_planning_center_lengths_status: "Planning Center lengths", "Preview which saved lengths would change, or see why the update is not available. Never writes.";
     get_propresenter_status: "ProPresenter status", "Read the connection, available timers and looks.";
     list_propresenter_playlists: "ProPresenter playlists", "Read playlists and headers on the configured ProPresenter computer.";
-    get_auto_presenter_status: "Auto-Presenter status", "Read whether Auto-Presenter is following a song, and its position.";
+    get_auto_presenter_status: "Auto-Presenter status", "Read live Auto-Presenter state and position, plus per-song readiness, fix advice and what Lyrics Bus template fits.";
     get_lights_status: "Lighting status", "Read lighting output and Lightkey replay status.";
     get_midi_status: "MIDI status", "Read the MIDI input selection and recent notes.";
     get_settings_summary: "Settings summary", "Read a limited set of StagePilot settings and credential-presence flags.";
@@ -363,6 +367,7 @@ fn service_steps(rt: &Runtime) -> Vec<&'static str> {
     let mut steps = Vec::new();
     if picker_plugin(rt).is_some() {
         steps.push(agent_setup::SELECT_PLAN);
+        steps.push(agent_setup::UNPIN_PLAN);
     }
     if rt.live_service_source() == ServiceSource::Demo || rt.pco.effective().is_configured() {
         steps.push(agent_setup::RELOAD_PLAN);
@@ -493,6 +498,7 @@ async fn list_capabilities(rt: &Runtime, b: &mut Bounds) -> Answer {
                     agent_reads::ACCESS,
                     agent_order::GET,
                     agent_order::CHOICES,
+                    agent_parity::GAP_REPORT,
                 ])
                 .proposes(
                     scope,
@@ -507,6 +513,8 @@ async fn list_capabilities(rt: &Runtime, b: &mut Bounds) -> Answer {
                     "get_propresenter_status",
                     "list_propresenter_playlists",
                     FIND_SONGS,
+                    agent_parity::LIBRARY_SONGS,
+                    agent_parity::PLAYLIST_ITEMS,
                 ])
                 .proposes(
                     scope,
@@ -1048,16 +1056,22 @@ struct AutoPresenter {
 async fn get_auto_presenter_status(rt: &Runtime, b: &mut Bounds) -> Answer {
     let settings = rt.settings_service.effective_snapshot_propresenter();
     if !settings.enabled || !settings.presenter_follow.enabled {
-        return absent(NO_FOLLOW);
+        let mut answer = absent(NO_FOLLOW)?;
+        answer["offset_ms"] = json!(settings.presenter_follow.offset_ms);
+        answer["per_song"] = agent_parity::auto_presenter_songs(rt, b);
+        return Ok(answer);
     }
     let s = rt.propresenter_follow.current_status();
-    present(AutoPresenter {
+    let mut answer = present(AutoPresenter {
         state: s.state,
         offset_ms: settings.presenter_follow.offset_ms,
         song_title: s.song_title.as_deref().map(|s| b.text(s)),
         section: s.section.as_ref().map(|s| b.text(&s.name)),
         slide: s.slide,
-    })
+    })?;
+    // Song by song: whether each is followed and why not (the same list the Auto-Presenter page shows).
+    answer["per_song"] = agent_parity::auto_presenter_songs(rt, b);
+    Ok(answer)
 }
 
 #[derive(Serialize)]

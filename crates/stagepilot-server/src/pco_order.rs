@@ -217,6 +217,14 @@ pub(crate) fn write_guard(rt: &Rt, gate: Option<AgentGate>) -> WriteAllowed {
 }
 
 pub(crate) async fn resolve(rt: &Runtime, named: &Named) -> Result<Resolved, String> {
+    resolve_named(rt, named, true).await
+}
+
+pub(crate) async fn resolve_named(
+    rt: &Runtime,
+    named: &Named,
+    writing: bool,
+) -> Result<Resolved, String> {
     if rt.live_service_source() == ServiceSource::Demo {
         return Err(DEMO.into());
     }
@@ -296,7 +304,11 @@ pub(crate) async fn resolve(rt: &Runtime, named: &Named) -> Result<Resolved, Str
         .iter()
         .filter(|c| c.date == named.expected_date)
         .count();
-    if same_day > 1 && named.expected_service_type.is_none() && named.expected_title.is_none() {
+    if writing
+        && same_day > 1
+        && named.expected_service_type.is_none()
+        && named.expected_title.is_none()
+    {
         return Err(format!(
             "More than one plan is dated {}. Say which one with expected_service_type or expected_title. Nothing was changed.",
             named.expected_date

@@ -11,6 +11,7 @@ use stagepilot_agent::{
     engine::{result_value, StepError, StepOutcome},
     proposals::{clean_text, sha, Preview},
 };
+use stagepilot_core::settings::PlanningCenterLengthUndo;
 use stagepilot_pco::lengths::{
     ItemStatus, LengthError, LengthUndo, LengthUpdateResult, PreparedLengths, ReloadOutcome,
     RunStatus, DENIED_MESSAGE,
@@ -154,7 +155,9 @@ pub(crate) async fn status(rt: &Runtime) -> Value {
             truncated: false,
         },
     };
-    result_value(&serde_json::to_value(view).expect("preview serializes"))
+    let mut answer = serde_json::to_value(view).expect("preview serializes");
+    answer["restore_available"] = json!(rt.lengths.undo_available());
+    result_value(&answer)
 }
 
 fn validate(prepared: &PreparedLengths) -> Result<usize, StepError> {
@@ -298,4 +301,132 @@ pub(crate) async fn restore(rt: &Runtime, receipt: Value) -> Result<Value, StepE
     let _running = LengthsRunning::start(rt);
     let result = rt.lengths.restore_scoped(&undo).await.map_err(explain)?;
     Ok(result_value(&report(&result, false, false)))
+}
+
+// ---- restore_planning_center_song_lengths (the person's "Restore Services times") ----------------------------------
+
+pub(crate) const RESTORE_ALL: &str = "restore_planning_center_song_lengths";
+const NOTHING_TO_RESTORE: &str =
+    "StagePilot holds no changed Planning Center times to put back (none were changed, or they were already restored).";
+const EDITED_SINCE: &str = "A length someone changed in Planning Center since StagePilot wrote it is left alone and reported as skipped.";
+
+fn undo_records(rt: &Runtime) -> Vec<PlanningCenterLengthUndo> {
+    rt.settings_service
+        .with_persistent(|p| p.planning_center_length_undo.clone())
+}
+
+fn restore_digest(records: &[PlanningCenterLengthUndo]) -> String {
+    sha(&json!(records
+        .iter()
+        .map(|r| json!([
+            r.service_type_id,
+            r.plan_id,
+            r.item_id,
+            r.old_length,
+            r.new_length,
+            r.written_at.to_rfc3339(),
+            r.pending_from_length,
+            r.title,
+        ]))
+        .collect::<Vec<_>>())
+    .to_string())
+}
+
+/// Nothing is written while the timer runs, Playback plays, or a scan or another Planning Center change is running:
+/// the same stop the person's button has, plus the timer.
+fn restore_quiet(rt: &Runtime) -> Result<(), StepError> {
+    if !crate::pco_order::timer_idle(rt) {
+        return Err(StepError(crate::pco_order::TIMER_RUNNING.into()));
+    }
+    crate::playback_routes::restore_allowed(rt).map_err(|why| StepError(why.into()))
+}
+
+pub(crate) fn restore_all_preview(rt: &Runtime) -> Result<Preview, StepError> {
+    if !rt.pco.effective().is_configured() {
+        return Err(StepError(crate::agent_tools::NO_PCO.into()));
+    }
+    restore_quiet(rt)?;
+    let records = undo_records(rt);
+    if records.is_empty() {
+        return Err(StepError(NOTHING_TO_RESTORE.into()));
+    }
+    if records.len() > MAX_ITEMS {
+        return Err(StepError(format!("More than {MAX_ITEMS} saved times could change. Review Restore Services times in the dashboard instead.")));
+    }
+    let changes = records
+        .iter()
+        .map(|r| {
+            format!(
+                "{} (plan {}): {} -> {} seconds.",
+                clean_text(&r.title, 100, false),
+                clean_text(&r.plan_id, 60, false),
+                r.new_length,
+                r.old_length
+            )
+        })
+        .collect();
+    Ok(Preview {
+        summary: format!(
+            "{WRITE_WARNING} Put back the earlier length of {} song(s) that StagePilot changed in Planning Center.",
+            records.len()
+        ),
+        changes,
+        warnings: vec![WRITE_WARNING.into(), EDITED_SINCE.into()],
+        writes_external: true,
+        content_digest: Some(restore_digest(&records)),
+    })
+}
+
+pub(crate) async fn restore_all_execute(
+    rt: &Arc<Runtime>,
+    approved: &Preview,
+    run: &str,
+) -> Result<StepOutcome, StepError> {
+    restore_quiet(rt)?;
+    let records = undo_records(rt);
+    if records.is_empty() {
+        return Err(StepError(NOTHING_TO_RESTORE.into()));
+    }
+    if approved.content_digest.as_deref() != Some(&restore_digest(&records)) {
+        return Err(StepError(CHANGED.into()));
+    }
+    let weak = Arc::downgrade(rt);
+    let gate = crate::propresenter_add_songs::AgentGate::new(rt, run);
+    // Asked before every write: the timer, Playback, a scan, and the owner's cut-off (Revoke MCP Access, a switch the
+    // request depended on).
+    let allowed: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || {
+        weak.upgrade()
+            .is_some_and(|rt| crate::pco_order::ensure_quiet(&rt).is_ok() && gate.check().is_ok())
+    });
+    let _running = LengthsRunning::start(rt);
+    let result = rt
+        .lengths
+        .restore_guarded(&records, allowed)
+        .await
+        .map_err(explain)?;
+    let restored = result
+        .items
+        .iter()
+        .filter(|i| i.status == ItemStatus::Restored)
+        .count();
+    let skipped = result
+        .items
+        .iter()
+        .filter(|i| i.status == ItemStatus::Skipped)
+        .count();
+    let mut public = report(&result, rt.lengths.undo_available(), false);
+    let mut message = clean_text(&result.message, 300, false);
+    if skipped > 0 {
+        message.push_str(&format!(
+            " {skipped} song(s) were left alone because someone changed their length in Planning Center since."
+        ));
+    }
+    public["message"] = json!(message);
+    public["restored"] = json!(restored);
+    public["skipped"] = json!(skipped);
+    Ok(if result.status == RunStatus::Done {
+        StepOutcome::Done(public)
+    } else {
+        StepOutcome::Failed(public)
+    })
 }

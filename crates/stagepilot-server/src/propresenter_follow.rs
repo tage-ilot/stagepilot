@@ -547,6 +547,7 @@ fn song_json(song: &SongStatus, verdict: &AutoPresenterVerdict) -> Value {
         "template": template_name(song.lines_per_slide()),
         // Playback's own lines per slide as its cues say (1, 2 or 4), or null while it has none or they do not say.
         "playback_lines": song.playback_lines(),
+        "extra_slides": song.prepared.as_ref().is_some_and(|p| p.schedule.alignment.is_some()),
     })
 }
 

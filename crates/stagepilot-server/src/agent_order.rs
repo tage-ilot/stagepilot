@@ -1104,7 +1104,7 @@ fn key_of(text: &str) -> Option<(i32, bool)> {
     Some(((base + accidental + 12) % 12, minor))
 }
 
-fn same_key(a: &str, b: &str) -> bool {
+pub(crate) fn same_key(a: &str, b: &str) -> bool {
     match (key_of(a), key_of(b)) {
         (Some(x), Some(y)) => x == y,
         _ => a.trim().eq_ignore_ascii_case(b.trim()),
@@ -1112,7 +1112,7 @@ fn same_key(a: &str, b: &str) -> bool {
 }
 
 /// The indices of one longest run of rising values: the pairs that are in the same order on both sides.
-fn longest_rising(values: &[u32]) -> std::collections::BTreeSet<usize> {
+pub(crate) fn longest_rising(values: &[u32]) -> std::collections::BTreeSet<usize> {
     let mut best = vec![1usize; values.len()];
     let mut before: Vec<Option<usize>> = vec![None; values.len()];
     let mut end: Option<usize> = None;
@@ -1136,11 +1136,11 @@ fn longest_rising(values: &[u32]) -> std::collections::BTreeSet<usize> {
     kept
 }
 
-fn partner(e: &LibraryPlanSong) -> Option<&LibrarySong> {
+pub(crate) fn partner(e: &LibraryPlanSong) -> Option<&LibrarySong> {
     e.library.as_ref().or(e.candidate.as_ref())
 }
 
-fn status_word(entry: &LibraryPlanSong) -> String {
+pub(crate) fn status_word(entry: &LibraryPlanSong) -> String {
     serde_json::to_value(entry.status)
         .ok()
         .and_then(|v| v.as_str().map(str::to_string))
