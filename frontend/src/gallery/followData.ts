@@ -68,9 +68,11 @@ export const FOLLOW_STATUS = {
 export function useMadeUpFollow({ on, off = FOLLOW_STATUS.off, enabled, offsetMs = 0, error = null }: { on: FollowStatus; off?: FollowStatus; enabled: boolean; offsetMs?: number; error?: string | null }): PresenterFollowController {
   const [isOn, setOn] = useState(enabled);
   const [offset, setOffsetMs] = useState(offsetMs);
+  const [allowed, setAllowed] = useState(false);
   const now = isOn ? on : off;
   return {
     status: { ...now, enabled: isOn, offset_ms: offset }, error, enabled: isOn, offsetMs: offset, pending: null,
+    allowTemplateChange: allowed, setAllowTemplateChange: async (next) => { setAllowed(next); return true; },
     setEnabled: async (next) => { setOn(next); return true; },
     setOffset: async (ms) => { setOffsetMs(ms); return true; },
     tryAgain: () => undefined,

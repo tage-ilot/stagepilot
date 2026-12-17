@@ -3,4 +3,18 @@
 /**
  * The same readiness words used by the follower and the Presenter Link import.
  */
-export type AutoPresenterVerdict = { works: boolean, code: string, text: string, advice: string | null, };
+export type AutoPresenterVerdict = { works: boolean, code: string, text: string, advice: string | null, 
+/**
+ * `set_template` when StagePilot could make the song work by setting its Lyrics Bus template in Playback during the import (the song
+ * has no cues, Playback's choice for it is User Cues, and the file's lines per slide match one of Playback's three templates). Left
+ * out otherwise.
+ */
+fix?: string, 
+/**
+ * The template that fix would set, in Playback's own words (`ProPresenter 1 Line Template`).
+ */
+template?: string, 
+/**
+ * What the preview says about the fix, before it happens: that StagePilot will do it, or that it could and how to switch that on.
+ */
+fix_words?: string, };

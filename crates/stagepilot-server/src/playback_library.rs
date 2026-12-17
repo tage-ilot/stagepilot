@@ -93,6 +93,8 @@ const HEALTH_CAP: usize = 16 * 1024;
 const UPDATE_TIMEOUT: Duration = Duration::from_secs(20);
 /// One ask for the macOS window: the helper answers at once (the window waits for the person in macOS, not here).
 const PERMISSION_TIMEOUT: Duration = Duration::from_secs(8);
+/// `POST /lyrics-bus` answers when the run on Playback's screen is over: at most 60 s of screen and 30 s for the cue events to be read back.
+const LYRICS_BUS_TIMEOUT: Duration = Duration::from_secs(110);
 const BODY_CAP: usize = 256 * 1024;
 /// Songs whose own answer (section count) is read for one setlist, and how many are read at once.
 const DETAIL_SONGS: usize = 30;
@@ -972,6 +974,45 @@ impl PlaybackLibrary {
         }
     }
 
+    /// `POST /lyrics-bus` (helper 0.6.0 and newer): the Library Link sets one song's Lyrics Bus template on Playback's own screen and reads the
+    /// cue events back. Signed like every request (over the method, the target, the time and the body). The answer is the helper's status and
+    /// its JSON (`state`: `set`, `not_offered`, `refused`, `failed`). Without a usable key nothing is sent. Never logged with the key.
+    pub async fn set_lyrics_bus(&self, base: &str, body: Vec<u8>) -> Result<(u16, Value), Failure> {
+        let key = self.key().ok_or(Failure::NoAnswer)?;
+        let time = self.wall_seconds();
+        let mut response = self
+            .http
+            .post(format!("{base}/lyrics-bus"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("accept", "application/json")
+            .header("X-PBL-Time", time.to_string())
+            .header("X-PBL-Sig", sign_post(&key, "/lyrics-bus", time, &body))
+            .timeout(LYRICS_BUS_TIMEOUT)
+            .body(body)
+            .send()
+            .await
+            .map_err(|_| Failure::NoAnswer)?;
+        let status = response.status().as_u16();
+        let mut answer: Vec<u8> = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_| Failure::NoAnswer)? {
+            if answer.len() + chunk.len() > HEALTH_CAP {
+                return Err(Failure::Unreadable);
+            }
+            answer.extend_from_slice(&chunk);
+        }
+        Ok((
+            status,
+            serde_json::from_slice(&answer).unwrap_or(Value::Null),
+        ))
+    }
+
+    /// The lyric cues of one song as the Library Link serves them now (`/songs/<id>`, the Lyrics bus of its `midi`); `None` when the answer
+    /// cannot be read. Used right after the Lyrics Bus was set, to see the cues arrive. Never cached.
+    pub async fn lyric_cues_of(&self, base: &str, setlist_song_id: i64) -> Option<Vec<LyricCue>> {
+        let detail = self.song_detail(base, setlist_song_id).await?;
+        Some(detail.lyric_cues)
+    }
+
     /// `GET base+path`, JSON, at most `cap` bytes, 3 s in all. Only a 200 is an answer.
     async fn get(&self, base: &str, path: &str, cap: usize) -> Result<(u16, Value), Failure> {
         let url = format!("{base}{path}");
@@ -1187,6 +1228,7 @@ impl PlaybackLibrary {
             setlist_song_id: Some(id),
             content_id: None,
             content_type_id: None,
+            lyric_cue_type_id: None,
             position: 1,
             title: String::new(),
             key: None,

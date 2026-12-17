@@ -2,12 +2,13 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { useAddSongs } from "../hooks/useAddSongs";
 import type { PlaybackLibraryController } from "../hooks/usePlaybackLibrary";
+import type { PresenterFollowController } from "../hooks/usePresenterFollow";
 import type { ProPresenterLinkController } from "../hooks/useProPresenterLink";
 import type { ServicePlan } from "../types";
 import { presenterRows } from "./addSongsSongs";
 import { finishedWords } from "./addSongsStatus";
 import { canTryAgain, IMPORT_SONGS, IMPORTING, PLAYING_WORDS, presenterSummary, SKIP_AND_IMPORT, STALE_WORDS, stuckReason } from "./addSongsWording";
-import { PlaylistPicker, PreviewBody, Progress, Reason, Result } from "./AddSongsParts";
+import { PlaylistPicker, PreviewBody, Progress, Reason, Result, TemplateChangeSwitch } from "./AddSongsParts";
 import { PresenterSongList } from "./PresenterSongList";
 import { PRESENTER_LINK_NAME, PRESENTER_LINK_OPEN_KEY } from "./proPresenterLinkState";
 import { folderNeedsChoice, ProPresenterFolderCard } from "./ProPresenterFolderCard";
@@ -25,13 +26,13 @@ import { ActionButton, ActionRow, OptionalBand, SectionNotice } from "./sections
  * (`presenterSummary`). A job that is being made or has just ended, and a problem, open it whatever the person chose, and it stays open
  * until they press the toggle.
  */
-export function PresenterLinkSection({ library, link, plan, playing = false }: { library?: PlaybackLibraryController; link?: ProPresenterLinkController; plan?: Pick<ServicePlan, "songs"> | null; playing?: boolean }) {
+export function PresenterLinkSection({ library, link, plan, playing = false, follow }: { library?: PlaybackLibraryController; link?: ProPresenterLinkController; plan?: Pick<ServicePlan, "songs"> | null; playing?: boolean; follow?: PresenterFollowController }) {
   if (!link) return null;
-  return <PresenterLinkBody library={library} link={link} plan={plan} playing={playing} />;
+  return <PresenterLinkBody follow={follow} library={library} link={link} plan={plan} playing={playing} />;
 }
 
 /** Mounted whenever a controller exists, so a job that is running (or has just ended) is not lost if the Link blinks; it draws only while it may. */
-function PresenterLinkBody({ library, link, plan, playing }: { library?: PlaybackLibraryController; link: ProPresenterLinkController; plan?: Pick<ServicePlan, "songs"> | null; playing: boolean }) {
+function PresenterLinkBody({ library, link, plan, playing, follow }: { library?: PlaybackLibraryController; link: ProPresenterLinkController; plan?: Pick<ServicePlan, "songs"> | null; playing: boolean; follow?: PresenterFollowController }) {
   const rows = useMemo(() => presenterRows(link, library, plan), [link, library, plan]);
   const add = useAddSongs({ rows, link, playing });
   const ids = { heading: useId(), songs: useId(), preview: useId(), progress: useId(), result: useId(), reason: useId() };
@@ -80,6 +81,7 @@ function PresenterLinkBody({ library, link, plan, playing }: { library?: Playbac
         <ProPresenterFolderCard link={link} />
         <fieldset className={`m-0 min-w-0 space-y-4 border-0 p-0${notReady ? " opacity-60" : ""}`} data-locked={notReady || undefined} disabled={notReady}>
           <PlaylistPicker add={add} />
+          {follow && <TemplateChangeSwitch busy={running || working} follow={follow} />}
           {!add.linkReady && !notReady && <SectionNotice tone="warning"><span data-testid="add-songs-link-gone" title="Nothing was changed.">{`${PRESENTER_LINK_NAME} not ready: nothing changed`}</span></SectionNotice>}
           {/* The one line at the top when a song is playing; once the preview has stopped for it, the same words are the reason above the button. */}
           {playing && !running && !finished && reason !== PLAYING_WORDS && <SectionNotice tone="info"><span data-testid="add-songs-playing">{PLAYING_WORDS}</span></SectionNotice>}

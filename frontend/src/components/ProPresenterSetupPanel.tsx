@@ -301,7 +301,7 @@ export function ProPresenterSetupPanel({
       )}
       content={(
         <>
-          {link ? <PresenterLinkSection library={library} link={link} plan={plan} playing={playing} /> : undefined}
+          {link ? <PresenterLinkSection follow={follow} library={library} link={link} plan={plan} playing={playing} /> : undefined}
           <VerseVisionButton />
           {link ? <AutoPresenterSection follow={follow} library={library} link={link} plan={plan} /> : undefined}
         </>

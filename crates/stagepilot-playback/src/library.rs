@@ -385,6 +385,12 @@ pub struct LibrarySong {
     #[serde(skip)]
     #[ts(skip)]
     pub content_type_id: Option<u32>,
+    /// Playback's Lyrics Bus choice for the song (the helper's `lyric_cue_type_id`, Playback's `ZLYRICCUETYPEID`): -1 is User Cues,
+    /// 0 the ProPresenter 1 Line Template; `None` when the helper (before 0.6.0) does not say. Not sent to the window: the import plan reads
+    /// it to know a song whose Lyrics Bus could be set.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub lyric_cue_type_id: Option<i64>,
     /// Place in the Playback setlist, from 1.
     pub position: u32,
     pub title: String,
@@ -804,6 +810,8 @@ fn parse_song(item: &Value, index: usize) -> Option<LibrarySong> {
             .and_then(|n| u64::try_from(n).ok().filter(|n| *n > 0)),
         content_type_id: whole_number(item.get("content_type_id"))
             .and_then(|n| u32::try_from(n).ok().filter(|n| *n > 0)),
+        lyric_cue_type_id: whole_number(item.get("lyric_cue_type_id"))
+            .filter(|n| (-1..=64).contains(n)),
         position: count_of(item, "order")
             .filter(|n| *n > 0)
             .unwrap_or_else(|| u32::try_from(index + 1).unwrap_or(u32::MAX)),
@@ -1491,6 +1499,7 @@ mod tests {
             setlist_song_id: Some(i64::from(order) + 100),
             content_id: None,
             content_type_id: None,
+            lyric_cue_type_id: None,
             position: order,
             title: title.into(),
             key: Some("G".into()),

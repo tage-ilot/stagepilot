@@ -87,6 +87,7 @@ fn library_song(with_cues: bool) -> LibrarySong {
         setlist_song_id: Some(11),
         content_id: Some(777),
         content_type_id: None,
+        lyric_cue_type_id: None,
         position: 1,
         title: "Test Song".to_string(),
         key: Some("Eb".to_string()),
@@ -395,7 +396,8 @@ async fn a_save_that_leaves_it_out_and_the_propresenter_form_keep_what_was_set()
             .presenter_follow,
         stagepilot_core::config::PresenterFollowSettings {
             enabled: true,
-            offset_ms: -100
+            offset_ms: -100,
+            allow_template_change: false
         }
     );
 }

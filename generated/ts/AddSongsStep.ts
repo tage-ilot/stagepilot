@@ -3,4 +3,4 @@
 /**
  * The steps a job reports.
  */
-export type AddSongsStep = "check" | "backup" | "library" | "import" | "copy" | "load" | "playlist" | "read_back";
+export type AddSongsStep = "check" | "backup" | "library" | "template" | "import" | "copy" | "load" | "playlist" | "read_back";

@@ -41,6 +41,7 @@ pub mod propresenter_follow;
 pub mod propresenter_helper_install;
 pub mod propresenter_link;
 pub mod propresenter_scan;
+pub mod propresenter_template;
 pub mod remote_fakes;
 pub mod remote_feature;
 pub mod remote_ingress;

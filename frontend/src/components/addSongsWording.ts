@@ -112,6 +112,23 @@ export function autoPresenterWords(verdict: AddSongsSong["auto_presenter"]): str
   return `Auto-Presenter: not available. ${sentence(reason)}${verdict.advice ? ` ${sentence(verdict.advice)}` : ""}`;
 }
 
+/** The words of the Lyrics Bus template checkbox: the one setting that lets StagePilot change something in Playback during the import. */
+export const ALLOW_TEMPLATE_CHANGE = "Let StagePilot set the Lyrics Bus template in Playback during the import";
+export const ALLOW_TEMPLATE_CHANGE_HELP = "Only for a song that has no cues while Playback offers its ProPresenter templates, and only when Playback has been stopped for 30 seconds and nobody is using the Playback computer. Off: the preview only says what could be fixed and how to do it by hand.";
+
+/** What the preview says before it happens about a song StagePilot could fix by setting its Lyrics Bus template (empty when there is nothing to fix). */
+export function templateFixWords(verdict: AddSongsSong["auto_presenter"]): string | null {
+  return verdict.fix === "set_template" ? verdict.fix_words ?? null : null;
+}
+
+/** What came of setting the template, in the result: the plain sentence of the engine, with a short label for the state. */
+export const TEMPLATE_STATE_WORDS: Record<string, string> = {
+  template_set: "Lyrics Bus set",
+  template_not_offered: "No template offered",
+  template_refused: "Playback left alone",
+  template_failed: "Not set",
+};
+
 /** The names of Playback's sections in playing order, as many as fit one line: `Verse 1, Chorus, Verse 2, Chorus, \u2026 (14 sections)`. */
 export function orderWords(song: Pick<AddSongsSong, "sections">, library: Pick<LibrarySong, "sections"> | null | undefined, spoken = 4): string {
   const names = (library?.sections ?? []).map((section) => section.name.trim() || "Count Off");
@@ -243,6 +260,7 @@ export const STEP_WORDS: Record<AddSongsStep, string> = {
   check: "ProPresenter",
   backup: "Backup",
   library: "Library",
+  template: "Template",
   import: "Importing",
   copy: "Copy",
   load: "Loading",

@@ -21,6 +21,6 @@ export const followStatus = (over: Partial<FollowStatus> = {}): FollowStatus => 
 };
 
 export const followController = (over: Partial<PresenterFollowController> = {}): PresenterFollowController => ({
-  status: followStatus(), error: null, enabled: true, offsetMs: 0, pending: null,
-  setEnabled: vi.fn().mockResolvedValue(true), setOffset: vi.fn().mockResolvedValue(true), tryAgain: vi.fn(), ...over,
+  status: followStatus(), error: null, enabled: true, offsetMs: 0, allowTemplateChange: false, pending: null,
+  setEnabled: vi.fn().mockResolvedValue(true), setOffset: vi.fn().mockResolvedValue(true), setAllowTemplateChange: vi.fn().mockResolvedValue(true), tryAgain: vi.fn(), ...over,
 });

@@ -508,6 +508,23 @@ impl AddSongs {
         sources: &BTreeMap<String, String>,
         fallbacks: &BTreeMap<String, Fallback>,
     ) -> SongPlan {
+        let mut plan = self
+            .plan_song_as_is(wanted, world, taken, in_playlist, sources, fallbacks)
+            .await;
+        // BUILD-21C: a song that is not available only for lack of cues may be one StagePilot can fix before it is added.
+        self.offer_template_fix(&mut plan, wanted);
+        plan
+    }
+
+    async fn plan_song_as_is(
+        &self,
+        wanted: &WantedSong,
+        world: &World,
+        taken: &mut BTreeSet<String>,
+        in_playlist: &HashSet<String>,
+        sources: &BTreeMap<String, String>,
+        fallbacks: &BTreeMap<String, Fallback>,
+    ) -> SongPlan {
         let pick = sources.get(&wanted.ref_id);
         let mut plan = SongPlan {
             ref_id: wanted.ref_id.clone(),

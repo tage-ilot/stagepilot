@@ -72,6 +72,7 @@ fn wanted(ref_id: &str, title: &str, position: u32, id: Option<u64>, names: &[&s
         as_is: false,
         plan_name: None,
         lines_per_slide: None,
+        lyric_cue_type_id: None,
     }
 }
 
@@ -91,6 +92,7 @@ fn titled(ref_id: &str, title: &str, position: u32) -> WantedSong {
         as_is: true,
         plan_name: None,
         lines_per_slide: None,
+        lyric_cue_type_id: None,
     }
 }
 
