@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [2.48.0-rc.1] - 2026-12-17
+
 ### Added
 
 - **The ProPresenter copy carries the song's original key, album, artist and a notes line, and can take the CCLI facts from Planning Center when nothing else has them.** When StagePilot makes a copy for the playlist (your button or your AI's approved step), it fills what the song file leaves blank: the original key, album and artist from Playback, and one `[StagePilot]` notes line with the key, tempo and arrangement. The CCLI number, author, publisher and copyright year come from the matching Planning Center song only where neither the song file nor Playback has them, and the preview says to check them, because a wrong CCLI number can file a wrong usage report. A value the song file already has always stays, Planning Center never overwrites anything and is never written to, and the preview lists every field with where it comes from and what stays blank. A copy that is already there is not made again just because this information differs. Tested with made-up files only; what ProPresenter shows for these fields is not yet looked at on a real computer.
