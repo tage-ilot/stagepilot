@@ -298,7 +298,7 @@ def main():
     secret = created["secret"]
     assert secret.startswith("spa_") and len(secret) == 47
     tools, _ = call("GET", f"{AGENT}/tools", 200, auth=secret)
-    assert len(tools) == 32 and len({t["name"] for t in tools}) == len(tools)
+    assert len(tools) == 34 and len({t["name"] for t in tools}) == len(tools)
     assert all(t["risk"] == "read" and t["input_schema"]["type"] == "object" for t in tools)
     identity, _ = call("GET", f"{AGENT}/whoami", 200, auth=secret)
     assert identity == {"name": "Contract", "scopes": ["read"]}
