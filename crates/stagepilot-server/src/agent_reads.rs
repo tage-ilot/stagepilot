@@ -1250,7 +1250,7 @@ async fn connections(rt: &Arc<Runtime>, args: ConnectionArgs, b: &mut Bounds) ->
     }
     if want("general") {
         list.push(json!({
-            "name": "general", "configured": true, "connected": true,
+            "name": "general", "configured": true, "connected": null,
             "host": null, "port": null, "version": null, "last_successful_check": null, "last_error": null,
             "settings_on": {"timezone": rt.settings_service.snapshot().timezone}, "saved_access": {},
         }));

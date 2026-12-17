@@ -972,7 +972,8 @@ async fn connection_details_cover_every_connection_and_show_credentials_only_as_
             "midi",
             "timer",
             "remote_access",
-            "dashboard_access"
+            "dashboard_access",
+            "general"
         ]
     );
     let by = |name: &str| list.iter().find(|c| c["name"] == name).unwrap();

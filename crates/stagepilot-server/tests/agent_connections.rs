@@ -1741,3 +1741,52 @@ async fn a_restore_warns_when_the_settings_were_changed_again_and_still_puts_the
     );
     b.rt.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_changed_while_playback_is_playing_a_song() {
+    let r = rig_a().await;
+    let before = r.runtime.settings_service.snapshot();
+    let version = version_of(&details(&r, "playback").await, "playback");
+    r.playback.state.lock().unwrap().playing = true;
+    for _ in 0..500 {
+        if r.runtime
+            .playback
+            .status()
+            .heartbeat
+            .is_some_and(|h| h.playing)
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(
+        r.runtime
+            .playback
+            .status()
+            .heartbeat
+            .is_some_and(|h| h.playing),
+        "the fake Playback says a song is playing"
+    );
+    r.refused(
+        UPDATE,
+        json!({"connection": "playback", "version": version, "values": {"fast_transport": false}}),
+        "Playback is playing or scanning",
+    )
+    .await;
+    r.refused(
+        UPDATE,
+        json!({"connection": "general", "version": version_of(&details(&r, "general").await, "general"), "values": {"timezone": "America/Chicago"}}),
+        "Playback is playing or scanning",
+    )
+    .await;
+    assert_eq!(
+        r.runtime
+            .settings_service
+            .snapshot()
+            .playback_api
+            .fast_transport,
+        before.playback_api.fast_transport
+    );
+    r.playback.state.lock().unwrap().playing = false;
+    r.runtime.stop().await;
+}

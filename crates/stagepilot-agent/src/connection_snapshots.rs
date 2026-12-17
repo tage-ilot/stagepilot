@@ -201,13 +201,13 @@ mod tests {
             .unwrap();
         assert_eq!(
             store
-                .connection_snapshots(ID, 1_000 + KEEP_SECONDS - 1)
+                .connection_snapshots(ID, 1_000 + 30 * 24 * 60 * 60 - 1)
                 .unwrap()
                 .len(),
             1
         );
         assert!(store
-            .connection_snapshots(ID, 1_000 + KEEP_SECONDS)
+            .connection_snapshots(ID, 1_000 + 30 * 24 * 60 * 60)
             .unwrap()
             .is_empty());
         let big = "x".repeat(MAX_SNAPSHOT_BYTES + 1);

@@ -1319,10 +1319,9 @@ pub(crate) async fn dry_run(
         let Some(theirs) = kind_of_step(&p.tool, &p.args) else {
             continue;
         };
-        let theirs = theirs;
         // A restore touches whatever the earlier request changed, so it is a request of its own; an update may share a
         // request with an update of another connection, never of the same one.
-        if tool == RESTORE || p.tool == RESTORE || (mine.is_some() && mine == theirs.map(|k| k)) {
+        if tool == RESTORE || p.tool == RESTORE || (mine.is_some() && mine == theirs) {
             return err("One request can change one connection's settings once, and a restore stands alone. Put the second change in a new request.");
         }
     }
