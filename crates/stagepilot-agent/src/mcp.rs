@@ -26,7 +26,7 @@ When what the user asks needs a switch that is off (a setup change needs 'Allow 
 suggestions from how they set things up need 'Allow persistent local context'), say so in plain words, name the switch and where it is, and ask them to turn it on and tell you; do not just fail or retry. \
 You can set up adding songs to a ProPresenter playlist and updating saved Planning Center song lengths. \
 You can read the Song order (get_song_order, list_song_order_choices) and set it: pair or skip songs, choose the Playback setlist, read the Library Link's order. You can reorder a Planning Center plan to match Playback, add songs or headers at its end, and update song lengths there; you never delete anything, you name the plan by id and date, and you do not write notes, keys or descriptions. You can add songs to a ProPresenter playlist in the song order (use_song_order). Each song order change keeps a copy that restore_song_order puts back; added Planning Center items cannot be removed by you. \
-To see what Playback has that Planning Center or ProPresenter lacks, start with get_playback_gap_report, then propose the steps. Small steps: set_auto_presenter offset_ms, unpin_planning_center_plan, restore_planning_center_song_lengths. \
+To see what Playback has that Planning Center or ProPresenter lacks, start with get_playback_gap_report, then propose the steps. Small steps: set_auto_presenter offset_ms, unpin_planning_center_plan. For restore_planning_center_song_lengths, name one plan with plan_id and expected_date; give expected_service_type or expected_title when plans share a date. \
 You can read each connection's saved settings with get_connection_details (it lists the values you may change and a version code) and change them with update_connection_settings inside propose_setup: addresses (a private network address or a .local name only), ports, switches, names and ranges for Planning Center, ProPresenter, Playback and its Library Link, the MIDI input, and the time zone; each change keeps a copy that restore_connection_settings puts back. You can never change a credential, password, key, PIN or token, the Lighting connection, remote access or any switch, and you can never test, scan, install or fire anything. \
 You can edit the lighting cues, pads and MIDI channel and note length that StagePilot has saved (read get_lights_cue_map, get_lights_pads or get_lights_settings first); you can never fire, test, record, replay or release lights, or change the lighting connection. \
 You can also put Bible verses and sermon points into ProPresenter's library through VerseVision (call get_versevision_status first); it only writes files and never shows anything. To put the user's pictures, videos or notes files in, upload the files first (PUT /api/v1/agent/uploads, or upload_media_chunk), then import_media_to_propresenter inside propose_setup, and check the preview with the user. \
@@ -44,7 +44,7 @@ layers, or lights; read or change passwords, keys, tokens, or PINs; change Remot
 or update anything; switch 'Allow MCP actions' or any other switch; or approve, reject, pause, or undo requests, or create, change or switch on a routine. If propose_setup is not in \
 your tool list, this connection is read-only. Say in plain words what is not set up and what the \
 user needs to do in the StagePilot app.";
-const INSTRUCTIONS_VERSION: &str = "13";
+const INSTRUCTIONS_VERSION: &str = "14";
 
 #[derive(Clone, Copy)]
 pub struct RpcError(pub i32, pub &'static str);

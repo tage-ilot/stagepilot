@@ -35,7 +35,7 @@ pub const CHOOSE_SETLIST: &str = "choose_playback_setlist";
 pub const ADD_SONGS: &str = "add_songs_to_propresenter_playlist";
 pub const UPDATE_LENGTHS: &str = "update_planning_center_song_lengths";
 pub const UNPIN_PLAN: &str = "unpin_planning_center_plan";
-pub const RESTORE_LENGTHS: &str = agent_lengths::RESTORE_ALL;
+pub const RESTORE_LENGTHS: &str = agent_lengths::RESTORE_PLAN;
 pub const IMPORT_VERSES: &str = agent_versevision::IMPORT_VERSES;
 pub const IMPORT_POINTS: &str = agent_versevision::IMPORT_POINTS;
 pub const IMPORT_MEDIA: &str = agent_versevision_media::IMPORT_MEDIA;
@@ -626,8 +626,7 @@ impl SetupSteps for RuntimeSteps {
                 json!({})
             }
             RESTORE_LENGTHS => {
-                let NoArgs {} = strict(args)?;
-                json!({})
+                return Ok(agent_pco_order::NamedArgs::parse(args)?.as_map());
             }
             CHOOSE_SETLIST => {
                 if !args.contains_key("setlist_id") {
@@ -699,7 +698,7 @@ impl SetupSteps for RuntimeSteps {
                     self.auto_preview(&a)
                 }
                 UNPIN_PLAN => self.unpin_preview().await,
-                RESTORE_LENGTHS => agent_lengths::restore_all_preview(&self.0),
+                RESTORE_LENGTHS => agent_lengths::restore_plan_preview(&self.0, args).await,
                 CHOOSE_SETLIST => {
                     let a: SetlistArgs = strict(args.clone())?;
                     if earlier.iter().any(|p| p.tool == CHOOSE_SETLIST) {
@@ -829,7 +828,9 @@ impl SetupSteps for RuntimeSteps {
                         json!({"plan": loaded.map(|(id, title, date)| json!({"id": id, "title": title, "date": date}))}),
                     )
                 }
-                RESTORE_LENGTHS => agent_lengths::restore_all_execute(rt, preview, run).await,
+                RESTORE_LENGTHS => {
+                    agent_lengths::restore_plan_execute(rt, args, preview, run).await
+                }
                 CHOOSE_SETLIST => {
                     let a: SetlistArgs = strict(args.clone())?;
                     if let Some(id) = a.setlist_id {

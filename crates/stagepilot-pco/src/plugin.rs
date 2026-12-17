@@ -152,6 +152,11 @@ struct SelectionHint {
 }
 
 impl PcoPlugin {
+    /// Re-read the bounded picker list for a write fence without changing the dashboard cache.
+    pub async fn fresh_picker_plans(&self) -> Result<Vec<UpcomingPlan>, PcoError> {
+        self.inner.picker_plans(true).await
+    }
+
     pub fn new(
         bus: EventBus,
         store: StateStore,
@@ -442,14 +447,14 @@ impl Inner {
     }
 
     /// The plans the picker lists (cached for a minute): one plans call per service type.
-    async fn picker_plans(&self) -> Result<Vec<UpcomingPlan>, PcoError> {
+    async fn picker_plans(&self, fresh: bool) -> Result<Vec<UpcomingPlan>, PcoError> {
         let today = self.today();
         let key = format!(
             "{}|{today}",
             self.settings().service_type_id.unwrap_or_default()
         );
         let ttl = StdDuration::from_millis(self.plan_list_ttl_ms.load(Ordering::SeqCst));
-        if let Some(cached) = lock(&self.plan_list).as_ref() {
+        if let Some(cached) = lock(&self.plan_list).as_ref().filter(|_| !fresh) {
             if cached.key == key && cached.at.elapsed() < ttl {
                 return Ok(cached.plans.clone());
             }
@@ -486,11 +491,13 @@ impl Inner {
                 service_type_name: c.service_type_name,
             })
             .collect();
-        *lock(&self.plan_list) = Some(CachedPlanList {
-            at: Instant::now(),
-            key,
-            plans: plans.clone(),
-        });
+        if !fresh {
+            *lock(&self.plan_list) = Some(CachedPlanList {
+                at: Instant::now(),
+                key,
+                plans: plans.clone(),
+            });
+        }
         Ok(plans)
     }
 
@@ -1516,7 +1523,7 @@ impl PlanPicker for PcoPlugin {
         let inner = &self.inner;
         // Drops a pin whose date has passed before it is reported.
         let pin = inner.active_pin();
-        let plans = inner.picker_plans().await.map_err(|error| {
+        let plans = inner.picker_plans(false).await.map_err(|error| {
             let detail = error.to_string();
             tracing::warn!(
                 exception_type = error.type_name(),

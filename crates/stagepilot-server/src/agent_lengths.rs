@@ -2,6 +2,8 @@
 //! never replace the dashboard token, and undo is scoped to one approved proposal.
 
 use crate::{
+    agent_pco_order::NamedArgs,
+    pco_order::{resolve_fresh, Resolved},
     playback_routes::{length_input, length_write_guard, LengthsRunning},
     Runtime,
 };
@@ -303,32 +305,22 @@ pub(crate) async fn restore(rt: &Runtime, receipt: Value) -> Result<Value, StepE
     Ok(result_value(&report(&result, false, false)))
 }
 
-// ---- restore_planning_center_song_lengths (the person's "Restore Services times") ----------------------------------
+// ---- restore_planning_center_song_lengths (one plan's "Restore Services times") -----------------------------------
 
-pub(crate) const RESTORE_ALL: &str = "restore_planning_center_song_lengths";
+pub(crate) const RESTORE_PLAN: &str = "restore_planning_center_song_lengths";
+const MAX_RESTORE_ITEMS: usize = 25;
 const NOTHING_TO_RESTORE: &str =
-    "StagePilot holds no changed Planning Center times to put back (none were changed, or they were already restored).";
+    "StagePilot holds no changed Planning Center times to put back for this plan (none were changed, or they were already restored).";
 const EDITED_SINCE: &str = "A length someone changed in Planning Center since StagePilot wrote it is left alone and reported as skipped.";
 
-fn undo_records(rt: &Runtime) -> Vec<PlanningCenterLengthUndo> {
-    rt.settings_service
-        .with_persistent(|p| p.planning_center_length_undo.clone())
-}
-
-fn restore_digest(records: &[PlanningCenterLengthUndo]) -> String {
-    sha(&json!(records
-        .iter()
-        .map(|r| json!([
-            r.service_type_id,
-            r.plan_id,
-            r.item_id,
-            r.old_length,
-            r.new_length,
-            r.written_at.to_rfc3339(),
-            r.pending_from_length,
-            r.title,
-        ]))
-        .collect::<Vec<_>>())
+fn restore_digest(plan: &Resolved, records: &[PlanningCenterLengthUndo]) -> String {
+    sha(&json!([
+        plan.target,
+        plan.date,
+        plan.title,
+        plan.service_type,
+        records
+    ])
     .to_string())
 }
 
@@ -341,25 +333,34 @@ fn restore_quiet(rt: &Runtime) -> Result<(), StepError> {
     crate::playback_routes::restore_allowed(rt).map_err(|why| StepError(why.into()))
 }
 
-pub(crate) fn restore_all_preview(rt: &Runtime) -> Result<Preview, StepError> {
-    if !rt.pco.effective().is_configured() {
-        return Err(StepError(crate::agent_tools::NO_PCO.into()));
-    }
-    restore_quiet(rt)?;
-    let records = undo_records(rt);
+fn restore_candidates(
+    rt: &Runtime,
+    plan: &Resolved,
+) -> Result<Vec<PlanningCenterLengthUndo>, StepError> {
+    let records = rt.lengths.restore_candidates(&plan.target);
     if records.is_empty() {
         return Err(StepError(NOTHING_TO_RESTORE.into()));
     }
-    if records.len() > MAX_ITEMS {
-        return Err(StepError(format!("More than {MAX_ITEMS} saved times could change. Review Restore Services times in the dashboard instead.")));
+    if records.len() > MAX_RESTORE_ITEMS {
+        return Err(StepError(format!("More than {MAX_RESTORE_ITEMS} saved times could change in this plan. Review Restore Services times in the dashboard instead.")));
     }
+    Ok(records)
+}
+
+pub(crate) async fn restore_plan_preview(
+    rt: &Runtime,
+    args: &Map<String, Value>,
+) -> Result<Preview, StepError> {
+    let named = NamedArgs::parse(args.clone())?.named();
+    restore_quiet(rt)?;
+    let plan = resolve_fresh(rt, &named).await.map_err(StepError)?;
+    let records = restore_candidates(rt, &plan)?;
     let changes = records
         .iter()
         .map(|r| {
             format!(
-                "{} (plan {}): {} -> {} seconds.",
+                "{}: {} -> {} seconds.",
                 clean_text(&r.title, 100, false),
-                clean_text(&r.plan_id, 60, false),
                 r.new_length,
                 r.old_length
             )
@@ -367,29 +368,30 @@ pub(crate) fn restore_all_preview(rt: &Runtime) -> Result<Preview, StepError> {
         .collect();
     Ok(Preview {
         summary: format!(
-            "{WRITE_WARNING} Put back the earlier length of {} song(s) that StagePilot changed in Planning Center.",
-            records.len()
+            "{}. {WRITE_WARNING} Put back the earlier length of {} song(s) that StagePilot changed in this plan.",
+            plan.label(), records.len()
         ),
         changes,
         warnings: vec![WRITE_WARNING.into(), EDITED_SINCE.into()],
         writes_external: true,
-        content_digest: Some(restore_digest(&records)),
+        content_digest: Some(restore_digest(&plan, &records)),
     })
 }
 
-pub(crate) async fn restore_all_execute(
+pub(crate) async fn restore_plan_execute(
     rt: &Arc<Runtime>,
+    args: &Map<String, Value>,
     approved: &Preview,
     run: &str,
 ) -> Result<StepOutcome, StepError> {
+    let named = NamedArgs::parse(args.clone())?.named();
     restore_quiet(rt)?;
-    let records = undo_records(rt);
-    if records.is_empty() {
-        return Err(StepError(NOTHING_TO_RESTORE.into()));
-    }
-    if approved.content_digest.as_deref() != Some(&restore_digest(&records)) {
+    let plan = resolve_fresh(rt, &named).await.map_err(StepError)?;
+    let records = restore_candidates(rt, &plan)?;
+    if approved.content_digest.as_deref() != Some(&restore_digest(&plan, &records)) {
         return Err(StepError(CHANGED.into()));
     }
+    restore_quiet(rt)?;
     let weak = Arc::downgrade(rt);
     let gate = crate::propresenter_add_songs::AgentGate::new(rt, run);
     // Asked before every write: the timer, Playback, a scan, and the owner's cut-off (Revoke MCP Access, a switch the
@@ -398,10 +400,21 @@ pub(crate) async fn restore_all_execute(
         weak.upgrade()
             .is_some_and(|rt| crate::pco_order::ensure_quiet(&rt).is_ok() && gate.check().is_ok())
     });
+    // This future is only polled after taking the length lock. Compare the live target before
+    // LengthService re-reads the selected candidates and starts issuing requests.
+    let revalidate = async {
+        let current = resolve_fresh(rt, &named)
+            .await
+            .map_err(LengthError::Value)?;
+        if current != plan {
+            return Err(LengthError::Value(CHANGED.into()));
+        }
+        Ok(())
+    };
     let _running = LengthsRunning::start(rt);
     let result = rt
         .lengths
-        .restore_guarded(&records, allowed)
+        .restore_guarded(&plan.target, &records, revalidate, allowed)
         .await
         .map_err(explain)?;
     let restored = result
@@ -414,7 +427,11 @@ pub(crate) async fn restore_all_execute(
         .iter()
         .filter(|i| i.status == ItemStatus::Skipped)
         .count();
-    let mut public = report(&result, rt.lengths.undo_available(), false);
+    let mut public = report(
+        &result,
+        !rt.lengths.restore_candidates(&plan.target).is_empty(),
+        false,
+    );
     let mut message = clean_text(&result.message, 300, false);
     if skipped > 0 {
         message.push_str(&format!(

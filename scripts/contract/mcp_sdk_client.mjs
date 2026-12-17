@@ -123,6 +123,11 @@ try {
     assert.match(writer.getInstructions(), /Allow MCP actions/);
     assert.match(writer.getInstructions(), /no approval screen/);
     assert.doesNotMatch(writer.getInstructions(), /AI requests/);
+    const { inputSchema: proposeSchema } = (await writer.listTools()).tools.find((tool) => tool.name === 'propose_setup');
+    const restoreStep = proposeSchema.properties.steps.items;
+    assert.equal(restoreStep.if.properties.tool.const, 'restore_planning_center_song_lengths');
+    assert.deepEqual(restoreStep.then.properties.args.required, ['plan_id', 'expected_date']);
+    checks += 1;
     const capabilities = (await writer.callTool({ name: 'list_capabilities', arguments: {} })).structuredContent;
     assert.equal(capabilities.mcp_actions, 'off');
     const plans = (await writer.callTool({ name: 'list_planning_center_service_types_and_plans', arguments: {} })).structuredContent;
@@ -136,6 +141,12 @@ try {
     assert.match(off.structuredContent.message, /Allow MCP actions/);
     assert.deepEqual(await (await person('GET', 'proposals')).json(), before);
     assert.equal((await person('PUT', 'mcp-actions', { enabled: true })).status, 200);
+    const missingTarget = await writer.callTool({ name: 'propose_setup', arguments: {
+      ...request, steps: [{ tool: 'restore_planning_center_song_lengths', args: {}, why: 'Put back the saved times.' }],
+    } });
+    assert.equal(missingTarget.isError, true);
+    assert.match(JSON.stringify(missingTarget.content), /plan_id/);
+    checks += 1;
     const on = await writer.callTool({ name: 'propose_setup', arguments: request });
     assert.equal(on.isError, false);
     assert.equal(on.structuredContent.ran_automatically, true);

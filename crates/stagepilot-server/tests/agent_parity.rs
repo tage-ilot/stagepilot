@@ -256,6 +256,195 @@ async fn hostile_text_in_a_song_title_is_inert_in_the_gap_report() {
 
 // ---- restore_planning_center_song_lengths -----------------------------------------------------------------------
 
+fn restore_args(r: &Rig) -> Value {
+    json!({"plan_id": PLAN, "expected_date": r.date(), "expected_title": "Sunday"})
+}
+
+#[tokio::test]
+async fn restore_writes_only_the_named_plan_and_keeps_the_other_restore_point() {
+    let r = the_rig().await;
+    second_sunday(&r);
+    let mut selected = record("t1", "Second service song", 100, 200);
+    selected.plan_id = SECOND.into();
+    let mut other = record("i1", "Unrelated loaded song", 200, 275);
+    let mut other_type = record("t2", "Other service type", 130, 180);
+    other_type.plan_id = SECOND.into();
+    other_type.service_type_id = "7".into();
+    keep(
+        &r,
+        vec![other.clone(), selected.clone(), other_type.clone()],
+    );
+
+    let mut args = second_plan(&r);
+    args["expected_title"] = json!("Second service");
+    let made = r
+        .view(&agent::waiting(&r.router, &r.runtime, &r.cookie, RESTORE, args).await)
+        .await;
+    let preview = &made["steps"][0]["preview"];
+    assert!(
+        preview["summary"]
+            .as_str()
+            .unwrap()
+            .contains("Second service"),
+        "{preview}"
+    );
+    assert_eq!(
+        preview["changes"],
+        json!(["Second service song: 200 -> 100 seconds."])
+    );
+
+    // A changed undo for the loaded plan must neither stale this proposal nor be used up by it.
+    other.old_length = 205;
+    keep(&r, vec![other.clone(), selected, other_type.clone()]);
+    let id = agent::approve(&r.router, &r.cookie, &made).await;
+    let view = agent::finish(&r.router, &r.cookie, &id).await;
+    assert_eq!(view_status(&view, 0), "done", "{view}");
+    let result = &view["steps"][0]["result"];
+    assert_eq!(result["items"].as_array().unwrap().len(), 1, "{result}");
+    assert_eq!(result["items"][0]["title"], "Second service song");
+    assert_eq!(result["undo_available"], false, "{result}");
+    assert_eq!(
+        r.pco_writes(),
+        vec![(
+            "PATCH".into(),
+            format!("/services/v2/service_types/42/plans/{SECOND}/items/t1")
+        )]
+    );
+    assert_eq!(length(&r, "i1"), Some(275));
+    assert_eq!(r.remote_rows(SECOND)[0].length, Some(100));
+    assert_eq!(kept(&r), vec![other, other_type]);
+    r.runtime.stop().await;
+}
+
+#[tokio::test]
+async fn restore_refuses_missing_wrong_and_ambiguous_plan_arguments() {
+    let r = the_rig().await;
+    second_sunday(&r);
+    let undo = record("i1", "Song 0", 200, 275);
+    keep(&r, vec![undo.clone()]);
+    let date = r.date();
+    for (args, reason) in [
+        (json!({}), "missing field"),
+        (json!({"expected_date": date}), "missing field `plan_id`"),
+        (json!({"plan_id": PLAN}), "missing field `expected_date`"),
+        (
+            json!({"plan_id": "not-listed", "expected_date": date}),
+            "not in the current service list",
+        ),
+        (
+            json!({"plan_id": PLAN, "expected_date": "2000-01-01"}),
+            "That plan is dated",
+        ),
+        (
+            json!({"plan_id": PLAN, "expected_date": date, "expected_service_type": "wrong"}),
+            "service type",
+        ),
+        (
+            json!({"plan_id": PLAN, "expected_date": date, "expected_title": "Second service"}),
+            "That plan is titled",
+        ),
+        (
+            json!({"plan_id": PLAN, "expected_date": date}),
+            "More than one plan",
+        ),
+    ] {
+        r.refused(RESTORE, args, reason).await;
+    }
+    assert!(r.pco_writes().is_empty());
+    assert_eq!(kept(&r), vec![undo]);
+    r.runtime.stop().await;
+}
+
+#[tokio::test]
+async fn dashboard_restore_still_restores_across_plans() {
+    let r = the_rig().await;
+    second_sunday(&r);
+    let mut second = record("t1", "Second service song", 100, 200);
+    second.plan_id = SECOND.into();
+    keep(&r, vec![record("i1", "Song 0", 200, 275), second]);
+    let (code, result) = r
+        .call(
+            "POST",
+            "/api/v1/playback-api/planning-center-lengths/restore",
+            Some(json!({"confirm": true})),
+        )
+        .await;
+    assert_eq!(code.as_u16(), 200, "{result}");
+    assert_eq!(
+        result["planning_center_lengths"]["status"], "done",
+        "{result}"
+    );
+    assert_eq!(
+        r.pco_writes(),
+        vec![
+            (
+                "PATCH".into(),
+                format!("/services/v2/service_types/42/plans/{PLAN}/items/i1")
+            ),
+            (
+                "PATCH".into(),
+                format!("/services/v2/service_types/42/plans/{SECOND}/items/t1")
+            ),
+        ]
+    );
+    assert!(kept(&r).is_empty());
+    r.runtime.stop().await;
+}
+
+#[tokio::test]
+async fn restore_limits_only_the_selected_plans_candidates_to_25() {
+    let r = the_rig().await;
+    second_sunday(&r);
+    let mut selected = record("t1", "Second service song", 100, 200);
+    selected.plan_id = SECOND.into();
+    let mut others: Vec<_> = (0..26)
+        .map(|i| record(&format!("other-{i}"), "Other plan song", 200, 275))
+        .collect();
+    others.push(selected);
+    keep(&r, others);
+    let mut args = second_plan(&r);
+    args["expected_service_type"] = json!("42");
+    let made = agent::waiting(&r.router, &r.runtime, &r.cookie, RESTORE, args).await;
+    let preview = r.view(&made).await;
+    assert_eq!(
+        preview["steps"][0]["preview"]["changes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    r.refused(RESTORE, restore_args(&r), "More than 25 saved times")
+        .await;
+    assert!(r.pco_writes().is_empty());
+    r.runtime.stop().await;
+}
+
+#[tokio::test]
+async fn restore_detects_a_renamed_target_even_within_the_picker_cache_window() {
+    let r = the_rig().await;
+    second_sunday(&r);
+    let mut selected = record("t1", "Second service song", 100, 200);
+    selected.plan_id = SECOND.into();
+    keep(&r, vec![selected.clone()]);
+    let mut args = second_plan(&r);
+    args["expected_service_type"] = json!("Weekend");
+    let made = agent::waiting(&r.router, &r.runtime, &r.cookie, RESTORE, args).await;
+    r.pco
+        .lock()
+        .unwrap()
+        .plans
+        .iter_mut()
+        .find(|p| p.0 == SECOND)
+        .unwrap()
+        .1 = "Renamed".into();
+    let id = agent::approve(&r.router, &r.cookie, &made).await;
+    let view = agent::finish(&r.router, &r.cookie, &id).await;
+    assert_eq!(view_status(&view, 0), "stale", "{view}");
+    assert!(r.pco_writes().is_empty());
+    assert_eq!(kept(&r), vec![selected]);
+    r.runtime.stop().await;
+}
+
 #[tokio::test]
 async fn restore_puts_back_the_times_stagepilot_changed_and_leaves_one_someone_edited_since() {
     let r = the_rig().await;
@@ -268,7 +457,7 @@ async fn restore_puts_back_the_times_stagepilot_changed_and_leaves_one_someone_e
         ],
     );
     r.pco.lock().unwrap().items.get_mut(PLAN).unwrap()[3].length = Some(300);
-    let made = r.step(RESTORE, json!({})).await;
+    let made = r.step(RESTORE, restore_args(&r)).await;
     assert_eq!(made.0.as_u16(), 200, "{:?}", made.1);
     let id = made.1["proposal_id"].as_str().unwrap();
     let view = agent::finish(&r.router, &r.cookie, id).await;
@@ -300,8 +489,12 @@ async fn restore_puts_back_the_times_stagepilot_changed_and_leaves_one_someone_e
 async fn restore_has_nothing_to_do_without_a_restore_point_and_says_so() {
     let r = the_rig().await;
     keep(&r, vec![]);
-    r.refused(RESTORE, json!({}), "holds no changed Planning Center times")
-        .await;
+    r.refused(
+        RESTORE,
+        restore_args(&r),
+        "holds no changed Planning Center times",
+    )
+    .await;
     assert!(r.pco_writes().is_empty());
     r.runtime.stop().await;
 }
@@ -313,7 +506,7 @@ async fn restore_is_refused_while_the_timer_runs() {
     r.runtime
         .store
         .mutate(|s| s.timer.status = TimerStatus::Running);
-    r.refused(RESTORE, json!({}), "Stop the timer").await;
+    r.refused(RESTORE, restore_args(&r), "Stop the timer").await;
     assert_eq!(length(&r, "i1"), Some(275));
     assert!(r.pco_writes().is_empty());
     r.runtime.stop().await;
@@ -323,7 +516,7 @@ async fn restore_is_refused_while_the_timer_runs() {
 async fn restore_is_checked_again_when_it_runs_and_a_changed_restore_point_makes_it_stale() {
     let r = the_rig().await;
     keep(&r, vec![record("i1", "Song 0", 200, 275)]);
-    let args = json!({});
+    let args = restore_args(&r);
     let made = agent::waiting(&r.router, &r.runtime, &r.cookie, RESTORE, args).await;
     let made = r.view(&made).await;
     let preview = &made["steps"][0]["preview"];
@@ -360,7 +553,7 @@ async fn restore_is_a_step_only_with_the_switch_on_and_a_read_access_cannot_use_
     keep(&r, vec![record("i1", "Song 0", 200, 275)]);
     // The switch off: nothing is made, nothing changes.
     agent::allow(&r.router, &r.cookie, false).await;
-    let (code, body) = r.step(RESTORE, json!({})).await;
+    let (code, body) = r.step(RESTORE, restore_args(&r)).await;
     assert_eq!(code.as_u16(), 200, "{body}");
     assert_eq!(body["started"], false, "{body}");
     assert_eq!(length(&r, "i1"), Some(275));
@@ -378,11 +571,13 @@ async fn restore_is_a_step_only_with_the_switch_on_and_a_read_access_cannot_use_
     )
     .await;
     assert!(!tools.to_string().contains(RESTORE), "{tools}");
-    assert!(agent::propose(&r.router, &reader, RESTORE, json!({}))
-        .await
-        .0
-        .is_client_error());
-    // It takes no arguments.
+    assert!(
+        agent::propose(&r.router, &reader, RESTORE, restore_args(&r))
+            .await
+            .0
+            .is_client_error()
+    );
+    // It only takes plan selectors, not arbitrary item IDs.
     r.refused(RESTORE, json!({"item_id": "i1"}), "not accepted")
         .await;
     assert!(r.pco_writes().is_empty());
