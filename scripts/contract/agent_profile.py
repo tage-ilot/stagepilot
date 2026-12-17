@@ -69,7 +69,7 @@ def proposals(cookie):
     created, _ = call("POST", f"{ADMIN}/tokens", 201, body={"name": "Proposer", "scope": "propose"}, cookie=cookie)
     secret = created["secret"]
     names = {t["name"] for t in call("GET", f"{AGENT}/tools", 200, auth=secret)[0]}
-    assert {"propose_setup", "get_proposal", "list_proposals", "cancel_proposal", "find_propresenter_songs", "get_planning_center_lengths_status"} <= names and {"upload_media_chunk", "list_uploads", "delete_upload"} <= names and len(names) == 46
+    assert {"propose_setup", "get_proposal", "list_proposals", "cancel_proposal", "find_propresenter_songs", "get_planning_center_lengths_status"} <= names and {"upload_media_chunk", "list_uploads", "delete_upload"} <= names and len(names) == 47
     reader, _ = call("POST", f"{ADMIN}/tokens", 201, body={"name": "Reader", "scope": "read"}, cookie=cookie)
     call("POST", f"{AGENT}/tools/propose_setup", 403, auth=reader["secret"], body={"arguments": {}})
     call("DELETE", f"{ADMIN}/tokens/{reader['id']}", 204, cookie=cookie)
@@ -360,7 +360,7 @@ def main():
     assert secret.startswith("spa_") and len(secret) == 47
     tools, _ = call("GET", f"{AGENT}/tools", 200, auth=secret)
     assert {"list_propresenter_library_songs", "get_propresenter_playlist_items", "get_playback_gap_report"} <= {t["name"] for t in tools}
-    assert len(tools) == 37 and len({t["name"] for t in tools}) == len(tools)
+    assert len(tools) == 38 and len({t["name"] for t in tools}) == len(tools)
     assert all(t["risk"] == "read" and t["input_schema"]["type"] == "object" for t in tools)
     identity, _ = call("GET", f"{AGENT}/whoami", 200, auth=secret)
     assert identity == {"name": "Contract", "scopes": ["read"]}
@@ -376,7 +376,7 @@ def main():
     assert secret not in json.dumps((answer, tokens, audit))
     # "Read everything": the whole plan, the team, every connection and the Library Link, read scope only.
     names = {t["name"] for t in tools}
-    assert {"get_planning_center_plan_details", "get_planning_center_team", "get_planning_center_song", "list_playback_library_setlists",
+    assert {"get_planning_center_plan_details", "get_planning_center_team", "get_planning_center_song", "get_planning_center_song_arrangements", "list_playback_library_setlists",
             "get_playback_library_setlist", "list_playback_library_songs", "get_playback_library_song", "get_playback_library_access",
             "get_connection_details"} <= names
     whole, _ = call("POST", f"{AGENT}/tools/get_planning_center_plan_details", 200, auth=secret, body={"arguments": {}})
@@ -385,6 +385,12 @@ def main():
     assert members["configured"] and members["members"] == []
     call("POST", f"{AGENT}/tools/get_planning_center_plan_details", 400, auth=secret, body={"arguments": {"surprise": 1}})
     call("POST", f"{AGENT}/tools/get_planning_center_song", 200, auth=secret, body={"arguments": {"song_id": "1"}})
+    new = "get_planning_center_song_arrangements"
+    caps, _ = call("POST", f"{AGENT}/tools/list_capabilities", 200, auth=secret, body={"arguments": {}})
+    assert new in next(c for c in caps["connections"] if c["name"] == "planning_center")["read_tools"]
+    unset, _ = call("POST", f"{AGENT}/tools/{new}", 200, auth=secret, body={"arguments": {"song_id": "1"}})
+    assert unset["configured"] is False and unset["reason"].startswith("Not set up:")
+    call("POST", f"{AGENT}/tools/{new}", 422, auth=secret, body={"arguments": {"song_id": "1", "item_id": "2"}})
     for tool, arguments in (("list_playback_library_setlists", {}), ("get_playback_library_setlist", {"id": 1}), ("list_playback_library_songs", {}),
                             ("get_playback_library_song", {"id": 1}), ("get_playback_library_access", {})):
         unset, _ = call("POST", f"{AGENT}/tools/{tool}", 200, auth=secret, body={"arguments": arguments})

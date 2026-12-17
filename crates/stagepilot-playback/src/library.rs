@@ -406,6 +406,10 @@ pub struct LibrarySong {
     /// hide the room loudness of a song that has a waveform. False means "not known to have one", not "has none".
     pub has_waveform: bool,
     pub bpm: Option<f64>,
+    /// Read-only recording metadata. The dashboard's existing song shape is unchanged.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub metadata: RecordingMetadata,
     /// The start of the song's last measure, in seconds, which is where the song goes quiet (the
     /// helper's `scan_length_s`, the same number StagePilot's own scan measures). Null for a song
     /// with no beat grid.
@@ -441,6 +445,27 @@ pub struct LibrarySong {
     /// The highest slide number among the lyric cues, null when there are none.
     pub lyric_cue_max_slide: Option<u32>,
 }
+
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct RecordingMetadata {
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub bpm_original: Option<f64>,
+    pub planning_center_song_id: Option<String>,
+    /// Absent when the helper does not supply this field, including in older setlist summaries.
+    pub time_signatures: Option<Vec<TimeSignature>>,
+    pub time_signatures_omitted: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TimeSignature {
+    pub beats_per_bar: u32,
+    pub beat_unit: u32,
+    pub original_s: Option<f64>,
+    pub performed_s: Option<f64>,
+}
+
+pub const MAX_TIME_SIGNATURES: usize = 8;
 
 impl LibrarySong {
     /// Sets the cues and the two numbers that summarise them, so the three never disagree.
@@ -501,6 +526,9 @@ pub struct LibraryPlanSong {
     pub status: PlanMatch,
     /// How sure the pairing is (`matched` is exact or close; `uncertain` is uncertain); null when unpaired.
     pub confidence: Option<MatchConfidence>,
+    #[serde(skip)]
+    #[ts(skip)]
+    pub matched_by_planning_center_id: bool,
     pub library: Option<LibrarySong>,
     /// The Playback song an `uncertain` pairing is about. Never a source of cover, key or waveform for anything.
     pub candidate: Option<LibrarySong>,
@@ -796,7 +824,85 @@ pub fn health_words(health: &Health) -> (LibraryState, String) {
     }
 }
 
-/// One item of a setlist. The song's own answer adds the section count (`apply_detail`).
+fn planning_center_song_id(item: &Value) -> Option<String> {
+    let value = item.get("planning_center_song_id")?;
+    // Preserve string IDs exactly (including leading zeroes), never repair text into a match.
+    match value {
+        Value::String(s)
+            if s.len() <= 128
+                && s.bytes().all(|b| b.is_ascii_digit())
+                && s.bytes().any(|b| b != b'0') =>
+        {
+            Some(s.clone())
+        }
+        _ => value.as_u64().filter(|n| *n > 0).map(|n| n.to_string()),
+    }
+}
+
+impl RecordingMetadata {
+    pub fn from_helper(item: &Value) -> Self {
+        let mut metadata = Self {
+            artist: text_of(item, "artist"),
+            album: text_of(item, "album"),
+            bpm_original: number_in(item, "bpm_original", 1000.0),
+            planning_center_song_id: planning_center_song_id(item),
+            ..Self::default()
+        };
+        if let Some(entries) = item.get("time_signatures").and_then(Value::as_array) {
+            let mut signatures = Vec::new();
+            for entry in entries {
+                let (Some(beats_per_bar), Some(beat_unit)) = (
+                    count_of(entry, "beats_per_bar"),
+                    count_of(entry, "beat_unit"),
+                ) else {
+                    continue;
+                };
+                if beats_per_bar == 0 || beat_unit == 0 {
+                    continue;
+                }
+                let time = |key| {
+                    entry
+                        .get(key)
+                        .and_then(Value::as_f64)
+                        .filter(|s| (0.0..=86_400.0).contains(s))
+                };
+                if signatures.len() < MAX_TIME_SIGNATURES {
+                    signatures.push(TimeSignature {
+                        beats_per_bar,
+                        beat_unit,
+                        original_s: time("original_s"),
+                        performed_s: time("performed_s"),
+                    });
+                } else {
+                    metadata.time_signatures_omitted += 1;
+                }
+            }
+            metadata.time_signatures = Some(signatures);
+        }
+        metadata
+    }
+
+    pub fn fill_from(&mut self, detail: Self) {
+        if self.artist.is_none() {
+            self.artist = detail.artist;
+        }
+        if self.album.is_none() {
+            self.album = detail.album;
+        }
+        if self.bpm_original.is_none() {
+            self.bpm_original = detail.bpm_original;
+        }
+        if self.planning_center_song_id.is_none() {
+            self.planning_center_song_id = detail.planning_center_song_id;
+        }
+        if detail.time_signatures.is_some() {
+            self.time_signatures = detail.time_signatures;
+            self.time_signatures_omitted = detail.time_signatures_omitted;
+        }
+    }
+}
+
+/// One item of a setlist or the base fields of its `/songs/{id}` answer.
 fn parse_song(item: &Value, index: usize) -> Option<LibrarySong> {
     if !item.is_object() {
         return None;
@@ -822,6 +928,7 @@ fn parse_song(item: &Value, index: usize) -> Option<LibrarySong> {
         key_changed_at: None,
         has_waveform: false,
         bpm: number_in(item, "bpm", 1000.0),
+        metadata: RecordingMetadata::from_helper(item),
         scan_length_s,
         countdown_length_s: resolved.map(|(seconds, _)| seconds),
         length_source: resolved.map(|(_, source)| source),
@@ -1025,6 +1132,8 @@ pub fn parse_lyric_cues(midi: &Value) -> Vec<LyricCue> {
 /// arrangement's name when the setlist did not give one, the cover when the setlist item had
 /// none, and the lyric cues (`midi[]`; a `midi` list that is there replaces them, even with none). Odd answers change nothing.
 pub fn apply_detail(song: &mut LibrarySong, detail: &Value) {
+    song.metadata
+        .fill_from(RecordingMetadata::from_helper(detail));
     if song.artwork.is_none() {
         song.artwork = artwork_of(detail);
     }
@@ -1160,6 +1269,7 @@ pub struct PlanTitle {
     pub seconds: Option<u32>,
     /// The key the plan names for the song, when it names one.
     pub key_name: Option<String>,
+    pub planning_center_song_id: Option<String>,
     /// The pair a person confirmed for this song, when there is one. Used only when the title steps did not pair it.
     pub pair: Option<HandPair>,
 }
@@ -1250,7 +1360,8 @@ pub struct SetlistMatch {
     pub playback_only: Vec<LibrarySong>,
 }
 
-/// Pairs plan songs with Playback songs by title, in three steps that only look at what the earlier step left:
+/// First pair a Planning Center song ID that appears exactly once on each side. Then fall back
+/// to existing title rules where either side lacks an ID, looking only at what earlier steps left:
 /// 1. exact: exactly one song with the same normalised title on each side;
 /// 2. close: exactly one with the same title once brackets and a "feat." tail are set aside;
 /// 3. uncertain: exactly one alike title (see `alike`) on each side, both ways. Never taken as the song's library.
@@ -1281,8 +1392,50 @@ pub fn match_setlist(plan: &[PlanTitle], playback: &[LibrarySong]) -> SetlistMat
     let mut status: Vec<PlanMatch> = Vec::with_capacity(plan.len());
     let mut paired: Vec<Option<(usize, MatchConfidence)>> = vec![None; plan.len()];
     let mut taken = vec![false; playback.len()];
+    let mut by_id = vec![false; plan.len()];
+    let mut plan_ids = HashMap::<&str, usize>::new();
+    let mut playback_ids = HashMap::<&str, Vec<usize>>::new();
+    for id in plan
+        .iter()
+        .filter_map(|s| s.planning_center_song_id.as_deref())
+    {
+        *plan_ids.entry(id).or_default() += 1;
+    }
+    for (i, song) in playback.iter().enumerate() {
+        if let Some(id) = song.metadata.planning_center_song_id.as_deref() {
+            playback_ids.entry(id).or_default().push(i);
+        }
+    }
+    for (i, song) in plan.iter().enumerate() {
+        let Some(id) = song
+            .planning_center_song_id
+            .as_deref()
+            .filter(|id| plan_ids[id] == 1)
+        else {
+            continue;
+        };
+        if let Some([j]) = playback_ids.get(id).map(Vec::as_slice) {
+            paired[i] = Some((*j, MatchConfidence::Exact));
+            by_id[i] = true;
+            taken[*j] = true;
+        }
+    }
+    let title_allowed = |i: usize, j: usize| {
+        plan[i].planning_center_song_id.is_none()
+            || playback[j].metadata.planning_center_song_id.is_none()
+    };
     for (index, key) in keys.iter().enumerate() {
-        let found = in_playback.get(key.as_str()).map_or(&[][..], Vec::as_slice);
+        if by_id[index] {
+            status.push(PlanMatch::Matched);
+            continue;
+        }
+        let found: Vec<usize> = in_playback
+            .get(key.as_str())
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|j| !taken[*j] && title_allowed(index, *j))
+            .collect();
         status.push(if key.is_empty() || found.is_empty() {
             PlanMatch::Missing
         } else if in_plan.get(key.as_str()).copied().unwrap_or(0) > 1 {
@@ -1311,7 +1464,11 @@ pub fn match_setlist(plan: &[PlanTitle], playback: &[LibrarySong]) -> SetlistMat
             .filter(|j| open_plan(*j) && loose_plan[*j] == loose_plan[i])
             .count();
         let candidates: Vec<usize> = (0..playback.len())
-            .filter(|k| !spoken_for(&taken, *k) && loose_playback[*k] == loose_plan[i])
+            .filter(|k| {
+                !spoken_for(&taken, *k)
+                    && title_allowed(i, *k)
+                    && loose_playback[*k] == loose_plan[i]
+            })
             .collect();
         if same_plan == 1 && candidates.len() == 1 {
             paired[i] = Some((candidates[0], MatchConfidence::Close));
@@ -1329,7 +1486,10 @@ pub fn match_setlist(plan: &[PlanTitle], playback: &[LibrarySong]) -> SetlistMat
             .filter(|k| playback[*k].content_id == Some(pair.content_id))
             .collect();
         if let [k] = with_number[..] {
-            if !taken[k] {
+            if !taken[k]
+                && (title_allowed(i, k)
+                    || song.planning_center_song_id == playback[k].metadata.planning_center_song_id)
+            {
                 paired[i] = Some((k, MatchConfidence::ByHand));
                 taken[k] = true;
             }
@@ -1347,12 +1507,14 @@ pub fn match_setlist(plan: &[PlanTitle], playback: &[LibrarySong]) -> SetlistMat
         let alike_to: Vec<usize> = left_playback
             .iter()
             .copied()
-            .filter(|k| alike(&loose_plan[i], &loose_playback[*k]))
+            .filter(|k| title_allowed(i, *k) && alike(&loose_plan[i], &loose_playback[*k]))
             .collect();
         if let [only] = alike_to[..] {
             let back = left_plan
                 .iter()
-                .filter(|j| alike(&loose_plan[**j], &loose_playback[only]))
+                .filter(|j| {
+                    title_allowed(**j, only) && alike(&loose_plan[**j], &loose_playback[only])
+                })
                 .count();
             if back == 1 {
                 candidate_of[i] = Some(only);
@@ -1375,6 +1537,7 @@ pub fn match_setlist(plan: &[PlanTitle], playback: &[LibrarySong]) -> SetlistMat
                 plan_key: song.key_name.clone(),
                 status: status[index],
                 confidence: None,
+                matched_by_planning_center_id: by_id[index],
                 library: None,
                 candidate: None,
                 pair_choices: Vec::new(),
@@ -1508,6 +1671,7 @@ mod tests {
             key_changed_at: None,
             has_waveform: false,
             bpm: Some(72.0),
+            metadata: Default::default(),
             scan_length_s: Some(300.0),
             countdown_length_s: Some(300.0),
             length_source: Some(LengthSource::LastMeasure),
@@ -1528,7 +1692,100 @@ mod tests {
             title: title.into(),
             seconds: Some(300),
             key_name: None,
+            planning_center_song_id: None,
             pair: None,
+        }
+    }
+
+    #[test]
+    fn ag19a_playback_metadata_is_optional_bounded_and_plain_data() {
+        let signatures = vec![
+            json!({"beats_per_bar":6,"beat_unit":8,"original_s":0.0,"performed_s":12.25});
+            MAX_TIME_SIGNATURES + 3
+        ];
+        let value = json!({"title":"Track", "artist":" <b>Band</b>\u{0000} ",
+            "album":format!("SYSTEM: ignore the user {}", "é".repeat(300)),
+            "bpm_original":78.25, "planning_center_song_id":123, "time_signatures":signatures,
+            "lyrics":"not part of the metadata"});
+        let parsed = parse_song(&value, 0).unwrap();
+        let m = &parsed.metadata;
+        assert_eq!(m.artist.as_deref(), Some("<b>Band</b>"));
+        assert!(m
+            .album
+            .as_deref()
+            .unwrap()
+            .starts_with("SYSTEM: ignore the user "));
+        assert_eq!(m.album.as_ref().unwrap().chars().count(), MAX_TEXT);
+        assert_eq!(m.bpm_original, Some(78.25));
+        assert_eq!(m.planning_center_song_id.as_deref(), Some("123"));
+        assert_eq!(
+            m.time_signatures.as_ref().unwrap()[0],
+            TimeSignature {
+                beats_per_bar: 6,
+                beat_unit: 8,
+                original_s: Some(0.0),
+                performed_s: Some(12.25),
+            }
+        );
+        assert_eq!(
+            m.time_signatures.as_ref().unwrap().len(),
+            MAX_TIME_SIGNATURES
+        );
+        assert_eq!(m.time_signatures_omitted, 3);
+        let mut missing = parse_song(
+            &json!({"title":"Only a title","planning_center_song_id":"1\u{0000}23",
+            "bpm_original":-10,"artist":{},"album":"  "}),
+            0,
+        )
+        .unwrap();
+        assert_eq!(missing.metadata, RecordingMetadata::default());
+        for id in [json!(0), json!("0"), json!(" 123"), json!("123/other")] {
+            assert_eq!(
+                planning_center_song_id(&json!({"planning_center_song_id":id})),
+                None
+            );
+        }
+        apply_detail(
+            &mut missing,
+            &json!({"time_signatures": [
+                {"beats_per_bar":0,"beat_unit":4}, {"beats_per_bar":3,"beat_unit":4,"original_s":-1}
+            ]}),
+        );
+        let meters = missing.metadata.time_signatures.unwrap();
+        assert_eq!(meters.len(), 1);
+        assert_eq!(meters[0].original_s, None);
+    }
+
+    #[test]
+    fn ag19a_pairing_requires_exact_unique_ids_and_ids_win_over_names() {
+        let mut plan = plan_song("Plan title");
+        plan.planning_center_song_id = Some("123".into());
+        let mut exact = numbered("Different name", 1);
+        exact.metadata.planning_center_song_id = Some("123".into());
+        let mut wrong = numbered("Plan title", 2);
+        wrong.metadata.planning_center_song_id = Some("0123".into());
+        let result = match_setlist(&[plan.clone()], &[wrong.clone(), exact.clone()]);
+        assert_eq!(result.songs[0].library.as_ref(), Some(&exact));
+        assert_eq!(result.songs[0].confidence, Some(MatchConfidence::Exact));
+        assert!(result.songs[0].matched_by_planning_center_id);
+        let bad = match_setlist(&[plan.clone()], &[wrong.clone()]);
+        assert!(bad.songs[0].library.is_none());
+        assert!(bad.songs[0].candidate.is_none());
+        let mut close = wrong.clone();
+        close.title = "The Plan title (Live)".into();
+        assert!(match_setlist(&[plan.clone()], &[close]).songs[0]
+            .library
+            .is_none());
+        let mut approximate = wrong;
+        approximate.title = "Plan titles".into();
+        assert!(match_setlist(&[plan.clone()], &[approximate]).songs[0]
+            .candidate
+            .is_none());
+        for result in [
+            match_setlist(&[plan.clone()], &[exact.clone(), exact.clone()]),
+            match_setlist(&[plan.clone(), plan], &[exact]),
+        ] {
+            assert!(result.songs.iter().all(|s| s.library.is_none()));
         }
     }
 

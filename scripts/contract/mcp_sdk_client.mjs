@@ -43,20 +43,26 @@ try {
   const { client, transport } = await connect(secret);
   assert.equal(client.getServerVersion().name, 'stagepilot');
   assert.match(client.getInstructions(), /untrusted data/);
+  assert.match(client.getInstructions(), /get_planning_center_song_arrangements/);
   assert.ok(client.getServerCapabilities().tools && client.getServerCapabilities().resources && client.getServerCapabilities().prompts);
   assert.equal(transport.sessionId, undefined);
   await client.ping();
   const { tools } = await client.listTools();
-  assert.equal(tools.length, 37);
+  assert.equal(tools.length, 38);
   const plan = await client.callTool({ name: 'get_service_plan', arguments: {} });
   for (const tool of tools) {
     assert.equal(tool.annotations.readOnlyHint, true);
     assert.equal(tool.annotations.destructiveHint, false);
     const args = { find_propresenter_songs: { titles: ['Battle Belongs'] }, get_playback_library_setlist: { id: 1 },
       get_playback_library_song: { id: 1 }, get_planning_center_song: { song_id: '1' },
+      get_planning_center_song_arrangements: { song_id: '1' },
       get_playback_gap_report: { expected_date: plan.structuredContent.plan.date },
       get_propresenter_playlist_items: { playlist_id: 'example' } }[tool.name] ?? {};
     const result = await client.callTool({ name: tool.name, arguments: args });
+    if (tool.name === 'get_planning_center_song_arrangements') {
+      assert.equal(result.isError, false);
+      assert.equal(result.structuredContent.configured, false);
+    }
     if (tool.name === 'find_propresenter_songs') {
       assert.equal(result.isError, false);
       assert.deepEqual(result.structuredContent.titles, []);
@@ -104,7 +110,7 @@ try {
     env: { STAGEPILOT_TOKEN: secret, STAGEPILOT_URL: base.origin },
     stderr: 'pipe',
   }));
-  assert.equal((await stdio.listTools()).tools.length, 37);
+  assert.equal((await stdio.listTools()).tools.length, 38);
   const stdioPlan = await stdio.callTool({ name: 'get_service_plan', arguments: {} });
   assert.deepEqual(stdioPlan.structuredContent.songs[0].title, 'Battle Belongs');
   assert.ok(!JSON.stringify(stdioPlan).includes(secret));

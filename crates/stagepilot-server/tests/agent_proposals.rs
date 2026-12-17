@@ -1590,7 +1590,7 @@ async fn mcp_instructions_version_six_say_what_on_and_off_mean_and_no_approval_s
     let guide = call("resources/read", json!({"uri": "stagepilot://guide"})).await;
     let guide = guide["contents"][0]["text"].as_str().unwrap();
     assert!(
-        guide.starts_with("# StagePilot Agent Access (instructions v13)"),
+        guide.starts_with("# StagePilot Agent Access (instructions v14)"),
         "{guide}"
     );
     for name in ["prepare_this_sunday", "run_sunday_routine"] {

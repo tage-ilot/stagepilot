@@ -4,6 +4,8 @@
 
 ### Added
 
+- **See more song details without changing the plan.** Your AI can read the recording artist, album, original tempo and time signatures from Playback when available, and see when Playback links to the exact same Planning Center song. It can also read a Planning Center song’s arrangements and existing musical keys. No shared song, arrangement or key is changed.
+
 - **Ask your AI what Playback has that Services or ProPresenter is missing.** It can compare the songs for a service, see what Auto-Presenter can follow and why, and check the ProPresenter Songs library and playlist. With Allow MCP actions on, it can also save the Auto-Presenter timing offset, go back to the upcoming service, or restore Services times StagePilot changed without overwriting later edits.
 
 - **Reorder Services in the Song order section.** Beside **Update Services**, a new **Reorder Services** button puts the next service plan of the chosen category in the order of Playback's setlist. It shows the plan (title, service type, date) and every item's place before and after, and which items keep their places because Playback does not have them. **Reorder to match Playback** changes the plan in Planning Center, one line says what happened, and **Restore Services order** puts the old order back unless someone has changed the plan since. Nothing is added or deleted, nothing is sent to Playback, and the button is greyed out with its reason while Playback plays, the song order is not read yet or the plan changed since. A Viewer does not see it.

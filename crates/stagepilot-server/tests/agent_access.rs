@@ -799,7 +799,7 @@ async fn an_unfinished_request_body_expires_with_a_json_error() {
     assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
 }
 
-const READS: [&str; 37] = [
+const READS: [&str; 38] = [
     "find_propresenter_songs",
     "get_planning_center_lengths_status",
     "list_capabilities",
@@ -821,6 +821,7 @@ const READS: [&str; 37] = [
     "get_planning_center_plan_details",
     "get_planning_center_team",
     "get_planning_center_song",
+    "get_planning_center_song_arrangements",
     "list_playback_library_setlists",
     "get_playback_library_setlist",
     "list_playback_library_songs",
@@ -863,7 +864,9 @@ async fn read_every_tool(
             "get_propresenter_playlist_items" => Some(json!({"playlist_id": "fixture-playlist"})),
             "find_propresenter_songs" => Some(json!({"titles":["Battle Belongs"]})),
             "get_playback_library_setlist" | "get_playback_library_song" => Some(json!({"id":1})),
-            "get_planning_center_song" => Some(json!({"song_id":"1"})),
+            "get_planning_center_song" | "get_planning_center_song_arrangements" => {
+                Some(json!({"song_id":"1"}))
+            }
             _ => None,
         };
         let out = if let Some(arguments) = arguments {
@@ -1323,6 +1326,7 @@ async fn mcp_session(
             "get_planning_center_plan_details",
             "get_planning_center_team",
             "get_planning_center_song",
+            "get_planning_center_song_arrangements",
             "get_playback_library_setlist",
             "list_playback_library_songs",
             "get_playback_library_song",
@@ -1360,7 +1364,9 @@ async fn mcp_session(
             "get_playback_library_setlist" | "get_playback_library_song" => {
                 json!({"name":name,"arguments":{"id":1}})
             }
-            "get_planning_center_song" => json!({"name":name,"arguments":{"song_id":"1"}}),
+            "get_planning_center_song" | "get_planning_center_song_arrangements" => {
+                json!({"name":name,"arguments":{"song_id":"1"}})
+            }
             _ => json!({"name":name}),
         };
         let output = client.call("tools/call", params).await;
@@ -1400,7 +1406,7 @@ async fn mcp_session(
         assert_eq!(content["mimeType"], mime);
         let text = content["text"].as_str().unwrap();
         if tool.is_empty() {
-            assert!(text.contains(instructions) && text.contains("instructions v13"));
+            assert!(text.contains(instructions) && text.contains("instructions v14"));
         } else if tool == "get_overview" {
             let data: Value = serde_json::from_str(text).unwrap();
             assert_eq!(

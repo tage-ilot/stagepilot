@@ -321,6 +321,7 @@ fn plan_titles(plan: &ServicePlan, pairs: &mut PairStore) -> Vec<PlanTitle> {
             title: song.title.clone(),
             seconds: song.duration_seconds,
             key_name: song.key_name.clone(),
+            planning_center_song_id: song.source_song_id.clone(),
             pair: pairs
                 .find(
                     &normalise_title(&song.title),
@@ -432,6 +433,7 @@ struct ReadMark {
 
 #[derive(Clone)]
 struct Detail {
+    metadata: stagepilot_playback::library::RecordingMetadata,
     section_count: Option<u32>,
     sections: Vec<LibrarySection>,
     artwork: Option<LibraryArtwork>,
@@ -1245,6 +1247,7 @@ impl PlaybackLibrary {
             key_changed_at: None,
             has_waveform: false,
             bpm: None,
+            metadata: Default::default(),
             scan_length_s: None,
             countdown_length_s: None,
             length_source: None,
@@ -1259,6 +1262,7 @@ impl PlaybackLibrary {
         };
         apply_detail(&mut scratch, &value);
         Some(Detail {
+            metadata: scratch.metadata,
             section_count: scratch.section_count,
             sections: scratch.sections,
             artwork: scratch.artwork,
@@ -1373,6 +1377,7 @@ impl PlaybackLibrary {
         let deadline = tokio::time::Instant::now() + DETAIL_BUDGET;
         while let Ok(Some((i, detail))) = tokio::time::timeout_at(deadline, answers.next()).await {
             if let (Some(detail), Some(song)) = (detail, setlist.songs.get_mut(i)) {
+                song.metadata.fill_from(detail.metadata);
                 song.section_count = detail.section_count;
                 song.sections = detail.sections;
                 song.set_lyric_cues(detail.lyric_cues);

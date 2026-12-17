@@ -209,6 +209,16 @@ pub trait PcoApi: Send + Sync {
         ))
     }
 
+    /// Read shared arrangements and the keys that belong to each of them. Never writes.
+    async fn read_song_arrangements(
+        &self,
+        _song_id: &str,
+    ) -> Result<crate::details::SongArrangements, PcoError> {
+        Err(PcoError::Unexpected(
+            "This Planning Center client cannot read song arrangements.".into(),
+        ))
+    }
+
     async fn close(&self);
 }
 
@@ -625,13 +635,30 @@ impl PcoClient {
         params: Vec<(&'static str, String)>,
         cap: usize,
     ) -> Result<(Vec<serde_json::Value>, Vec<serde_json::Value>, bool), PcoError> {
+        self.read_pages_counted(path, params, cap, false)
+            .await
+            .map(|(data, included, omitted)| (data, included, omitted.is_some()))
+    }
+
+    async fn read_pages_counted(
+        &self,
+        path: &str,
+        params: Vec<(&'static str, String)>,
+        cap: usize,
+        strict_collection: bool,
+    ) -> Result<CountedPage, PcoError> {
         let mut first = params;
         first.push(("per_page", MAX_PAGE_SIZE.min(cap + 1).to_string()));
         let mut url = with_params(&self.join(path)?, Some(&first));
         let mut data: Vec<serde_json::Value> = Vec::new();
         let mut included: Vec<serde_json::Value> = Vec::new();
+        let collection = url.path().to_string();
+        let mut total = None;
         for _ in 0..crate::details::MAX_READ_PAGES {
             let document = self.read_value(url.clone()).await?;
+            total = total.or(document
+                .pointer("/meta/total_count")
+                .and_then(serde_json::Value::as_u64));
             let page = document
                 .get("data")
                 .and_then(serde_json::Value::as_array)
@@ -651,16 +678,29 @@ impl PcoClient {
                 .filter(|link| !link.is_empty())
                 .map(str::to_string);
             if data.len() > cap {
+                let seen = data.len();
                 data.truncate(cap);
-                return Ok((data, included, true));
+                return Ok((
+                    data,
+                    included,
+                    Some(omission_note(seen, cap, total, next.is_some())),
+                ));
             }
             match next {
-                Some(link) => url = self.validated_next_url(&link)?,
-                None => return Ok((data, included, false)),
+                Some(link) => {
+                    url = self.validated_next_url(&link)?;
+                    if strict_collection && url.path() != collection {
+                        return Err(PcoError::response(
+                            "Planning Center changed collections while paging.",
+                        ));
+                    }
+                }
+                None => return Ok((data, included, None)),
             }
         }
         // Pages ran out before the list did.
-        Ok((data, included, true))
+        let note = omission_note(data.len(), data.len(), total, true);
+        Ok((data, included, Some(note)))
     }
 
     async fn plan_details_read(
@@ -1487,7 +1527,101 @@ impl PcoApi for PcoClient {
         self.song_read(song_id).await
     }
 
+    async fn read_song_arrangements(
+        &self,
+        song_id: &str,
+    ) -> Result<crate::details::SongArrangements, PcoError> {
+        use crate::details::*;
+        Self::validate_identifier(song_id, "song")?;
+        let base = format!("services/v2/songs/{song_id}");
+        // Check visibility of the parent first, even if a child collection would answer 200.
+        let song = self.read_value(self.join(&base)?).await?;
+        let invalid = || PcoError::response("Planning Center returned an invalid song collection.");
+        if song["data"]["type"] != "Song" || id_of(&song["data"]).as_deref() != Some(song_id) {
+            return Err(invalid());
+        }
+        let (data, _, arrangements_note) = self
+            .read_pages_counted(
+                &format!("{base}/arrangements"),
+                Vec::new(),
+                MAX_ARRANGEMENTS,
+                true,
+            )
+            .await?;
+        let mut truncated = arrangements_note.is_some();
+        let mut arrangements = Vec::new();
+        let mut seen = HashSet::new();
+        for entry in &data {
+            let arrangement = parse_arrangements(std::slice::from_ref(entry))
+                .pop()
+                .ok_or_else(invalid)?;
+            if entry["type"] != "Arrangement" || !seen.insert(arrangement.id.clone()) {
+                return Err(invalid());
+            }
+            Self::validate_identifier(&arrangement.id, "arrangement")?;
+            let omitted = sequence_omitted(entry);
+            let sequence_note = (omitted > 0).then(|| format!("{omitted} more not shown"));
+            let (keys, keys_note, keys_available) = match self
+                .read_pages_counted(
+                    &format!("{base}/arrangements/{}/keys", arrangement.id),
+                    Vec::new(),
+                    MAX_ARRANGEMENT_KEYS,
+                    true,
+                )
+                .await
+            {
+                Ok((data, _, note)) => {
+                    let mut keys = Vec::new();
+                    let mut seen = HashSet::new();
+                    for entry in &data {
+                        let key = parse_key(entry).ok_or_else(invalid)?;
+                        if entry["type"] != "Key" || !seen.insert(key.id.clone()) {
+                            return Err(invalid());
+                        }
+                        Self::validate_identifier(&key.id, "key")?;
+                        keys.push(key);
+                    }
+                    (keys, note, true)
+                }
+                Err(error) if hidden(&error) => (
+                    vec![],
+                    Some("Planning Center did not show the keys for this arrangement.".into()),
+                    false,
+                ),
+                Err(error) => return Err(error),
+            };
+            truncated |= sequence_note.is_some() || (keys_available && keys_note.is_some());
+            arrangements.push(ArrangementWithKeys {
+                arrangement,
+                sequence_note,
+                keys,
+                keys_available,
+                keys_note,
+            });
+        }
+        Ok(SongArrangements {
+            song_id: song_id.into(),
+            arrangements,
+            arrangements_note,
+            truncated,
+        })
+    }
+
     async fn close(&self) {}
+}
+
+type CountedPage = (
+    Vec<serde_json::Value>,
+    Vec<serde_json::Value>,
+    Option<String>,
+);
+
+fn omission_note(seen: usize, shown: usize, total: Option<u64>, has_next: bool) -> String {
+    match total.filter(|n| *n >= seen as u64 + u64::from(has_next)) {
+        Some(n) => format!("{} more not shown", n - shown as u64),
+        None if has_next => format!("At least {} more not shown", seen - shown + 1),
+        None => format!("{} more not shown", seen - shown),
+    }
 }
 
 /// A part Planning Center will not show to this connection (no permission, or not there).

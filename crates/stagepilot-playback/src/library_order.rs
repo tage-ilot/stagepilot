@@ -295,6 +295,7 @@ mod tests {
                 title: (*name).into(),
                 seconds: Some(300),
                 key_name: None,
+                planning_center_song_id: None,
                 pair: None,
             })
             .collect()

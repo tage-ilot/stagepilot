@@ -17,6 +17,7 @@ pub const MAX_ITEM_NOTES: usize = 5;
 pub const MAX_TEAM: usize = 200;
 pub const MAX_ARRANGEMENTS: usize = 20;
 pub const MAX_ATTACHMENTS: usize = 30;
+pub const MAX_ARRANGEMENT_KEYS: usize = 20;
 pub const MAX_SEQUENCE: usize = 40;
 /// One answer is read for at most this many pages of 100.
 pub const MAX_READ_PAGES: usize = 5;
@@ -145,6 +146,31 @@ pub struct SongDetails {
     pub truncated: bool,
     /// Parts Planning Center would not show to this connection (for example the attachments).
     pub unavailable: Vec<&'static str>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SongArrangements {
+    pub song_id: String,
+    pub arrangements: Vec<ArrangementWithKeys>,
+    pub arrangements_note: Option<String>,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ArrangementWithKeys {
+    #[serde(flatten)]
+    pub arrangement: ArrangementInfo,
+    pub sequence_note: Option<String>,
+    pub keys: Vec<ArrangementKey>,
+    pub keys_available: bool,
+    pub keys_note: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ArrangementKey {
+    pub id: String,
+    pub name: Option<String>,
+    pub starting_key: Option<String>,
 }
 
 // ---- reading JSON:API values --------------------------------------------------------------------
@@ -414,6 +440,27 @@ pub fn parse_song(resource: &Value) -> Option<SongInfo> {
     })
 }
 
+fn labels(arrangement: &Value) -> impl Iterator<Item = &str> {
+    attr(arrangement, "sequence")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|s| s.chars().any(|c| !c.is_control() && !c.is_whitespace()))
+}
+
+pub(crate) fn sequence_omitted(arrangement: &Value) -> usize {
+    labels(arrangement).count().saturating_sub(MAX_SEQUENCE)
+}
+
+pub(crate) fn parse_key(resource: &Value) -> Option<ArrangementKey> {
+    Some(ArrangementKey {
+        id: id_of(resource)?,
+        name: text(resource, "name"),
+        starting_key: text(resource, "starting_key"),
+    })
+}
+
 pub fn parse_arrangements(data: &[Value]) -> Vec<ArrangementInfo> {
     data.iter()
         .filter_map(|a| {
@@ -424,17 +471,11 @@ pub fn parse_arrangements(data: &[Value]) -> Vec<ArrangementInfo> {
                 meter: text(a, "meter"),
                 length_seconds: whole(a, "length"),
                 chord_chart_key: text(a, "chord_chart_key"),
-                sequence: attr(a, "sequence")
-                    .and_then(Value::as_array)
-                    .map(|labels| {
-                        labels
-                            .iter()
-                            .filter_map(|l| l.as_str().map(cut))
-                            .filter(|l| !l.is_empty())
-                            .take(MAX_SEQUENCE)
-                            .collect()
-                    })
-                    .unwrap_or_default(),
+                sequence: labels(a)
+                    .map(cut)
+                    .filter(|l| !l.is_empty())
+                    .take(MAX_SEQUENCE)
+                    .collect(),
             })
         })
         .take(MAX_ARRANGEMENTS)
