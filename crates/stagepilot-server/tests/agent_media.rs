@@ -1513,8 +1513,9 @@ async fn revoking_while_an_import_runs_stops_it_before_the_playlist_and_cleans_u
     args["playlist_id"] = json!(w.playlist);
     args["header"] = json!("Worship");
     let (code, made) = w.step(MEDIA, args).await;
+    // Wait up to 30 s for the import to start: a slow Windows runner took more than the old 2 s.
     assert_eq!(code, 200, "{made}");
-    for _ in 0..200 {
+    for _ in 0..3000 {
         if w.engine_calls()
             .iter()
             .any(|c| c.starts_with("create_file"))
