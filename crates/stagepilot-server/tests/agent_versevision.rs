@@ -1061,6 +1061,13 @@ async fn a_person_can_undo_an_import_from_versevisions_own_history() {
         !w.files().contains(&format!("{NAME}.pro")),
         "the person's undo removed the file"
     );
+    // The history line is updated just after the file is removed, so wait for it (a slow Windows runner lost the race).
+    for _ in 0..200 {
+        if w.history()[0]["status"] == "undone" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
     assert_eq!(w.history()[0]["status"], "undone");
     // An agent cannot reach that page at all: a bearer on /versevision/ is refused.
     let (code, _) = agent::request(
