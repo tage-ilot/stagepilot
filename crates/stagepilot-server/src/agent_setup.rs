@@ -5,7 +5,7 @@
 use crate::{
     agent_connections,
     agent_habits::Source,
-    agent_lengths, agent_lights, agent_order, agent_pco_order,
+    agent_lengths, agent_lights, agent_order, agent_pco_notes, agent_pco_order,
     agent_tools::{library_configured, pp_configured, NO_LIBRARY, NO_PCO, NO_PP},
     agent_versevision, agent_versevision_media,
     app::{apply_settings, run_action},
@@ -65,6 +65,8 @@ pub const TOOLS: &[&str] = &[
     agent_pco_order::REORDER,
     agent_pco_order::ADD,
     agent_pco_order::RESTORE,
+    agent_pco_notes::NOTES,
+    agent_pco_notes::KEY,
     agent_connections::UPDATE,
     agent_connections::RESTORE,
 ];

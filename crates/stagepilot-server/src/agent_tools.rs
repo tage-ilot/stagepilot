@@ -317,6 +317,9 @@ impl Capability {
 }
 
 /// Said to every agent in plain words, whatever its token may do.
+/// The one duty `list_capabilities` states: a key that was already set is changed only with the user told.
+const AGENT_MUST_TELL: &str = "When set_planning_center_item_key changes a key that was already set, tell the user in your answer, for example \"I changed the key of Song X from G to Ab\" (the step result lists changed_keys and gives the sentence).";
+
 const AGENT_CANNOT_DO: [&str; 8] = [
     "Start, stop, or move the timer.",
     "Fire triggers, or change what is live on the screens, layers, or lights.",
@@ -360,6 +363,8 @@ struct Capabilities<'a> {
     /// switch, where it is, and what it lets you do. Only the person can turn a switch on.
     turn_on_hints: Vec<&'static str>,
     agent_cannot_do: [&'static str; 8],
+    /// What the AI must say to the person after it acts (not a limit, a duty).
+    agent_must_tell_the_user: [&'static str; 1],
 }
 
 /// The plan steps that can be asked for now: the picker exists, and reloading has a source.
@@ -588,6 +593,7 @@ async fn list_capabilities(rt: &Runtime, b: &mut Bounds) -> Answer {
             .reads(&["get_overview"]),
         ],
         agent_cannot_do: AGENT_CANNOT_DO,
+        agent_must_tell_the_user: [AGENT_MUST_TELL],
     })
 }
 

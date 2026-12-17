@@ -34,14 +34,22 @@ use std::sync::Arc;
 pub(crate) const REORDER: &str = "reorder_planning_center_plan_items";
 pub(crate) const ADD: &str = "add_planning_center_plan_items";
 pub(crate) const RESTORE: &str = "restore_planning_center_plan_items";
-pub(crate) const STEPS: [&str; 3] = [REORDER, ADD, RESTORE];
+pub(crate) const STEPS: [&str; 5] = [
+    REORDER,
+    ADD,
+    RESTORE,
+    crate::agent_pco_notes::NOTES,
+    crate::agent_pco_notes::KEY,
+];
 /// Everything an AI may propose about a Planning Center plan: the lengths update (`agent_setup`) and these.
-pub(crate) const PROPOSES: [&str; 5] = [
+pub(crate) const PROPOSES: [&str; 7] = [
     crate::agent_setup::UPDATE_LENGTHS,
     crate::agent_setup::RESTORE_LENGTHS,
     REORDER,
     ADD,
     RESTORE,
+    crate::agent_pco_notes::NOTES,
+    crate::agent_pco_notes::KEY,
 ];
 
 pub(crate) const CHANGED: &str = "The Planning Center plan changed since this was checked. Read the plan again and ask the AI to propose again.";
@@ -49,17 +57,19 @@ pub(crate) const CHANGED: &str = "The Planning Center plan changed since this wa
 /// strictly when it runs.
 pub(crate) const PLACEHOLDER: &str =
     "This is checked again when the step runs, because an earlier step of this request changes what it looks at.";
-const NOTHING_DELETED: &str = "Nothing is deleted from Planning Center.";
+pub(crate) const NOTHING_DELETED: &str = "Nothing is deleted from Planning Center.";
 const ADD_NOTE: &str = "StagePilot cannot remove an item it added. A person removes it in Planning Center; the new items are listed by id in the result.";
 const MAX_ADD: usize = 15;
 const MAX_TITLE: usize = 120;
 const PREVIEW_LINES: usize = 60;
 
-fn err<T>(text: impl Into<String>) -> Result<T, StepError> {
+pub(crate) fn err<T>(text: impl Into<String>) -> Result<T, StepError> {
     Err(StepError(text.into()))
 }
 
-fn strict<T: serde::de::DeserializeOwned>(args: Map<String, Value>) -> Result<T, StepError> {
+pub(crate) fn strict<T: serde::de::DeserializeOwned>(
+    args: Map<String, Value>,
+) -> Result<T, StepError> {
     serde_json::from_value(Value::Object(args)).map_err(|e| {
         let text = e.to_string();
         let first = text.split(" at line").next().unwrap_or("");
@@ -71,14 +81,14 @@ fn strict<T: serde::de::DeserializeOwned>(args: Map<String, Value>) -> Result<T,
     })
 }
 
-fn to_map<T: Serialize>(value: &T) -> Map<String, Value> {
+pub(crate) fn to_map<T: Serialize>(value: &T) -> Map<String, Value> {
     serde_json::to_value(value)
         .ok()
         .and_then(|v| v.as_object().cloned())
         .unwrap_or_default()
 }
 
-fn label_digest(label: &str, parts: &[&str]) -> String {
+pub(crate) fn label_digest(label: &str, parts: &[&str]) -> String {
     sha(&format!("{label}\n{}", parts.join("\n")))
 }
 
@@ -151,7 +161,7 @@ impl NamedArgs {
     }
 }
 
-fn naming(
+pub(crate) fn naming(
     plan_id: &str,
     date: &str,
     service_type: &Option<String>,
@@ -166,7 +176,7 @@ fn naming(
 }
 
 /// The plan named, checked for shape: the part every step shares. Returns the normalised pieces.
-fn check_naming(
+pub(crate) fn check_naming(
     plan_id: &str,
     date: &str,
     service_type: Option<String>,
@@ -258,6 +268,7 @@ pub(crate) fn prepare(
             }
             Ok(to_map(&a))
         }
+        t if crate::agent_pco_notes::STEPS.contains(&t) => crate::agent_pco_notes::prepare(t, args),
         _ => err("That is not a Planning Center plan step."),
     }
 }
@@ -401,7 +412,7 @@ struct AddPlan {
     notes: Vec<String>,
 }
 
-fn clock(seconds: i64) -> String {
+pub(crate) fn clock(seconds: i64) -> String {
     format!("{}:{:02}", seconds.div_euclid(60), seconds.rem_euclid(60))
 }
 
@@ -617,8 +628,10 @@ async fn add_execute(
 // ---- restore -------------------------------------------------------------------------------------------------------
 
 struct RestorePlan {
-    record: OrderRecord,
-    current: Vec<String>,
+    /// The order a reorder of that request wrote, and the order now.
+    order: Option<(OrderRecord, Vec<String>)>,
+    /// The item fields (a notes line, a key) that request wrote, and what those items hold now.
+    fields: Option<(OrderRecord, Vec<stagepilot_pco::item_fields::ItemFields>)>,
 }
 
 async fn plan_restore(
@@ -627,20 +640,147 @@ async fn plan_restore(
 ) -> Result<RestorePlan, StepError> {
     let a: RestoreArgs = strict(args.clone())?;
     ensure_quiet(rt).map_err(StepError)?;
-    let Some(record) = rt.order.record_for(&a.proposal_id, None) else {
-        return err("StagePilot kept no earlier plan order for that request (it was a different kind of request, it changed nothing, or it is older than the copy is kept).");
+    let order = rt.order.record_for(&a.proposal_id, None);
+    let fields = rt.order.field_record_for(&a.proposal_id);
+    if order.is_none() && fields.is_none() {
+        return err("StagePilot kept no earlier plan change for that request (it was a different kind of request, it changed nothing, or it is older than the copy is kept).");
+    }
+    let order = match order {
+        Some(record) => {
+            let target = stagepilot_pco::order::Target {
+                service_type_id: record.service_type_id.clone(),
+                plan_id: record.plan_id.clone(),
+            };
+            let current = ids_of(
+                &rt.order
+                    .items(&target)
+                    .await
+                    .map_err(|e| StepError(explain(&e)))?,
+            );
+            Some((record, current))
+        }
+        None => None,
     };
-    let target = stagepilot_pco::order::Target {
-        service_type_id: record.service_type_id.clone(),
-        plan_id: record.plan_id.clone(),
+    let fields = match fields {
+        Some(record) => {
+            let target = stagepilot_pco::order::Target {
+                service_type_id: record.service_type_id.clone(),
+                plan_id: record.plan_id.clone(),
+            };
+            let now = rt
+                .order
+                .item_fields(&target)
+                .await
+                .map_err(|e| StepError(explain(&e)))?;
+            Some((record, now))
+        }
+        None => None,
     };
-    let current = ids_of(
-        &rt.order
-            .items(&target)
-            .await
-            .map_err(|e| StepError(explain(&e)))?,
-    );
-    Ok(RestorePlan { record, current })
+    Ok(RestorePlan { order, fields })
+}
+
+/// What the fields restore looks at: for every item it would touch, what Planning Center holds now.
+fn fields_state(record: &OrderRecord, now: &[stagepilot_pco::item_fields::ItemFields]) -> Value {
+    json!(record
+        .fields
+        .iter()
+        .map(|u| {
+            let item = now.iter().find(|i| i.id == u.item_id());
+            json!([
+                u,
+                item.map(|i| (
+                    &i.description,
+                    &i.key_id,
+                    i.notes
+                        .iter()
+                        .map(|n| (&n.id, &n.content))
+                        .collect::<Vec<_>>()
+                ))
+            ])
+        })
+        .collect::<Vec<_>>())
+}
+
+fn restore_digest(plan: &RestorePlan) -> String {
+    let mut parts = String::new();
+    if let Some((record, current)) = &plan.order {
+        parts.push_str(&format!(
+            "{}\n{}\n{}",
+            json!(record.before),
+            json!(record.after),
+            json!(current)
+        ));
+    }
+    if let Some((record, now)) = &plan.fields {
+        parts.push_str(&format!("\nfields {}", fields_state(record, now)));
+    }
+    sha(&parts)
+}
+
+fn field_lines(
+    record: &OrderRecord,
+    now: &[stagepilot_pco::item_fields::ItemFields],
+) -> (Vec<String>, Vec<String>) {
+    use stagepilot_pco::item_fields::FieldUndo;
+    let mut lines = Vec::new();
+    let mut warnings = Vec::new();
+    for undo in record.fields.iter().rev() {
+        let title = format!("Item \"{}\"", clean_text(undo.title(), 80, false));
+        let item = now.iter().find(|i| i.id == undo.item_id());
+        let Some(item) = item else {
+            lines.push(format!("{title}: no longer in the plan, left as it is."));
+            continue;
+        };
+        match undo {
+            FieldUndo::Description { old, new, .. } => {
+                let held = item.description.as_deref().unwrap_or("");
+                lines.push(if held == old {
+                    format!("{title}: the description already is what it was.")
+                } else if held == new {
+                    format!("{title}: put the description back.")
+                } else {
+                    format!("{title}: the description was edited since, so it is left as it is.")
+                });
+            }
+            FieldUndo::Note {
+                note_id, old, new, ..
+            } => {
+                let held = item
+                    .notes
+                    .iter()
+                    .find(|n| &n.id == note_id)
+                    .map(|n| n.content.as_str());
+                lines.push(if held == Some(old.as_str()) {
+                    format!("{title}: the note already is what it was.")
+                } else if held == Some(new.as_str()) {
+                    format!("{title}: put the note back.")
+                } else {
+                    format!("{title}: the note was edited since, so it is left as it is.")
+                });
+            }
+            FieldUndo::Key {
+                old_key_id,
+                old_key_name,
+                new_key_id,
+                new_key_name,
+                ..
+            } => {
+                let held = item.key_id.as_deref();
+                lines.push(match old_key_id {
+                    None => format!("{title}: it had no key before; StagePilot cannot clear a key, so a person clears it in Planning Center."),
+                    Some(old) if held == Some(old.as_str()) => format!("{title}: the key already is what it was."),
+                    Some(_) if held == Some(new_key_id.as_str()) => format!(
+                        "{title}: key {} -> {}",
+                        clean_text(new_key_name, 16, false),
+                        clean_text(old_key_name.as_deref().unwrap_or("the old key"), 16, false)
+                    ),
+                    Some(_) => format!("{title}: the key was changed since, so it is left as it is."),
+                });
+            }
+        }
+    }
+    warnings.push("A note StagePilot added cannot be removed by StagePilot; a person removes it in Planning Center.".to_string());
+    (lines, warnings)
 }
 
 async fn restore_preview(
@@ -649,29 +789,38 @@ async fn restore_preview(
 ) -> Result<Preview, StepError> {
     let plan = plan_restore(rt, args).await?;
     let mut warnings = vec![NOTHING_DELETED.into()];
-    if plan.current == plan.record.before {
-        warnings.push("The plan already is in the old order; nothing will be written.".into());
-    } else if plan.current != plan.record.after {
-        warnings.push(
-            "The plan's order was changed since that request, so it will be left as it is.".into(),
+    let mut changes: Vec<String> = Vec::new();
+    let mut label = String::new();
+    if let Some((record, current)) = &plan.order {
+        label = clean_text(&record.plan_label, 160, false);
+        if current == &record.before {
+            warnings.push("The plan already is in the old order; nothing will be written.".into());
+        } else if current != &record.after {
+            warnings.push(
+                "The plan's order was changed since that request, so it will be left as it is."
+                    .into(),
+            );
+        }
+        changes.push(
+            "Only the order is put back. Items added by that request stay (StagePilot cannot remove them).".into(),
         );
+    }
+    if let Some((record, now)) = &plan.fields {
+        if label.is_empty() {
+            label = clean_text(&record.plan_label, 160, false);
+        }
+        let (lines, more) = field_lines(record, now);
+        changes.extend(lines);
+        warnings.extend(more);
     }
     Ok(Preview {
         summary: format!(
-            "{}: put the plan's items back in the order they had before that request.",
-            clean_text(&plan.record.plan_label, 160, false)
+            "{label}: put back what that request changed (the order, a notes line, a key)."
         ),
-        changes: vec![
-            "Only the order is put back. Items added by that request stay (StagePilot cannot remove them).".into(),
-        ],
+        changes,
         warnings,
         writes_external: true,
-        content_digest: Some(sha(&format!(
-            "{}\n{}\n{}",
-            json!(plan.record.before),
-            json!(plan.record.after),
-            json!(plan.current)
-        ))),
+        content_digest: Some(restore_digest(&plan)),
     })
 }
 
@@ -682,33 +831,68 @@ async fn restore_execute(
     run: &str,
 ) -> Result<StepOutcome, StepError> {
     let plan = plan_restore(rt, args).await?;
-    let digest = sha(&format!(
-        "{}\n{}\n{}",
-        json!(plan.record.before),
-        json!(plan.record.after),
-        json!(plan.current)
-    ));
-    if approved.content_digest.as_deref() != Some(&digest) {
+    if approved.content_digest.as_deref() != Some(&restore_digest(&plan)) {
         return err(CHANGED);
     }
     let guard = write_guard(rt, Some(AgentGate::new(rt, run)));
     let _running = crate::playback_routes::LengthsRunning::start(rt);
-    let done = rt
-        .order
-        .restore_record(&plan.record, &guard)
-        .await
-        .map_err(|e| StepError(explain(&e)))?;
-    if done.outcome == Outcome::Done {
-        reload_if_loaded(rt, &plan.record.plan_id).await;
+    let mut result = json!({"nothing_deleted": true});
+    let mut messages: Vec<String> = Vec::new();
+    let mut unconfirmed = false;
+    let mut reload: Option<String> = None;
+    if let Some((record, _)) = &plan.order {
+        let done = rt
+            .order
+            .restore_record(record, &guard)
+            .await
+            .map_err(|e| StepError(explain(&e)))?;
+        if done.outcome == Outcome::Done {
+            reload = Some(record.plan_id.clone());
+        }
+        unconfirmed |= done.outcome == Outcome::Unconfirmed;
+        messages.push(clean_text(&done.message, 400, false));
+        result["outcome"] = json!(done.outcome);
+        result["moved"] = json!(done.moved);
+        result["order_now"] = json!(done.order_now);
     }
-    let result = json!({
-        "message": clean_text(&done.message, 400, false),
-        "outcome": done.outcome,
-        "moved": done.moved,
-        "order_now": done.order_now,
-        "nothing_deleted": true,
-    });
-    Ok(if done.outcome == Outcome::Unconfirmed {
+    if let Some((record, _)) = &plan.fields {
+        let done = rt
+            .order
+            .restore_item_fields(record, &guard)
+            .await
+            .map_err(|e| StepError(explain(&e)))?;
+        if done.outcome == Outcome::Done {
+            reload = Some(record.plan_id.clone());
+        }
+        unconfirmed |= done.outcome == Outcome::Unconfirmed;
+        let put_back = done
+            .results
+            .iter()
+            .filter(|r| r.status == stagepilot_pco::item_fields::FieldStatus::Written)
+            .count();
+        messages.push(format!(
+            "Put back {put_back} item field(s); the rest were already as they were, edited since, or cannot be undone by StagePilot."
+        ));
+        result["fields"] = json!(done
+            .results
+            .iter()
+            .map(|r| json!({
+                "item_id": r.item_id,
+                "item": clean_text(&r.title, 80, false),
+                "kind": r.kind,
+                "status": r.status,
+                "message": clean_text(&r.message, 240, false),
+            }))
+            .collect::<Vec<_>>());
+        if plan.order.is_none() {
+            result["outcome"] = json!(done.outcome);
+        }
+    }
+    if let Some(plan_id) = reload {
+        reload_if_loaded(rt, &plan_id).await;
+    }
+    result["message"] = json!(messages.join(" "));
+    Ok(if unconfirmed {
         StepOutcome::Failed(result)
     } else {
         StepOutcome::Done(result)
@@ -727,6 +911,9 @@ pub(crate) async fn dry_run(
         REORDER => reorder_preview(rt, args, earlier).await,
         ADD => add_preview(rt, args).await,
         RESTORE => restore_preview(rt, args).await,
+        t if crate::agent_pco_notes::STEPS.contains(&t) => {
+            crate::agent_pco_notes::dry_run(rt, t, args).await
+        }
         _ => err("That is not a Planning Center plan step."),
     }
 }
@@ -742,6 +929,9 @@ pub(crate) async fn execute(
         REORDER => reorder_execute(rt, args, preview, run).await,
         ADD => add_execute(rt, args, preview, run).await,
         RESTORE => restore_execute(rt, args, preview, run).await,
+        t if crate::agent_pco_notes::STEPS.contains(&t) => {
+            crate::agent_pco_notes::execute(rt, t, args, preview, run).await
+        }
         _ => err("That is not a Planning Center plan step."),
     }
 }

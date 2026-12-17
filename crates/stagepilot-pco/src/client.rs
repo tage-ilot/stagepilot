@@ -179,6 +179,73 @@ pub trait PcoApi: Send + Sync {
         ))
     }
 
+    /// Every item of one plan with the fields the item fill looks at (description, key, arrangement, item notes).
+    /// Read-only.
+    async fn read_item_fields(
+        &self,
+        _service_type_id: &str,
+        _plan_id: &str,
+    ) -> Result<Vec<crate::item_fields::ItemFields>, PcoError> {
+        Err(PcoError::Unexpected(
+            "This Planning Center client cannot read a plan's item fields.".into(),
+        ))
+    }
+
+    /// The service type's existing item note categories. Read-only; StagePilot never creates one.
+    async fn list_item_note_categories(
+        &self,
+        _service_type_id: &str,
+    ) -> Result<Vec<crate::item_fields::NoteCategory>, PcoError> {
+        Err(PcoError::Unexpected(
+            "This Planning Center client cannot read item note categories.".into(),
+        ))
+    }
+
+    /// `PATCH .../items/{item_id}` with the item's description or key. Never a title, length, song or anything else.
+    /// `write_allowed` is asked before every request.
+    async fn patch_plan_item(
+        &self,
+        _service_type_id: &str,
+        _plan_id: &str,
+        _item_id: &str,
+        _patch: &crate::item_fields::ItemPatch,
+        _write_allowed: &(dyn Fn() -> Result<(), String> + Send + Sync),
+    ) -> Result<(), PcoError> {
+        Err(PcoError::Unexpected(
+            "This Planning Center client cannot change an item.".into(),
+        ))
+    }
+
+    /// `POST .../items/{item_id}/item_notes` in an existing category. Returns the new note's id.
+    async fn create_item_note(
+        &self,
+        _service_type_id: &str,
+        _plan_id: &str,
+        _item_id: &str,
+        _category_id: &str,
+        _content: &str,
+        _write_allowed: &(dyn Fn() -> Result<(), String> + Send + Sync),
+    ) -> Result<String, PcoError> {
+        Err(PcoError::Unexpected(
+            "This Planning Center client cannot add an item note.".into(),
+        ))
+    }
+
+    /// `PATCH .../items/{item_id}/item_notes/{note_id}`: the note's text only (a category cannot be changed).
+    async fn update_item_note(
+        &self,
+        _service_type_id: &str,
+        _plan_id: &str,
+        _item_id: &str,
+        _note_id: &str,
+        _content: &str,
+        _write_allowed: &(dyn Fn() -> Result<(), String> + Send + Sync),
+    ) -> Result<(), PcoError> {
+        Err(PcoError::Unexpected(
+            "This Planning Center client cannot change an item note.".into(),
+        ))
+    }
+
     /// The whole plan for an AI to read: times, items with their song, arrangement and notes, and
     /// the plan notes. Read-only; a client that cannot do this says so.
     async fn read_plan_details(
@@ -532,11 +599,24 @@ impl PcoClient {
         body: &serde_json::Value,
         write_allowed: &(dyn Fn() -> Result<(), String> + Send + Sync),
     ) -> Result<Vec<u8>, PcoError> {
+        self.write_json(reqwest::Method::POST, path, body, write_allowed)
+            .await
+    }
+
+    /// The same for a `PATCH` (an item's description or key, an item note's text). Never any other method.
+    async fn write_json(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: &serde_json::Value,
+        write_allowed: &(dyn Fn() -> Result<(), String> + Send + Sync),
+    ) -> Result<Vec<u8>, PcoError> {
+        debug_assert!(method == reqwest::Method::POST || method == reqwest::Method::PATCH);
         for attempt in 0..2 {
             write_allowed().map_err(PcoError::Configuration)?;
             let url = self.join(path)?;
             let response = self
-                .send_authorized(reqwest::Method::POST, url, Some(body))
+                .send_authorized(method.clone(), url, Some(body))
                 .await
                 .map_err(|failure| {
                     failure.into_pco("Planning Center timed out; the change may not be confirmed.")
@@ -1505,6 +1585,128 @@ impl PcoApi for PcoClient {
             return Err(invalid());
         }
         Ok(document.data)
+    }
+
+    async fn read_item_fields(
+        &self,
+        service_type_id: &str,
+        plan_id: &str,
+    ) -> Result<Vec<crate::item_fields::ItemFields>, PcoError> {
+        Self::validate_identifier(service_type_id, "service type")?;
+        Self::validate_identifier(plan_id, "plan")?;
+        let path = format!("services/v2/service_types/{service_type_id}/plans/{plan_id}/items");
+        let (data, included, more) = self
+            .read_pages(
+                &path,
+                vec![("include", "item_notes".to_string())],
+                crate::order::MAX_ITEMS,
+            )
+            .await?;
+        if more {
+            return Err(PcoError::response(
+                "This plan has more items than StagePilot reads at once.",
+            ));
+        }
+        Ok(crate::item_fields::parse_item_fields(&data, &included))
+    }
+
+    async fn list_item_note_categories(
+        &self,
+        service_type_id: &str,
+    ) -> Result<Vec<crate::item_fields::NoteCategory>, PcoError> {
+        Self::validate_identifier(service_type_id, "service type")?;
+        let (data, _, _) = self
+            .read_pages(
+                &format!("services/v2/service_types/{service_type_id}/item_note_categories"),
+                Vec::new(),
+                100,
+            )
+            .await?;
+        Ok(crate::item_fields::parse_categories(&data))
+    }
+
+    async fn patch_plan_item(
+        &self,
+        service_type_id: &str,
+        plan_id: &str,
+        item_id: &str,
+        patch: &crate::item_fields::ItemPatch,
+        write_allowed: &(dyn Fn() -> Result<(), String> + Send + Sync),
+    ) -> Result<(), PcoError> {
+        let path = Self::item_path(service_type_id, plan_id, item_id)?;
+        let mut attributes = serde_json::Map::new();
+        if let Some(text) = &patch.description {
+            if text.chars().count() > crate::item_fields::MAX_DESCRIPTION {
+                return Err(PcoError::configuration("The description is too long."));
+            }
+            attributes.insert("description".into(), text.clone().into());
+        }
+        if let Some(key) = &patch.key_id {
+            Self::validate_identifier(key, "key")?;
+            attributes.insert("key_id".into(), key.clone().into());
+        }
+        if attributes.len() != 1 {
+            return Err(PcoError::configuration(
+                "An item change names exactly one field.",
+            ));
+        }
+        let body = serde_json::json!({"data": {"type": "Item", "attributes": attributes}});
+        self.write_json(reqwest::Method::PATCH, &path, &body, write_allowed)
+            .await
+            .map(|_| ())
+    }
+
+    async fn create_item_note(
+        &self,
+        service_type_id: &str,
+        plan_id: &str,
+        item_id: &str,
+        category_id: &str,
+        content: &str,
+        write_allowed: &(dyn Fn() -> Result<(), String> + Send + Sync),
+    ) -> Result<String, PcoError> {
+        let path = format!(
+            "{}/item_notes",
+            Self::item_path(service_type_id, plan_id, item_id)?
+        );
+        Self::validate_identifier(category_id, "note category")?;
+        if content.chars().count() > crate::item_fields::MAX_NOTE {
+            return Err(PcoError::configuration("The note is too long."));
+        }
+        let body = serde_json::json!({"data": {"type": "ItemNote", "attributes": {
+            "content": content, "item_note_category_id": category_id}}});
+        let bytes = self
+            .write_json(reqwest::Method::POST, &path, &body, write_allowed)
+            .await?;
+        let invalid = || PcoError::response("Planning Center returned an invalid note response.");
+        let document: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+        let id = crate::details::id_of(&document["data"]).ok_or_else(invalid)?;
+        Self::validate_identifier(&id, "note")?;
+        Ok(id)
+    }
+
+    async fn update_item_note(
+        &self,
+        service_type_id: &str,
+        plan_id: &str,
+        item_id: &str,
+        note_id: &str,
+        content: &str,
+        write_allowed: &(dyn Fn() -> Result<(), String> + Send + Sync),
+    ) -> Result<(), PcoError> {
+        Self::validate_identifier(note_id, "note")?;
+        let path = format!(
+            "{}/item_notes/{note_id}",
+            Self::item_path(service_type_id, plan_id, item_id)?
+        );
+        if content.chars().count() > crate::item_fields::MAX_NOTE {
+            return Err(PcoError::configuration("The note is too long."));
+        }
+        let body =
+            serde_json::json!({"data": {"type": "ItemNote", "attributes": {"content": content}}});
+        self.write_json(reqwest::Method::PATCH, &path, &body, write_allowed)
+            .await
+            .map(|_| ())
     }
 
     async fn read_plan_details(

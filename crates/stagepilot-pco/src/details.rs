@@ -257,7 +257,7 @@ fn plain(html: &str) -> String {
     cut(&out.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
-fn related_id(resource: &Value, relation: &str) -> Option<(String, String)> {
+pub(crate) fn related_id(resource: &Value, relation: &str) -> Option<(String, String)> {
     let data = resource
         .get("relationships")?
         .get(relation)?
@@ -266,7 +266,7 @@ fn related_id(resource: &Value, relation: &str) -> Option<(String, String)> {
     Some((data.get("type")?.as_str()?.to_string(), id_of(data)?))
 }
 
-fn related_ids(resource: &Value, relation: &str) -> Vec<(String, String)> {
+pub(crate) fn related_ids(resource: &Value, relation: &str) -> Vec<(String, String)> {
     resource
         .get("relationships")
         .and_then(|r| r.get(relation))
@@ -280,9 +280,9 @@ fn related_ids(resource: &Value, relation: &str) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
-type Included<'a> = HashMap<(String, String), &'a Value>;
+pub(crate) type Included<'a> = HashMap<(String, String), &'a Value>;
 
-fn index(included: &[Value]) -> Included<'_> {
+pub(crate) fn index(included: &[Value]) -> Included<'_> {
     included
         .iter()
         .filter_map(|r| Some(((r.get("type")?.as_str()?.to_string(), id_of(r)?), r)))

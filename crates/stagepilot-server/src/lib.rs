@@ -11,6 +11,7 @@ mod agent_lengths;
 mod agent_lights;
 mod agent_order;
 mod agent_parity;
+mod agent_pco_notes;
 mod agent_pco_order;
 mod agent_proposals;
 mod agent_reads;

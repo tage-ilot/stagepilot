@@ -6,6 +6,7 @@
 pub mod client;
 pub mod details;
 pub mod errors;
+pub mod item_fields;
 pub mod lengths;
 pub mod models;
 pub mod oauth;
