@@ -34,15 +34,16 @@ use std::sync::Arc;
 pub(crate) const REORDER: &str = "reorder_planning_center_plan_items";
 pub(crate) const ADD: &str = "add_planning_center_plan_items";
 pub(crate) const RESTORE: &str = "restore_planning_center_plan_items";
-pub(crate) const STEPS: [&str; 5] = [
+pub(crate) const STEPS: [&str; 6] = [
     REORDER,
     ADD,
     RESTORE,
     crate::agent_pco_notes::NOTES,
     crate::agent_pco_notes::KEY,
+    crate::agent_pco_titles::TITLES,
 ];
 /// Everything an AI may propose about a Planning Center plan: the lengths update (`agent_setup`) and these.
-pub(crate) const PROPOSES: [&str; 7] = [
+pub(crate) const PROPOSES: [&str; 8] = [
     crate::agent_setup::UPDATE_LENGTHS,
     crate::agent_setup::RESTORE_LENGTHS,
     REORDER,
@@ -50,6 +51,7 @@ pub(crate) const PROPOSES: [&str; 7] = [
     RESTORE,
     crate::agent_pco_notes::NOTES,
     crate::agent_pco_notes::KEY,
+    crate::agent_pco_titles::TITLES,
 ];
 
 pub(crate) const CHANGED: &str = "The Planning Center plan changed since this was checked. Read the plan again and ask the AI to propose again.";
@@ -269,6 +271,9 @@ pub(crate) fn prepare(
             Ok(to_map(&a))
         }
         t if crate::agent_pco_notes::STEPS.contains(&t) => crate::agent_pco_notes::prepare(t, args),
+        t if crate::agent_pco_titles::STEPS.contains(&t) => {
+            crate::agent_pco_titles::prepare(t, args)
+        }
         _ => err("That is not a Planning Center plan step."),
     }
 }
@@ -291,11 +296,12 @@ async fn reorder_preview(
     {
         return err("One request reorders a plan once. Put the second reorder in a new request.");
     }
-    if earlier
-        .iter()
-        .any(|p| p.tool == ADD && same_plan(&p.args, &a.plan_id))
-    {
-        // The items it will order do not exist yet: the plan is named and checked now, the order when the step runs.
+    if earlier.iter().any(|p| {
+        (p.tool == ADD || p.tool == crate::agent_pco_titles::TITLES)
+            && same_plan(&p.args, &a.plan_id)
+    }) {
+        // The items it will order do not exist yet (or are about to be renamed, which its check covers): the plan is
+        // named and checked now, the order when the step runs.
         ensure_quiet(rt).map_err(StepError)?;
         let resolved = resolve(rt, &a.named()).await.map_err(StepError)?;
         return Ok(Preview {
@@ -695,7 +701,12 @@ fn fields_state(record: &OrderRecord, now: &[stagepilot_pco::item_fields::ItemFi
                         .iter()
                         .map(|n| (&n.id, &n.content))
                         .collect::<Vec<_>>()
-                ))
+                )),
+                // The name only matters to a restore of a name.
+                match u {
+                    stagepilot_pco::item_fields::FieldUndo::Title { .. } => item.map(|i| &i.title),
+                    _ => None,
+                }
             ])
         })
         .collect::<Vec<_>>())
@@ -758,6 +769,20 @@ fn field_lines(
                     format!("{title}: the note was edited since, so it is left as it is.")
                 });
             }
+            FieldUndo::Title { old, new, .. } => {
+                let held = item.title.as_str();
+                lines.push(if held == old.trim() {
+                    format!("{title}: the name already is what it was.")
+                } else if held == new.trim() {
+                    format!(
+                        "\"{}\" -> \"{}\"",
+                        clean_text(new, 120, false),
+                        clean_text(old, 120, false)
+                    )
+                } else {
+                    format!("{title}: the name was changed since, so it is left as it is.")
+                });
+            }
             FieldUndo::Key {
                 old_key_id,
                 old_key_name,
@@ -815,7 +840,7 @@ async fn restore_preview(
     }
     Ok(Preview {
         summary: format!(
-            "{label}: put back what that request changed (the order, a notes line, a key)."
+            "{label}: put back what that request changed (the order, a notes line, a key, a song name)."
         ),
         changes,
         warnings,
@@ -914,6 +939,9 @@ pub(crate) async fn dry_run(
         t if crate::agent_pco_notes::STEPS.contains(&t) => {
             crate::agent_pco_notes::dry_run(rt, t, args).await
         }
+        t if crate::agent_pco_titles::STEPS.contains(&t) => {
+            crate::agent_pco_titles::dry_run(rt, t, args).await
+        }
         _ => err("That is not a Planning Center plan step."),
     }
 }
@@ -931,6 +959,9 @@ pub(crate) async fn execute(
         RESTORE => restore_execute(rt, args, preview, run).await,
         t if crate::agent_pco_notes::STEPS.contains(&t) => {
             crate::agent_pco_notes::execute(rt, t, args, preview, run).await
+        }
+        t if crate::agent_pco_titles::STEPS.contains(&t) => {
+            crate::agent_pco_titles::execute(rt, t, args, preview, run).await
         }
         _ => err("That is not a Planning Center plan step."),
     }

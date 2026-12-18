@@ -726,6 +726,19 @@ async fn restore(State(rt): State<Rt>, body: Bytes) -> Json {
     }
 }
 
+/// A write reloads the loaded plan, and the connection says "connecting" until that read is done. A step that follows
+/// another write of the same press (the names after a reorder, the song times after the names) waits for it, at most
+/// 20 seconds, so it is not refused for the reload it is itself the consequence of. Reading changes nothing.
+pub(crate) async fn settle_reload(rt: &Runtime) {
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    for _ in 0..200 {
+        if rt.store.snapshot().planning_center_status != ConnectionStatus::Connecting {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
 /// When the plan that changed is the loaded one, StagePilot reads it again (never while the timer runs). Reading
 /// changes nothing in Planning Center.
 pub(crate) async fn reload_if_loaded(rt: &Rt, plan_id: &str) {

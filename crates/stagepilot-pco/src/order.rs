@@ -32,7 +32,7 @@ pub const MAX_ITEMS: usize = 300;
 /// Most records of earlier reorders kept for a restore (the oldest go first).
 pub const MAX_RECORDS: usize = 20;
 /// How long a person's preview may be confirmed.
-const PREVIEW_SECONDS: u64 = 300;
+pub(crate) const PREVIEW_SECONDS: u64 = 300;
 
 pub const NOT_CONNECTED: &str = "Connect Planning Center first.";
 pub const PLAYING: &str = "Playback started; stop it before changing the plan.";
@@ -250,7 +250,7 @@ impl OrderRecords for MemoryRecords {
     }
 }
 
-fn lk<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(crate) fn lk<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
@@ -320,6 +320,7 @@ pub struct OrderService {
     pub(crate) records: Arc<dyn OrderRecords>,
     pub(crate) lock: tokio::sync::Mutex<()>,
     held: Mutex<Option<Held>>,
+    pub(crate) held_titles: Mutex<Option<crate::item_fields::HeldTitles>>,
 }
 
 fn sha(text: &str) -> String {
@@ -374,6 +375,7 @@ impl OrderService {
             records,
             lock: tokio::sync::Mutex::new(()),
             held: Mutex::new(None),
+            held_titles: Mutex::new(None),
         }
     }
 
@@ -874,7 +876,7 @@ impl OrderService {
             .records
             .load()
             .into_iter()
-            .filter(|r| r.proposal_id.is_none())
+            .filter(|r| r.proposal_id.is_none() && r.fields.is_empty())
             .collect();
         records.reverse();
         if records.is_empty() {
@@ -888,7 +890,10 @@ impl OrderService {
     }
 
     pub fn has_person_records(&self) -> bool {
-        self.records.load().iter().any(|r| r.proposal_id.is_none())
+        self.records
+            .load()
+            .iter()
+            .any(|r| r.proposal_id.is_none() && r.fields.is_empty())
     }
 
     /// The record an AI request made, for its restore step.

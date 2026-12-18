@@ -201,7 +201,7 @@ pub trait PcoApi: Send + Sync {
         ))
     }
 
-    /// `PATCH .../items/{item_id}` with the item's description or key. Never a title, length, song or anything else.
+    /// `PATCH .../items/{item_id}` with the item's description, key or title. Never a length, song or anything else.
     /// `write_allowed` is asked before every request.
     async fn patch_plan_item(
         &self,
@@ -1644,6 +1644,13 @@ impl PcoApi for PcoClient {
         if let Some(key) = &patch.key_id {
             Self::validate_identifier(key, "key")?;
             attributes.insert("key_id".into(), key.clone().into());
+        }
+        if let Some(title) = &patch.title {
+            let text = title.trim();
+            if text.is_empty() || text.chars().count() > crate::item_fields::MAX_TITLE {
+                return Err(PcoError::configuration("The name is empty or too long."));
+            }
+            attributes.insert("title".into(), text.into());
         }
         if attributes.len() != 1 {
             return Err(PcoError::configuration(

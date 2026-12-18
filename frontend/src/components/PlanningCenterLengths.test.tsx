@@ -1,11 +1,11 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../api";
 import { playbackStatus } from "../test/playbackFixtures";
 import type { LengthPreview, PlaybackStatusResponse } from "../types";
 import { PlanningCenterLengths } from "./PlanningCenterLengths";
-vi.mock("../api", () => ({ getLengthCategories: vi.fn(), chooseLengthCategory: vi.fn(), previewPlanLengths: vi.fn(), confirmPlanLengths: vi.fn(), restorePlanLengths: vi.fn() }));
+vi.mock("../api", () => ({ getLengthCategories: vi.fn(), chooseLengthCategory: vi.fn(), previewPlanLengths: vi.fn(), confirmPlanLengths: vi.fn(), restorePlanLengths: vi.fn(), previewPlanTitles: vi.fn(), confirmPlanTitles: vi.fn(), restorePlanTitles: vi.fn() }));
 const ready = (extra: Partial<PlaybackStatusResponse> = {}) => playbackStatus({ planning_center_connected: true, captured_at: "2026-10-07T12:00:00Z", song_order: [1, 2], song_lengths: [268, null], discovery: "done", planning_center_update_service_type_id: "type", ...extra });
 const preview: LengthPreview = { token: "preview", category: "Sunday Service", plan_title: "Sunday", plan_date: "2026-10-11", message: "", items: [{ item_id: "one", title: "Worship", old_length: 245, new_length: 268, status: "updated", reason: null }, { item_id: "two", title: "Second", old_length: 240, new_length: null, status: "skipped", reason: "No measured Playback length." }] };
 beforeEach(() => { vi.clearAllMocks(); vi.mocked(api.previewPlanLengths).mockResolvedValue(preview); vi.mocked(api.getLengthCategories).mockResolvedValue([{ id: "type", name: "Sunday Service" }, { id: "youth", name: "Youth" }]); });
@@ -17,7 +17,6 @@ describe("explicit Planning Center split button", () => {
     [{ stale: true }, "Your Playback setlist changed. Scan the setlist again before updating Planning Center."],
     [{ plan_changed: true }, "Your Services plan changed since the last scan. Scan the setlist again before updating Planning Center."],
     [{ discovery: "failed" }, "The song scan failed or was cancelled. Press Scan Playback API again."],
-    [{ song_lengths: [null] }, "The scan has no song lengths. Press Scan Playback API again."],
     [{ planning_center_connected: false }, "Connect Services first."],
     [{ playing: true }, "Stop Playback first."],
     [{ discovery: "running" }, "Wait for the song scan to finish."],
@@ -105,10 +104,34 @@ describe("outdated data closes an open preview and never writes", () => {
   });
 });
 
-describe("after a successful write the update is not offered again", () => {
-  it("lengths_applied disables Update, keeps Restore working, and a new scan brings it back", () => {
+describe("when there are no song times to write the window still opens (the order and the song names may need work)", () => {
+  it("lengths_applied keeps Update Services enabled and Restore working; the dialog says it plainly and the times are not offered", async () => {
+    show({ lengths_applied: true, planning_center_undo_available: true }); expect(update()).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Restore Services" })).toBeEnabled();
+    fireEvent.click(update()); const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/Planning Center already has these lengths\./)).toBeVisible(); expect(within(dialog).queryByText(/4:05 → 4:28/)).not.toBeInTheDocument();
+    // Nothing else needs work (no order or names answer in this file): Nothing to update, and only Cancel.
+    expect(await within(dialog).findByText("Nothing to update.")).toBeVisible();
+    expect(within(dialog).queryByRole("button", { name: "Update Services" })).not.toBeInTheDocument(); expect(within(dialog).getByRole("button", { name: "Cancel" })).toBeEnabled();
+    expect(api.confirmPlanLengths).not.toHaveBeenCalled();
+  });
+  it("the scan has no lengths: the same, with its own words", async () => {
+    show({ song_lengths: [null] }); expect(update()).toBeEnabled();
+    fireEvent.click(update()); const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/There are no song lengths in the scan\. Press Scan Playback API again for new ones\./)).toBeVisible();
+    expect(await within(dialog).findByText("Nothing to update.")).toBeVisible(); expect(within(dialog).queryByRole("button", { name: "Update Services" })).not.toBeInTheDocument();
+  });
+  it("the server's own two reasons do not grey it out either; every other server reason still does", () => {
+    show({ planning_center_update_reason: "Planning Center already has these lengths. Scan songs again for new ones." }); expect(update()).toBeEnabled();
+    cleanup(); show({ planning_center_update_reason: "The scan has no song lengths. Scan songs again." }); expect(update()).toBeEnabled();
+    cleanup(); show({ planning_center_update_reason: "Wait for the Planning Center changes to finish." }); expect(update()).toBeDisabled();
+  });
+});
+
+describe("after a successful write the update can be opened again for the other switches", () => {
+  it("lengths_applied no longer disables Update, Restore keeps working, and a new scan writes the times again", () => {
     const view = render(<PlanningCenterLengths status={ready({ lengths_applied: true, planning_center_undo_available: true })} />);
-    expect(update()).toBeDisabled(); expect(screen.getByText(/already has these lengths/)).toBeVisible();
+    expect(update()).toBeEnabled();
     expect(screen.getByRole("button", { name: "Restore Services" })).toBeEnabled();
     view.rerender(<PlanningCenterLengths status={ready({ lengths_applied: false, planning_center_undo_available: true, captured_at: "2026-10-08T12:00:00Z" })} />);
     expect(update()).toBeEnabled();

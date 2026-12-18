@@ -116,6 +116,8 @@ pub struct PcoState {
     pub on_item_write: Option<Arc<dyn Fn(usize) + Send + Sync>>,
     /// Planning Center song id -> more attributes its Song answers with (`ccli_number`, `author`, `copyright`).
     pub song_facts: BTreeMap<String, Value>,
+    /// A PATCH of an item's `title` answers 200 but changes nothing (Planning Center takes a song item's name from the song).
+    pub keeps_titles: bool,
 }
 
 pub type Pco = Arc<Mutex<PcoState>>;
@@ -344,8 +346,10 @@ async fn pco_handler(State(pco): State<Pco>, request: AxumRequest) -> Response {
                 if method == "PATCH" {
                     s.posts.push((path.clone(), body.clone()));
                     let attrs = body["data"]["attributes"].clone();
-                    let touches_item =
-                        attrs.get("description").is_some() || attrs.get("key_id").is_some();
+                    let touches_item = attrs.get("description").is_some()
+                        || attrs.get("key_id").is_some()
+                        || attrs.get("title").is_some();
+                    let keeps_titles = s.keeps_titles;
                     if touches_item {
                         let index = s.item_writes;
                         s.item_writes += 1;
@@ -367,6 +371,11 @@ async fn pco_handler(State(pco): State<Pco>, request: AxumRequest) -> Response {
                         }
                         if let Some(text) = attrs.get("description") {
                             row.description = text.as_str().map(str::to_string);
+                        }
+                        if let Some(text) = attrs.get("title").and_then(Value::as_str) {
+                            if !keeps_titles {
+                                row.title = text.to_string();
+                            }
                         }
                         if let Some(key) = attrs.get("key_id").and_then(Value::as_str) {
                             let found = keys.iter().find_map(|((_, _), list)| {
@@ -516,6 +525,7 @@ pub async fn start_pco(initial: Vec<(String, Vec<Row>)>) -> (Pco, Url, NaiveDate
         forbid_writes: false,
         on_item_write: None,
         song_facts: BTreeMap::new(),
+        keeps_titles: false,
     };
     let pco: Pco = Arc::new(Mutex::new(state));
     let app = Router::new().fallback(pco_handler).with_state(pco.clone());

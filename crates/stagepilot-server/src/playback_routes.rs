@@ -602,6 +602,13 @@ fn lengths_status(rt: &Runtime) -> String {
 
 /// `update_reason`: why the Planning Center write is not available right now.
 fn update_reason(rt: &Runtime) -> Option<String> {
+    update_reason_for(rt, true)
+}
+
+/// `strict` false (the Update Services window's PREVIEW only): the two reasons that mean "there are no song times to write" (these lengths
+/// are already in Planning Center; the scan has none) do not refuse the preview, so the window can open and offer what else needs doing
+/// (the order, the song names). Every other reason, and the confirm, are as strict as ever.
+fn update_reason_for(rt: &Runtime, strict: bool) -> Option<String> {
     let state = rt.store.snapshot();
     if state.planning_center_status != ConnectionStatus::Connected {
         return Some("Connect Planning Center first.".into());
@@ -627,12 +634,12 @@ fn update_reason(rt: &Runtime) -> Option<String> {
     if rt.playback.plan_changed() {
         return Some("The Services plan changed since the scan. Scan songs again.".into());
     }
-    if rt.playback.lengths_applied() {
+    if strict && rt.playback.lengths_applied() {
         return Some(
             "Planning Center already has these lengths. Scan songs again for new ones.".into(),
         );
     }
-    if !config.song_lengths.iter().any(Option::is_some) {
+    if strict && !config.song_lengths.iter().any(Option::is_some) {
         return Some("The scan has no song lengths. Scan songs again.".into());
     }
     if lengths_status(rt) == "running" {
@@ -1124,7 +1131,7 @@ fn scan_signature_for(c: &PlaybackApiSettings) -> String {
 }
 
 async fn preview_lengths(State(rt): State<Rt>) -> Json {
-    let (category, lengths, _) = match length_input(&rt, None) {
+    let (category, lengths, _) = match length_input_for(&rt, None, false) {
         Ok(input) => input,
         Err(error) => return length_failure(error),
     };
@@ -1142,7 +1149,15 @@ pub(crate) fn length_input(
     rt: &Runtime,
     category_id: Option<String>,
 ) -> Result<(String, Vec<Option<f64>>, String), LengthError> {
-    if let Some(reason) = update_reason(rt) {
+    length_input_for(rt, category_id, true)
+}
+
+fn length_input_for(
+    rt: &Runtime,
+    category_id: Option<String>,
+    strict: bool,
+) -> Result<(String, Vec<Option<f64>>, String), LengthError> {
+    if let Some(reason) = update_reason_for(rt, strict) {
         return Err(LengthError::Value(reason));
     }
     let config = rt.playback.config();

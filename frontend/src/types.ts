@@ -744,6 +744,14 @@ export interface OrderPreview { token: string; plan: string; moved: number; mess
 export interface OrderDone { outcome: "done" | "unchanged" | "skipped" | "unconfirmed"; message: string; moved: number; order_now: string[] }
 export interface OrderRequest { plan_id: string; expected_date: string; expected_service_type: string; expected_title?: string; match: "playback_order" }
 
+/** One plan item whose song name would change to the name Playback gives it. */
+export interface TitleRow { item_id: string; old: string; new: string }
+/** `POST /api/v1/playback-api/planning-center-titles/preview`: what changing the song names to Playback's would do. `token` is empty when nothing differs. */
+export interface TitlePreview { token: string; plan: string; count: number; message: string; items: TitleRow[]; expires_in_seconds: number }
+/** The answer of a names confirm, and one entry of a names restore. `unchanged`: Planning Center kept the song's own name. */
+export interface TitleDone { outcome: "done" | "unchanged" | "skipped" | "unconfirmed"; message: string; changed: number; items: { item_id: string; status: string; message: string; old?: string | null; new?: string | null }[] }
+export type TitleRequest = Omit<OrderRequest, "match">
+
 export interface PlaybackApiSettings extends PlaybackSettingsInput {
   discovery_duration_seconds?: number | null;
   planning_center_update_service_type_id?: string | null;

@@ -3,8 +3,12 @@ import type { PlaybackStatusResponse, UpcomingServicePlan } from "../types";
 
 /** The switch in the Update Services dialog. It is drawn only when the plan is not in Playback's order. */
 export const REORDER_TOGGLE_LABEL = "Also put the plan in Playback's order";
+/** The second switch: the song names in Planning Center changed to Playback's. Drawn only when at least one name differs. */
+export const TITLES_TOGGLE_LABEL = "Also change the song names in Services to match Playback";
+/** Said after a names step that did not go through: the song times are still written. */
+export const NAMES_UNTOUCHED = "The song names were not changed.";
 /** The server's words for "the plan is not as the preview saw it" and "the preview is old or used": a preview is single use, so either way the person looks again. */
-export const STALE = /changed since|Preview the order again/i;
+export const STALE = /changed since|Preview the (order|names) again/i;
 export const STALE_ORDER_NOTICE = "The plan changed since this preview. Press Update Services to check it again.";
 /** Said after a reorder that did not go through: the song times are never written after it. */
 export const LENGTHS_UNTOUCHED = "The song times were not changed.";

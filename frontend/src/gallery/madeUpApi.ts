@@ -41,16 +41,31 @@ export function installMadeUpApi(): void {
     if (path === `${orderBase}/preview`) {
       const plan = body().plan_id ?? "";
       if (plan === "g-order-fails") return json({ detail: "Playback has no setlist for 2026-11-22. Choose one first, or send item_ids_in_order." }, 409);
-      const places = plan === "g-order-none" ? [[1, 1], [2, 2], [3, 3], [4, 4]] : [[1, 1], [3, 2], [2, 3], [4, 4]];
+      const inOrder = plan === "g-order-none" || plan === "g-names";
+      const places = inOrder ? [[1, 1], [2, 2], [3, 3], [4, 4]] : [[1, 1], [3, 2], [2, 3], [4, 4]];
       const titles = ["Welcome", "Holy Forever", "Goodness of God", "Give Thanks"];
       const items = titles.map((title, n) => ({ id: "abcd"[n]!, title, item_type: n === 0 ? "item" : "song", from: places[n]![0]!, to: places[n]![1]! }));
-      return json({ token: `made-up-order:${plan}`, plan: "Plan: Sunday Morning, Weekend Services, 2026-11-22", moved: plan === "g-order-none" ? 0 : 2, message: "", expires_in_seconds: 300, note: "", items });
+      return json({ token: `made-up-order:${plan}`, plan: "Plan: Sunday Morning, Weekend Services, 2026-11-22", moved: inOrder ? 0 : 2, message: "", expires_in_seconds: 300, note: "", items });
     }
     if (path === `${orderBase}/confirm`) {
       if (body().token === "made-up-order:g-reorder-fails") return json({ detail: "Planning Center did not allow this change. The account or token used by StagePilot can't edit this plan." }, 409);
       return json({ outcome: "done", message: "Reordered 2 items in Planning Center and read the plan back in the new order.", moved: 2, order_now: ["a", "b", "c", "d"] });
     }
     if (path === `${orderBase}/restore`) return json({ results: [{ outcome: "done", message: "Put the old order back in Planning Center (2 items).", moved: 2, order_now: ["a", "c", "b", "d"] }] });
+    // The song names (the second switch of the dialog). The plan's id picks the answer: `g-order-none` and `g-order-fails` have no names to change or no answer;
+    // `g-names-fails` has a names check that fails while the order check works; `g-names-kept` is a plan where Planning Center keeps the song's own name.
+    const titlesBase = "/api/v1/playback-api/planning-center-titles";
+    if (path === `${titlesBase}/preview`) {
+      const plan = body().plan_id ?? "";
+      if (plan === "g-names-fails" || plan === "g-order-fails") return json({ detail: "Playback has no setlist for 2026-11-22. Choose one first, or send item_ids_in_order." }, 409);
+      if (plan === "g-order-none") return json({ token: "", plan: "Plan: Sunday Morning, Weekend Services, 2026-11-22", count: 0, message: "No change needed: the song names already match Playback.", expires_in_seconds: 300, items: [] });
+      return json({ token: `made-up-titles:${plan}`, plan: "Plan: Sunday Morning, Weekend Services, 2026-11-22", count: 2, message: "", expires_in_seconds: 300, items: [{ item_id: "b", old: "Holy Forever", new: "Holy Forever (Radio Edit)" }, { item_id: "c", old: "Goodness of God", new: "Goodness of God (Acoustic)" }] });
+    }
+    if (path === `${titlesBase}/confirm`) {
+      if (body().token === "made-up-titles:g-names-kept") return json({ outcome: "unchanged", message: "The song names were not changed. Planning Center kept the song's own name; change it in Planning Center's song.", changed: 0, items: [{ item_id: "b", status: "unchanged", message: "Planning Center kept the song's own name; change it in Planning Center's song." }, { item_id: "c", status: "unchanged", message: "Planning Center kept the song's own name; change it in Planning Center's song." }] });
+      return json({ outcome: "done", message: "Changed 2 song name(s) in Services to match Playback.", changed: 2, items: [{ item_id: "b", status: "done", message: "Written." }, { item_id: "c", status: "done", message: "Written." }] });
+    }
+    if (path === `${titlesBase}/restore`) return json({ results: [{ outcome: "done", message: "Put 2 song name(s) back.", changed: 2, items: [] }] });
     if (path.startsWith("/api/")) return json({ error: "The section gallery has no backend." }, 404);
     return real(input, init);
   };

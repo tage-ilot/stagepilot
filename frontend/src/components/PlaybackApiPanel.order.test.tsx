@@ -8,7 +8,7 @@ import { playbackStatus } from "../test/playbackFixtures";
 import type { PlaybackStatusResponse } from "../types";
 import { PlaybackApiPanel } from "./PlaybackApiPanel";
 
-vi.mock("../api", async importOriginal => ({ ...(await importOriginal<typeof import("../api")>()), previewPlanLengths: vi.fn(), getUpcomingServicePlans: vi.fn(), previewPlanOrder: vi.fn() }));
+vi.mock("../api", async importOriginal => ({ ...(await importOriginal<typeof import("../api")>()), previewPlanLengths: vi.fn(), getUpcomingServicePlans: vi.fn(), previewPlanOrder: vi.fn(), previewPlanTitles: vi.fn() }));
 
 // The Song order section: ONE Services button, Update Services. The reorder is a switch inside its dialog; there is no Reorder Services button.
 const controller = (extra: Partial<PlaybackStatusResponse> = {}): PlaybackController => ({

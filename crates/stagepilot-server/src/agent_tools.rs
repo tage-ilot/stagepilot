@@ -318,7 +318,7 @@ impl Capability {
 
 /// Said to every agent in plain words, whatever its token may do.
 /// The one duty `list_capabilities` states: a key that was already set is changed only with the user told.
-const AGENT_MUST_TELL: &str = "When set_planning_center_item_key changes a key that was already set, tell the user in your answer, for example \"I changed the key of Song X from G to Ab\" (the step result lists changed_keys and gives the sentence).";
+const AGENT_MUST_TELL: &str = "When set_planning_center_item_key changes a key that was already set, tell the user in your answer, for example \"I changed the key of Song X from G to Ab\" (the step result lists changed_keys and gives the sentence). When update_planning_center_item_titles changes song names, tell the user which names changed, for example \"I changed the name Song X to Song X (Acoustic)\" (the step result lists changed_names and gives the sentence), and say so when Planning Center kept the old name.";
 
 const AGENT_CANNOT_DO: [&str; 8] = [
     "Start, stop, or move the timer.",

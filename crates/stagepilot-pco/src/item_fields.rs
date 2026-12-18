@@ -5,7 +5,7 @@
 //! the "still allowed" check before every request, 429 waited out once, one write at a time, nothing retried after an
 //! uncertain answer, a read-back after the writes, and no error carries a response body, URL or credential.
 //!
-//! What it writes: `PATCH .../items/{id}` (`description`, `key_id`), `POST .../items/{id}/item_notes` and
+//! What it writes: `PATCH .../items/{id}` (`description`, `key_id` or `title`), `POST .../items/{id}/item_notes` and
 //! `PATCH .../items/{id}/item_notes/{id}` (`content`). It never deletes anything, never writes a Song, an Arrangement, a
 //! Key or a note category, and never writes a plan. A restore puts back only what StagePilot wrote and nobody edited
 //! since; a note it created cannot be removed (a person removes it in Planning Center).
@@ -19,11 +19,14 @@ use crate::order::{
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::time::{Duration, Instant};
 
 /// The text a Planning Center item description may hold (the client refuses a longer one on read).
 pub const MAX_DESCRIPTION: usize = 10_000;
 /// The longest note StagePilot writes or refreshes.
 pub const MAX_NOTE: usize = 2_000;
+/// The longest item title the client sends (a name StagePilot puts back may be longer than one it writes).
+pub const MAX_TITLE: usize = 255;
 /// The first words of every line StagePilot writes. A line starting with it is the only text StagePilot ever replaces.
 pub const MARKER: &str = "[StagePilot]";
 
@@ -181,6 +184,12 @@ pub enum FieldChange {
         new_key_id: String,
         new_key_name: String,
     },
+    /// Change the item's own title (the song name shown in the plan) to Playback's. Nothing else of the item.
+    Title {
+        item_id: String,
+        old: String,
+        new: String,
+    },
 }
 
 impl FieldChange {
@@ -189,7 +198,8 @@ impl FieldChange {
             Self::Description { item_id, .. }
             | Self::NoteCreate { item_id, .. }
             | Self::NoteUpdate { item_id, .. }
-            | Self::Key { item_id, .. } => item_id,
+            | Self::Key { item_id, .. }
+            | Self::Title { item_id, .. } => item_id,
         }
     }
     pub fn title(&self) -> &str {
@@ -198,6 +208,7 @@ impl FieldChange {
             | Self::NoteCreate { title, .. }
             | Self::NoteUpdate { title, .. }
             | Self::Key { title, .. } => title,
+            Self::Title { old, .. } => old,
         }
     }
     pub fn kind(&self) -> &'static str {
@@ -206,6 +217,7 @@ impl FieldChange {
             Self::NoteCreate { .. } => "note_created",
             Self::NoteUpdate { .. } => "note_refreshed",
             Self::Key { .. } => "key",
+            Self::Title { .. } => "title",
         }
     }
 }
@@ -237,6 +249,12 @@ pub enum FieldUndo {
         new_key_id: String,
         new_key_name: String,
     },
+    /// The item's title before (put back only while it still is `new`).
+    Title {
+        item_id: String,
+        old: String,
+        new: String,
+    },
 }
 
 impl FieldUndo {
@@ -244,14 +262,17 @@ impl FieldUndo {
         match self {
             Self::Description { item_id, .. }
             | Self::Note { item_id, .. }
-            | Self::Key { item_id, .. } => item_id,
+            | Self::Key { item_id, .. }
+            | Self::Title { item_id, .. } => item_id,
         }
     }
+    /// What a person calls the item now (a title undo: the name StagePilot wrote).
     pub fn title(&self) -> &str {
         match self {
             Self::Description { title, .. }
             | Self::Note { title, .. }
             | Self::Key { title, .. } => title,
+            Self::Title { new, .. } => new,
         }
     }
 }
@@ -298,6 +319,11 @@ fn undo_of(change: &FieldChange) -> Option<FieldUndo> {
             new_key_id: new_key_id.clone(),
             new_key_name: new_key_name.clone(),
         }),
+        FieldChange::Title { item_id, old, new } => Some(FieldUndo::Title {
+            item_id: item_id.clone(),
+            old: old.clone(),
+            new: new.clone(),
+        }),
     }
 }
 
@@ -309,6 +335,8 @@ pub enum FieldStatus {
     Skipped,
     /// Planning Center refused, or the write was stopped before it was sent.
     NotWritten,
+    /// Planning Center answered but, read back, still shows the old value (it kept the song's own name).
+    Unchanged,
     /// Planning Center's answer could not be confirmed.
     Unconfirmed,
 }
@@ -371,6 +399,7 @@ fn still_current(change: &FieldChange, now: &[ItemFields]) -> bool {
             .iter()
             .any(|n| &n.id == note_id && &n.content == old),
         FieldChange::Key { old_key_id, .. } => item.key_id == *old_key_id,
+        FieldChange::Title { old, .. } => item.title == old.trim(),
     }
 }
 
@@ -393,8 +422,13 @@ fn landed(change: &FieldChange, now: &[ItemFields]) -> bool {
             .iter()
             .any(|n| &n.id == note_id && &n.content == new),
         FieldChange::Key { new_key_id, .. } => item.key_id.as_deref() == Some(new_key_id.as_str()),
+        FieldChange::Title { new, .. } => item.title == new.trim(),
     }
 }
+
+/// Said when a title was sent, Planning Center answered, and the read-back still shows the old one.
+pub const KEPT_TITLE: &str =
+    "Planning Center kept the song's own name; change it in Planning Center's song.";
 
 impl OrderService {
     /// The plan's items with their description, notes and key now (a fresh read).
@@ -520,12 +554,30 @@ impl OrderService {
             .read_item_fields(&target.service_type_id, &target.plan_id)
             .await;
         let mut verified = true;
+        let mut refused_titles: Vec<usize> = Vec::new();
         for n in &sent {
             let ok = match &back {
                 Ok(read) => landed(&changes[*n], read),
                 Err(_) => false,
             };
             if !ok {
+                // A title Planning Center answered for but still shows as it was: it kept the song's own name. That is
+                // not a failure to confirm; it is "unchanged", and there is nothing to put back.
+                let refused = matches!(&changes[*n], FieldChange::Title { .. })
+                    && results[*n]
+                        .as_ref()
+                        .is_some_and(|r| r.status == FieldStatus::Written)
+                    && back
+                        .as_ref()
+                        .is_ok_and(|read| still_current(&changes[*n], read));
+                if refused {
+                    refused_titles.push(*n);
+                    if let Some(r) = results[*n].as_mut() {
+                        r.status = FieldStatus::Unchanged;
+                        r.message = KEPT_TITLE.into();
+                    }
+                    continue;
+                }
                 verified = false;
                 if let Some(r) = results[*n].as_mut() {
                     if r.status == FieldStatus::Written {
@@ -537,8 +589,11 @@ impl OrderService {
         }
         // The record keeps only what may have been written.
         if kept {
-            let written: Vec<FieldUndo> =
-                sent.iter().filter_map(|n| undo_of(&changes[*n])).collect();
+            let written: Vec<FieldUndo> = sent
+                .iter()
+                .filter(|n| !refused_titles.contains(n))
+                .filter_map(|n| undo_of(&changes[*n]))
+                .collect();
             let all = self.records.load();
             let rest: Vec<OrderRecord> = all.into_iter().filter(|r| r != &record).collect();
             let mut next = rest;
@@ -551,9 +606,10 @@ impl OrderService {
             }
             let _ = self.records.save(&next);
         }
-        let outcome = if sent.is_empty() {
+        let landed_count = sent.len() - refused_titles.len();
+        let outcome = if sent.is_empty() || (landed_count == 0 && verified && stopped.is_none()) {
             Outcome::Unchanged
-        } else if verified && stopped.is_none() {
+        } else if verified && stopped.is_none() && refused_titles.is_empty() {
             Outcome::Done
         } else {
             Outcome::Unconfirmed
@@ -740,6 +796,51 @@ impl OrderService {
                         }
                     }
                 }
+                FieldUndo::Title { old, new, .. } => {
+                    let held = item.title.as_str();
+                    if held == old.trim() {
+                        settled[n] = true;
+                        results.push(base(
+                            FieldStatus::Skipped,
+                            "The name already is what it was.",
+                            "title",
+                        ));
+                    } else if held != new.trim() {
+                        settled[n] = true;
+                        results.push(base(
+                            FieldStatus::Skipped,
+                            "Someone changed the name since, so it was left as it is.",
+                            "title",
+                        ));
+                    } else {
+                        match client
+                            .patch_plan_item(st, plan, &item.id, &ItemPatch::title(old), &|| {
+                                allowed()
+                            })
+                            .await
+                        {
+                            Ok(()) => {
+                                put_back.push((n, undo.clone()));
+                                results.push(base(
+                                    FieldStatus::Written,
+                                    "Put the name back.",
+                                    "title",
+                                ));
+                            }
+                            Err(error) => {
+                                stopped = Some(explain(&error));
+                                results.push(base(
+                                    FieldStatus::NotWritten,
+                                    &explain(&error),
+                                    "title",
+                                ));
+                                if !definite(&error) {
+                                    put_back.push((n, undo.clone()));
+                                }
+                            }
+                        }
+                    }
+                }
                 FieldUndo::Key {
                     old_key_id,
                     old_key_name,
@@ -821,6 +922,7 @@ impl OrderService {
                         .iter()
                         .any(|x| &x.id == note_id && &x.content == old),
                     (FieldUndo::Key { old_key_id, .. }, Some(i)) => i.key_id == *old_key_id,
+                    (FieldUndo::Title { old, .. }, Some(i)) => i.title == old.trim(),
                     _ => false,
                 },
                 Err(_) => false,
@@ -912,28 +1014,154 @@ async fn write_one(
             .update_item_note(st, plan, item_id, note_id, new, &ask)
             .await
             .map(|()| None),
+        FieldChange::Title { item_id, new, .. } => client
+            .patch_plan_item(st, plan, item_id, &ItemPatch::title(new), &ask)
+            .await
+            .map(|()| None),
     }
 }
 
-/// The item fields a PATCH may carry: the description or the key, one at a time. Nothing else.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The item fields a PATCH may carry: the description, the key or the title, one at a time. Nothing else.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ItemPatch {
     pub description: Option<String>,
     pub key_id: Option<String>,
+    pub title: Option<String>,
 }
 
 impl ItemPatch {
     pub fn description(text: &str) -> Self {
         Self {
             description: Some(text.to_string()),
-            key_id: None,
+            ..Self::default()
         }
     }
     pub fn key(id: &str) -> Self {
         Self {
-            description: None,
             key_id: Some(id.to_string()),
+            ..Self::default()
         }
+    }
+    pub fn title(text: &str) -> Self {
+        Self {
+            title: Some(text.to_string()),
+            ..Self::default()
+        }
+    }
+}
+
+// ---- a person's titles preview, confirm and restore -----------------------------------------------------------------
+
+/// One item whose title would change to Playback's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TitleRow {
+    pub item_id: String,
+    pub old: String,
+    pub new: String,
+}
+
+impl TitleRow {
+    pub fn change(&self) -> FieldChange {
+        FieldChange::Title {
+            item_id: self.item_id.clone(),
+            old: self.old.clone(),
+            new: self.new.clone(),
+        }
+    }
+}
+
+/// A person's titles preview held for confirming: one plan, the rows, the digest they were shown with; single use, five
+/// minutes; a new preview replaces the old.
+#[derive(Debug, Clone)]
+pub struct HeldTitles {
+    pub token: String,
+    pub target: Target,
+    pub plan_label: String,
+    /// What the caller asked for (the plan named), kept so confirm can check the same plan again.
+    pub request: Value,
+    pub rows: Vec<TitleRow>,
+    pub digest: String,
+    created: Instant,
+}
+
+impl OrderService {
+    pub fn hold_titles(
+        &self,
+        target: &Target,
+        plan_label: &str,
+        request: Value,
+        rows: Vec<TitleRow>,
+        digest: String,
+    ) -> String {
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        *crate::order::lk(&self.held_titles) = Some(HeldTitles {
+            token: token.clone(),
+            target: target.clone(),
+            plan_label: plan_label.to_string(),
+            request,
+            rows,
+            digest,
+            created: Instant::now(),
+        });
+        token
+    }
+
+    /// The plan a held titles preview is about (nothing is consumed).
+    pub fn held_titles_target(&self, token: &str) -> Option<Target> {
+        crate::order::lk(&self.held_titles)
+            .as_ref()
+            .filter(|h| h.token == token)
+            .map(|h| h.target.clone())
+    }
+
+    /// The held preview, once. A wrong, used or old token is refused.
+    pub fn take_titles(&self, token: &str) -> Result<HeldTitles, OrderError> {
+        let mut slot = crate::order::lk(&self.held_titles);
+        match slot.take() {
+            Some(h)
+                if h.token == token
+                    && h.created.elapsed()
+                        <= Duration::from_secs(crate::order::PREVIEW_SECONDS) =>
+            {
+                Ok(h)
+            }
+            _ => Err(OrderError::Value(
+                "Preview the names again before changing them.".into(),
+            )),
+        }
+    }
+
+    /// Does a person's titles change wait to be put back?
+    pub fn has_person_titles(&self) -> bool {
+        self.records
+            .load()
+            .iter()
+            .any(|r| r.proposal_id.is_none() && !r.fields.is_empty())
+    }
+
+    /// Put back every name a person's Update Services wrote and that still can be put back (newest first). An AI's
+    /// change is put back by its own step.
+    pub async fn restore_all_fields(
+        &self,
+        allowed: &WriteAllowed,
+    ) -> Result<Vec<FieldsDone>, OrderError> {
+        let mut records: Vec<OrderRecord> = self
+            .records
+            .load()
+            .into_iter()
+            .filter(|r| r.proposal_id.is_none() && !r.fields.is_empty())
+            .collect();
+        records.reverse();
+        if records.is_empty() {
+            return Err(OrderError::Value(
+                "There are no earlier names to put back.".into(),
+            ));
+        }
+        let mut done = Vec::new();
+        for record in records {
+            done.push(self.restore_item_fields(&record, allowed).await?);
+        }
+        Ok(done)
     }
 }
 
