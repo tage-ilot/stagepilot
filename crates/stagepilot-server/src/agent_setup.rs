@@ -754,6 +754,9 @@ impl SetupSteps for RuntimeSteps {
         run: &'a str,
     ) -> BoxFuture<'a, Result<StepOutcome, StepError>> {
         Box::pin(async move {
+            // A step may have written (a plan, a setting): what the AI's read tools remembered is old now. Forget it, so the
+            // AI's next read, and its check of its own work, sees the change instead of the old answer for up to 30 s.
+            let result: Result<StepOutcome, StepError> = async {
             let rt = &self.0;
             match tool {
                 SELECT_PLAN => {
@@ -895,6 +898,10 @@ impl SetupSteps for RuntimeSteps {
                 }
                 _ => err("That is not a setup step."),
             }
+            }
+            .await;
+            self.0.agent.reads.clear();
+            result
         })
     }
 

@@ -95,8 +95,12 @@ const CONNECTION_NAMES: [&str; 13] = [
 pub(crate) struct ReadCache(Mutex<HashMap<String, (Instant, Value)>>);
 
 impl ReadCache {
-    fn clear(&self) {
+    pub(crate) fn clear(&self) {
         self.0.lock().unwrap_or_else(|p| p.into_inner()).clear();
+    }
+
+    fn len(&self) -> usize {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).len()
     }
 
     fn get(&self, key: &str) -> Option<Value> {
@@ -1388,6 +1392,17 @@ async fn connections(rt: &Arc<Runtime>, args: ConnectionArgs, b: &mut Bounds) ->
         "note": "Credentials are only ever shown as set or not set."});
     clean(&mut answer, b);
     Ok(answer)
+}
+
+/// Put something into the read memory and count what it holds (tests: a write step must empty it).
+#[doc(hidden)]
+pub fn seed_agent_read_cache_for_test(rt: &Runtime, key: &str) {
+    rt.agent.reads.put(key.into(), json!({"remembered": true}));
+}
+
+#[doc(hidden)]
+pub fn agent_read_cache_len_for_test(rt: &Runtime) -> usize {
+    rt.agent.reads.len()
 }
 
 /// Forget what the read tools remembered (tests that change the fake between two calls).

@@ -220,6 +220,28 @@ async fn wait_for_plan(r: &Rig, want: &[&str]) {
 }
 
 #[tokio::test]
+async fn a_write_step_makes_the_read_tools_forget_what_they_remembered() {
+    // The read tools remember an answer for 30 s. An AI that reads the plan right after its own write must not get the old
+    // plan back (found on the rig: the reorder was done and the next read still showed the old order).
+    let r = the_rig().await;
+    stagepilot_server::seed_agent_read_cache_for_test(&r.runtime, "pco:details:x:y");
+    assert_eq!(
+        stagepilot_server::agent_read_cache_len_for_test(&r.runtime),
+        1
+    );
+    let done = r
+        .run(REORDER, r.args(json!({"match": "playback_order"})))
+        .await;
+    assert_eq!(view_status(&done, 0), "done", "{done}");
+    assert_eq!(
+        stagepilot_server::agent_read_cache_len_for_test(&r.runtime),
+        0,
+        "a write step must empty the read memory"
+    );
+    r.runtime.stop().await;
+}
+
+#[tokio::test]
 async fn restore_leaves_a_plan_a_person_changed_since_alone() {
     let r = the_rig().await;
     let done = r
