@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [2.48.0-rc.2] - 2026-12-18
+
 ### Added
 
 - **Change the song names in Services to match Playback from the Update Services window.** When a song in the plan is named differently than Playback names it (more than a capital letter, a mark or a "(Live)"), the **Update Services** window shows a second switch, **Also change the song names in Services to match Playback**, **off** unless you turn it on, with the list of every name from old to new. Only the songs Playback and Services already pair are changed, and only the name: never the song, its lengths, order or key. With it on, Update Services writes the order, then the names, then the times. If Planning Center keeps the song's own name, the window says so in words and nothing is claimed as done. The one **Restore Services** button also puts the old names back. Your AI can do the same with `update_planning_center_item_titles` and tells you which names it changed. Update Services also opens now when the song times are already in Planning Center or the scan has none, so the order and name switches stay reachable; with nothing to do it says **Nothing to update.**
