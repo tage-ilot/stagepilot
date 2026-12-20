@@ -902,7 +902,7 @@ async fn plan_key(rt: &Arc<Runtime>, a: &KeyArgs) -> Result<KeyPlan, String> {
             let Some(found) = arrangement
                 .keys
                 .iter()
-                .find(|k| k.name.as_deref().is_some_and(|name| same_key(name, key)))
+                .find(|k| k.is_plain() && k.label().is_some_and(|name| same_key(name, key)))
             else {
                 verdicts.push((
                     n,
@@ -911,7 +911,7 @@ async fn plan_key(rt: &Arc<Runtime>, a: &KeyArgs) -> Result<KeyPlan, String> {
                 ));
                 continue;
             };
-            let new_name = found.name.clone().unwrap_or_default();
+            let new_name = found.label().unwrap_or_default().to_string();
             if s.fields.key_id.as_deref() == Some(found.id.as_str()) {
                 verdicts.push((n, Verdict::Same, vec![format!("{title}: No change needed (key {new_name}).")]));
                 continue;

@@ -171,6 +171,30 @@ pub struct ArrangementKey {
     pub id: String,
     pub name: Option<String>,
     pub starting_key: Option<String>,
+    /// Set when the key changes part-way through (a modulation). Not shown to an AI.
+    #[serde(skip)]
+    pub ending_key: Option<String>,
+}
+
+impl ArrangementKey {
+    /// What the key is called: its name, or, when Planning Center gives it no name (it often does not), the key it starts in.
+    pub fn label(&self) -> Option<&str> {
+        [self.name.as_deref(), self.starting_key.as_deref()]
+            .into_iter()
+            .flatten()
+            .map(str::trim)
+            .find(|text| !text.is_empty())
+    }
+
+    /// True when the key stays in one key (no different ending key).
+    pub fn is_plain(&self) -> bool {
+        match (self.starting_key.as_deref(), self.ending_key.as_deref()) {
+            (_, None) => true,
+            (_, Some(end)) if end.trim().is_empty() => true,
+            (Some(start), Some(end)) => start.trim() == end.trim(),
+            (None, Some(_)) => false,
+        }
+    }
 }
 
 // ---- reading JSON:API values --------------------------------------------------------------------
@@ -458,6 +482,7 @@ pub(crate) fn parse_key(resource: &Value) -> Option<ArrangementKey> {
         id: id_of(resource)?,
         name: text(resource, "name"),
         starting_key: text(resource, "starting_key"),
+        ending_key: text(resource, "ending_key"),
     })
 }
 
@@ -502,6 +527,29 @@ pub fn parse_attachments(data: &[Value]) -> Vec<AttachmentInfo> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_key_with_no_name_is_called_by_the_key_it_starts_in_and_a_modulation_is_not_plain() {
+        // Real Planning Center keys often have no `name`: only `starting_key` (seen on the rig, 2026-12-19).
+        let plain = parse_key(&json!({"type":"Key","id":"1","attributes":{"name":null,"starting_key":"A","ending_key":null}})).unwrap();
+        assert_eq!(plain.label(), Some("A"));
+        assert!(plain.is_plain());
+        let same = parse_key(&json!({"type":"Key","id":"2","attributes":{"name":null,"starting_key":"A","ending_key":"A"}})).unwrap();
+        assert!(same.is_plain());
+        let up = parse_key(&json!({"type":"Key","id":"3","attributes":{"name":"","starting_key":"A","ending_key":"B"}})).unwrap();
+        assert_eq!(up.label(), Some("A"));
+        assert!(!up.is_plain());
+        let named = parse_key(
+            &json!({"type":"Key","id":"4","attributes":{"name":"Bb","starting_key":"B"}}),
+        )
+        .unwrap();
+        assert_eq!(named.label(), Some("Bb"));
+        // the serialised key an AI reads does not grow a field
+        assert!(serde_json::to_value(&plain)
+            .unwrap()
+            .get("ending_key")
+            .is_none());
+    }
 
     #[test]
     fn team_members_carry_only_name_status_position_and_team() {
