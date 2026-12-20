@@ -7,6 +7,7 @@ import time
 import unittest
 from unittest import mock
 
+sys.dont_write_bytecode = True      # never leave a __pycache__ inside the helper folder: it is a bundle of plain files
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "crates", "stagepilot-playback", "assets", "playback-helper"))
 import playback_library as pl  # noqa: E402
 
