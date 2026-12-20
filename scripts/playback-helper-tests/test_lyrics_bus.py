@@ -690,7 +690,7 @@ class WireTests(unittest.TestCase):
 
 class ModuleTests(unittest.TestCase):
     def test_the_version_was_raised_and_the_sums_name_this_file(self):
-        self.assertEqual(pl.__version__, "0.6.0")
+        self.assertEqual(pl.__version__, "0.6.1")
         sums = open(os.path.join(HERE, "..", "..", "crates", "stagepilot-playback", "assets", "playback-helper", "SHA256SUMS")).read()
         source = open(os.path.join(HERE, "..", "..", "crates", "stagepilot-playback", "assets", "playback-helper", "playback_library.py"), "rb").read()
         self.assertIn("%s  playback_library.py" % hashlib.sha256(source).hexdigest(), sums)
