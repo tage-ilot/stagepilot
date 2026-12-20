@@ -485,7 +485,7 @@ async fn pco_handler(State(pco): State<Pco>, request: AxumRequest) -> Response {
                     200,
                     page(
                         keys.iter()
-                            .map(|(kid, name)| json!({"type": "Key", "id": kid, "attributes": {"name": name, "starting_key": name}}))
+                            .map(|(kid, name)| json!({"type": "Key", "id": kid, "attributes": {"name": null, "starting_key": name}}))
                             .collect(),
                     ),
                 )
