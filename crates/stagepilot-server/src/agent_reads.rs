@@ -631,8 +631,8 @@ async fn pco_song(
 // ---- the Playback Library Link ----------------------------------------------------------------
 
 fn library_settings(rt: &Runtime) -> PlaybackLibrarySettings {
-    rt.settings_service
-        .with_persistent(|p| p.playback_library.clone())
+    // Empty saved address = the Playback address (as everywhere else), not "not set up".
+    crate::playback_library::effective_settings(rt)
 }
 
 const NOT_UNDERSTOOD: &str = "The Library Link answered in a way StagePilot does not understand.";

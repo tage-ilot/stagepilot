@@ -382,9 +382,8 @@ fn service_steps(rt: &Runtime) -> Vec<&'static str> {
 
 async fn list_capabilities(rt: &Runtime, b: &mut Bounds) -> Answer {
     let scope = b.scope;
-    let (library, lights_method) = rt
-        .settings_service
-        .with_persistent(|p| (p.playback_library.clone(), p.lights.method));
+    let library = crate::playback_library::effective_settings(rt);
+    let lights_method = rt.settings_service.with_persistent(|p| p.lights.method);
     let pp = rt.settings_service.effective_snapshot_propresenter();
     let pco = rt.pco.effective();
     let playback = rt.playback.connection();
@@ -970,9 +969,8 @@ struct LibraryPlan<'a> {
     playback_only: Vec<LibraryTrack<'a>>,
 }
 async fn get_playback_library_plan(rt: &Runtime, b: &mut Bounds) -> Answer {
-    let settings = rt
-        .settings_service
-        .with_persistent(|p| p.playback_library.clone());
+    // The saved address may be empty: StagePilot then uses the Playback address (the same rule as the dashboard).
+    let settings = crate::playback_library::effective_settings(rt);
     if !library_configured(&settings) {
         return absent(NO_LIBRARY);
     }
