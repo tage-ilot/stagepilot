@@ -1264,7 +1264,7 @@ async fn mcp_session(
     assert_eq!(result["protocolVersion"], VERSION.1);
     assert_eq!(
         result["serverInfo"],
-        json!({"name":"stagepilot", "version":env!("CARGO_PKG_VERSION")})
+        json!({"name":"stagepilot", "version":stagepilot_core::settings::APP_VERSION})
     );
     assert_eq!(
         result["capabilities"],
