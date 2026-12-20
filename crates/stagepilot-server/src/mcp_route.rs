@@ -190,7 +190,7 @@ async fn dispatch(
         _ => return (Err(INVALID_PARAMS), 400),
     };
     let result = match method {
-        "initialize" => mcp::initialize(&params, env!("CARGO_PKG_VERSION")),
+        "initialize" => mcp::initialize(&params, stagepilot_core::settings::APP_VERSION),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(mcp::tools(registry, caller.scope)),
         "resources/list" => Ok(mcp::resources()),
