@@ -859,6 +859,27 @@ async fn ag19a_arrangement_reads_refuse_hidden_records_and_out_of_plan_items() {
 }
 
 #[tokio::test]
+async fn the_library_reads_follow_the_playback_address_when_no_library_address_is_saved() {
+    // The usual set-up saves no Library Link address: StagePilot uses the Playback address. The AI's reads said "not set up"
+    // for that (found on the rig: get_playback_library_plan was refused while the dashboard and the Song order worked).
+    let rig = rig().await;
+    let mut next = rig.rt.settings_service.snapshot();
+    next.playback_library.address = String::new();
+    next.playback_api.host = Some("127.0.0.1".into());
+    rig.rt.settings_service.save(next).unwrap();
+    for tool in [
+        "get_playback_library_plan",
+        "list_playback_library_setlists",
+        "get_playback_library_access",
+    ] {
+        let answer = rig.ok(tool, json!({})).await;
+        // (the fake is not on the helper's port here, so "available" may be false: only "not set up" is the bug)
+        assert_ne!(answer["configured"], json!(false), "{tool}: {answer}");
+    }
+    rig.rt.stop().await;
+}
+
+#[tokio::test]
 async fn ag19a_plan_shows_recording_metadata_and_exact_id_pairing_reason() {
     let rig = rig().await;
     let answer = rig.ok("get_playback_library_plan", json!({})).await;
