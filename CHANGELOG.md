@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **Your AI can read the Playback library when you never typed a Library Link address.** Most setups leave that box empty, and StagePilot then uses the Playback address. The dashboard and the Song order already did; the AI's Playback library reads (the plan, the setlists and songs, the access check) and its list of what is connected said "Not set up" in that case. They now follow the same rule.
+- **Your AI can set an item's key to the key Playback plays.** Planning Center usually gives a key no name, only the key it starts in, and the key step looked for a name, so it said "no matching key" for songs that had one. It now finds the key by the key it starts in, and never takes a key that changes part-way for a plain one.
+- **The MCP connection reports StagePilot's version.** An AI app that asked saw "0.0.0".
+- **The Playback Library Link (0.6.1) closes connections that went quiet.** A Library Link that had been running for days could hold hundreds of dead connections until it ran out of files and stopped answering ("Too many open files"). It now closes a connection that sends nothing for a minute. Update it with the setup command on the Playback computer (StagePilot says when an update is ready).
+
 ## [2.48.0-rc.2] - 2026-12-18
 
 ### Added
