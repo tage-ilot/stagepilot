@@ -73,7 +73,7 @@ def proposals(cookie):
     restore_args = tools["propose_setup"]["input_schema"]["properties"]["steps"]["items"]["then"]["properties"]["args"]
     assert restore_args["required"] == ["plan_id", "expected_date"] and not restore_args["additionalProperties"]
     assert {"expected_title", "expected_service_type"} <= restore_args["properties"].keys()
-    assert {"propose_setup", "get_proposal", "list_proposals", "cancel_proposal", "find_propresenter_songs", "get_planning_center_lengths_status"} <= names and {"upload_media_chunk", "list_uploads", "delete_upload"} <= names and len(names) == 47
+    assert {"propose_setup", "get_proposal", "list_proposals", "cancel_proposal", "find_propresenter_songs", "get_planning_center_lengths_status"} <= names and {"upload_media_chunk", "list_uploads", "delete_upload"} <= names and len(names) == 48
     reader, _ = call("POST", f"{ADMIN}/tokens", 201, body={"name": "Reader", "scope": "read"}, cookie=cookie)
     call("POST", f"{AGENT}/tools/propose_setup", 403, auth=reader["secret"], body={"arguments": {}})
     call("DELETE", f"{ADMIN}/tokens/{reader['id']}", 204, cookie=cookie)
