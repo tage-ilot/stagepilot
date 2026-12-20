@@ -1,7 +1,7 @@
 import type { PlaybackLibraryController } from "../hooks/usePlaybackLibrary";
 import type { ProPresenterLinkController } from "../hooks/useProPresenterLink";
 import { endLightkeyHelperInstall, endPlaybackHelperInstall, endProPresenterHelperInstall, startLightkeyHelperInstall, startPlaybackHelperInstall, startProPresenterHelperInstall } from "../api";
-import type { HelperState, LightkeyStatus } from "../types";
+import type { HelperResources, HelperState, LightkeyStatus } from "../types";
 import { helperIsOutdated, helperUpdateLine, updatesItself } from "./lightkeyProject";
 import { PRESENTER_LINK_NAME } from "./proPresenterLinkState";
 import type { HelperBoxState, HelperSetupBoxProps } from "./sections";
@@ -14,6 +14,12 @@ import type { HelperBoxState, HelperSetupBoxProps } from "./sections";
 type BoxProps = Omit<HelperSetupBoxProps, "autoStart">;
 
 const PLAYBACK_STATE: Record<HelperState, HelperBoxState> = { ready: "ready", outdated: "outdated", needs_key: "needs_command", not_installed: "not_installed", unreachable: "not_answering" };
+
+/** The helper's own line about its open files and restarts ("Open files 40 of 4096, restarted by itself 1 time in 24 hours: open files 218/256"). Nothing for a helper that does not say. */
+function resourcesNote(resources: HelperResources | undefined) {
+  if (!resources?.summary) return null;
+  return <p className="mt-2 text-type-body-sm text-ink-muted" data-testid="helper-resources-line" role="status">{resources.summary}</p>;
+}
 
 /** The Lighting computer's Lightkey helper, from the Lightkey status. Quiet while it works (and while the link is Off: nothing to set up yet). */
 export function lightkeyBoxProps(status: LightkeyStatus): BoxProps {
@@ -31,6 +37,7 @@ export function lightkeyBoxProps(status: LightkeyStatus): BoxProps {
       <>
         {update && <p className="mt-2 text-type-body-sm text-ink-muted" data-testid="lightkey-update-line" role="status">{update}</p>}
         {manual && <p className="mt-2 text-type-body-sm text-warning-text" data-testid="lightkey-update-note" role="status">{manual}</p>}
+        {current && resourcesNote(status.helper?.resources)}
       </>
     ),
     endOnClose: true,
@@ -63,6 +70,7 @@ export function playbackBoxProps(library: PlaybackLibraryController, hasComputer
     quiet: state === "ready" || state === null || (state === "outdated" && updatesItself(update)),
     // StagePilot tried and could not, or the helper undid the update: say so in one sentence, then the command.
     lead: state === "outdated" && update?.mode === "manual" ? update.message : undefined,
+    quietNote: resourcesNote(helper?.resources),
     hasComputer,
     needComputer: "Choose the Playback computer above, then set up its Library Link.",
     tone: "playback",
@@ -93,6 +101,7 @@ export function proPresenterBoxProps(link: ProPresenterLinkController, hasComput
     state,
     quiet: state === "ready" || state === null || state === "checking" || state === "waiting" || (state === "outdated" && updatesItself(update)),
     lead: state === "outdated" && update?.mode === "manual" ? update.message : undefined,
+    quietNote: resourcesNote(link.status?.resources),
     hasComputer,
     needComputer: <>Save the Presentation connection above with the ProPresenter computer&apos;s address, then set up its {PRESENTER_LINK_NAME}.</>,
     controller: { start: () => startProPresenterHelperInstall(), end: () => endProPresenterHelperInstall(), watch: link.watch },

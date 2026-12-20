@@ -11,6 +11,7 @@ pub mod config;
 pub mod credential_guard;
 pub mod distribution;
 pub mod events;
+pub mod helper_resources;
 pub mod helper_update;
 pub mod import_direct;
 pub mod keychain_vault;

@@ -128,7 +128,7 @@ class KeyTests(Base):
         conn = http.client.HTTPConnection("127.0.0.1", self.rig.port, timeout=5)
         conn.request("GET", "/health")
         r = conn.getresponse()
-        self.assertEqual((r.status, json.loads(r.read())), (200, {"ok": True, "name": "propresenter-link", "version": ppl.__version__, "auth": "required"}))
+        self.assertEqual((r.status, json.loads(r.read())), (200, {"ok": True, "name": "propresenter-link", "version": ppl.__version__, "auth": "required", "restart": 1}))
         conn.close()
 
     def test_a_wrong_key_an_old_time_a_future_time_and_a_missing_signature_are_401(self):

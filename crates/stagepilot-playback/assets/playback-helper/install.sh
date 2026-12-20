@@ -399,6 +399,8 @@ cat > "$PLIST" <<EOF
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>10</integer>
   <key>ProcessType</key><string>Interactive</string>
+  <key>SoftResourceLimits</key><dict><key>NumberOfFiles</key><integer>4096</integer></dict>
+  <key>HardResourceLimits</key><dict><key>NumberOfFiles</key><integer>4096</integer></dict>
   <key>StandardErrorPath</key><string>$HOME/Library/Logs/playback-library.err</string>
   <key>StandardOutPath</key><string>$HOME/Library/Logs/playback-library.out</string>
 </dict></plist>

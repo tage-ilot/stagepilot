@@ -149,6 +149,8 @@ struct Seen {
     version: Option<String>,
     updater: bool,
     last_update_error: Option<String>,
+    restart: bool,
+    resources: Option<stagepilot_core::helper_resources::HelperResources>,
     info: HostInfo,
 }
 
@@ -165,11 +167,14 @@ impl Seen {
             import_blocker: health.import_blocker,
             folder_access: None,
         };
+        let answer = serde_json::json!({"restart": health.restart, "resources": health.resources});
         Self {
             auth: health.auth,
             version: health.version,
             updater: health.updater.is_some_and(|level| level >= 1),
             last_update_error: health.last_update_error,
+            restart: stagepilot_core::helper_resources::restart_supported(&answer),
+            resources: stagepilot_core::helper_resources::parse_resources(&answer),
             info,
         }
     }
@@ -180,6 +185,8 @@ impl Seen {
             version: Some(info.version.clone()),
             updater: false,
             last_update_error: None,
+            restart: false,
+            resources: None,
             info,
         }
     }
@@ -698,6 +705,8 @@ impl ProPresenterLink {
             updater: false,
             stale: false,
             last_update_error: None,
+            restart: false,
+            resources: None,
             update: None,
             companion: None,
             permission: None,
@@ -720,6 +729,8 @@ impl ProPresenterLink {
                     .any(|l| l == stagepilot_propresenter::link::PLAYBACK_LIBRARY);
                 status.updater = seen.updater;
                 status.last_update_error = seen.last_update_error.clone();
+                status.restart = seen.restart;
+                status.resources = seen.resources.clone();
                 status.version = seen.version.clone();
                 status.state = match mode {
                     LinkMode::Local if seen.info.data_folder_exists => LinkState::Ready,
@@ -979,5 +990,34 @@ mod tests {
     fn waits_at_start_are_two_five_fifteen_then_thirty_seconds() {
         let waits: Vec<u64> = (1..=6).map(|n| start_wait(n).as_secs()).collect();
         assert_eq!(waits, [2, 5, 15, 30, 30, 30]);
+    }
+
+    #[test]
+    fn the_resources_of_helper_0_1_8_are_read_and_an_older_helper_has_none() {
+        let health: Health = serde_json::from_value(serde_json::json!({
+            "ok": true, "version": "0.1.8", "auth": "key", "updater": 1, "restart": 1, "key": "CANARY-key-0123456789",
+            "resources": {"open_files": 30, "file_limit": 4096, "restarts_24h": 2,
+                          "last_restart": {"at": "2026-12-19T10:00:00Z", "reason": "open files 218/256"}, "path": "/Users/x/CANARY-key-0123456789"}}))
+        .unwrap();
+        let seen = Seen::from_health(health);
+        assert!(seen.restart);
+        let resources = seen.resources.unwrap();
+        assert_eq!(
+            resources.summary,
+            "Open files 30 of 4096, restarted by itself 2 times in 24 hours: open files 218/256"
+        );
+        assert!(!serde_json::to_string(&resources)
+            .unwrap()
+            .contains("CANARY"));
+        let old: Health = serde_json::from_value(
+            serde_json::json!({"ok": true, "version": "0.1.7", "auth": "key", "updater": 1}),
+        )
+        .unwrap();
+        let seen = Seen::from_health(old);
+        assert!(!seen.restart && seen.resources.is_none());
+        let odd: Health =
+            serde_json::from_value(serde_json::json!({"restart": "x", "resources": 5})).unwrap();
+        let seen = Seen::from_health(odd);
+        assert!(!seen.restart && seen.resources.is_none());
     }
 }

@@ -2,6 +2,7 @@
 import type { AccessReport } from "./AccessReport";
 import type { CompanionStatus } from "./CompanionStatus";
 import type { FolderAccess } from "./FolderAccess";
+import type { HelperResources } from "./HelperResources";
 import type { HelperUpdateStatus } from "./HelperUpdateStatus";
 import type { LinkMode } from "./LinkMode";
 import type { LinkState } from "./LinkState";
@@ -63,6 +64,14 @@ updater: boolean,
  * The answer shown is the last good one: the computer did not answer just now.
  */
 stale: boolean, last_update_error?: string, 
+/**
+ * `"restart": 1` from helper 0.6.2 / 0.1.8: it answers a signed `POST /restart`. Left out on an older helper (which answers 404).
+ */
+restart?: boolean, 
+/**
+ * What the helper says about its open files and restarts (counts and words; left out on an older helper).
+ */
+resources?: HelperResources, 
 /**
  * What StagePilot is doing about an older helper (left out when there is nothing to say).
  */

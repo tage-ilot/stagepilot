@@ -37,7 +37,7 @@ import urllib.parse
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-__version__ = "0.6.1"
+__version__ = "0.6.2"
 
 HOME = os.path.expanduser("~")
 APP_DIR = os.path.dirname(os.path.abspath(__file__))     # where the installer put this file; an update replaces the files here
@@ -362,6 +362,416 @@ def peer_is_private(address):
         ip = ip.ipv4_mapped
     return any(ip.version == net.version and ip in net for net in _PRIVATE_NETWORKS)
 # ===== END helper-update core =====
+
+
+# ===== BEGIN helper-resources core =====
+# This block is the same, byte for byte, in the Playback helper (playback_library.py), the ProPresenter helper
+# (propresenter_link.py) and the Lightkey helper (lightkey_api.py); StagePilot's tests keep the three copies equal.
+# It keeps the helper from running out of open files (the rig's Library Link held 242 idle connections and then failed
+# every request with "Too many open files"): more room at start, a cap on open connections that closes the oldest idle
+# ones first, a watchdog that cleans at 60 % of the limit and restarts the helper (exit 0, the service manager starts it
+# again) at 85 %, and the restart that StagePilot can ask for (POST /restart). Counts and words only: it never reports a
+# path, a key or an address.
+import errno
+import socket
+try:
+    import resource
+except ImportError:                                 # not macOS or Linux: there is no limit to raise and none to watch
+    resource = None
+
+FILE_LIMIT_STEPS = (10240, 4096, 2048)     # the open-file limit asked for at start; macOS refuses the larger ones on some systems
+MAX_CONNECTIONS = 200                      # above this many open connections the oldest idle ones are closed
+CLEAN_AT = 0.60                            # the watchdog closes idle connections (older than CLEAN_MIN_AGE_S) above this share of the limit
+CLEAN_MIN_AGE_S = 10.0
+RESTART_AT = 0.85                          # ... and restarts the helper if it is still above this share afterwards
+WATCHDOG_EVERY_S = 30.0
+RESTART_GRACE_S = 5.0                      # in-flight requests get this long before the process exits
+RESTART_MAX_PER_HOUR = 3                   # self-restarts by the watchdog; beyond this the helper stays up and says so
+RESTART_GAP_S = 30.0                       # POST /restart answers 429 when a restart was accepted this recently
+RESTART_LEVEL = 1                          # what /health reports as "restart": this helper answers POST /restart, protocol 1
+RESTART_STATE_NAME = "restart-state.json"  # next to config.json: why the last restart happened
+
+
+def _unlimited(res, value):
+    return value is None or value < 0 or value == getattr(res, "RLIM_INFINITY", -1)
+
+
+def raise_file_limit(res=None):
+    """Raise the soft open-file limit to min(hard limit, 10240); when the system refuses, step down 4096, then 2048 and keep what
+    worked. Returns (old, new), or None when the limit cannot be read. Never raises: a helper always starts."""
+    res = res if res is not None else resource
+    if res is None:
+        return None
+    try:
+        soft, hard = res.getrlimit(res.RLIMIT_NOFILE)
+    except (AttributeError, ValueError, OSError):
+        return None
+    new = soft
+    for step in FILE_LIMIT_STEPS:
+        want = step if _unlimited(res, hard) else min(step, hard)
+        if _unlimited(res, soft) or want <= soft:   # there is already as much room as this step would give
+            break
+        try:
+            res.setrlimit(res.RLIMIT_NOFILE, (want, hard))
+        except (ValueError, OSError):
+            continue
+        new = want
+        break
+    return soft, new
+
+
+def file_limit(res=None):
+    """The soft limit on open files, or None when it is unknown or unlimited."""
+    res = res if res is not None else resource
+    if res is None:
+        return None
+    try:
+        soft = res.getrlimit(res.RLIMIT_NOFILE)[0]
+    except (AttributeError, ValueError, OSError):
+        return None
+    return None if _unlimited(res, soft) else soft
+
+
+def count_open_files():
+    """How many files this process has open now (or None): the entries of /dev/fd, which macOS and Linux both have."""
+    for folder in ("/dev/fd", "/proc/self/fd"):
+        try:
+            return max(0, len(os.listdir(folder)) - 1)      # the listing itself holds one descriptor
+        except OSError:
+            continue
+    return None
+
+
+class ConnectionGuard(object):
+    """The open connections of one server: each is idle (nothing being handled) or busy (a request is being handled). Closing is
+    done with shutdown(), which wakes the thread that waits on the socket; that thread then closes the file itself."""
+
+    def __init__(self, clock=time.monotonic):
+        self.clock = clock
+        self.lock = threading.Lock()
+        self.items = {}                          # socket -> [opened, idle since, busy, closing]
+
+    def opened(self, sock):
+        now = self.clock()
+        with self.lock:
+            self.items[sock] = [now, now, False, False]
+
+    def closed(self, sock):
+        with self.lock:
+            self.items.pop(sock, None)
+
+    def set_busy(self, sock, busy):
+        with self.lock:
+            item = self.items.get(sock)
+            if item is not None:
+                item[2] = bool(busy)
+                if not busy:
+                    item[1] = self.clock()
+
+    def count(self):
+        with self.lock:
+            return len(self.items)
+
+    def busy_count(self):
+        with self.lock:
+            return sum(1 for item in self.items.values() if item[2])
+
+    def _close(self, sock, item):
+        item[3] = True
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+    def close_idle(self, min_age=0.0, keep=None):
+        """Close every idle connection that has been idle for at least min_age seconds, oldest first. Never a busy one.
+        Returns how many."""
+        now = self.clock()
+        with self.lock:
+            found = sorted((item[1], id(sock), sock, item) for sock, item in self.items.items()
+                           if not item[2] and not item[3] and sock is not keep and now - item[1] >= min_age)
+            for _, _, sock, item in found:
+                self._close(sock, item)
+            return len(found)
+
+    def trim(self, cap, keep=None):
+        """Above `cap` connections, close the oldest idle ones until the count is back under it. Never a busy one, never `keep`
+        (the connection that was just accepted). Returns how many."""
+        with self.lock:
+            live = sum(1 for item in self.items.values() if not item[3])
+            if live <= cap:
+                return 0
+            found = sorted((item[1], id(sock), sock, item) for sock, item in self.items.items()
+                           if not item[2] and not item[3] and sock is not keep)
+            closed = 0
+            for _, _, sock, item in found:
+                if live - closed <= cap:
+                    break
+                self._close(sock, item)
+                closed += 1
+            return closed
+
+
+class GuardedServerMixin(object):
+    """Put in front of ThreadingHTTPServer: counts the open connections, keeps them under the cap, and gives way when the
+    process is out of files."""
+    max_connections = MAX_CONNECTIONS
+    request_queue_size = 128                 # clients waiting to be accepted cost the kernel a queue entry, not an open file here
+    guard = None
+    _emfile_logged = 0.0
+
+    def __init__(self, *args, **kwargs):
+        self.guard = ConnectionGuard()
+        super(GuardedServerMixin, self).__init__(*args, **kwargs)
+
+    def connection_cap(self):
+        cap = self.max_connections
+        limit = file_limit()
+        if limit:                                    # a small limit leaves room for the files the helper itself needs
+            cap = min(cap, max(4, int(limit * 0.5)))
+        return cap
+
+    def process_request(self, request, client_address):
+        self.guard.opened(request)
+        try:
+            self.guard.trim(self.connection_cap(), keep=request)
+        except Exception:
+            log.exception("connection cap")
+        super(GuardedServerMixin, self).process_request(request, client_address)
+
+    def close_request(self, request):
+        self.guard.closed(request)
+        super(GuardedServerMixin, self).close_request(request)
+
+    def get_request(self):
+        try:
+            return super(GuardedServerMixin, self).get_request()
+        except OSError as e:
+            if e.errno in (errno.EMFILE, errno.ENFILE):
+                # Out of files: every idle connection gives way to the one that is waiting to be accepted.
+                closed = self.guard.close_idle()
+                now = time.monotonic()
+                if now - self._emfile_logged > 10.0:
+                    self._emfile_logged = now
+                    log.warning("out of open files: closed %d idle connection(s)", closed)
+                time.sleep(0.05)
+            raise
+
+    def drain(self, timeout=RESTART_GRACE_S):
+        """After serve_forever returned: wait up to `timeout` seconds for the requests being handled to finish."""
+        end = time.monotonic() + timeout
+        while self.guard.busy_count() and time.monotonic() < end:
+            time.sleep(0.05)
+
+
+class TrackedHandlerMixin(object):
+    """Put in front of BaseHTTPRequestHandler: the connection is busy from the moment a request line has arrived until the
+    request has been answered, idle while it waits for the next one."""
+
+    def parse_request(self):
+        ok = super(TrackedHandlerMixin, self).parse_request()
+        guard = getattr(self.server, "guard", None)
+        if guard is not None:
+            guard.set_busy(self.request, True)
+        return ok
+
+    def handle_one_request(self):
+        try:
+            super(TrackedHandlerMixin, self).handle_one_request()
+        finally:
+            guard = getattr(self.server, "guard", None)
+            if guard is not None:
+                guard.set_busy(self.request, False)
+
+
+def _plain(text, limit=120):
+    return "".join(ch for ch in str(text) if " " <= ch <= "~")[:limit]
+
+
+def _iso(epoch):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch))
+
+
+class Resources(object):
+    """What the helper knows about its own open files and restarts: the state file, the restart itself, the guard against a
+    restart loop, and the answer /health gives."""
+
+    def __init__(self, clock=time.time, monotonic=time.monotonic):
+        self.clock, self.monotonic = clock, monotonic
+        self.started = monotonic()
+        self.lock = threading.RLock()
+        self.path = None
+        self.last = None                        # {"at": epoch, "reason": text} of the most recent restart
+        self.recent = []                        # [{"at", "reason", "auto"}] of the last 24 hours
+        self.accepted_at = None                 # when a restart was last accepted by this process (monotonic)
+        self.held = False                       # the watchdog wants a restart but the hourly guard says no
+        self.stopping = False
+        self.server = None
+        self.exit = os._exit                    # the last resort when the process does not end by itself
+
+    def configure(self, config_path):
+        """Keep the state next to the config file, and read back what an earlier run wrote."""
+        self.path = os.path.join(os.path.dirname(os.path.abspath(config_path)), RESTART_STATE_NAME)
+        self.load()
+
+    def load(self):
+        self.last, self.recent = None, []
+        try:
+            with open(self.path, "r") as f:
+                data = json.load(f)
+        except (OSError, ValueError, TypeError):
+            return
+        if not isinstance(data, dict):
+            return
+
+        def entry(value):
+            if isinstance(value, dict) and isinstance(value.get("at"), (int, float)) and not isinstance(value.get("at"), bool):
+                return {"at": float(value["at"]), "reason": _plain(value.get("reason", "")), "auto": value.get("auto") is True}
+            return None
+        self.last = entry(data.get("last"))
+        self.recent = [e for e in (entry(v) for v in (data.get("recent") if isinstance(data.get("recent"), list) else [])[-20:]) if e]
+
+    def _save(self):
+        if not self.path:
+            return
+        data = json.dumps({"last": self.last, "recent": self.recent}).encode("utf-8")
+        tmp = self.path + ".tmp"
+        try:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, self.path)
+        except OSError:
+            log.exception("restart state could not be written")
+
+    def restarts_24h(self):
+        now = self.clock()
+        return sum(1 for e in self.recent if e["auto"] and now - e["at"] < 86400)
+
+    def auto_allowed(self):
+        """False once the watchdog has restarted the helper RESTART_MAX_PER_HOUR times in the last hour."""
+        now = self.clock()
+        return sum(1 for e in self.recent if e["auto"] and now - e["at"] < 3600) < RESTART_MAX_PER_HOUR
+
+    def gap_left(self):
+        """Seconds until a restart may be accepted again (0 when one may be accepted now)."""
+        left = 0.0
+        if self.accepted_at is not None:
+            left = RESTART_GAP_S - (self.monotonic() - self.accepted_at)
+        if self.last is not None:                # a restart of the process before this one counts too
+            left = max(left, RESTART_GAP_S - (self.clock() - self.last["at"]))
+        return max(0.0, left)
+
+    def restart(self, reason, auto, delay=0.0):
+        """Write down why, then stop serving after `delay` seconds: serve_forever returns, in-flight requests get RESTART_GRACE_S,
+        the process exits 0 and the service manager (launchd KeepAlive) starts it again."""
+        reason = _plain(reason)
+        with self.lock:
+            now = self.clock()
+            self.stopping = True
+            self.accepted_at = self.monotonic()
+            self.last = {"at": now, "reason": reason, "auto": bool(auto)}
+            self.recent = [e for e in self.recent if now - e["at"] < 86400][-19:] + [dict(self.last)]
+            self._save()
+        log.warning("restarting (%s)", reason)
+        timer = threading.Timer(delay, self._stop)
+        timer.daemon = True
+        timer.start()
+
+    def _stop(self):
+        guard = threading.Timer(RESTART_GRACE_S + 5.0, lambda: self.exit(0))     # if the process does not end by itself
+        guard.daemon = True
+        guard.start()
+        if self.server is not None:
+            self.server.shutdown()
+
+    def manual_restart(self, busy):
+        """POST /restart, after the caller was checked. `busy` is None or the words for what must not be cut in the middle.
+        Returns (status, answer, headers)."""
+        with self.lock:
+            left = self.gap_left()
+            if left > 0:
+                wait = int(left) + 1
+                return 429, {"error": "too_soon", "message": "A restart was accepted a moment ago.", "retry_after_s": wait}, {"Retry-After": str(wait)}
+            if busy:
+                return 409, {"error": "busy", "message": busy}, {}
+            self.restart("restart requested", False, delay=0.5)
+        return 202, {"restarting": True}, {"Connection": "close"}
+
+    def health(self, count_files=count_open_files, limit=file_limit):
+        """The part of the signed /health answer about open files and restarts. Counts and words, nothing else."""
+        guard = getattr(self.server, "guard", None)
+        last = None
+        if self.last is not None:
+            last = {"at": _iso(self.last["at"]), "reason": self.last["reason"]}
+        resources = {"open_files": count_files(), "file_limit": limit(), "connections": guard.count() if guard is not None else 0,
+                     "uptime_s": int(self.monotonic() - self.started), "restarts_24h": self.restarts_24h(), "last_restart": last}
+        if self.held:
+            resources["restart_held"] = True
+        return {"restart": RESTART_LEVEL, "resources": resources}
+
+
+class Watchdog(threading.Thread):
+    """Every WATCHDOG_EVERY_S seconds: above 60 % of the open-file limit close the idle connections older than 10 s; if the count is
+    still above 85 % afterwards, restart (at most RESTART_MAX_PER_HOUR times an hour)."""
+
+    def __init__(self, resources, count_files=count_open_files, limit=file_limit, every=None, settle=0.5, sleep=time.sleep):
+        threading.Thread.__init__(self, name="open-files-watchdog")
+        self.daemon = True
+        self.res, self.count_files, self.limit, self.settle, self.sleep = resources, count_files, limit, settle, sleep
+        self.every = WATCHDOG_EVERY_S if every is None else every
+        self.halt = threading.Event()
+
+    def run(self):
+        while not self.halt.wait(self.every):
+            try:
+                self.tick()
+            except Exception:
+                log.exception("open-files watchdog")
+
+    def tick(self):
+        """One look. Returns what it did: unknown, ok, cleaned, restart, held or stopping."""
+        res = self.res
+        if res.stopping:
+            return "stopping"
+        n, limit = self.count_files(), self.limit()
+        if n is None or not limit:
+            return "unknown"
+        if n <= CLEAN_AT * limit:
+            res.held = False
+            return "ok"
+        guard = getattr(res.server, "guard", None)
+        closed = guard.close_idle(CLEAN_MIN_AGE_S) if guard is not None else 0
+        if closed:
+            log.warning("open files %d/%d: closed %d idle connection(s)", n, limit, closed)
+            self.sleep(self.settle)                  # the closed connections give their files back as their threads wake
+            again = self.count_files()
+            n = again if again is not None else n
+        if n <= RESTART_AT * limit:
+            res.held = False
+            return "cleaned"
+        if not res.auto_allowed():
+            if not res.held:
+                log.error("open files %d/%d but the helper already restarted %d times this hour: staying up", n, limit, RESTART_MAX_PER_HOUR)
+            res.held = True
+            return "held"
+        res.held = False
+        res.restart("open files %d/%d" % (n, limit), True)
+        return "restart"
+
+
+RES = Resources()
+
+
+def start_resources(server, config_path):
+    """At start, once the server exists: read back why the last run restarted, and start the watchdog."""
+    RES.configure(config_path)
+    RES.server = server
+    Watchdog(RES).start()
+# ===== END helper-resources core =====
 
 
 def update_health():
@@ -1942,8 +2352,21 @@ def _allowed_ips():
     return ips
 
 
-class Handler(BaseHTTPRequestHandler):
+IDLE_TIMEOUT_S = 60.0  # an idle (kept-alive) connection is closed after this (0.6.2); only a wait on the socket is cut, never a running request
+
+
+def restart_blocker():
+    """None, or the words for what POST /restart must not cut in the middle."""
+    if REC.status().get("recording"):
+        return "A take is being recorded. Try again when it is saved."
+    if UPDATE_LOCK.locked():
+        return "An update is being installed."
+    return None
+
+
+class Handler(TrackedHandlerMixin, BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    timeout = IDLE_TIMEOUT_S
 
     def log_message(self, *a):
         pass
@@ -2052,9 +2475,30 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"updating": True, "from": __version__, "to": version}, 200, close)
         schedule_restart(self.server)
 
+    def _restart(self):
+        """POST /restart (empty body): stop this helper so the service manager (launchd, KeepAlive) starts it again, as after an update.
+        This helper has no key (see _update), so the gate is the one /update has: only the local network may ask, on an interface the
+        helper answers on. 202 and exit 0 about half a second later; 409 while a take is being recorded; 429 within 30 s of another."""
+        self.close_connection = True
+        close = {"Connection": "close"}
+        if not peer_is_private(self.client_address[0]):
+            return self._json({"error": "a restart is accepted from the local network only"}, 403, close)
+        if self.connection.getsockname()[0] not in _allowed_ips():
+            return self._json({"error": "not available on this interface"}, 403, close)
+        try:
+            length = int(self.headers.get("Content-Length") or "0")
+        except ValueError:
+            return self._json({"error": "bad Content-Length"}, 400, close)
+        if length != 0:
+            return self._json({"error": "this request carries no data"}, 413, close)
+        status, answer, headers = RES.manual_restart(restart_blocker())
+        self._json(answer, status, dict(headers, Connection="close"))
+
     def do_POST(self):
         if self.path.partition("?")[0] == "/update":
             return self._update()
+        if self.path.partition("?")[0] == "/restart":
+            return self._restart()
         if self.connection.getsockname()[0] not in _allowed_ips():
             return self._json({"error": "not available on this interface"}, 403)
         path = self.path.partition("?")[0]
@@ -2126,13 +2570,14 @@ class Handler(BaseHTTPRequestHandler):
                 body["reads"] = S.get("reads", 0)
             body["version"] = __version__
             body.update(update_health())
+            body.update(RES.health())
             body["fixture_map"] = WATCH.fixture_map()
             body["watch"] = WATCH.report()
             return self._json(body)
         self._json({"error": "not found"}, 404)
 
 
-class Server(ThreadingHTTPServer):
+class Server(GuardedServerMixin, ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
@@ -2218,6 +2663,9 @@ def run():
     setup_logging()
     log.info("lightkey-api %s starting; config=%s", __version__,
              json.dumps({k: v for k, v in CFG.items() if k != "log_file"}))
+    change = raise_file_limit()
+    if change:
+        log.info("open-file limit %d -> %d", *change)
     if finish_interrupted_update(APP_DIR):
         log.warning("an update was interrupted; it has been completed")
     S["online"] = lightkey_running()
@@ -2234,9 +2682,11 @@ def run():
     if CFG["relay"]:
         RELAY.start()
     server = Server((CFG["bind"], CFG["port"]), Handler)
+    start_resources(server, os.environ.get("LIGHTKEY_API_CONFIG", DEFAULT_CONFIG_PATH))
     try:
         server.serve_forever()
     finally:
+        server.drain(RESTART_GRACE_S)
         server.server_close()
 
 
