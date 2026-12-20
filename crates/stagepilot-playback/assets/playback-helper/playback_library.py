@@ -12,7 +12,7 @@ permission that needs, as a real "Allow" window; 0.5.2: without that permission 
 the script into its timeout; 0.5.3: it walks Playback's window through the accessibility API itself (seconds, not minutes) and reads
 the permission afresh every time, so a grant shows without restarting it; see docs/api.md. 0.6.0: POST /lyrics-bus sets one song's Lyrics Bus
 template (Edit, the song's card, MIDI Out, Lyrics Bus, the template, Update) through Playback's own screen, only while the Mac is idle and
-Playback is stopped, and reads the cue events back from the database; it never writes Playback's data; see docs/playback-api.md.)
+Playback is stopped, and reads the cue events back from the database; it never writes Playback's data; see docs/playback-api.md. 0.6.1: a connection that sends nothing for 60 s is closed, so a client that went away without closing cannot hold a thread and a file for ever; on the rig 242 such connections had used up the 256 files the helper may open and every request failed with "Too many open files".)
 
 With a key in config.json (0.3.0), every request except the bare /health must be signed with it (docs/api.md, "Key"); any network
 path then works. Without a key it behaves as 0.2.0.
@@ -50,7 +50,7 @@ import urllib.parse
 import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-__version__ = "0.6.0"
+__version__ = "0.6.1"
 
 HOME = os.path.expanduser("~")
 BUNDLE_ID = "com.multitracks.custommixplayer"
@@ -3330,8 +3330,12 @@ INDEX = {
         "POST /update": "install a new version of this script that the StagePilot project signed (docs/api.md, \"Updates\")"}}
 
 
+IDLE_TIMEOUT_S = 60.0  # an idle (kept-alive) connection is closed after this; see 0.6.1 above
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    timeout = IDLE_TIMEOUT_S
 
     def log_message(self, *a):
         pass
