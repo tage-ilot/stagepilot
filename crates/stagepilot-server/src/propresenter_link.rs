@@ -577,6 +577,17 @@ impl ProPresenterLink {
             .await
     }
 
+    /// `POST /restart` to a helper that answers it (an address the caller has checked, signed with the key).
+    pub(crate) async fn post_restart(
+        &self,
+        url: &str,
+        host: &str,
+    ) -> Result<(u16, Value), LinkError> {
+        HelperHost::new(url, self.keys.clone())
+            .post_restart_at(url, host)
+            .await
+    }
+
     async fn look(&self, choice: &Choice) -> Result<Seen, LinkError> {
         match choice {
             Choice::NoHost => Err(LinkError::BadPath(NO_COMPUTER.to_string())),

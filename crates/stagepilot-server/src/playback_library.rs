@@ -91,6 +91,7 @@ pub const KEEP_GOOD: Duration = Duration::from_secs(60);
 const HEALTH_CAP: usize = 16 * 1024;
 /// One update request: the whole bundle (a few hundred KB at most) goes to the helper, which checks it before it answers.
 const UPDATE_TIMEOUT: Duration = Duration::from_secs(20);
+const RESTART_TIMEOUT: Duration = Duration::from_secs(10);
 /// One ask for the macOS window: the helper answers at once (the window waits for the person in macOS, not here).
 const PERMISSION_TIMEOUT: Duration = Duration::from_secs(8);
 /// `POST /lyrics-bus` answers when the run on Playback's screen is over: at most 60 s of screen and 30 s for the cue events to be read back.
@@ -903,16 +904,39 @@ impl PlaybackLibrary {
         host: &str,
         body: Vec<u8>,
     ) -> Result<(u16, Value), Failure> {
+        self.post_signed("/update", connect_base, host, body, UPDATE_TIMEOUT)
+            .await
+    }
+
+    /// `POST /restart` (helper 0.6.2 and newer): an empty body, signed like `POST /update`, to an address the caller has checked is on the
+    /// local network. The helper answers 202 and stops about half a second later so launchd starts it again.
+    pub(crate) async fn post_restart(
+        &self,
+        connect_base: &str,
+        host: &str,
+    ) -> Result<(u16, Value), Failure> {
+        self.post_signed("/restart", connect_base, host, Vec::new(), RESTART_TIMEOUT)
+            .await
+    }
+
+    async fn post_signed(
+        &self,
+        path: &str,
+        connect_base: &str,
+        host: &str,
+        body: Vec<u8>,
+        timeout: Duration,
+    ) -> Result<(u16, Value), Failure> {
         let key = self.key().ok_or(Failure::NoAnswer)?;
         let time = self.wall_seconds();
         let mut response = self
             .http
-            .post(format!("{connect_base}/update"))
+            .post(format!("{connect_base}{path}"))
             .header(header::HOST, host)
             .header(header::CONTENT_TYPE, "application/json")
             .header("X-PBL-Time", time.to_string())
-            .header("X-PBL-Sig", sign_post(&key, "/update", time, &body))
-            .timeout(UPDATE_TIMEOUT)
+            .header("X-PBL-Sig", sign_post(&key, path, time, &body))
+            .timeout(timeout)
             .body(body)
             .send()
             .await

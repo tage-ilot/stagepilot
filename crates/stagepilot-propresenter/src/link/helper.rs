@@ -434,6 +434,33 @@ impl HelperHost {
             serde_json::from_slice(&reply.body).unwrap_or(Value::Null),
         ))
     }
+
+    /// `POST /restart` (helper 0.1.8 and newer): an empty body, signed with the key (its hash is part of the signature), to an address
+    /// the caller has checked is on the local network. Without a usable key nothing is sent.
+    pub async fn post_restart_at(&self, url: &str, host: &str) -> Result<(u16, Value), LinkError> {
+        if self.key().is_none() {
+            return Err(LinkError::NoAnswer);
+        }
+        let target = Target {
+            url: url.to_string(),
+            host: host.to_string(),
+        };
+        let reply = self
+            .request(
+                &target,
+                reqwest::Method::POST,
+                "/restart",
+                Some(Vec::new()),
+                &[("content-type", "application/json".to_string())],
+                Duration::from_secs(10),
+                SMALL_CAP,
+            )
+            .await?;
+        Ok((
+            reply.status,
+            serde_json::from_slice(&reply.body).unwrap_or(Value::Null),
+        ))
+    }
 }
 
 fn health_to_info(health: Health) -> Result<HostInfo, LinkError> {

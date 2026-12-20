@@ -1,3 +1,4 @@
+import { HelperLinkActions } from "./HelperLinkActions";
 import type { PlaybackLibraryController } from "../hooks/usePlaybackLibrary";
 import type { ProPresenterLinkController } from "../hooks/useProPresenterLink";
 import { endLightkeyHelperInstall, endPlaybackHelperInstall, endProPresenterHelperInstall, startLightkeyHelperInstall, startPlaybackHelperInstall, startProPresenterHelperInstall } from "../api";
@@ -21,6 +22,14 @@ function resourcesNote(resources: HelperResources | undefined) {
   return <p className="mt-2 text-type-body-sm text-ink-muted" data-testid="helper-resources-line" role="status">{resources.summary}</p>;
 }
 
+/** Restart and Try the update again, for a helper that answers: drawn only when each applies (the helper says it can restart; the update is manual, it can update itself). */
+function linkActions(link: "library_link" | "propresenter_link" | "lightkey_helper", name: string, tone: "playback" | "lighting" | "presentation" | undefined, answers: boolean, restart: boolean | undefined, update: { mode: string } | undefined, updater: boolean | undefined) {
+  const canRestart = answers && restart === true;
+  const canRetryUpdate = answers && update?.mode === "manual" && updater === true;
+  if (!canRestart && !canRetryUpdate) return undefined;
+  return <HelperLinkActions canRestart={canRestart} canRetryUpdate={canRetryUpdate} link={link} name={name} tone={tone} />;
+}
+
 /** The Lighting computer's Lightkey helper, from the Lightkey status. Quiet while it works (and while the link is Off: nothing to set up yet). */
 export function lightkeyBoxProps(status: LightkeyStatus): BoxProps {
   const connected = status.link === "connected";
@@ -32,6 +41,7 @@ export function lightkeyBoxProps(status: LightkeyStatus): BoxProps {
   return {
     state: connected ? (outdated ? "outdated" : "ready") : "not_installed",
     answered: connected,
+    actions: linkActions("lightkey_helper", "Lightkey helper", "lighting", connected, status.helper?.restart, status.helper?.update, status.helper?.updater),
     quiet: current || status.link === "off",
     quietNote: (
       <>
@@ -67,6 +77,7 @@ export function playbackBoxProps(library: PlaybackLibraryController, hasComputer
   const update = helper?.update;
   return {
     state,
+    actions: linkActions("library_link", "Library Link", "playback", state === "ready" || state === "outdated", helper?.restart, update, helper?.updater),
     quiet: state === "ready" || state === null || (state === "outdated" && updatesItself(update)),
     // StagePilot tried and could not, or the helper undid the update: say so in one sentence, then the command.
     lead: state === "outdated" && update?.mode === "manual" ? update.message : undefined,
@@ -99,6 +110,7 @@ export function proPresenterBoxProps(link: ProPresenterLinkController, hasComput
   const update = link.status?.update;
   return {
     state,
+    actions: linkActions("propresenter_link", PRESENTER_LINK_NAME, "presentation", state === "ready" || state === "outdated", link.status?.restart, update, link.status?.updater),
     quiet: state === "ready" || state === null || state === "checking" || state === "waiting" || (state === "outdated" && updatesItself(update)),
     lead: state === "outdated" && update?.mode === "manual" ? update.message : undefined,
     quietNote: resourcesNote(link.status?.resources),

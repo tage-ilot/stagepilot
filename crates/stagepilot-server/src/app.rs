@@ -99,6 +99,8 @@ pub fn build_app(runtime: Rt, options: AppOptions) -> Router {
         .merge(crate::playback_library::routes())
         // "Set up the Playback computer": the same, for the Playback helper (LAN only, with the key inside).
         .merge(crate::playback_helper_install::api_routes())
+        // Restart a helper link, update it by hand (the dashboard's two buttons; an AI has the same two as checked steps).
+        .merge(crate::helper_links::api_routes())
         // The ProPresenter Link: how the ProPresenter computer is reached, and its setup session (LAN only, with the key inside).
         .merge(crate::propresenter_link::routes())
         // Adding the songs Playback plays to a ProPresenter playlist (preview, apply, jobs): behind the same PIN, origin and remote rules.

@@ -7,6 +7,7 @@ pub use stagepilot_core::settings::APP_VERSION;
 
 mod agent_connections;
 mod agent_habits;
+mod agent_helper_links;
 mod agent_lengths;
 mod agent_lights;
 mod agent_order;
@@ -32,6 +33,7 @@ pub mod demo;
 pub mod diagnostics;
 pub mod embedded;
 pub mod helper_install;
+pub mod helper_links;
 pub mod helper_update;
 pub mod launch;
 mod mcp_route;

@@ -62,6 +62,7 @@ import { clocksWords, dateWords, timeWords, whenWords } from "../lib/dateWords";
 import { LightingSetupPanel, type LightingPanelActions } from "./LightingSetupPanel";
 import { MidiSetupPanel } from "./MidiSetupPanel";
 import type { PlaybackController } from "../hooks/usePlaybackInput";
+import { HelperBusyContext, helperBusyReason } from "./helperBusy";
 import type { PlaybackLibraryController } from "../hooks/usePlaybackLibrary";
 import { libraryNotices, libraryPillLine } from "./playbackLibrary";
 import { playbackStreamRows } from "./playbackStatus";
@@ -935,6 +936,7 @@ export function Dashboard({
   ].sort((left, right) => left.sequence - right.sequence);
 
   return (
+    <HelperBusyContext.Provider value={helperBusyReason(Boolean(playback?.status?.playing), state.timer.status === "running")}>
     <main className="stagepilot-dashboard mx-auto min-h-screen max-w-[1680px] px-4 py-5 sm:px-6 lg:px-8" ref={dashboardRoot}>
       {/* One row at every width (owner, 2026-10-15). The logo never moves: it is always first, always on this row. Everything else
           lives in the status slot to its right, which is the only part that gives way. The status pill turns into a message when
@@ -1325,5 +1327,6 @@ export function Dashboard({
         }}
       />
     </main>
+    </HelperBusyContext.Provider>
   );
 }

@@ -20,6 +20,16 @@ export function installMadeUpApi(): void {
         expires_at: new Date(Date.now() + 30 * 60_000).toISOString(), lan_ip: "192.0.2.20", port: 8000, bundled_version: "0.0.0",
       });
     }
+    // The two buttons of a helper link. The Library Link restarts, the ProPresenter Link refuses, the Lightkey helper never answers (so the button stays at Restarting\u2026),
+    // and an update asked for again is not sent while something is going on.
+    if (path === "/api/v1/playback-library/helper/restart") {
+      return json({ link: "library_link", restarted: true, back: true, back_after_s: 3, version: "0.6.2", uptime_s: 2, open_files: 31, message: "x", tell_the_user: "The Library Link restarted and answers again after about 3 seconds (version 0.6.2)." });
+    }
+    if (path === "/api/v1/propresenter-link/helper/restart") return json({ detail: "The ProPresenter Link did not accept the restart (500)." }, 409);
+    if (path === "/api/v1/lights/lightkey/helper/restart") return new Promise<Response>(() => undefined);
+    if (path === "/api/v1/playback-library/helper/update") {
+      return json({ link: "library_link", result: "not_updated", reason: "x", message: "x", tell_the_user: "Not now: a song is playing. Wait until it has finished, then ask again." });
+    }
     if (path === "/api/v1/planning-center/plans/upcoming") return json(galleryServiceList());
     // Update Services: made-up song times, and the made-up order of the same plan. The order answers follow the plan's id (the sample names it).
     const lengthsBase = "/api/v1/playback-api/planning-center-lengths";

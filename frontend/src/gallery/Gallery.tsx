@@ -8,6 +8,7 @@ import { seedRecentAddresses } from "./seedRecent";
 import { builtFromLine } from "./build";
 import { layoutTemplates } from "./LayoutStates";
 
+import { helperLinkStates } from "./HelperLinkStates";
 import { lightingStates } from "./LightingStates";
 import { backendPages, lightingPages, playbackPages, presentationPages, servicesPages } from "./PageStates";
 import { pairStates } from "./PairStates";
@@ -37,6 +38,7 @@ const GROUPS: { id: string; title: string; intro: string; states: SampleState[];
   { id: "lighting", title: "Connection section: Lighting", intro: "sACN DMX Live Link (Configuration > Lighting): the Lightkey link and its Lighting Link on the Lighting computer.", states: lightingStates },
   { id: "page-presentation", title: "Page: Presentation", intro: "Settings, actions, summary and notices of the Presentation page: clean, held, error, busy, disabled, failed, loading.", states: presentationPages, lead: PAGES_NOTE },
   { id: "presenter-link", title: "Section: Presenter Link", intro: "The Presenter Link in the Presentation panel: playlist and section (the section names; End of Playlist only for a playlist with none), ONE list of plain song cards like the Lighting tab's (Planning Center names until Playback has given them), ONE button, Import songs to ProPresenter, and its short statuses: one chip and one short phrase per song. Every state is reached by pressing the real buttons; the answers are made up.", states: presenterLinkStates },
+  { id: "helper-link-actions", title: "Section: Helper link actions", intro: "Restart and Try the update again, in the setup box of the Library Link, the ProPresenter Link and the Lightkey helper: shown, held while something is playing, running, done, refused. An AI has the same two as checked steps.", states: helperLinkStates },
   { id: "auto-presenter", title: "Section: Auto-Presenter", intro: "Its own card in the Presentation panel, beside the Presenter Link and in the same card: the switch on the header row (off by default), ONE summary line (always with a mark, never colour alone), foldable and remembered, one row per song with whether it is followed (the words of docs/propresenter.md) and the template tip for a song with no cues, Try again only after failures, the Timing offset folded away. Locked, with ONE reason that names the link to set up, until the Presenter Link is ready and Playback's Library Link answers with current data. The answers are made up; the switch really switches.", states: autoPresenterStates },
   { id: "page-services", title: "Page: Services", intro: "Services (Planning Center): the three sign-in notices, the optional Manual API Connection, the settings group, the action row.", states: servicesPages },
   { id: "page-backend", title: "Page: StagePilot", intro: "StagePilot: the summary cards first, the optional Advanced section, Connection Access, the Save bar.", states: backendPages },

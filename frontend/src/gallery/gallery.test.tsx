@@ -111,3 +111,25 @@ describe("the gallery's made-up API", () => {
     expect(reached).toBe(true);
   });
 });
+
+describe("the helper link actions in the gallery", () => {
+  it("shows every state of Restart and Try the update again", async () => {
+    installMadeUpApi();
+    render(<Frame />);
+    expect(ids("helper-link-actions")).toEqual(["shown", "no-restart", "both", "disabled-playing", "running", "done", "failed", "update-not-done"]);
+    // Shown: Restart only, under the helper's own line.
+    expect(within(sample("helper-link-actions-shown")).getByRole("button", { name: "Restart the Library Link" })).toBeEnabled();
+    expect(within(sample("helper-link-actions-shown")).queryByRole("button", { name: /update again/ })).not.toBeInTheDocument();
+    expect(within(sample("helper-link-actions-no-restart")).queryByRole("button", { name: /Restart/ })).not.toBeInTheDocument();
+    expect(within(sample("helper-link-actions-both")).getByRole("button", { name: "Try the Library Link update again" })).toBeEnabled();
+    // Held while something is playing, with the sentence an AI is given.
+    const held = within(sample("helper-link-actions-disabled-playing"));
+    expect(held.getByRole("button", { name: "Restart the Library Link" })).toBeDisabled();
+    expect(held.getByTestId("library_link-actions-busy")).toHaveTextContent("Not now: a song is playing. Wait until it has finished, then ask again.");
+    // Pressed against the made-up answers.
+    await waitFor(() => expect(within(sample("helper-link-actions-running")).getByRole("button", { name: "Restart the Lightkey helper" })).toHaveTextContent("Restarting"), { timeout: 5000 });
+    await waitFor(() => expect(within(sample("helper-link-actions-done")).getByTestId("library_link-actions-result")).toHaveTextContent("restarted and answers again"), { timeout: 5000 });
+    await waitFor(() => expect(within(sample("helper-link-actions-failed")).getByRole("alert")).toHaveTextContent("did not accept the restart"), { timeout: 5000 });
+    await waitFor(() => expect(within(sample("helper-link-actions-update-not-done")).getByTestId("library_link-actions-result")).toHaveTextContent("Not now: a song is playing"), { timeout: 5000 });
+  });
+});

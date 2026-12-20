@@ -2,9 +2,9 @@
 //! settings objects, wire payloads, or diagnostic messages is an agent response type.
 
 use crate::{
-    agent_connections, agent_habits, agent_lengths, agent_lights, agent_order, agent_parity,
-    agent_pco_order, agent_proposals, agent_reads, agent_routines, agent_setup, agent_uploads,
-    agent_versevision,
+    agent_connections, agent_habits, agent_helper_links, agent_lengths, agent_lights, agent_order,
+    agent_parity, agent_pco_order, agent_proposals, agent_reads, agent_routines, agent_setup,
+    agent_uploads, agent_versevision,
     app::backend_healthy,
     pco_routes::picker_plugin,
     propresenter_add_songs::{find_titles, read_playlists},
@@ -295,6 +295,7 @@ impl Capability {
     fn reads(mut self, tools: &[&'static str]) -> Self {
         self.read_tools = tools.to_vec();
         self.read_tools.push(agent_reads::CONNECTIONS);
+        self.read_tools.push(agent_reads::DIAGNOSE);
         self
     }
 
@@ -325,7 +326,7 @@ const AGENT_CANNOT_DO: [&str; 8] = [
     "Fire triggers, or change what is live on the screens, layers, or lights.",
     "Read or change passwords, keys, tokens, or PINs, or add or remove users.",
     "Change Remote Access.",
-    "Install or update helpers or StagePilot itself.",
+    "Install a helper that is not there, or update StagePilot itself. For a helper link that is already installed (the Library Link, the ProPresenter Link, the Lightkey helper) it may only restart it or update it with the signed copy StagePilot carries: restart_link and update_link, listed under agent_can_propose when they apply.",
     "Send diagnostics, or read or write files or run commands on the computer.",
     "Approve, reject, pause, or undo requests, or turn 'Allow MCP actions' or any other switch on or off: only a person does that, in StagePilot.",
     "Change anything that is not listed under agent_can_propose.",
@@ -513,6 +514,14 @@ async fn list_capabilities(rt: &Runtime, b: &mut Bounds) -> Answer {
                     } else {
                         &[]
                     },
+                )
+                .also_proposes(
+                    scope,
+                    if library_set {
+                        &agent_helper_links::STEPS
+                    } else {
+                        &[]
+                    },
                 ),
             Capability::new("propresenter", pp_configured(rt), pp_connected, NO_PP)
                 .reads(&[
@@ -530,7 +539,8 @@ async fn list_capabilities(rt: &Runtime, b: &mut Bounds) -> Answer {
                         &[]
                     },
                 )
-                .also_proposes(scope, &agent_connections::STEPS),
+                .also_proposes(scope, &agent_connections::STEPS)
+                .also_proposes(scope, &agent_helper_links::STEPS),
             Capability::new(
                 "auto_presenter",
                 pp_configured(rt) && pp.presenter_follow.enabled,
@@ -579,7 +589,15 @@ async fn list_capabilities(rt: &Runtime, b: &mut Bounds) -> Answer {
                 ])
                 .proposes(scope, &agent_lights::STEPS),
             Capability::new("lightkey", lightkey, lightkey_online, NO_LIGHTS)
-                .reads(&["get_lights_status"]),
+                .reads(&["get_lights_status"])
+                .also_proposes(
+                    scope,
+                    if lightkey {
+                        &agent_helper_links::STEPS
+                    } else {
+                        &[]
+                    },
+                ),
             Capability::new("midi", midi_configured(rt), midi_connected, NO_MIDI)
                 .reads(&["get_midi_status"])
                 .also_proposes(scope, &agent_connections::STEPS),

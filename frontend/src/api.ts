@@ -8,6 +8,8 @@ import type {
   DashboardAuthStatus,
   DashboardAccess,
   HealthResponse,
+  HelperRestartResult,
+  HelperUpdateResult,
   LengthPreview,
   OrderDone,
   OrderPreview,
@@ -629,6 +631,20 @@ export const startPlaybackHelperInstall = (address?: string) =>
 /** Ends the setup session (the command stops working at once). */
 export const endPlaybackHelperInstall = () =>
   requestJson<{ ended: boolean }>("/api/v1/playback-library/helper-install", { method: "DELETE" });
+
+/** The three helper links a person (and an AI, through the checked steps) may restart and update: the names the backend uses. */
+export type HelperLinkName = "library_link" | "propresenter_link" | "lightkey_helper";
+const HELPER_LINK_PATH: Record<HelperLinkName, string> = {
+  library_link: "/api/v1/playback-library/helper",
+  propresenter_link: "/api/v1/propresenter-link/helper",
+  lightkey_helper: "/api/v1/lights/lightkey/helper",
+};
+/** Restarts the helper (it stops and launchd starts it again); the answer says whether it answered again within a minute. No body: nothing typed decides what is sent. */
+export const restartHelperLink = (link: HelperLinkName) =>
+  requestJson<HelperRestartResult>(`${HELPER_LINK_PATH[link]}/restart`, { method: "POST" });
+/** Tries the update again with the signed copy StagePilot carries (once, under every rule of the automatic update). */
+export const updateHelperLink = (link: HelperLinkName) =>
+  requestJson<HelperUpdateResult>(`${HELPER_LINK_PATH[link]}/update`, { method: "POST" });
 
 // The ProPresenter Link (optional; nothing here is asked until a ProPresenter computer is saved). Writes only through apply.
 const linkAsk = (path: string, check: boolean) => `/api/v1/propresenter-link/${path}${check ? "?check=1" : ""}`;

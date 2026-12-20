@@ -48,6 +48,8 @@ export interface HelperSetupBoxProps {
   quiet?: boolean;
   /** Drawn in the quiet case (the line about an update StagePilot does by itself). */
   quietNote?: ReactNode;
+  /** Restart and Try the update again (`HelperLinkActions`): drawn whenever the helper answers, in the quiet case and in the open box. */
+  actions?: ReactNode;
   /** A sentence ahead of the reason, when StagePilot tried to update the helper and could not. */
   lead?: string;
   /** Opened on purpose by the person: make the command at once, once per opening. */
@@ -72,7 +74,7 @@ const panel = "mt-2 rounded-ds-lg border border-edge-subtle bg-surface-950 px-3 
  * opened on purpose: the command for another computer, which just runs until it expires or is cancelled.
  */
 export function HelperSetupBox({
-  wording, controller, state, answered, quiet = false, quietNote, lead, autoStart = false, hasComputer = true, needComputer, endOnClose = false, tone,
+  wording, controller, state, answered, quiet = false, quietNote, actions, lead, autoStart = false, hasComputer = true, needComputer, endOnClose = false, tone,
 }: HelperSetupBoxProps) {
   const ready = state === "ready";
   const heard = answered ?? ready;
@@ -179,7 +181,7 @@ export function HelperSetupBox({
   const live = <p aria-live="polite" className="sr-only" data-testid={`${testId}-live`} role="status">{announcement}</p>;
 
   if (phase === "done") return <div data-testid={`${testId}-done`}>{live}</div>;
-  if (quiet && phase === "idle" && !autoStart) return <div>{live}{quietNote}</div>;
+  if (quiet && phase === "idle" && !autoStart) return <div>{live}{quietNote}{actions}</div>;
   if (!hasComputer) return <div>{live}<p className="mt-2 text-type-body-sm text-ink-muted" data-testid={`${testId}-need-computer`}>{needComputer}</p></div>;
 
   const why = wording.why[state === "outdated" || state === "needs_command" || state === "not_answering" ? state : "not_installed"] ?? wording.why.not_installed;
@@ -187,6 +189,7 @@ export function HelperSetupBox({
     <section aria-label={heading} className={panel} data-testid={testId}>
       {live}
       <h4 className="text-[0.8125rem] font-semibold text-ink">{heading}</h4>
+      {actions}
 
       {(phase === "idle" || phase === "starting") && (
         <div className="mt-1.5 flex flex-wrap items-center gap-2">

@@ -71,6 +71,9 @@ pub(crate) enum Class {
     Action,
     /// Remote access, Agent Access, app updates, helper install and update. No AI path, ever.
     Admin,
+    /// Restarts a helper link that is already installed, or updates it with the signed copy StagePilot carries (AG-23). An AI reaches it
+    /// only through the checked steps `restart_link` and `update_link`, which take the link's name and nothing else.
+    Helper,
 }
 
 /// The paths a connection is configured under. A route under one of them that is not in `ROUTES` fails a test.
@@ -133,6 +136,8 @@ pub(crate) const ROUTES: &[(&str, &str, Class, &str)] = &[
     ("POST", "/api/v1/propresenter-link/companion", Class::Admin, "no AI path: pairs the Companion helper"),
     ("DELETE", "/api/v1/propresenter-link/companion", Class::Admin, "no AI path: forgets the Companion helper"),
     ("PUT", "/api/v1/propresenter-link/folder", Class::Admin, "no AI path: chooses the folder StagePilot reads and writes files in"),
+    ("POST", "/api/v1/propresenter-link/helper/restart", Class::Helper, "restart_link (AG-23)"),
+    ("POST", "/api/v1/propresenter-link/helper/update", Class::Helper, "update_link (AG-23)"),
     ("POST", "/api/v1/propresenter-link/helper-install", Class::Admin, "no AI path: installs the helper"),
     ("DELETE", "/api/v1/propresenter-link/helper-install", Class::Admin, "no AI path: ends the helper setup"),
     ("POST", "/api/v1/propresenter-link/permission", Class::Action, "no AI path: asks macOS for a permission"),
@@ -154,6 +159,8 @@ pub(crate) const ROUTES: &[(&str, &str, Class, &str)] = &[
     ("PUT", "/api/v1/playback-api/settings", Class::Setting, "update_connection_settings (playback: enabled, host, port, fast_transport, learn_order). auto_scan is refused: it lets StagePilot scan the network"),
     ("POST", "/api/v1/playback-api/song-order/refresh-from-library", Class::Setting, "scan_playback_library_order (AG-13)"),
     ("GET", "/api/v1/playback-api/status", Class::Read, "get_playback_status"),
+    ("POST", "/api/v1/playback-library/helper/restart", Class::Helper, "restart_link (AG-23)"),
+    ("POST", "/api/v1/playback-library/helper/update", Class::Helper, "update_link (AG-23)"),
     ("POST", "/api/v1/playback-library/helper-install", Class::Admin, "no AI path: installs the Library Link"),
     ("DELETE", "/api/v1/playback-library/helper-install", Class::Admin, "no AI path: ends the Library Link setup"),
     ("PUT", "/api/v1/playback-library/pairs", Class::Setting, "set_song_pair (AG-13)"),
@@ -216,6 +223,8 @@ pub(crate) const ROUTES: &[(&str, &str, Class, &str)] = &[
     ("POST", "/api/v1/lights/lightkey/discovery/dismiss", Class::Action, "no AI path: changes what the search offers"),
     ("GET", "/api/v1/lights/lightkey/audio", Class::Action, "no AI path: opens the audio input"),
     ("POST", "/api/v1/lights/lightkey/audio/meter", Class::Action, "no AI path: switches the audio meter on"),
+    ("POST", "/api/v1/lights/lightkey/helper/restart", Class::Helper, "restart_link (AG-23)"),
+    ("POST", "/api/v1/lights/lightkey/helper/update", Class::Helper, "update_link (AG-23)"),
     ("POST", "/api/v1/lights/lightkey/helper-install", Class::Admin, "no AI path: installs the Lightkey helper"),
     ("DELETE", "/api/v1/lights/lightkey/helper-install", Class::Admin, "no AI path: ends the helper setup"),
     ("POST", "/api/v1/lights/loudness/clear", Class::Setting, "none: edits a recording (a candidate AG-12 did not build)"),
@@ -247,6 +256,7 @@ pub fn classified_connection_routes_for_test() -> Vec<(&'static str, &'static st
                     Class::Secret => "secret",
                     Class::Action => "action",
                     Class::Admin => "admin",
+                    Class::Helper => "helper",
                 },
             )
         })
@@ -1688,6 +1698,7 @@ mod tests {
                 L::ReadOnly => *class == Class::Read,
                 L::EditData => *class == Class::Setting,
                 L::FiresOrLive => matches!(class, Class::Action | Class::Admin | Class::Read),
+                L::Helper => *class == Class::Helper,
                 L::Connection => *class == Class::Action,
             };
             assert!(
@@ -1712,6 +1723,11 @@ mod tests {
                     "{method} {path} is {class:?}, so an AI may have no path to it: {how}"
                 ),
                 Class::Setting | Class::Read => assert!(!how.is_empty()),
+                // A helper route has an AI path, and only the two checked steps: it is named in the row.
+                Class::Helper => assert!(
+                    how.starts_with("restart_link") || how.starts_with("update_link"),
+                    "{method} {path}: {how}"
+                ),
             }
         }
         // The only routes an AI reaches (through a checked step) that change a connection's saved values.
