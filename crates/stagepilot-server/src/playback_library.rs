@@ -929,14 +929,19 @@ impl PlaybackLibrary {
     ) -> Result<(u16, Value), Failure> {
         let key = self.key().ok_or(Failure::NoAnswer)?;
         let time = self.wall_seconds();
-        let mut response = self
+        let mut request = self
             .http
             .post(format!("{connect_base}{path}"))
             .header(header::HOST, host)
             .header(header::CONTENT_TYPE, "application/json")
             .header("X-PBL-Time", time.to_string())
             .header("X-PBL-Sig", sign_post(&key, path, time, &body))
-            .timeout(timeout)
+            .timeout(timeout);
+        if body.is_empty() {
+            // An empty POST carries no Content-Length by itself; some helpers answer 411 to that (the ProPresenter Link did).
+            request = request.header(header::CONTENT_LENGTH, "0");
+        }
+        let mut response = request
             .body(body)
             .send()
             .await

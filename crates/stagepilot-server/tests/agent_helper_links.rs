@@ -601,6 +601,17 @@ fn trust_test_bundles(ctx: &Ctx, library: &str) {
     );
 }
 
+/// The bundles as a working tree before the release carries them: no signature (the release machine signs, so a tree after a release
+/// does carry real ones, and these tests must not depend on which of the two they are built from).
+fn unsigned_tree_bundles(ctx: &Ctx) {
+    ctx.updater().replace_bundles_for_test(
+        bundle("0.6.2", names_of(HelperKind::LibraryLink), None),
+        bundle("0.6.2", names_of(HelperKind::Lightkey), None),
+        bundle("0.1.8", names_of(HelperKind::ProPresenterLink), None),
+        &public_of(TEST_SEED),
+    );
+}
+
 fn accepted(entry: &Value) -> Vec<String> {
     entry["helper"]["can_do"]["accepted"]
         .as_array()
@@ -694,6 +705,7 @@ async fn diagnose_answers_for_every_connection_and_the_library_link_in_each_stat
     fake.set(|h| h.open_files = 40);
 
     // outdated and too old to restart: the words say update it, and why that cannot be done by StagePilot (the tree carries no signature).
+    unsigned_tree_bundles(&r);
     fake.set(|h| {
         h.version = "0.6.1".into();
         h.restart_level = None;
@@ -1133,6 +1145,7 @@ async fn an_update_clears_the_gave_up_mark_and_installs_only_the_signed_copy_sta
 async fn an_unsigned_or_wrongly_signed_copy_is_never_sent_and_the_helper_may_still_refuse() {
     let fake = Fake::new(HelperKind::LibraryLink, "0.6.1");
     let r = library(&fake).await;
+    unsigned_tree_bundles(&r);
     library_status(&r).await;
     let args = json!({"link": "library_link"});
     // The copy this working tree carries has no signature (the release machine signs): it is never sent.
@@ -1585,6 +1598,7 @@ async fn the_propresenter_link_is_diagnosed_updated_and_restarted_with_its_own_s
     let fake = Fake::new(HelperKind::ProPresenterLink, "0.1.7");
     fake.set(|h| h.restart_level = None);
     let r = propresenter(&fake).await;
+    unsigned_tree_bundles(&r);
     let old = r.diagnosis("propresenter_link").await;
     assert_eq!(old["state"], "degraded", "{old}");
     assert_eq!(old["helper"]["running_version"], "0.1.7");

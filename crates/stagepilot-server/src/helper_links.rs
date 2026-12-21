@@ -329,8 +329,7 @@ pub(crate) async fn cached_facts(rt: &Rt, kind: HelperKind) -> Facts {
                 facts.resources = helper.resources.clone();
                 facts.last_update_error = helper.last_update_error.clone();
             }
-            facts.recording =
-                status.recording || status.recording_song.is_some() || status.saving.is_some();
+            facts.recording = crate::helper_update::take_in_progress(&status);
             if let Err(why) = lan_target(&status.api_url).await {
                 facts.address = Err(why);
             }
