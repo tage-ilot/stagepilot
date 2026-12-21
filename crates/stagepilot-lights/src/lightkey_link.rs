@@ -2269,6 +2269,8 @@ fn parse_health(body: &Value) -> LightkeyHelper {
             .and_then(Value::as_u64)
             .is_some_and(|level| level >= 1),
         last_update_error: text(body.get("last_update_error")),
+        restart: stagepilot_core::helper_resources::restart_supported(body),
+        resources: stagepilot_core::helper_resources::parse_resources(body),
         update: None,
     }
 }
@@ -2373,5 +2375,37 @@ fn py_str(value: &Value) -> String {
         Value::Bool(false) => "False".into(),
         Value::Null => "None".into(),
         other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod resources_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn the_resources_of_helper_0_6_2_are_read_and_an_older_helper_has_none() {
+        let helper = parse_health(
+            &json!({"ok": true, "version": "0.6.2", "restart": 1, "secret": "CANARY-0123456789", "resources": {
+            "open_files": 12, "file_limit": 4096, "restarts_24h": 0, "address": "10.0.0.5", "last_restart": null}}),
+        );
+        assert!(helper.restart);
+        let resources = helper.resources.clone().unwrap();
+        assert_eq!(resources.summary, "Open files 12 of 4096");
+        let text = serde_json::to_string(&helper).unwrap();
+        assert!(
+            !text.contains("CANARY") && !text.contains("10.0.0.5"),
+            "{text}"
+        );
+        let old = parse_health(&json!({"ok": true, "version": "0.6.1", "updater": 1}));
+        assert!(!old.restart && old.resources.is_none());
+        let json = serde_json::to_value(&old).unwrap();
+        assert!(
+            json.get("restart").is_none() && json.get("resources").is_none(),
+            "an older helper adds nothing to the status"
+        );
+        assert!(parse_health(&json!({"restart": true, "resources": "x"}))
+            .resources
+            .is_none());
     }
 }

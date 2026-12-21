@@ -133,6 +133,17 @@ pub struct LightkeyHelper {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional, as = "Option<String>")]
     pub last_update_error: Option<String>,
+    /// `"restart": 1` from helper 0.6.2 / 0.1.8: it answers a signed `POST /restart`. Left out on an older helper (which answers 404).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub restart: bool,
+    /// What the helper says about its open files and restarts (counts and words; left out on an older helper).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(
+        optional,
+        as = "Option<stagepilot_core::helper_resources::HelperResources>"
+    )]
+    pub resources: Option<stagepilot_core::helper_resources::HelperResources>,
     /// What StagePilot is doing about an older helper (added by the route; left out when there is nothing to say).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(

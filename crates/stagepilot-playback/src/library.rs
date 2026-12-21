@@ -234,6 +234,17 @@ pub struct HelperStatus {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional, as = "Option<String>")]
     pub last_update_error: Option<String>,
+    /// `"restart": 1` from helper 0.6.2 / 0.1.8: it answers a signed `POST /restart`. Left out on an older helper (which answers 404).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub restart: bool,
+    /// What the helper says about its open files and restarts (counts and words; left out on an older helper).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(
+        optional,
+        as = "Option<stagepilot_core::helper_resources::HelperResources>"
+    )]
+    pub resources: Option<stagepilot_core::helper_resources::HelperResources>,
     /// Whether the Library Link has switched on Playback's Remote Connections (helper 0.5.0 and newer; left out for an older one).
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional, as = "Option<PlaybackRemote>")]
@@ -691,6 +702,10 @@ pub struct Health {
     pub last_update_error: Option<String>,
     /// `playback_remote` from helper 0.5.0: whether Playback's Remote Connections are on. Absent on older helpers.
     pub playback_remote: Option<PlaybackRemote>,
+    /// `"restart": 1` from helper 0.6.2: it answers a signed `POST /restart`. Absent on older helpers.
+    pub restart: bool,
+    /// `resources` from helper 0.6.2 (open files, connections, restarts). Absent on older helpers.
+    pub resources: Option<stagepilot_core::helper_resources::HelperResources>,
 }
 
 /// Reads `GET /health`. Anything odd gives `Database::Unknown`, never a panic.
@@ -716,6 +731,8 @@ pub fn parse_health(value: &Value) -> Health {
         last_update_error: text_of(value, "last_update_error")
             .map(|v| v.chars().take(200).collect()),
         playback_remote: parse_playback_remote(value),
+        restart: stagepilot_core::helper_resources::restart_supported(value),
+        resources: stagepilot_core::helper_resources::parse_resources(value),
     }
 }
 
@@ -2500,6 +2517,37 @@ mod tests {
             json!({"artwork": {"type": "image/png", "bytes": 10, "etag": "x".repeat(81)}}),
         ] {
             assert_eq!(artwork_of(&bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn health_reads_the_resources_of_helper_0_6_2_leaves_them_out_for_older_ones_and_never_keeps_a_secret(
+    ) {
+        let new = parse_health(
+            &json!({"ok": true, "auth": "key", "restart": 1, "key": "CANARY-key-0123456789", "resources": {
+            "open_files": 40, "file_limit": 4096, "connections": 2, "uptime_s": 60, "restarts_24h": 1,
+            "last_restart": {"at": "2026-12-19T10:00:00Z", "reason": "open files 218/256"}, "path": "/Users/x/CANARY-key-0123456789"}}),
+        );
+        assert!(new.restart);
+        let resources = new.resources.clone().unwrap();
+        assert_eq!(
+            resources.summary,
+            "Open files 40 of 4096, restarted by itself 1 time in 24 hours: open files 218/256"
+        );
+        assert!(!serde_json::to_string(&resources)
+            .unwrap()
+            .contains("CANARY"));
+        let old =
+            parse_health(&json!({"ok": true, "auth": "key", "updater": 1, "version": "0.6.1"}));
+        assert!(!old.restart && old.resources.is_none());
+        for garbage in [
+            json!({"restart": "yes", "resources": 7}),
+            json!({"resources": [1, 2]}),
+            json!({"resources": {"open_files": "many"}}),
+        ] {
+            let seen = parse_health(&garbage);
+            assert!(!seen.restart);
+            assert!(seen.resources.is_none_or(|r| r.open_files.is_none()));
         }
     }
 

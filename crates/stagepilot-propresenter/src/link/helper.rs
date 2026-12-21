@@ -209,6 +209,12 @@ pub struct Health {
     pub updater: Option<u32>,
     #[serde(default)]
     pub last_update_error: Option<String>,
+    /// `1` from helper 0.1.8: it answers a signed `POST /restart`.
+    #[serde(default)]
+    pub restart: Option<Value>,
+    /// Open files and restarts (helper 0.1.8). Kept as it came; `stagepilot_core::helper_resources` reads the allow-list out of it.
+    #[serde(default)]
+    pub resources: Option<Value>,
 }
 
 type Clock = Box<dyn Fn() -> u64 + Send + Sync>;

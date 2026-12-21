@@ -1,3 +1,8 @@
+import type { HelperResources } from "../../generated/ts/HelperResources";
+
+/** What a helper says about its own open files and restarts (the backend's `HelperResources`; `summary` is the one plain line to show). */
+export type { HelperResources };
+
 export type ApplicationStatus = "starting" | "running" | "stopping" | "error";
 export type ConnectionStatus = "connecting" | "connected" | "disconnected" | "error" | "ready";
 export type PluginStatus = "stopped" | "starting" | "running" | "stopping" | "error";
@@ -491,6 +496,10 @@ export interface LightkeyHelper {
   /** The helper can install an update that StagePilot sends (helper 0.6.0 and newer). */
   updater?: boolean;
   last_update_error?: string;
+  /** The helper answers a signed POST /restart (helper 0.6.2 and newer). */
+  restart?: boolean;
+  /** Open files and restarts, in the helper's own counts and words (helper 0.6.2 and newer; absent on an older one). */
+  resources?: HelperResources;
   update?: HelperUpdateStatus;
 }
 
@@ -1079,6 +1088,10 @@ export interface LibraryHelper {
   updater?: boolean;
   /** Why the last automatic update did not stay (the helper put the old version back), when it says. */
   last_update_error?: string;
+  /** The helper answers a signed POST /restart (helper 0.6.2 and newer). */
+  restart?: boolean;
+  /** Open files and restarts, in the helper's own counts and words (helper 0.6.2 and newer; absent on an older one). */
+  resources?: HelperResources;
   /** Whether the Library Link has switched on Playback's Remote Connections (helper 0.5.0 and newer; absent on an older one). */
   playback_remote?: PlaybackRemote;
   update?: HelperUpdateStatus;

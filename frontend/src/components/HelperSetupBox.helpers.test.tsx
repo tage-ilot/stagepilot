@@ -471,3 +471,32 @@ describe("HelperSetupBox: Playback Library Link and Presenter Link", () => {
     expect(await screen.findByTestId("propresenter-install-command")).toBeInTheDocument();
   });
 });
+
+describe("HelperSetupBox: the helper's own line about open files and restarts (helpers 0.6.2 / 0.1.8)", () => {
+  const resources = {
+    open_files: 40, file_limit: 4096, restarts_24h: 1, last_restart: { at: "2026-12-19T10:00:00Z", reason: "open files 218/256" },
+    summary: "Open files 40 of 4096, restarted by itself 1 time in 24 hours: open files 218/256",
+  };
+  const line = "Open files 40 of 4096, restarted by itself 1 time in 24 hours: open files 218/256";
+
+  it("shows the one line in the quiet box of each helper", () => {
+    const lightkey = connected({ helper: { outdated: false, version: "0.6.2", resources } as LightkeyStatus["helper"] });
+    const library = libraryController("ready");
+    const withLibrary = { ...library, status: { ...library.status!, helper: { ...library.status!.helper, resources } } };
+    const link = linkController(helperStatus("ready"));
+    const withLink = { ...link, status: { ...link.status!, resources } };
+    for (const props of [lightkeyBoxProps(lightkey), playbackBoxProps(withLibrary, true), proPresenterBoxProps(withLink, true)]) {
+      const { unmount } = render(<HelperSetupBox {...props} />);
+      expect(screen.getByTestId("helper-resources-line")).toHaveTextContent(line);
+      unmount();
+    }
+  });
+
+  it("shows nothing for a helper that does not send them", () => {
+    const { unmount } = render(<HelperSetupBox {...playbackBoxProps(libraryController("ready"), true)} />);
+    expect(screen.queryByTestId("helper-resources-line")).not.toBeInTheDocument();
+    unmount();
+    render(<HelperSetupBox {...lightkeyBoxProps(connected({ helper: newHelper }))} />);
+    expect(screen.queryByTestId("helper-resources-line")).not.toBeInTheDocument();
+  });
+});
