@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [2.48.1] - 2026-12-21
+
 ### Fixed
 
 - **The ProPresenter Link can be restarted from StagePilot.** Your AI's `restart_link` and the Restart button on the ProPresenter Link box said "did not accept the restart (411)": the ProPresenter Link wants a length on every request, and StagePilot's empty restart request had none. StagePilot now sends it. The Library Link and the Lightkey helper get the same length, so no helper depends on a missing one being read as zero.
