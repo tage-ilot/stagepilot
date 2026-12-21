@@ -131,6 +131,15 @@ impl AddSongsService {
         }
     }
 
+    /// A job that adds songs is running right now (a helper link is not restarted or updated meanwhile).
+    pub(crate) fn job_running(&self) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .running
+            .is_some()
+    }
+
     /// How long Playback has been stopped, as the Playback connection says (tests answer by hand).
     pub(crate) fn playback_stopped_for(&self, rt: &Runtime) -> Option<Duration> {
         if let Some(said) = *self.stopped_for.lock().unwrap_or_else(|p| p.into_inner()) {

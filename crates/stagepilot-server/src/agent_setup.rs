@@ -5,7 +5,8 @@
 use crate::{
     agent_connections,
     agent_habits::Source,
-    agent_lengths, agent_lights, agent_order, agent_pco_notes, agent_pco_order, agent_pco_titles,
+    agent_helper_links, agent_lengths, agent_lights, agent_order, agent_pco_notes, agent_pco_order,
+    agent_pco_titles,
     agent_tools::{library_configured, pp_configured, NO_LIBRARY, NO_PCO, NO_PP},
     agent_versevision, agent_versevision_media,
     app::{apply_settings, run_action},
@@ -70,6 +71,8 @@ pub const TOOLS: &[&str] = &[
     agent_pco_titles::TITLES,
     agent_connections::UPDATE,
     agent_connections::RESTORE,
+    agent_helper_links::RESTART,
+    agent_helper_links::UPDATE,
 ];
 
 /// Warnings a step's check always carries and that are no news (the second only when the screen
@@ -674,6 +677,9 @@ impl SetupSteps for RuntimeSteps {
             t if agent_connections::STEPS.contains(&t) => {
                 return agent_connections::prepare(t, args)
             }
+            t if agent_helper_links::STEPS.contains(&t) => {
+                return agent_helper_links::prepare(t, args)
+            }
             _ => return err("That is not a setup step."),
         };
         Ok(value.as_object().cloned().unwrap_or_default())
@@ -741,6 +747,9 @@ impl SetupSteps for RuntimeSteps {
                 }
                 t if agent_connections::STEPS.contains(&t) => {
                     agent_connections::dry_run(&self.0, t, args, earlier).await
+                }
+                t if agent_helper_links::STEPS.contains(&t) => {
+                    agent_helper_links::dry_run(&self.0, t, args, earlier).await
                 }
                 _ => err("That is not a setup step."),
             }
@@ -897,6 +906,9 @@ impl SetupSteps for RuntimeSteps {
                 t if agent_connections::STEPS.contains(&t) => {
                     agent_connections::execute(rt, t, args, preview, run).await
                 }
+                t if agent_helper_links::STEPS.contains(&t) => {
+                    agent_helper_links::execute(rt, t, args, preview, run).await
+                }
                 _ => err("That is not a setup step."),
             }
             }
@@ -942,6 +954,7 @@ impl SetupSteps for RuntimeSteps {
             t if agent_order::STEPS.contains(&t) => agent_order::CHANGED,
             t if agent_pco_order::STEPS.contains(&t) => agent_pco_order::CHANGED,
             t if agent_connections::STEPS.contains(&t) => agent_connections::CHANGED,
+            t if agent_helper_links::STEPS.contains(&t) => agent_helper_links::CHANGED,
             _ => stagepilot_agent::proposals::STALE_MESSAGE,
         }
     }

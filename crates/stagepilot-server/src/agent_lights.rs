@@ -93,6 +93,9 @@ pub(crate) enum Class {
     FiresOrLive,
     /// Changes the lighting output, address, port or Lightkey link (and so ends a replay and reconnects).
     Connection,
+    /// Restarts the Lightkey helper or updates it with the signed copy StagePilot carries (AG-23): only the checked steps restart_link and
+    /// update_link reach it.
+    Helper,
 }
 
 /// Every `/api/v1/lights/**` route: method, path, class, and whether an AI tool reaches it (`Some(tool)`) or why not.
@@ -118,6 +121,8 @@ pub(crate) const ROUTES: &[(&str, &str, Class, &str)] = &[
     ("POST", "/api/v1/lights/lightkey/discovery/dismiss", Class::Connection, "no tool: changes what the search offers"),
     ("GET", "/api/v1/lights/lightkey/audio", Class::FiresOrLive, "no tool: opens the audio input"),
     ("POST", "/api/v1/lights/lightkey/audio/meter", Class::FiresOrLive, "no tool: switches the audio meter on"),
+    ("POST", "/api/v1/lights/lightkey/helper/restart", Class::Helper, "restart_link (AG-23)"),
+    ("POST", "/api/v1/lights/lightkey/helper/update", Class::Helper, "update_link (AG-23)"),
     ("POST", "/api/v1/lights/lightkey/helper-install", Class::FiresOrLive, "no tool: opens a setup session that serves the Lightkey helper's files"),
     ("DELETE", "/api/v1/lights/lightkey/helper-install", Class::FiresOrLive, "no tool: ends that setup session"),
     ("POST", "/api/v1/lights/loudness/clear", Class::EditData, "CANDIDATE, not built: removes one song's loudness (ask in the PR)"),

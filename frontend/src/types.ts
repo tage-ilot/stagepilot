@@ -1075,6 +1075,33 @@ export interface HelperUpdateStatus {
   message?: string;
 }
 
+/** What a restart of a helper link came to (`POST .../helper/restart`). `back`: it answered again; otherwise `last_error` says what was last seen. */
+export interface HelperRestartResult {
+  link: string;
+  restarted: boolean;
+  back: boolean;
+  back_after_s?: number;
+  version?: string | null;
+  uptime_s?: number | null;
+  open_files?: number | null;
+  last_error?: string;
+  message: string;
+  /** The sentence to show: what happened, in plain words. */
+  tell_the_user: string;
+}
+
+/** What asking for the update again came to (`POST .../helper/update`). `not_updated` carries the first reason it was not sent, in words. */
+export interface HelperUpdateResult {
+  link: string;
+  result: "updated" | "not_updated" | "already_current";
+  from?: string | null;
+  to?: string;
+  version?: string | null;
+  reason?: string;
+  message: string;
+  tell_the_user: string;
+}
+
 export interface LibraryHelper {
   state: HelperState;
   /** The version it reported, when it answered. */

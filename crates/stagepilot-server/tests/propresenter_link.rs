@@ -979,6 +979,9 @@ fn updater(link: Arc<ProPresenterLink>, bundle: UpdateBundle) -> (HelperUpdater,
     let config = UpdaterConfig {
         poll: Duration::from_millis(20),
         wait_for_new_version: Duration::from_secs(3),
+        explicit_wait: Duration::from_secs(3),
+        restart_wait: Duration::from_millis(600),
+        restart_poll: Duration::from_millis(10),
         ..UpdaterConfig::default()
     };
     let empty = bundle_for("lib", false);
@@ -1114,6 +1117,9 @@ async fn three_failed_attempts_give_up_and_say_to_run_the_setup_command() {
     let config = UpdaterConfig {
         poll: Duration::from_millis(10),
         wait_for_new_version: Duration::from_millis(80),
+        explicit_wait: Duration::from_millis(80),
+        restart_wait: Duration::from_millis(600),
+        restart_poll: Duration::from_millis(10),
         backoff: vec![Duration::ZERO, Duration::ZERO],
         ..UpdaterConfig::default()
     };

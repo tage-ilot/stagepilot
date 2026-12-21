@@ -873,7 +873,8 @@ async fn the_capabilities_list_the_four_tools_and_the_status_and_history_read_ba
         json!([
             "get_versevision_status",
             "list_versevision_imports",
-            "get_connection_details"
+            "get_connection_details",
+            "diagnose_connections"
         ])
     );
     assert_eq!(

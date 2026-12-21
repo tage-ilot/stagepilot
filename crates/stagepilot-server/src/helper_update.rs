@@ -66,7 +66,7 @@ impl HelperKind {
         }
     }
 
-    fn computer(self) -> &'static str {
+    pub(crate) fn computer(self) -> &'static str {
         match self {
             Self::LibraryLink => "Playback computer",
             Self::Lightkey => "Lighting computer",
@@ -75,10 +75,31 @@ impl HelperKind {
     }
 
     fn log_name(self) -> &'static str {
+        self.link_name()
+    }
+
+    /// The name an AI and the routes use for this helper: `library_link`, `propresenter_link`, `lightkey_helper`.
+    pub fn link_name(self) -> &'static str {
         match self {
             Self::LibraryLink => "library_link",
             Self::Lightkey => "lightkey_helper",
             Self::ProPresenterLink => "propresenter_link",
+        }
+    }
+
+    /// The helper by the name `link_name` gives it (nothing else is a helper).
+    pub fn parse(name: &str) -> Option<Self> {
+        [Self::LibraryLink, Self::ProPresenterLink, Self::Lightkey]
+            .into_iter()
+            .find(|kind| kind.link_name() == name)
+    }
+
+    /// How the dashboard names it.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::LibraryLink => "Library Link",
+            Self::Lightkey => "Lightkey helper",
+            Self::ProPresenterLink => "ProPresenter Link",
         }
     }
 }
@@ -96,6 +117,11 @@ pub struct UpdaterConfig {
     pub window: Duration,
     /// After the bundle was sent: how long the helper has to say it runs the new version.
     pub wait_for_new_version: Duration,
+    /// The same, when a person or an AI asked for the update (`update_now`).
+    pub explicit_wait: Duration,
+    /// After a restart was accepted: how long the helper has to answer again, and how often it is asked.
+    pub restart_wait: Duration,
+    pub restart_poll: Duration,
     /// How often it asks the helper while it waits.
     pub poll: Duration,
     /// The wait before the second and the third attempt after a failed one.
@@ -114,6 +140,9 @@ impl Default for UpdaterConfig {
             retry: Duration::from_secs(2 * 60),
             window: Duration::from_secs(30 * 60),
             wait_for_new_version: Duration::from_secs(60),
+            explicit_wait: Duration::from_secs(90),
+            restart_wait: Duration::from_secs(60),
+            restart_poll: Duration::from_secs(1),
             poll: Duration::from_secs(2),
             backoff: vec![Duration::from_secs(2 * 60), Duration::from_secs(10 * 60)],
             max_attempts: 3,
@@ -200,6 +229,8 @@ pub enum Outcome {
     Updated(String),
     /// One attempt failed (a plain reason).
     Failed(String),
+    /// An update of this helper is being sent right now.
+    AlreadyRunning,
 }
 
 /// A place on the local network the update may go to: the address to connect to and the `Host` to say.
@@ -312,15 +343,22 @@ pub struct HelperUpdater {
     library: Arc<PlaybackLibrary>,
     http: reqwest::Client,
     config: UpdaterConfig,
-    library_bundle: UpdateBundle,
-    lightkey_bundle: UpdateBundle,
-    library_signed: bool,
-    lightkey_signed: bool,
+    /// The bundles this build carries and whether each is signed by the key trusted here.
+    bundles: Mutex<Bundles>,
     /// The ProPresenter Link: asked about only when one is given (`with_propresenter_link`).
     propresenter: Option<Arc<ProPresenterLink>>,
-    propresenter_bundle: UpdateBundle,
-    propresenter_signed: bool,
     state: Mutex<Kinds>,
+    /// The helpers a restart was sent to and that have not answered again yet (one restart at a time for each).
+    restarting: Mutex<HashSet<HelperKind>>,
+    /// How long a restart that was accepted may take, and how often the helper is asked meanwhile.
+    restart_timing: Mutex<(Duration, Duration)>,
+}
+
+#[derive(Clone)]
+struct Bundles {
+    library: (UpdateBundle, bool),
+    lightkey: (UpdateBundle, bool),
+    propresenter: (UpdateBundle, bool),
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -361,19 +399,30 @@ impl HelperUpdater {
             .no_proxy()
             .build()
             .unwrap_or_default();
+        let restart_timing = (config.restart_wait, config.restart_poll);
         Self {
             env,
             library,
             http,
             config,
-            library_signed: signature_valid(&library_bundle, key),
-            lightkey_signed: signature_valid(&lightkey_bundle, key),
-            library_bundle,
-            lightkey_bundle,
+            bundles: Mutex::new(Bundles {
+                library: (
+                    library_bundle.clone(),
+                    signature_valid(&library_bundle, key),
+                ),
+                lightkey: (
+                    lightkey_bundle.clone(),
+                    signature_valid(&lightkey_bundle, key),
+                ),
+                propresenter: (
+                    propresenter_bundle.clone(),
+                    signature_valid(&propresenter_bundle, key),
+                ),
+            }),
             propresenter: None,
-            propresenter_signed: signature_valid(&propresenter_bundle, key),
-            propresenter_bundle,
             state: Mutex::new(Kinds::default()),
+            restarting: Mutex::new(HashSet::new()),
+            restart_timing: Mutex::new(restart_timing),
         }
     }
 
@@ -397,26 +446,113 @@ impl HelperUpdater {
         bundle: UpdateBundle,
         key: &[u8; 32],
     ) -> Self {
-        self.propresenter_signed = signature_valid(&bundle, key);
-        self.propresenter_bundle = bundle;
+        lock(&self.bundles).propresenter = (bundle.clone(), signature_valid(&bundle, key));
         self.propresenter = Some(link);
         self
     }
 
-    fn bundle(&self, kind: HelperKind) -> &UpdateBundle {
+    /// TESTS ONLY (no route, tool or setting reaches it): the bundles a running StagePilot carries, replaced by ones a test signed with
+    /// a throwaway key that is trusted instead of the project's.
+    #[doc(hidden)]
+    pub fn replace_bundles_for_test(
+        &self,
+        library: UpdateBundle,
+        lightkey: UpdateBundle,
+        propresenter: UpdateBundle,
+        key: &[u8; 32],
+    ) {
+        *lock(&self.bundles) = Bundles {
+            library: (library.clone(), signature_valid(&library, key)),
+            lightkey: (lightkey.clone(), signature_valid(&lightkey, key)),
+            propresenter: (propresenter.clone(), signature_valid(&propresenter, key)),
+        };
+    }
+
+    fn bundle(&self, kind: HelperKind) -> UpdateBundle {
+        let bundles = lock(&self.bundles);
         match kind {
-            HelperKind::LibraryLink => &self.library_bundle,
-            HelperKind::Lightkey => &self.lightkey_bundle,
-            HelperKind::ProPresenterLink => &self.propresenter_bundle,
+            HelperKind::LibraryLink => bundles.library.0.clone(),
+            HelperKind::Lightkey => bundles.lightkey.0.clone(),
+            HelperKind::ProPresenterLink => bundles.propresenter.0.clone(),
         }
     }
 
     fn signed(&self, kind: HelperKind) -> bool {
+        let bundles = lock(&self.bundles);
         match kind {
-            HelperKind::LibraryLink => self.library_signed,
-            HelperKind::Lightkey => self.lightkey_signed,
-            HelperKind::ProPresenterLink => self.propresenter_signed,
+            HelperKind::LibraryLink => bundles.library.1,
+            HelperKind::Lightkey => bundles.lightkey.1,
+            HelperKind::ProPresenterLink => bundles.propresenter.1,
         }
+    }
+
+    /// The version of the copy of this helper StagePilot carries.
+    pub fn bundled_version(&self, kind: HelperKind) -> String {
+        self.bundle(kind).version
+    }
+
+    /// The copy StagePilot carries is signed by the project (an unsigned one is never sent).
+    pub fn bundle_signed(&self, kind: HelperKind) -> bool {
+        self.signed(kind)
+    }
+
+    /// `helper_auto_update` as saved (and never in the Mac App Store edition).
+    pub fn auto_update_on(&self) -> bool {
+        self.env.auto_update()
+    }
+
+    /// StagePilot's own note about this helper and the bundled version: it gave up after the attempts, or an update is being sent.
+    pub fn update_notes(&self, kind: HelperKind) -> (bool, bool) {
+        let version = self.bundle(kind).version;
+        let mut kinds = lock(&self.state);
+        let st = kinds.of(kind);
+        (st.gave_up.contains(&version), st.updating.is_some())
+    }
+
+    /// How long a restart that was accepted may take, and how often the helper is asked meanwhile.
+    pub fn restart_timing(&self) -> (Duration, Duration) {
+        *lock(&self.restart_timing)
+    }
+
+    /// TESTS ONLY: a restart that waits a few hundred milliseconds instead of a minute.
+    #[doc(hidden)]
+    pub fn set_restart_timing_for_test(&self, wait: Duration, poll: Duration) {
+        *lock(&self.restart_timing) = (wait, poll);
+    }
+
+    /// TESTS ONLY: StagePilot has given up updating this helper to the bundled version (three failed attempts).
+    #[doc(hidden)]
+    pub fn mark_gave_up_for_test(&self, kind: HelperKind) {
+        let version = self.bundle(kind).version;
+        lock(&self.state).of(kind).gave_up.insert(version);
+    }
+
+    /// Notes that a restart of this helper is under way (`true`: `false` is returned when one already is) or over (`false`).
+    pub fn mark_restarting(&self, kind: HelperKind, on: bool) -> bool {
+        let mut set = lock(&self.restarting);
+        if on {
+            set.insert(kind)
+        } else {
+            set.remove(&kind);
+            true
+        }
+    }
+
+    /// Song, timer and take: why the helpers must not be restarted or updated now, in words (`None`: it is quiet). The helper's own
+    /// word about a recording is asked separately where the helper is asked.
+    pub async fn quiet_blocker(&self) -> Option<&'static str> {
+        if self.env.song_playing() {
+            return Some("a song is playing");
+        }
+        if self.env.timer_running() {
+            return Some("the song timer is running");
+        }
+        if let Some(status) = self.env.lightkey().await {
+            if status.recording || status.recording_song.is_some() || status.saving.is_some() {
+                return Some("a recording is being made");
+            }
+        }
+        None
     }
 
     // ---------------------------------------------------------------- what the window is told
@@ -470,8 +606,7 @@ impl HelperUpdater {
         running: Option<&str>,
         updater: bool,
     ) -> Option<HelperUpdateStatus> {
-        let bundle = self.bundle(kind);
-        let version = bundle.version.clone();
+        let version = self.bundle(kind).version;
         let say = |mode, message: Option<String>| {
             Some(HelperUpdateStatus {
                 mode,
@@ -526,11 +661,15 @@ impl HelperUpdater {
 
     /// Looks at the Library Link and, when every condition holds, updates it. Nothing is sent otherwise.
     pub async fn evaluate_playback(&self) -> Outcome {
+        self.run_playback(false).await
+    }
+
+    async fn run_playback(&self, explicit: bool) -> Outcome {
         let kind = HelperKind::LibraryLink;
-        if !self.env.auto_update() {
+        if !explicit && !self.env.auto_update() {
             return Outcome::Off;
         }
-        let bundle = self.bundle(kind).clone();
+        let bundle = self.bundle(kind);
         if let Some(stop) = self.blocked(kind, &bundle) {
             return stop;
         }
@@ -592,7 +731,7 @@ impl HelperUpdater {
             return self.failed(kind, &bundle.version, message);
         }
         // Sent. Now the helper has a minute to restart and say which version it runs.
-        let deadline = Instant::now() + self.config.wait_for_new_version;
+        let deadline = Instant::now() + self.wait(explicit);
         loop {
             tokio::time::sleep(self.config.poll).await;
             if let Ok(now) = self.library.fresh_health(&target.url, &target.host).await {
@@ -616,14 +755,18 @@ impl HelperUpdater {
     /// Looks at the ProPresenter Link and, when every condition holds, updates it. Nothing is sent otherwise. The Local connection
     /// has no helper: nothing is looked at.
     pub async fn evaluate_propresenter(&self) -> Outcome {
+        self.run_propresenter(false).await
+    }
+
+    async fn run_propresenter(&self, explicit: bool) -> Outcome {
         let kind = HelperKind::ProPresenterLink;
         let Some(link) = self.propresenter.clone() else {
             return Outcome::Unreachable;
         };
-        if !self.env.auto_update() {
+        if !explicit && !self.env.auto_update() {
             return Outcome::Off;
         }
-        let bundle = self.bundle(kind).clone();
+        let bundle = self.bundle(kind);
         if let Some(stop) = self.blocked(kind, &bundle) {
             return stop;
         }
@@ -670,7 +813,7 @@ impl HelperUpdater {
         if let Err(message) = sent {
             return self.failed(kind, &bundle.version, message);
         }
-        let deadline = Instant::now() + self.config.wait_for_new_version;
+        let deadline = Instant::now() + self.wait(explicit);
         loop {
             tokio::time::sleep(self.config.poll).await;
             if let Ok(now) = link.fresh_health(&target.url, &target.host).await {
@@ -693,11 +836,15 @@ impl HelperUpdater {
 
     /// Looks at the Lightkey helper and, when every condition holds, updates it. Nothing is sent otherwise.
     pub async fn evaluate_lightkey(&self) -> Outcome {
+        self.run_lightkey(false).await
+    }
+
+    async fn run_lightkey(&self, explicit: bool) -> Outcome {
         let kind = HelperKind::Lightkey;
-        if !self.env.auto_update() {
+        if !explicit && !self.env.auto_update() {
             return Outcome::Off;
         }
-        let bundle = self.bundle(kind).clone();
+        let bundle = self.bundle(kind);
         if let Some(stop) = self.blocked(kind, &bundle) {
             return stop;
         }
@@ -708,10 +855,11 @@ impl HelperUpdater {
         let Some(helper) = status.helper.as_ref().filter(|_| connected) else {
             return Outcome::Unreachable;
         };
-        if !version_is_older(helper.version.as_deref(), &bundle.version) {
+        // What the helper says now (below) decides a request that was asked for; the last look is good enough for the scheduler.
+        if !explicit && !version_is_older(helper.version.as_deref(), &bundle.version) {
             return Outcome::Current;
         }
-        if !helper.updater {
+        if !explicit && !helper.updater {
             return Outcome::NotCapable;
         }
         if self.env.song_playing() {
@@ -735,6 +883,13 @@ impl HelperUpdater {
         if !version_is_older(running, &bundle.version) {
             return Outcome::Current;
         }
+        let can_update = fresh
+            .get("updater")
+            .and_then(Value::as_u64)
+            .is_some_and(|level| level >= 1);
+        if explicit && !can_update {
+            return Outcome::NotCapable;
+        }
         match self.lightkey_get(&target, "/record").await {
             Some(record) if record.get("recording") == Some(&Value::Bool(false)) => {}
             _ => return Outcome::NotQuiet("a take is being recorded"),
@@ -751,7 +906,7 @@ impl HelperUpdater {
         if let Err(message) = sent {
             return self.failed(kind, &bundle.version, message);
         }
-        let deadline = Instant::now() + self.config.wait_for_new_version;
+        let deadline = Instant::now() + self.wait(explicit);
         loop {
             tokio::time::sleep(self.config.poll).await;
             if let Some(now) = self.lightkey_get(&target, "/health").await {
@@ -770,6 +925,42 @@ impl HelperUpdater {
                 );
             }
         }
+    }
+
+    fn wait(&self, explicit: bool) -> Duration {
+        if explicit {
+            self.config.explicit_wait
+        } else {
+            self.config.wait_for_new_version
+        }
+    }
+
+    /// A person (or an AI through the checked step) asked for this update: the helper's `gave_up` mark for the CURRENT bundled
+    /// version, its attempts and its wait are cleared, and the one evaluation runs, under every rule above except that
+    /// `helper_auto_update` being off does not stop it (it is the default for what StagePilot does by itself, not a veto on a request).
+    /// Nothing but the bundle StagePilot carries can be sent: the caller supplies no file, version, address, key or URL.
+    pub async fn update_now(&self, kind: HelperKind) -> Outcome {
+        let version = self.bundle(kind).version;
+        {
+            let mut kinds = lock(&self.state);
+            let st = kinds.of(kind);
+            if st.updating.is_some() {
+                return Outcome::AlreadyRunning;
+            }
+            st.gave_up.remove(&version);
+            st.attempts.remove(&version);
+            st.next_attempt = None;
+        }
+        let outcome = match kind {
+            HelperKind::LibraryLink => self.run_playback(true).await,
+            HelperKind::Lightkey => self.run_lightkey(true).await,
+            HelperKind::ProPresenterLink => self.run_propresenter(true).await,
+        };
+        if matches!(outcome, Outcome::NotQuiet(_)) {
+            // Nothing wrong: StagePilot looks again by itself for a while, as it does after a start.
+            self.open_window(kind, Instant::now());
+        }
+        outcome
     }
 
     /// The conditions that do not depend on the world: a signed bundle, attempts left, no failed attempt being waited out.
@@ -840,7 +1031,7 @@ impl HelperUpdater {
 
     // ---------------------------------------------------------------- the Lightkey helper over HTTP
 
-    async fn lightkey_get(&self, target: &Target, path: &str) -> Option<Value> {
+    pub(crate) async fn lightkey_get(&self, target: &Target, path: &str) -> Option<Value> {
         let mut response = self
             .http
             .get(format!("{}{path}", target.url))
@@ -863,9 +1054,23 @@ impl HelperUpdater {
     }
 
     async fn lightkey_post(&self, target: &Target, body: Vec<u8>) -> Result<(u16, Value), ()> {
+        self.lightkey_send(target, "/update", body).await
+    }
+
+    /// `POST /restart` to the Lightkey helper (no body; the helper has no key, so it only answers the local network).
+    pub(crate) async fn lightkey_restart(&self, target: &Target) -> Result<(u16, Value), ()> {
+        self.lightkey_send(target, "/restart", Vec::new()).await
+    }
+
+    async fn lightkey_send(
+        &self,
+        target: &Target,
+        path: &str,
+        body: Vec<u8>,
+    ) -> Result<(u16, Value), ()> {
         let mut response = self
             .http
-            .post(format!("{}/update", target.url))
+            .post(format!("{}{path}", target.url))
             .header(reqwest::header::HOST, &target.host)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .timeout(Duration::from_secs(20))
@@ -967,7 +1172,10 @@ impl HelperUpdater {
         };
         match outcome {
             // Not now: try again in a while, for as long as the window lasts.
-            Outcome::Unreachable | Outcome::NotQuiet(_) | Outcome::Waiting => {
+            Outcome::Unreachable
+            | Outcome::NotQuiet(_)
+            | Outcome::Waiting
+            | Outcome::AlreadyRunning => {
                 window.try_at = now + self.config.retry;
                 if window.try_at > window.until {
                     st.window = None;
