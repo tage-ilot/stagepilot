@@ -342,3 +342,18 @@ async fn the_legacy_helper_playlist_timeout_is_a_slow_add_not_a_generic_screen_e
     assert!(other.words().contains("did not answer on screen in time"));
     serve.abort();
 }
+
+/// 2.48.0 rig: the app's restart of the real ProPresenter Link was answered `411` (the helper wants a Content-Length even for an empty
+/// POST) while the Library Link, which reads a missing one as 0, accepted it. The helper here is the real program: its 202 proves the
+/// request the client sends is one it takes.
+#[tokio::test]
+async fn a_signed_restart_with_no_body_is_taken_by_the_real_helper() {
+    let helper = helper_or_skip!(true);
+    let host = HelperHost::new(&helper.address(), keys(KEY));
+    let (status, answer) = host
+        .post_restart_at(&helper.address(), &format!("127.0.0.1:{}", helper.port))
+        .await
+        .unwrap();
+    assert_eq!(status, 202, "the helper answered {answer}");
+    assert_eq!(answer["restarting"], true);
+}

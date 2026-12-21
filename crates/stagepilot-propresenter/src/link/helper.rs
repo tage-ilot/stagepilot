@@ -451,7 +451,11 @@ impl HelperHost {
                 reqwest::Method::POST,
                 "/restart",
                 Some(Vec::new()),
-                &[("content-type", "application/json".to_string())],
+                // An empty POST body carries no Content-Length by itself, and this helper (unlike the Library Link) answers 411 to that.
+                &[
+                    ("content-type", "application/json".to_string()),
+                    ("content-length", "0".to_string()),
+                ],
                 Duration::from_secs(10),
                 SMALL_CAP,
             )

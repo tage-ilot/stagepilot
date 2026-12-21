@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **The ProPresenter Link can be restarted from StagePilot.** Your AI's `restart_link` and the Restart button on the ProPresenter Link box said "did not accept the restart (411)": the ProPresenter Link wants a length on every request, and StagePilot's empty restart request had none. StagePilot now sends it. The Library Link and the Lightkey helper get the same length, so no helper depends on a missing one being read as zero.
+- **A Record switch left on no longer stops every helper restart.** StagePilot counted the switch ("Record the next song") as a recording being made, so while it was on, Restart and Try the update again refused with "a recording is being made", even when Lightkey was off and nothing could be recorded. A running or saving take still blocks them, and so does the switch while Lightkey is connected.
+
 ## [2.48.0] - 2026-12-20
 
 ### Added

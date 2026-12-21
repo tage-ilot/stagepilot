@@ -204,6 +204,15 @@ impl UpdateEnvironment for LiveEnvironment {
     }
 }
 
+/// Is a lighting take being made or saved right now? A take that is running or being saved always is. The Record switch alone
+/// (`recording`: armed for the next song) is one only while Lightkey is connected: with the link down nothing can start or
+/// be recording, and a switch left on for weeks (2.48.0 rig) must not keep every helper from being restarted.
+pub(crate) fn take_in_progress(status: &LightkeyStatus) -> bool {
+    status.recording_song.is_some()
+        || status.saving.is_some()
+        || (status.recording && status.link == LightkeyLink::Connected)
+}
+
 /// Why a helper was not updated this time (and, for `Updated`, that it was).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
@@ -548,7 +557,7 @@ impl HelperUpdater {
             return Some("the song timer is running");
         }
         if let Some(status) = self.env.lightkey().await {
-            if status.recording || status.recording_song.is_some() || status.saving.is_some() {
+            if take_in_progress(&status) {
                 return Some("a recording is being made");
             }
         }
@@ -868,7 +877,7 @@ impl HelperUpdater {
         if self.env.timer_running() {
             return Outcome::NotQuiet("the song timer is running");
         }
-        if status.recording || status.recording_song.is_some() || status.saving.is_some() {
+        if take_in_progress(&status) {
             return Outcome::NotQuiet("a recording is being made");
         }
         let target = match lan_target(&status.api_url).await {
@@ -1068,16 +1077,17 @@ impl HelperUpdater {
         path: &str,
         body: Vec<u8>,
     ) -> Result<(u16, Value), ()> {
-        let mut response = self
+        let mut request = self
             .http
             .post(format!("{}{path}", target.url))
             .header(reqwest::header::HOST, &target.host)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .timeout(Duration::from_secs(20))
-            .body(body)
-            .send()
-            .await
-            .map_err(|_| ())?;
+            .timeout(Duration::from_secs(20));
+        if body.is_empty() {
+            // An empty POST carries no Content-Length by itself; some helpers answer 411 to that (the ProPresenter Link did).
+            request = request.header(reqwest::header::CONTENT_LENGTH, "0");
+        }
+        let mut response = request.body(body).send().await.map_err(|_| ())?;
         let status = response.status().as_u16();
         let mut answer: Vec<u8> = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(|_| ())? {
@@ -1229,4 +1239,39 @@ fn error_text(answer: &Value) -> String {
         .map(|text| text.chars().take(200).collect::<String>())
         .filter(|text| !text.trim().is_empty())
         .unwrap_or_else(|| "The helper did not accept the update.".to_string())
+}
+
+#[cfg(test)]
+mod take_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn status(link: &str, recording: bool, song: Option<&str>) -> LightkeyStatus {
+        serde_json::from_value(json!({
+            "api_url": "http://10.0.0.5:8765", "link": link, "detail": null, "active_count": null,
+            "recording": recording, "recording_song": song, "replay": true, "mode": "auto",
+            "replay_blocked": null, "replaying_song": null, "message": null,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_record_switch_left_on_with_lightkey_down_is_not_a_take() {
+        // 2.48.0 rig: armed since Nov 29, Lightkey unreachable, and every link restart was refused "a recording is being made".
+        for link in ["unreachable", "lightkey_closed", "off"] {
+            assert!(!take_in_progress(&status(link, true, None)), "{link}");
+        }
+    }
+
+    #[test]
+    fn a_record_switch_on_with_lightkey_connected_waits_for_the_song() {
+        assert!(take_in_progress(&status("connected", true, None)));
+        assert!(!take_in_progress(&status("connected", false, None)));
+    }
+
+    #[test]
+    fn a_take_that_is_running_blocks_whatever_the_link_says() {
+        assert!(take_in_progress(&status("unreachable", true, Some("Song"))));
+        assert!(take_in_progress(&status("connected", false, Some("Song"))));
+    }
 }
