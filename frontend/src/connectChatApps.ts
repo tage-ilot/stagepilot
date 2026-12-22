@@ -1,0 +1,50 @@
+/**
+ * The words for connecting ChatGPT or Claude in a browser. All of it is constants, in one place, so the wording is one edit and one review.
+ * Nothing here carries an access code: these apps sign in with StagePilot's own approval page.
+ */
+
+export const CHAT_APPS_TITLE = "Connect ChatGPT or Claude in a browser";
+export const CHAT_APPS_SUMMARY = "Steps for the ChatGPT and Claude websites. No access code needed.";
+
+export const CHAT_APPS_INTRO = "Do this on the ChatGPT or Claude website. You sign in to StagePilot once and press Allow, so there is no access code to paste. Never paste the access code from Copy prompt into a chat app.";
+
+export const CHAT_APPS_NEEDS_REMOTE = "Turn on Remote Access above first. ChatGPT and Claude reach StagePilot over the internet and need its address.";
+
+export const CHAT_APPS_ADDRESS_LABEL = "StagePilot address";
+
+export const CHAT_APPS_NEEDS_SWITCH = "AI apps in a browser cannot reach StagePilot until you allow it. This opens StagePilot to them over the internet. They can look at it and, while Allow MCP actions is on, change your setup.";
+
+export interface ChatAppSteps {
+  name: string;
+  where: string;
+  steps: readonly string[];
+}
+
+export const CLAUDE_STEPS: ChatAppSteps = {
+  name: "Claude",
+  where: "claude.ai",
+  steps: [
+    "Open claude.ai and go to Plugins.",
+    "Press Add, then Add custom connector.",
+    "Paste the StagePilot address and press Continue. Claude finds the sign-in by itself.",
+    "Name it StagePilot and press Add.",
+    "Press Connect. StagePilot's page opens: sign in if it asks, then press Allow.",
+    "In a new chat, switch StagePilot on and ask for your next service plan.",
+  ],
+};
+
+export const CHATGPT_STEPS: ChatAppSteps = {
+  name: "ChatGPT",
+  where: "chatgpt.com",
+  steps: [
+    "Open chatgpt.com and go to Plugins. This works on the website only, not in the phone app.",
+    "Press Add, then Add custom MCP server.",
+    "Type StagePilot as the name and paste the StagePilot address.",
+    "Leave Authentication on OAuth and leave Advanced alone.",
+    "Tick I understand and want to continue, then press Create as a plugin.",
+    "Press Continue to StagePilot. Sign in if it asks, then press Allow.",
+    "In a new chat, type @StagePilot, pick it and ask for your next service plan.",
+  ],
+};
+
+export const CHAT_APPS_AFTER = "What your AI may change is decided by Allow MCP actions above. If a connection stops working, remove StagePilot in the app and add it again. Revoke MCP Access in MCP Preferences ends these connections too.";

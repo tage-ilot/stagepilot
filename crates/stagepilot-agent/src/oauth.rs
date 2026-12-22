@@ -28,7 +28,9 @@ pub const MAX_PENDING: i64 = 10;
 pub const MAX_GRANTS: i64 = 32;
 /// An honest retry of a refresh whose answer was lost: the same token again, this soon after it was rotated.
 pub const REFRESH_GRACE_SECONDS: i64 = 10;
-pub const UNUSED_CLIENT_SECONDS: i64 = 60 * 60;
+/// An app that registered but was never approved is forgotten after a day. ChatGPT registers when the person presses Create and
+/// uses that registration when they press Connect, which can be hours later.
+pub const UNUSED_CLIENT_SECONDS: i64 = 24 * 60 * 60;
 const USED_CLIENT_SECONDS: i64 = 30 * 24 * 60 * 60;
 /// Used authorization codes are kept this long past their expiry, to notice a replay.
 const CODE_MEMORY_SECONDS: i64 = 24 * 60 * 60;
@@ -291,7 +293,7 @@ pub(crate) fn purge(tx: &Connection, now: i64) -> rusqlite::Result<()> {
     purge_clients(tx, now)
 }
 
-/// Never-used clients older than an hour go; so do old clients that no longer have a live grant.
+/// Never-used clients older than a day go; so do old clients that no longer have a live grant.
 /// A client with a live grant or a waiting request is never touched.
 fn purge_clients(tx: &Connection, now: i64) -> rusqlite::Result<()> {
     tx.execute(
@@ -1203,7 +1205,7 @@ mod tests {
                 .unwrap_err(),
             RegisterError::Full
         );
-        // Unused ones older than an hour go; the one with a live grant stays.
+        // Unused ones older than a day go; the one with a live grant stays.
         let later = 1002 + UNUSED_CLIENT_SECONDS + 1;
         db.oauth_register("fresh", &[REDIRECT.to_string()], later)
             .unwrap();
