@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { OauthSummary } from "../agentAccess";
-import { CHATGPT_STEPS, CLAUDE_STEPS } from "../connectChatApps";
+import { CHATGPT_STEPS, CLAUDE_STEPS, GEMINI_STEPS } from "../connectChatApps";
 import { ConnectChatApps } from "./ConnectChatApps";
 
 const ADDRESS = "https://stagepilot-demo.example.test/mcp";
@@ -10,7 +10,7 @@ const webApi = (web: Partial<OauthSummary> = {}) => {
   let enabled = web.enabled ?? true;
   return { oauth: vi.fn(async () => oauth({ ...web, enabled })), setOauthSwitch: vi.fn(async (next: boolean) => { enabled = next; return { enabled: next }; }) };
 };
-const open = () => fireEvent.click(screen.getByRole("button", { name: /Connect ChatGPT or Claude in a browser/ }));
+const open = () => fireEvent.click(screen.getByRole("button", { name: /Connect ChatGPT, Claude or Gemini in a browser/ }));
 afterEach(cleanup);
 
 describe("Connect ChatGPT or Claude in a browser", () => {
@@ -19,9 +19,10 @@ describe("Connect ChatGPT or Claude in a browser", () => {
     expect(screen.queryByTestId("chat-apps-address")).toBeNull();
     open();
     expect(screen.getByTestId("chat-apps-address").textContent).toBe(ADDRESS);
-    for (const app of [CLAUDE_STEPS, CHATGPT_STEPS]) {
+    for (const app of [CLAUDE_STEPS, CHATGPT_STEPS, GEMINI_STEPS]) {
       const box = screen.getByTestId(`chat-steps-${app.name.toLowerCase()}`);
       for (const step of app.steps) expect(box.textContent).toContain(step);
+      if (app.needs) expect(box.textContent).toContain(app.needs);
     }
     expect(document.body.textContent).not.toMatch(/spa_/);
     await waitFor(() => expect(screen.queryByRole("button", { name: "Allow AI apps over the internet" })).toBeNull());

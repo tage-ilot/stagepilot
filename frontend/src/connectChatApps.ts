@@ -3,12 +3,12 @@
  * Nothing here carries an access code: these apps sign in with StagePilot's own approval page.
  */
 
-export const CHAT_APPS_TITLE = "Connect ChatGPT or Claude in a browser";
-export const CHAT_APPS_SUMMARY = "Steps for the ChatGPT and Claude websites. No access code needed.";
+export const CHAT_APPS_TITLE = "Connect ChatGPT, Claude or Gemini in a browser";
+export const CHAT_APPS_SUMMARY = "Steps for the ChatGPT, Claude and Gemini websites. No access code needed.";
 
-export const CHAT_APPS_INTRO = "Do this on the ChatGPT or Claude website. You sign in to StagePilot once and press Allow, so there is no access code to paste. Never paste the access code from Copy prompt into a chat app.";
+export const CHAT_APPS_INTRO = "Do this on the ChatGPT, Claude or Gemini website. You sign in to StagePilot once and press Allow, so there is no access code to paste. Never paste the access code from Copy prompt into a chat app.";
 
-export const CHAT_APPS_NEEDS_REMOTE = "Turn on Remote Access above first. ChatGPT and Claude reach StagePilot over the internet and need its address.";
+export const CHAT_APPS_NEEDS_REMOTE = "Turn on Remote Access above first. ChatGPT, Claude and Gemini reach StagePilot over the internet and need its address.";
 
 export const CHAT_APPS_ADDRESS_LABEL = "StagePilot address";
 
@@ -17,6 +17,8 @@ export const CHAT_APPS_NEEDS_SWITCH = "AI apps in a browser cannot reach StagePi
 export interface ChatAppSteps {
   name: string;
   where: string;
+  /** What the person needs before the steps will work. */
+  needs?: string;
   steps: readonly string[];
 }
 
@@ -44,6 +46,19 @@ export const CHATGPT_STEPS: ChatAppSteps = {
     "Tick I understand and want to continue, then press Create as a plugin.",
     "Press Continue to StagePilot. Sign in if it asks, then press Allow.",
     "In a new chat, type @StagePilot, pick it and ask for your next service plan.",
+  ],
+};
+
+export const GEMINI_STEPS: ChatAppSteps = {
+  name: "Gemini",
+  where: "gemini.google.com",
+  needs: "Gemini only allows this with a personal Google account (not work or school), age 18 or over, in the US, with History on.",
+  steps: [
+    "Open gemini.google.com and go to Customize, then Connectors.",
+    "Press + Custom, paste the StagePilot address and press Next.",
+    "Tick I understand and accept the security and privacy risks, then press Connect.",
+    "StagePilot's page opens: sign in if it asks, then press Allow.",
+    "In a new chat, type @ and pick StagePilot, then ask for your next service plan. Gemini asks you to confirm anything it changes.",
   ],
 };
 

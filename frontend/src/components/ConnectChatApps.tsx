@@ -3,7 +3,7 @@ import { agentAdmin } from "../api";
 import { agentError } from "../hooks/useAgentAccess";
 import {
   CHAT_APPS_ADDRESS_LABEL, CHAT_APPS_AFTER, CHAT_APPS_INTRO, CHAT_APPS_NEEDS_REMOTE, CHAT_APPS_NEEDS_SWITCH, CHAT_APPS_SUMMARY, CHAT_APPS_TITLE,
-  CHATGPT_STEPS, CLAUDE_STEPS, type ChatAppSteps,
+  CHATGPT_STEPS, CLAUDE_STEPS, GEMINI_STEPS, type ChatAppSteps,
 } from "../connectChatApps";
 import { mcpAddress, type RemoteFacts } from "../webAiAddress";
 import { ActionButton, ActionRow, OptionalSection, SectionNotice } from "./sections";
@@ -14,6 +14,7 @@ import type { WebAiApi } from "./ConnectAiLine";
 function Steps({ app }: { app: ChatAppSteps }) {
   return <div data-testid={`chat-steps-${app.name.toLowerCase()}`}>
     <p className="font-semibold text-ink">{app.name} <span className="font-normal text-ink-muted">({app.where})</span></p>
+    {app.needs && <p className="mt-1 text-sm text-ink-muted">{app.needs}</p>}
     <ol className="mt-1 list-decimal space-y-1 pl-5 text-sm text-ink-body">
       {app.steps.map((step) => <li key={step}>{step}</li>)}
     </ol>
@@ -76,6 +77,7 @@ export function ConnectChatApps({ remote, webApi = agentAdmin, writeText = toCli
           <div className="grid gap-6 md:grid-cols-2">
             <Steps app={CLAUDE_STEPS} />
             <Steps app={CHATGPT_STEPS} />
+            <Steps app={GEMINI_STEPS} />
           </div>
           <p className="text-sm text-ink-muted">{CHAT_APPS_AFTER}</p>
         </>}

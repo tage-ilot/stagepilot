@@ -38,7 +38,8 @@ pub const MAX_STATE: usize = 512;
 pub const MAX_NAME: usize = 80;
 pub const MAX_REDIRECT: usize = 200;
 pub const MAX_EXTRA_REDIRECTS: usize = 5;
-pub const MAX_CLIENT_REDIRECTS: usize = 3;
+/// Gemini registers six addresses for one app (the live, sandbox and test relays, each in two forms).
+pub const MAX_CLIENT_REDIRECTS: usize = 6;
 const ALLOW_KEY: &str = "oauth_redirect_allow";
 const SWITCH_KEY: &str = "web_ai";
 
@@ -199,13 +200,40 @@ fn chatgpt_callback(r: &Redirect) -> bool {
         })
 }
 
+/// Google's relay for a custom app in Gemini: `https://oauth-redirect[-sandbox|-test].googleusercontent.com/{r|a}/user_bound_custom-mcp-{id}`.
+fn gemini_callback(r: &Redirect) -> bool {
+    r.https
+        && r.port.is_none()
+        && matches!(
+            r.host.as_str(),
+            "oauth-redirect.googleusercontent.com"
+                | "oauth-redirect-sandbox.googleusercontent.com"
+                | "oauth-redirect-test.googleusercontent.com"
+        )
+        && r.path
+            .strip_prefix("/r/")
+            .or_else(|| r.path.strip_prefix("/a/"))
+            .and_then(|id| id.strip_prefix("user_bound_custom-mcp-"))
+            .is_some_and(|id| {
+                (1..=100).contains(&id.len())
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+            })
+}
+
 /// May an app register this redirect address? The known apps, a loopback address (any port), or an
 /// exact address a person added.
 pub fn allowed_redirect(uri: &str, extras: &[String]) -> bool {
     let Some(r) = parse_redirect(uri) else {
         return false;
     };
-    if uri == CLAUDE || uri == CHATGPT || loopback(&r) || chatgpt_callback(&r) {
+    if uri == CLAUDE
+        || uri == CHATGPT
+        || loopback(&r)
+        || chatgpt_callback(&r)
+        || gemini_callback(&r)
+    {
         return true;
     }
     extras.iter().any(|extra| extra == uri)
@@ -233,6 +261,8 @@ pub fn known_app(uri: &str) -> Option<&'static str> {
         Some("Claude")
     } else if uri == CHATGPT || parse_redirect(uri).is_some_and(|r| chatgpt_callback(&r)) {
         Some("ChatGPT")
+    } else if parse_redirect(uri).is_some_and(|r| gemini_callback(&r)) {
+        Some("Gemini")
     } else {
         None
     }
@@ -1101,6 +1131,9 @@ mod tests {
             CLAUDE,
             CHATGPT,
             "https://chatgpt.com/connector/oauth/abc_DEF-123",
+            "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-eb981b65bf6db3a42d519743",
+            "https://oauth-redirect-sandbox.googleusercontent.com/r/user_bound_custom-mcp-eb981b65bf6db3a42d519743",
+            "https://oauth-redirect-test.googleusercontent.com/a/user_bound_custom-mcp-eb981b65bf6db3a42d519743-example_com",
             "http://localhost/callback",
             "http://localhost:8080/callback",
             "http://127.0.0.1:54321/cb/x",
@@ -1120,6 +1153,15 @@ mod tests {
             "https://claude.ai/api/mcp/auth_callback%2f",
             "https://CLAUDE.ai/api/mcp/auth_callback",
             "https://chatgpt.com/connector/oauth/",
+            "http://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-abc",
+            "https://oauth-redirect.googleusercontent.com/r/other-abc",
+            "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-",
+            "https://oauth-redirect.googleusercontent.com/x/user_bound_custom-mcp-abc",
+            "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-a/b",
+            "https://oauth-redirect.googleusercontent.com:443/r/user_bound_custom-mcp-abc",
+            "https://oauth-redirect.googleusercontent.com.evil.com/r/user_bound_custom-mcp-abc",
+            "https://googleusercontent.com/r/user_bound_custom-mcp-abc",
+            "https://evil.googleusercontent.com/r/user_bound_custom-mcp-abc",
             "https://chatgpt.com/connector/oauth/a.b",
             "https://chatgpt.com/connector/oauth/a/b",
             &format!("https://chatgpt.com/connector/oauth/{}", "a".repeat(65)),
@@ -1172,6 +1214,12 @@ mod tests {
             "http://claude.ai/api/mcp/auth_callback"
         ));
         assert_eq!(known_app(CLAUDE), Some("Claude"));
+        assert_eq!(
+            known_app(
+                "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-abc123"
+            ),
+            Some("Gemini")
+        );
         assert_eq!(
             known_app("https://chatgpt.com/connector/oauth/x1"),
             Some("ChatGPT")
