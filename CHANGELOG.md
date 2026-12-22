@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **Your AI's connection report says plainly what each connection is.** Every connection in `get_connection_details` and `diagnose_connections` now has a one-word `status` (`connected`, `ready`, `idle`, `off`, `not_configured`, `degraded`, `down` or `unknown`), an `ok` flag, a `mark` (✓ fine, ⚠ works badly, ✗ broken, ? unknown) and a one-sentence `summary`. A connection you never set up or switched off (MIDI, Auto-Presenter, the ProPresenter Link on a Mac that runs ProPresenter itself) is `ok`: nothing is wrong. Built-in parts such as VerseVision say `ready` instead of an unknown `connected: null`, which ChatGPT showed as "Disconnected". The list also carries one `overall` answer naming only what needs attention.
+
 ## [2.48.1] - 2026-12-21
 
 ### Fixed

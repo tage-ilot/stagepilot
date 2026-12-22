@@ -1602,6 +1602,16 @@ async fn the_propresenter_link_is_diagnosed_updated_and_restarted_with_its_own_s
     let old = r.diagnosis("propresenter_link").await;
     assert_eq!(old["state"], "degraded", "{old}");
     assert_eq!(old["helper"]["running_version"], "0.1.7");
+    // The plain words every connection carries.
+    assert_eq!(
+        (
+            old["status"].as_str(),
+            old["ok"].as_bool(),
+            old["mark"].as_str()
+        ),
+        (Some("degraded"), Some(false), Some("⚠")),
+        "{old}"
+    );
     assert!(
         why_not(&old, RESTART).contains("too old to restart: update it first"),
         "{old}"

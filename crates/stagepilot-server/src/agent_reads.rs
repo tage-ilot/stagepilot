@@ -1400,8 +1400,18 @@ async fn connections(rt: &Arc<Runtime>, args: ConnectionArgs, b: &mut Bounds) ->
             );
         }
     }
-    let mut answer = json!({"configured": true, "connections": list,
-        "note": "Credentials are only ever shown as set or not set."});
+    // One plain status for each, so no app has to read `connected: null` or `configured: false` as a fault.
+    let template = if want("versevision") {
+        crate::agent_versevision::template_is_set(rt).await
+    } else {
+        None
+    };
+    for entry in &mut list {
+        crate::connection_status::judge(entry, template).put(entry);
+    }
+    let overall = crate::connection_status::overall(&list);
+    let mut answer = json!({"configured": true, "overall": overall, "connections": list,
+        "note": "Each connection has status (one word), ok (true when nothing is wrong), mark and summary. not_configured and off are optional and fine. Credentials are only ever shown as set or not set."});
     clean(&mut answer, b);
     Ok(answer)
 }

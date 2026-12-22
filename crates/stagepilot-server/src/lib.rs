@@ -29,6 +29,7 @@ mod agent_uploads;
 mod agent_versevision;
 mod agent_versevision_media;
 pub mod app;
+mod connection_status;
 pub mod demo;
 pub mod diagnostics;
 pub mod embedded;

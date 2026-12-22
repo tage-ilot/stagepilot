@@ -535,6 +535,12 @@ impl Diagnosis {
             "last_seen": self.last_seen,
             "last_error": self.last_error,
         });
+        crate::connection_status::from_health(
+            self.name,
+            self.state.word(),
+            self.problem.as_deref(),
+        )
+        .put(&mut out);
         if let Some(helper) = &self.helper {
             out["helper"] = helper.clone();
         }
@@ -917,7 +923,7 @@ pub(crate) async fn diagnose_all(rt: &Rt) -> Value {
         lines.push(line);
     }
     let summary = if lines.is_empty() {
-        "Every connection that is set up is working.".to_string()
+        "Every connection that is set up is working. Ones marked not_configured are optional and fine to leave.".to_string()
     } else {
         lines.join("; ") + "."
     };
