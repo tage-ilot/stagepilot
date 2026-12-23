@@ -1341,14 +1341,27 @@ async fn registration_refuses_bad_redirects_confidential_clients_and_big_bodies_
         );
     }
     let answer = env
-        .register(&["https://claude.ai/api/mcp/auth_callback"; 4])
+        .register(&["https://claude.ai/api/mcp/auth_callback"; 7])
         .await;
     assert_eq!(
         answer.json()["error"],
         "invalid_redirect_uri",
-        "four redirects"
+        "seven redirects"
     );
     // (The door allows ten tries a minute, bad ones included: the rest runs on a fresh instance.)
+    // Gemini registers six Google relay addresses for one app: all accepted, and the page names it.
+    let env = Env::on().await;
+    let google: Vec<String> = ["oauth-redirect", "oauth-redirect-sandbox", "oauth-redirect-test"]
+        .iter()
+        .flat_map(|host| {
+            ["r", "a"].map(|kind| {
+                format!("https://{host}.googleusercontent.com/{kind}/user_bound_custom-mcp-eb981b65bf6db3a42d519743")
+            })
+        })
+        .collect();
+    let refs: Vec<&str> = google.iter().map(String::as_str).collect();
+    let answer = env.register(&refs).await;
+    assert_eq!(answer.status, 201, "{}", answer.text);
     let env = Env::on().await;
     let answer = env
         .call("POST", "/oauth/register", &[], Body::Json(json!({"redirect_uris": [LOOPBACK_APP], "token_endpoint_auth_method": "client_secret_basic"})))
@@ -1454,12 +1467,12 @@ async fn registration_is_throttled_and_the_table_is_bounded_and_purged() {
     }
     let aged = env.db.oauth_register("old", &[LOOPBACK_APP.to_string()], t);
     assert!(aged.is_err(), "full");
-    // Make room by age: fillers created more than an hour ago are never-used and go.
+    // Make room by age: fillers created more than a day ago are never-used and go.
     let env2 = Env::on().await;
     let granted2 = env2.connect("read").await;
     for _ in 0..49 {
         env2.db
-            .oauth_register("filler", &[LOOPBACK_APP.to_string()], t - 7200)
+            .oauth_register("filler", &[LOOPBACK_APP.to_string()], t - 2 * 86_400)
             .unwrap();
     }
     assert_eq!(
@@ -1529,6 +1542,12 @@ async fn authorize_never_redirects_for_an_unknown_client_or_a_redirect_that_is_n
     ] {
         let answer = env.authorize(&query).await;
         assert_eq!(answer.status, 400, "{query}: {}", answer.text);
+        // A registration StagePilot no longer has says what to do about it; any other bad request stays the plain page.
+        if !query.contains(&client)
+            && (query.contains(&"0".repeat(32)) || query.contains("not-a-client"))
+        {
+            assert!(answer.text.contains("add it again"), "{}", answer.text);
+        }
         assert!(
             answer.headers.get("location").is_none(),
             "no redirect: {query}"

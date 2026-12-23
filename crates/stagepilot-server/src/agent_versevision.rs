@@ -1571,6 +1571,15 @@ fn media_status(rt: &Arc<Runtime>, caller: &Caller, ready: bool, b: &mut Bounds)
     })
 }
 
+/// Whether VerseVision has its presentation template; `None` when that cannot be read now (the connections list then says only that it runs).
+pub(crate) async fn template_is_set(rt: &Arc<Runtime>) -> Option<bool> {
+    with_work(rt, false, |work, _| {
+        work.config.presentation_template.is_some()
+    })
+    .await
+    .ok()
+}
+
 async fn status(rt: &Arc<Runtime>, caller: &Caller, b: &mut Bounds) -> Answer {
     let installation = Installation::new(rt.clone());
     let facts = with_work(rt, false, move |work, _| {

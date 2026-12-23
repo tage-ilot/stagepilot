@@ -1826,3 +1826,72 @@ async fn a_change_that_lands_after_the_check_but_before_the_write_is_not_overwri
     b.assert_nothing_was_sent(&at, "a change under the lock");
     b.rt.stop().await;
 }
+
+/// A chat app tells the person what it reads. Every connection therefore says in one word, one flag and one sentence whether
+/// anything is wrong: never a bare `connected: null` or `configured: false` to be read as a fault.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_connection_says_its_status_in_plain_words() {
+    let r = rig_a().await;
+    let (_, reader) = agent::token(&r.router, &r.runtime, "read").await;
+    let (code, read) = agent::tool(&r.router, &reader, "get_connection_details", json!({})).await;
+    assert_eq!(code.as_u16(), 200, "{read}");
+    let words = [
+        "connected",
+        "ready",
+        "idle",
+        "off",
+        "not_configured",
+        "degraded",
+        "down",
+        "unknown",
+    ];
+    let list = read["connections"].as_array().unwrap();
+    assert!(list.len() >= 10, "{read}");
+    for c in list {
+        let status = c["status"]
+            .as_str()
+            .unwrap_or_else(|| panic!("no status: {c}"));
+        assert!(words.contains(&status), "{status}: {c}");
+        let ok = c["ok"].as_bool().unwrap_or_else(|| panic!("no ok: {c}"));
+        assert_eq!(
+            ok,
+            !matches!(status, "degraded" | "down" | "unknown"),
+            "{c}"
+        );
+        assert_eq!(
+            c["mark"],
+            if ok {
+                "✓"
+            } else if status == "unknown" {
+                "?"
+            } else if status == "down" {
+                "✗"
+            } else {
+                "⚠"
+            },
+            "{c}"
+        );
+        assert!(c["summary"].as_str().is_some_and(|s| !s.is_empty()), "{c}");
+        // The old unknown is never left for an app to guess at.
+        if c["connected"].is_null() {
+            assert!(
+                matches!(status, "ready" | "not_configured" | "unknown"),
+                "{c}"
+            );
+        }
+    }
+    let by = |name: &str| {
+        list.iter()
+            .find(|c| c["name"] == name)
+            .unwrap_or_else(|| panic!("no {name}"))
+    };
+    assert_eq!(by("versevision")["ok"], true);
+    assert_eq!(by("general")["status"], "ready");
+    assert_eq!(by("dashboard_access")["status"], "ready");
+    assert_eq!(by("midi")["status"], "not_configured");
+    assert_eq!(by("midi")["ok"], true);
+    assert!(read["overall"]["summary"].as_str().is_some(), "{read}");
+    // Naming one still gives the same fields.
+    let one = details(&r, "midi").await;
+    assert_eq!(one["connections"][0]["status"], "not_configured");
+}

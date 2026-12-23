@@ -168,6 +168,14 @@ fn page(status: u16, text: &str) -> Response {
     response
 }
 
+/// The app's registration is gone (StagePilot forgets one that was never approved after a day, or the person revoked it).
+fn unknown_app_page() -> Response {
+    page(
+        400,
+        "StagePilot does not know this connection any more. In the app, remove the StagePilot connection and add it again.",
+    )
+}
+
 fn invalid_request_page() -> Response {
     page(
         400,
@@ -446,7 +454,7 @@ async fn authorize(rt: &Rt, origin: &str, request: Request) -> Response {
     .await;
     let (client, extras) = match found {
         Ok((Some(client), extras)) => (client, extras),
-        Ok((None, _)) => return invalid_request_page(),
+        Ok((None, _)) => return unknown_app_page(),
         Err(response) => return response,
     };
     if !client
