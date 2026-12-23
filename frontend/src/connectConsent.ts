@@ -6,7 +6,7 @@ export interface ConnectRequest {
   /** Untrusted text chosen by whoever registered the app: render as text only, never as markup. */
   client_name: string;
   redirect_host: string | null;
-  known_app: "Claude" | "ChatGPT" | "Gemini" | null;
+  known_app: "Claude" | "ChatGPT" | "Gemini" | "Antigravity" | "Cursor" | null;
   unfamiliar: boolean;
   loopback: boolean;
   scope_requested: "read" | "propose";

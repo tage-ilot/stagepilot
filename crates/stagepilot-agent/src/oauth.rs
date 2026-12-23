@@ -34,7 +34,8 @@ pub const UNUSED_CLIENT_SECONDS: i64 = 24 * 60 * 60;
 const USED_CLIENT_SECONDS: i64 = 30 * 24 * 60 * 60;
 /// Used authorization codes are kept this long past their expiry, to notice a replay.
 const CODE_MEMORY_SECONDS: i64 = 24 * 60 * 60;
-pub const MAX_STATE: usize = 512;
+/// The longest `state` an app may send. Gemini sends 1,155 characters; the whole sign-in address is capped at 4,096 (`QUERY_CAP`).
+pub const MAX_STATE: usize = 2048;
 pub const MAX_NAME: usize = 80;
 pub const MAX_REDIRECT: usize = 200;
 pub const MAX_EXTRA_REDIRECTS: usize = 5;
@@ -45,6 +46,9 @@ const SWITCH_KEY: &str = "web_ai";
 
 const CLAUDE: &str = "https://claude.ai/api/mcp/auth_callback";
 const CHATGPT: &str = "https://chatgpt.com/connector_platform_oauth_redirect";
+/// Antigravity finishes every sign-in on its own page; Cursor's web agents do the same (the desktop apps use loopback).
+const ANTIGRAVITY: &str = "https://antigravity.google/oauth-callback";
+const CURSOR_WEB: &str = "https://www.cursor.com/agents/mcp/oauth/callback";
 
 // ---- small helpers ---------------------------------------------------------------------------------------
 
@@ -230,6 +234,8 @@ pub fn allowed_redirect(uri: &str, extras: &[String]) -> bool {
     };
     if uri == CLAUDE
         || uri == CHATGPT
+        || uri == ANTIGRAVITY
+        || uri == CURSOR_WEB
         || loopback(&r)
         || chatgpt_callback(&r)
         || gemini_callback(&r)
@@ -263,6 +269,10 @@ pub fn known_app(uri: &str) -> Option<&'static str> {
         Some("ChatGPT")
     } else if parse_redirect(uri).is_some_and(|r| gemini_callback(&r)) {
         Some("Gemini")
+    } else if uri == ANTIGRAVITY {
+        Some("Antigravity")
+    } else if uri == CURSOR_WEB {
+        Some("Cursor")
     } else {
         None
     }

@@ -1349,6 +1349,47 @@ async fn registration_refuses_bad_redirects_confidential_clients_and_big_bodies_
         "seven redirects"
     );
     // (The door allows ten tries a minute, bad ones included: the rest runs on a fresh instance.)
+    // Agent harnesses, with the addresses each one really registered in a live test.
+    let env = Env::on().await;
+    for (app, uris) in [
+        ("Claude Code", &["http://localhost:62461/callback"][..]),
+        ("Codex", &["http://127.0.0.1:37153/callback"]),
+        ("OpenCode", &["http://127.0.0.1:19876/mcp/oauth/callback"]),
+        ("Hermes", &["http://127.0.0.1:27890/callback"]),
+        ("OpenClaw", &["http://127.0.0.1:8989/oauth/callback"]),
+        (
+            "Antigravity",
+            &["https://antigravity.google/oauth-callback"],
+        ),
+        (
+            "Cursor",
+            &[
+                "https://www.cursor.com/agents/mcp/oauth/callback",
+                "http://localhost:8787/callback",
+            ],
+        ),
+    ] {
+        let made = env.register(uris).await;
+        assert_eq!(made.status, 201, "{app}: {}", made.text);
+        assert_eq!(made.json()["redirect_uris"], json!(uris), "{app}");
+    }
+    // One address that is not allowed beside one that is (VS Code): only the allowed one is kept, and only it works.
+    let mixed = env
+        .register(&["https://vscode.dev/redirect", "http://127.0.0.1:33418/"])
+        .await;
+    assert_eq!(mixed.status, 201, "{}", mixed.text);
+    assert_eq!(
+        mixed.json()["redirect_uris"],
+        json!(["http://127.0.0.1:33418/"])
+    );
+    let client = mixed.json()["client_id"].as_str().unwrap().to_string();
+    let refused = env
+        .authorize(&Env::query(&client, &[]).replace(
+            &url::form_urlencoded::byte_serialize(LOOPBACK_APP.as_bytes()).collect::<String>(),
+            "https%3A%2F%2Fvscode.dev%2Fredirect",
+        ))
+        .await;
+    assert_eq!(refused.status, 400, "the dropped address is never used");
     // Gemini registers six Google relay addresses for one app: all accepted, and the page names it.
     let env = Env::on().await;
     let google: Vec<String> = ["oauth-redirect", "oauth-redirect-sandbox", "oauth-redirect-test"]
@@ -1605,9 +1646,25 @@ async fn authorize_errors_after_a_valid_redirect_go_back_with_state_and_iss_and_
             "{what}: state echoed"
         );
     }
+    // Gemini sends a 1,155-character state: a good request with it waits for a person, and an error comes back with it in full.
+    let gemini = "G".repeat(1155);
+    let waits = env
+        .authorize(&Env::query(&client, &[("state", &gemini)]))
+        .await;
+    assert_eq!(waits.status, 302);
+    assert!(waits.header("location").starts_with("/?connect="));
+    let answer = env
+        .authorize(&Env::query(
+            &client,
+            &[("state", &gemini), ("scope", "bogus")],
+        ))
+        .await;
+    let (_, pairs) = query_of(&answer.header("location"));
+    assert_eq!(pairs["error"], "invalid_scope");
+    assert_eq!(pairs["state"], gemini, "a long state is echoed in full");
     // A state that is too long is refused (and not echoed).
     let answer = env
-        .authorize(&Env::query(&client, &[("state", &"s".repeat(600))]))
+        .authorize(&Env::query(&client, &[("state", &"s".repeat(2100))]))
         .await;
     let (_, pairs) = query_of(&answer.header("location"));
     assert_eq!(pairs["error"], "invalid_request");

@@ -48,6 +48,7 @@ function usePreferencesApi(kind: PreferencesKind): PreferencesApi {
       if (kind === "fails") throw new ApiError("StagePilot could not save that. Try again in a moment.", 503);
       setRoutines(enabled); return { global: enabled };
     },
+    revoke: async () => undefined,
     revokeAll: async () => {
       if (kind === "fails") throw new ApiError("StagePilot could not reach its access store. Nothing was revoked.", 503);
       return { revoked: 2, id: 21, secret: "spa_GALLERYROTATED" + "1".repeat(25) };

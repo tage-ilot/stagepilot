@@ -349,7 +349,7 @@ async fn register(rt: &Rt, request: Request) -> Response {
         Some(Value::String(name)) => name.clone(),
         Some(_) => return bad("client_name must be text."),
     };
-    let uris: Vec<String> = match body.get("redirect_uris").and_then(strings) {
+    let mut uris: Vec<String> = match body.get("redirect_uris").and_then(strings) {
         Some(list) if (1..=MAX_CLIENT_REDIRECTS).contains(&list.len()) => {
             list.into_iter().map(str::to_string).collect()
         }
@@ -365,7 +365,10 @@ async fn register(rt: &Rt, request: Request) -> Response {
         Ok(extras) => extras,
         Err(response) => return response,
     };
-    if !uris.iter().all(|uri| oauth::allowed_redirect(uri, &extras)) {
+    // An app may name several addresses (Cursor and VS Code add a web one next to the local one). Keep the allowed
+    // ones and tell the app which they are (RFC 7591 lets a server replace values); refuse only when none is left.
+    uris.retain(|uri| oauth::allowed_redirect(uri, &extras));
+    if uris.is_empty() {
         return oauth_error(
             400,
             "invalid_redirect_uri",
