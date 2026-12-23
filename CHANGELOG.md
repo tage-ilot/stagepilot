@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [2.48.2-rc.1] - 2026-12-22
+
 ### Changed
 
 - **Gemini can connect to StagePilot.** Gemini's "custom app" sign-in sends six Google addresses for one app, and StagePilot refused them ("The Google redirect URL was rejected by the server"). StagePilot now accepts Google's `oauth-redirect…googleusercontent.com/r|a/user_bound_custom-mcp-…` addresses (and up to six per app) and shows the app as Gemini on the approval page.
