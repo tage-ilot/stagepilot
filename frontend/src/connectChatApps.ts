@@ -3,7 +3,7 @@
  * Nothing here carries an access code: these apps sign in with StagePilot's own approval page.
  */
 
-export const CHAT_APPS_TITLE = "Connect ChatGPT, Claude or Gemini in a browser";
+export const CHAT_APPS_TITLE = "Connect Webpage AI";
 export const CHAT_APPS_SUMMARY = "Steps for the ChatGPT, Claude and Gemini websites. No access code needed.";
 
 export const CHAT_APPS_INTRO = "Do this on the ChatGPT, Claude or Gemini website. You sign in to StagePilot once and press Allow, so there is no access code to paste. Never paste the access code from Copy prompt into a chat app.";

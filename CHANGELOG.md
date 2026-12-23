@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **The browser steps are under "Connect Webpage AI".** The fold under Copy prompt on the Backend page has this shorter title.
+
 ### Fixed
 
 - **Gemini can finish StagePilot's sign-in.** Gemini sends a long `state` value (1,155 characters) with its sign-in, and StagePilot refused anything over 512, sending Gemini back with "invalid_request" before its approval page. StagePilot now accepts up to 2,048. The steps for Gemini on the Backend page also name Google's "Agree and continue" page.
