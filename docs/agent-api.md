@@ -297,7 +297,7 @@ Paths this adds on the Remote Access address, all without a login, none reading 
 
 ## Connect your AI
 
-**Agentic apps** (Claude Code, Codex, Antigravity, Cursor, OpenClaw, Hermes, OpenCode and others): press **Copy prompt** and paste it into the app. The prompt holds the address and no secret. With Remote Access and web AI apps on, the app signs in with OAuth and you press **Allow** on StagePilot's page. Without them, or for an app that cannot sign in, press **Copy access code** and put the code into the app's MCP settings yourself, as `Authorization: Bearer <code>`. Never paste it into a chat.
+**Agentic apps** (Claude Code, Codex, Antigravity, Cursor, OpenClaw, Hermes, OpenCode and others): turn Remote Access on, press **Copy prompt** and paste it into the app. The prompt holds the address and no secret. The app signs in with OAuth and you press **Allow** on StagePilot's page. An app that cannot sign in with OAuth cannot be connected from the dashboard.
 
 Sign-in was run against this server's own OAuth code on 2026-12-23 with Claude Code, Codex CLI 0.180.0, OpenCode 1.19.6, Hermes and OpenClaw 2026.12.18. Cursor CLI 2026.12.15 registered and was approved, but its local listener did not finish the last step in a headless shell. Antigravity needs a Google sign-in and was not run: its return address comes from its documentation.
 
