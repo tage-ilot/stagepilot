@@ -4,6 +4,8 @@
 
 ### Changed
 
+- **The prompt for your AI no longer contains an access code.** Copy prompt now copies a short prompt with only StagePilot's address. Over Remote Access the app signs in and you press Allow on StagePilot's page. Without Remote Access, or for an app that cannot sign in, the new **Copy access code** button copies the code alone, to put into the app's MCP settings. Revoke MCP Access no longer copies a new prompt: it ends every connection.
+- **More agentic apps can sign in.** Antigravity's and Cursor's web return addresses are accepted, and an app that names one address StagePilot does not allow next to one it does (Cursor, VS Code) is no longer refused.
 - **The browser steps are under "Connect Webpage AI".** The fold under Copy prompt on the Backend page has this shorter title.
 
 ### Fixed

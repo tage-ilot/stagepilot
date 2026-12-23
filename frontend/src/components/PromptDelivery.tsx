@@ -23,8 +23,10 @@ export function usePromptDelivery(writeText: WriteText, alive: { current: boolea
   return { byHand, deliver, clear };
 }
 
-export function PromptByHand({ text, onCopied, onFailed, onHide, writeText }: {
+export function PromptByHand({ text, onCopied, onFailed, onHide, writeText, what = "prompt" }: {
   text: string;
+  /** What the box holds: the words around it follow. */
+  what?: "prompt" | "code";
   /** The second try reached the clipboard. */
   onCopied: () => void;
   onFailed: () => void;
@@ -32,12 +34,12 @@ export function PromptByHand({ text, onCopied, onFailed, onHide, writeText }: {
   writeText: WriteText;
 }) {
   const copyAgain = () => void writeText(text).then(onCopied, onFailed);
-  return <SectionNotice group="Prompt to copy by hand" tone="info" neutral>
-    <p className="font-semibold">Your browser did not let StagePilot copy it. Select the prompt, copy it and paste it into your AI. It is shown once.</p>
-    <textarea aria-label="Prompt for your AI" className="mt-2 w-full rounded-ds-lg border border-edge bg-surface-950 p-3 font-mono text-type-body-sm text-ink-body" data-testid="prompt-by-hand" onFocus={(event) => event.currentTarget.select()} readOnly rows={12} value={text} />
+  return <SectionNotice group={what === "code" ? "Access code to copy by hand" : "Prompt to copy by hand"} tone="info" neutral>
+    <p className="font-semibold">Your browser did not let StagePilot copy it. {what === "code" ? "Select the code, copy it and paste it into your AI app's MCP settings, not into a chat." : "Select the prompt, copy it and paste it into your AI."} It is shown once.</p>
+    <textarea aria-label={what === "code" ? "Access code" : "Prompt for your AI"} className="mt-2 w-full rounded-ds-lg border border-edge bg-surface-950 p-3 font-mono text-type-body-sm text-ink-body" data-testid="prompt-by-hand" onFocus={(event) => event.currentTarget.select()} readOnly rows={12} value={text} />
     <ActionRow className="my-3">
       <Button type="button" variant="secondary" onClick={copyAgain}>Try copying again</Button>
-      <Button type="button" variant="secondary" onClick={onHide}>Hide prompt</Button>
+      <Button type="button" variant="secondary" onClick={onHide}>{what === "code" ? "Hide code" : "Hide prompt"}</Button>
     </ActionRow>
   </SectionNotice>;
 }

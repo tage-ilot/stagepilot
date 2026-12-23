@@ -30,7 +30,7 @@ function fakes(web: Partial<OauthSummary> = {}) {
   return { api, webApi, calls };
 }
 const actionsApi = { mcpActions: vi.fn(async () => ({ enabled: false })), setMcpActions: vi.fn(async (enabled: boolean) => ({ enabled })) };
-const preferencesApi = { revokeAll: vi.fn().mockResolvedValue({ revoked: 0, id: 9, secret: SECRET }), habits: vi.fn().mockResolvedValue({ learning: true, setups: 0, habits: [] }), setLearning: vi.fn(), routines: vi.fn().mockResolvedValue({ global: true, groups: [], routines: [] }), setRoutinesGlobal: vi.fn() };
+const preferencesApi = { revoke: vi.fn().mockResolvedValue(undefined), revokeAll: vi.fn().mockResolvedValue({ revoked: 0, id: 9, secret: SECRET }), habits: vi.fn().mockResolvedValue({ learning: true, setups: 0, habits: [] }), setLearning: vi.fn(), routines: vi.fn().mockResolvedValue({ global: true, groups: [], routines: [] }), setRoutinesGlobal: vi.fn() };
 
 type Fakes = ReturnType<typeof fakes>;
 function entry(f: Fakes, remote: RemoteFacts, extra: Partial<React.ComponentProps<typeof ConnectAiEntry>> = {}) {
@@ -39,6 +39,9 @@ function entry(f: Fakes, remote: RemoteFacts, extra: Partial<React.ComponentProp
   return { ...view, props, again: (next: RemoteFacts) => view.rerender(<ConnectAiEntry {...props} remote={next} />) };
 }
 const press = () => fireEvent.click(screen.getByRole("button", { name: "Copy prompt" }));
+const pressCode = () => fireEvent.click(screen.getByRole("button", { name: "Copy access code" }));
+const CODE_COPIED = "Access code copied. Paste it into your AI app's MCP settings, not into a chat.";
+const copied = () => clipboard.mock.calls.at(-1)![0] as string;
 
 let clipboard: ReturnType<typeof vi.fn>;
 let spies: ReturnType<typeof vi.spyOn>[];
@@ -62,17 +65,18 @@ function expectNowhere(code: string) {
 }
 
 describe("the Model context protocol access line", () => {
-  it("is one line: the label, one button and, while Remote Access is off, the note. Nothing else is shown and MCP Preferences is folded", () => {
+  it("is one line: the label, two buttons and, while Remote Access is off, the note. Nothing else is shown and MCP Preferences is folded", () => {
     entry(fakes(), OFF);
     const line = screen.getByTestId("connect-ai-line");
     expect(within(line).getByText("Model context protocol access")).toBeInTheDocument();
-    expect(within(line).getAllByRole("button").map((b) => b.textContent)).toEqual(["Copy prompt"]);
+    expect(within(line).getAllByRole("button").map((b) => b.textContent)).toEqual(["Copy prompt", "Copy access code"]);
+    expect(screen.getByTestId("code-hint")).toHaveTextContent("Copy access code is only for an app that can't sign in, or without Remote Access.");
     expect(screen.getByTestId("remote-off-note")).toHaveTextContent(REMOTE_OFF_NOTE);
     expect(REMOTE_OFF_NOTE).toBe("Internet Connection Access needs to be turned on above to use this over the internet.");
     expect(screen.getByText(REMOTE_OFF_NOTE).tagName).toBe("STRONG");
     expect(screen.getByRole("button", { name: "Copy prompt" })).toHaveAccessibleDescription(REMOTE_OFF_NOTE);
     // No form, no recipes, no code box, no fold of more ways.
-    for (const gone of ["Create access", "Name", "Claude Desktop", "Access code", "Download the connector file", "More ways to connect", "Connect an AI"]) expect(screen.queryByText(gone)).not.toBeInTheDocument();
+    for (const gone of ["Create access", "Name", "Claude Desktop", "Download the connector file", "More ways to connect", "Connect an AI"]) expect(screen.queryByText(gone)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /More ways/ })).not.toBeInTheDocument();
     // The one fold: MCP Preferences, closed, with nothing of it mounted.
     expect(screen.getByRole("button", { name: "MCP Preferences" })).toHaveAttribute("aria-expanded", "false");
@@ -93,71 +97,50 @@ describe("the Model context protocol access line", () => {
     expect(screen.queryByTestId("remote-off-note")).not.toBeInTheDocument();
   });
 
-  it("makes exactly one fresh 'propose' access that lasts 90 days, copies the prompt with the local address, and shows the code nowhere", async () => {
-    const f = fakes();
-    entry(f, OFF);
-    press();
-    expect(await screen.findByText("Copied. Paste it into your AI.")).toBeInTheDocument();
-    expect(f.api.create).toHaveBeenCalledTimes(1);
-    const [name, scope, remoteOk, expiresAt] = f.api.create.mock.calls[0]!;
-    expect(name).toMatch(/^AI prompt \w{3} \d{1,2} \w{3} \d{1,2}:\d{2} (AM|PM)$/);
-    expect(scope).toBe("propose");
-    expect(remoteOk).toBe(false);
-    expect(Math.abs(expiresAt! - (Date.now() / 1000 + 90 * 86400))).toBeLessThan(60);
-    expect(f.webApi.oauth).not.toHaveBeenCalled();
-    expect(f.webApi.setOauthSwitch).not.toHaveBeenCalled();
-    expect(clipboard).toHaveBeenCalledTimes(1);
-    const text = clipboard.mock.calls[0]![0] as string;
-    expect(text).toContain(LOCAL_MCP_ADDRESS);
-    expect(text).toContain("Authorization: Bearer " + SECRET);
-    expect(text).not.toContain(REMOTE_URL);
-    expectNowhere(SECRET);
-    // Pressing again makes another one, never the old code.
-    press();
-    await waitFor(() => expect(f.api.create).toHaveBeenCalledTimes(2));
-  });
-
-  it("never opens the internet door while Remote Access is off, and the access is not marked for the internet", async () => {
+  it("copies a prompt with no secret in it and makes no access: with Remote Access off it asks for the code in the app's settings", async () => {
     const f = fakes({ enabled: true });
     entry(f, OFF);
     press();
-    await screen.findByText("Copied. Paste it into your AI.");
-    expect(f.api.create.mock.calls[0]![2]).toBe(false);
+    expect(await screen.findByText(/Copied with the local address\. Your AI also needs an access code/)).toBeInTheDocument();
+    expect(f.api.create).not.toHaveBeenCalled();
+    expect(f.webApi.oauth).not.toHaveBeenCalled();
     expect(f.webApi.setOauthSwitch).not.toHaveBeenCalled();
+    expect(copied()).toContain(LOCAL_MCP_ADDRESS);
+    expect(copied()).toContain("put into your MCP settings myself");
+    expect(copied()).not.toContain(REMOTE_URL);
+    expect(copied()).not.toMatch(/spa_|Bearer|OAuth/);
   });
 
-  it("uses the Remote Access address and marks the access for the internet when Remote Access is on and the web switch is already on, with no question", async () => {
+  it("copies the sign-in prompt over the Remote Access address when the web switch is already on, with no question and no access", async () => {
     const f = fakes({ enabled: true });
     entry(f, ON);
     press();
     expect(await screen.findByText("Copied. Paste it into your AI.")).toBeInTheDocument();
     expect(screen.queryByRole("group", { name: /over the internet/ })).not.toBeInTheDocument();
-    expect(f.api.create.mock.calls[0]![2]).toBe(true);
+    expect(f.api.create).not.toHaveBeenCalled();
     expect(f.webApi.setOauthSwitch).not.toHaveBeenCalled();
-    const text = clipboard.mock.calls[0]![0] as string;
-    expect(text).toContain(REMOTE_ADDRESS);
-    expect(text).not.toContain(LOCAL_MCP_ADDRESS);
-    expectNowhere(SECRET);
+    expect(copied()).toContain(REMOTE_ADDRESS);
+    expect(copied()).toContain("OAuth sign-in");
+    expect(copied()).not.toContain(LOCAL_MCP_ADDRESS);
+    expect(copied()).not.toMatch(/spa_|Bearer/);
   });
 
-  it("asks first when Remote Access is on and the web switch is off: nothing is made and nothing is switched on until the person answers", async () => {
+  it("asks first when Remote Access is on and the web switch is off: nothing is copied or switched on until the person answers", async () => {
     const f = fakes({ enabled: false });
     entry(f, ON);
     press();
     const question = await screen.findByRole("group", { name: "Let AI apps reach StagePilot over the internet" });
     expect(question).toHaveTextContent("This lets AI apps reach StagePilot over the internet. They can look at it and, while Allow MCP actions is on, change your setup. Turning Remote Access off closes it again.");
-    expect(f.api.create).not.toHaveBeenCalled();
     expect(f.webApi.setOauthSwitch).not.toHaveBeenCalled();
     expect(clipboard).not.toHaveBeenCalled();
-    // The button waits for the answer, and says why.
+    // Both buttons wait for the answer.
     expect(screen.getByRole("button", { name: "Copy prompt" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Copy access code" })).toBeDisabled();
     fireEvent.click(within(question).getByRole("button", { name: "Allow and copy prompt" }));
     expect(await screen.findByText("Copied. Paste it into your AI.")).toBeInTheDocument();
-    expect(f.calls).toEqual(["switch:true", "create"]);
-    expect(f.api.create.mock.calls[0]![2]).toBe(true);
-    expect((clipboard.mock.calls[0]![0] as string)).toContain(REMOTE_ADDRESS);
+    expect(f.calls).toEqual(["switch:true"]);
+    expect(copied()).toContain(REMOTE_ADDRESS);
     expect(screen.queryByRole("group", { name: /over the internet/ })).not.toBeInTheDocument();
-    expectNowhere(SECRET);
   });
 
   it("copies the local prompt and says so when the person keeps the internet closed, and never touches the switch", async () => {
@@ -165,14 +148,11 @@ describe("the Model context protocol access line", () => {
     entry(f, ON);
     press();
     fireEvent.click(await screen.findByRole("button", { name: "Copy the local prompt instead" }));
-    expect(await screen.findByText(/Copied with the local address, so it works only on this network\. Internet access stays off\./)).toBeInTheDocument();
+    expect(await screen.findByText(/Copied with the local address, so it works only on this network and needs an access code/)).toBeInTheDocument();
     expect(f.webApi.setOauthSwitch).not.toHaveBeenCalled();
-    expect(f.api.create).toHaveBeenCalledTimes(1);
-    expect(f.api.create.mock.calls[0]![2]).toBe(false);
-    const text = clipboard.mock.calls[0]![0] as string;
-    expect(text).toContain(LOCAL_MCP_ADDRESS);
-    expect(text).not.toContain(REMOTE_URL);
-    expectNowhere(SECRET);
+    expect(f.api.create).not.toHaveBeenCalled();
+    expect(copied()).toContain(LOCAL_MCP_ADDRESS);
+    expect(copied()).not.toContain(REMOTE_URL);
   });
 
   it("does not turn the switch on, and does not copy, when the switch is refused", async () => {
@@ -182,7 +162,6 @@ describe("the Model context protocol access line", () => {
     press();
     fireEvent.click(await screen.findByRole("button", { name: "Allow and copy prompt" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Turn Remote Access on first.");
-    expect(f.api.create).not.toHaveBeenCalled();
     expect(clipboard).not.toHaveBeenCalled();
   });
 
@@ -191,97 +170,89 @@ describe("the Model context protocol access line", () => {
     entry(f, { on: true, url: null });
     press();
     expect(await screen.findByText(/Copied with the local address: Remote Access has no address yet\./)).toBeInTheDocument();
-    expect(f.api.create.mock.calls[0]![2]).toBe(false);
-    expect(clipboard.mock.calls[0]![0]).toContain(LOCAL_MCP_ADDRESS);
+    expect(copied()).toContain(LOCAL_MCP_ADDRESS);
   });
 
-  it("creates one access for a double press", async () => {
+  it("says a plain sentence when the web switch cannot be read, and copies nothing", async () => {
+    const f = fakes();
+    f.webApi.oauth.mockRejectedValue(new ApiError("nope", 500));
+    entry(f, ON);
+    press();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't make the prompt. Try again.");
+    expect(clipboard).not.toHaveBeenCalled();
+  });
+
+  it("Copy access code makes exactly one 'propose' access for 90 days, copies only the code and shows it nowhere", async () => {
     const f = fakes();
     entry(f, OFF);
-    const button = screen.getByRole("button", { name: "Copy prompt" });
-    fireEvent.click(button); fireEvent.click(button); fireEvent.click(button);
-    await screen.findByText("Copied. Paste it into your AI.");
+    const button = screen.getByRole("button", { name: "Copy access code" });
+    fireEvent.click(button); fireEvent.click(button);
+    expect(await screen.findByText(CODE_COPIED)).toBeInTheDocument();
     expect(f.api.create).toHaveBeenCalledTimes(1);
-    expect(clipboard).toHaveBeenCalledTimes(1);
+    const [name, scope, remoteOk, expiresAt] = f.api.create.mock.calls[0]!;
+    expect(name).toMatch(/^AI prompt \w{3} \d{1,2} \w{3} \d{1,2}:\d{2} (AM|PM)$/);
+    expect(scope).toBe("propose");
+    expect(remoteOk).toBe(false);
+    expect(Math.abs(expiresAt! - (Date.now() / 1000 + 90 * 86400))).toBeLessThan(60);
+    expect(f.webApi.oauth).not.toHaveBeenCalled();
+    expect(clipboard).toHaveBeenCalledExactlyOnceWith(SECRET);
+    expectNowhere(SECRET);
   });
 
-  it("shows the server's own words when it refuses, copies nothing, and the button works again", async () => {
+  it("Copy access code never opens the internet door: the code works over the internet only if that door is already open", async () => {
+    for (const enabled of [true, false]) {
+      const f = fakes({ enabled });
+      entry(f, ON);
+      pressCode();
+      await screen.findByText(CODE_COPIED);
+      expect(f.api.create.mock.calls[0]![2]).toBe(enabled);
+      expect(f.webApi.setOauthSwitch).not.toHaveBeenCalled();
+      cleanup();
+    }
+  });
+
+  it("shows the server's own words when a code is refused, copies nothing, and the button works again", async () => {
     const f = fakes();
     f.api.create.mockRejectedValueOnce(new ApiError("Too many active agent tokens.", 409));
     entry(f, OFF);
-    press();
+    pressCode();
     expect(await screen.findByRole("alert")).toHaveTextContent("Too many active agent tokens.");
     expect(clipboard).not.toHaveBeenCalled();
-    expect(screen.queryByText("Copied. Paste it into your AI.")).not.toBeInTheDocument();
-    press();
-    expect(await screen.findByText("Copied. Paste it into your AI.")).toBeInTheDocument();
+    pressCode();
+    expect(await screen.findByText(CODE_COPIED)).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
-  it("says a plain sentence when StagePilot is busy, and when the web switch cannot be read it makes nothing", async () => {
-    const f = fakes();
-    f.api.create.mockRejectedValueOnce(new ApiError("Agent store unavailable.", 503));
-    entry(f, OFF);
-    press();
-    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't make the prompt. Try again.");
-    cleanup();
-    const g = fakes();
-    g.webApi.oauth.mockRejectedValue(new ApiError("nope", 500));
-    entry(g, ON);
-    press();
-    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't make the prompt. Try again.");
-    expect(g.api.create).not.toHaveBeenCalled();
-  });
-
-  it("shows the prompt once in a read-only box when the clipboard is refused, and clears it when hidden or closed", async () => {
+  it("shows the code once in a read-only box when the clipboard is refused, and clears it when hidden or closed", async () => {
     clipboard.mockRejectedValue(new DOMException("denied", "NotAllowedError"));
-    const f = fakes();
-    const view = entry(f, OFF);
-    press();
-    const box = await screen.findByLabelText("Prompt for your AI");
+    const view = entry(fakes(), OFF);
+    pressCode();
+    const box = await screen.findByLabelText("Access code");
     expect(box).toHaveAttribute("readonly");
-    expect((box as HTMLTextAreaElement).value).toContain("Authorization: Bearer " + SECRET);
-    expect(screen.queryByText("Copied. Paste it into your AI.")).not.toBeInTheDocument();
-    // The code is on the page only here, in the box, until it is hidden or closed (the same one-time handling as the access code box).
-    expect(document.querySelectorAll("textarea")).toHaveLength(1);
+    expect((box as HTMLTextAreaElement).value).toBe(SECRET);
+    expect(screen.queryByText(CODE_COPIED)).not.toBeInTheDocument();
     expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain(SECRET);
     for (const spy of spies) expect(JSON.stringify(spy.mock.calls)).not.toContain(SECRET);
-    // Copy by hand works from the box.
     clipboard.mockResolvedValue(undefined);
     fireEvent.click(screen.getByRole("button", { name: "Try copying again" }));
-    expect(await screen.findByText("Copied. Paste it into your AI.")).toBeInTheDocument();
-    expect(screen.queryByLabelText("Prompt for your AI")).not.toBeInTheDocument();
-    // Hide prompt clears it.
+    expect(await screen.findByText(CODE_COPIED)).toBeInTheDocument();
+    expect(screen.queryByLabelText("Access code")).not.toBeInTheDocument();
     clipboard.mockRejectedValue(new Error("denied"));
-    press();
-    await screen.findByLabelText("Prompt for your AI");
-    fireEvent.click(screen.getByRole("button", { name: "Hide prompt" }));
-    expect(screen.queryByLabelText("Prompt for your AI")).not.toBeInTheDocument();
+    pressCode();
+    await screen.findByLabelText("Access code");
+    fireEvent.click(screen.getByRole("button", { name: "Hide code" }));
     expect(document.documentElement.outerHTML).not.toContain(SECRET);
-    // Closing the page does too.
-    press();
-    await screen.findByLabelText("Prompt for your AI");
+    pressCode();
+    await screen.findByLabelText("Access code");
     view.unmount();
     expect(document.documentElement.outerHTML).not.toContain(SECRET);
-    expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain(SECRET);
   });
 
-  it("falls back the same way when there is no clipboard at all", async () => {
+  it("shows the prompt in the box when there is no clipboard at all", async () => {
     Reflect.deleteProperty(navigator, "clipboard");
     entry(fakes(), OFF);
     press();
     expect(await screen.findByLabelText("Prompt for your AI")).toBeInTheDocument();
-  });
-
-  it("revokes the access it just made if the prompt cannot be built, and copies nothing", async () => {
-    const f = fakes();
-    f.api.create.mockResolvedValue({ ...token({ id: 12 }), secret: "not an access code <img onerror=x>" });
-    entry(f, OFF);
-    press();
-    expect(await screen.findByRole("alert")).toBeInTheDocument();
-    expect(clipboard).not.toHaveBeenCalled();
-    await waitFor(() => expect(f.api.revoke).toHaveBeenCalledWith(12));
-    expect(document.body.textContent).not.toContain("onerror");
   });
 
   it("does not make an access, or answer, after the page was closed in the middle", async () => {
@@ -289,7 +260,7 @@ describe("the Model context protocol access line", () => {
     let release: () => void = () => undefined;
     f.api.create.mockImplementation(() => new Promise((resolve) => { release = () => resolve({ ...token(), secret: SECRET }); }));
     const view = entry(f, ON);
-    press();
+    pressCode();
     await waitFor(() => expect(f.api.create).toHaveBeenCalled());
     view.unmount();
     await act(async () => { release(); await Promise.resolve(); });

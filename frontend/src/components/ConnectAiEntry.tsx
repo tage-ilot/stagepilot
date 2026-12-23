@@ -31,7 +31,7 @@ export function ConnectAiEntry({ remote = NO_REMOTE, api = agentAdmin, webApi = 
     <ConnectAiLine api={api} remote={remote} webApi={webApi} writeText={writeText}><AllowMcpActions api={actionsApi} /></ConnectAiLine>
     <ConnectChatApps defaultOpen={defaultChatAppsOpen} remote={remote} webApi={webApi} writeText={writeText} />
     <OptionalSection onOpenChange={setOpen} open={open} testId="mcp-preferences-fold" title="MCP Preferences" variant="activity">
-      {open && <McpPreferences api={preferencesApi} defaultAsking={defaultRevokeAsking} remote={remote} webApi={webApi} writeText={writeText} />}
+      {open && <McpPreferences api={preferencesApi} defaultAsking={defaultRevokeAsking} />}
     </OptionalSection>
   </div>;
 }

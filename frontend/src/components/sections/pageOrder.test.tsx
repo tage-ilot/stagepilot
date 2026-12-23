@@ -98,7 +98,7 @@ describe("every configuration page follows PanelLayout's order", () => {
     const entry = access.container.querySelector("[data-testid=connect-ai-entry]")!;
     const line = entry.querySelector("[data-testid=connect-ai-line]")!;
     const fold = entry.querySelector("[data-testid=mcp-preferences-fold]")!;
-    expect(line.querySelector("[data-section=actions]")!.querySelectorAll("button")).toHaveLength(1);
+    expect(line.querySelector("[data-section=actions]")!.querySelectorAll("button")).toHaveLength(2);
     expect(before(line, fold)).toBe(true);
     await waitFor(() => expect(entry.querySelector("[data-testid=mcp-preferences]")).not.toBeNull());
     expect([...fold.querySelectorAll("[data-section=settings]")].map((node) => node.getAttribute("data-testid"))).toEqual(["mcp-controls"]);
