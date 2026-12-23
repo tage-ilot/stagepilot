@@ -2,11 +2,15 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **Gemini can finish StagePilot's sign-in.** Gemini sends a long `state` value (1,155 characters) with its sign-in, and StagePilot refused anything over 512, sending Gemini back with "invalid_request" before its approval page. StagePilot now accepts up to 2,048. The steps for Gemini on the Backend page also name Google's "Agree and continue" page.
+
 ## [2.48.2-rc.1] - 2026-12-22
 
 ### Changed
 
-- **Gemini can connect to StagePilot.** Gemini's "custom app" sign-in sends six Google addresses for one app, and StagePilot refused them ("The Google redirect URL was rejected by the server"). StagePilot now accepts Google's `oauth-redirect…googleusercontent.com/r|a/user_bound_custom-mcp-…` addresses (and up to six per app) and shows the app as Gemini on the approval page. It also accepts the long `state` value (1,155 characters) that Gemini sends with its sign-in; StagePilot used to refuse anything over 512 and sent Gemini back with "invalid_request" before showing its approval page. The limit is now 2,048.
+- **Gemini can connect to StagePilot.** Gemini's "custom app" sign-in sends six Google addresses for one app, and StagePilot refused them ("The Google redirect URL was rejected by the server"). StagePilot now accepts Google's `oauth-redirect…googleusercontent.com/r|a/user_bound_custom-mcp-…` addresses (and up to six per app) and shows the app as Gemini on the approval page.
 - **Connecting ChatGPT, Claude or Gemini in a browser has its own steps.** A new fold under Copy prompt, "Connect ChatGPT, Claude or Gemini in a browser", shows StagePilot's address with a Copy address button and the exact steps for each website. No access code is needed or shown: both apps sign in on StagePilot's own page. If AI apps are not yet allowed over the internet it asks first. The prompt for agentic apps (Claude Code, Codex, Cursor, Antigravity, Hermes and others) is now one short, generic text: name, type, address and header, and it lets each app add the server its own way. It also tells an AI that cannot add an MCP server itself to stop and not repeat the access code in a chat.
 - **A ChatGPT plugin added hours before it is connected no longer fails.** StagePilot forgot an app that was never approved after 1 hour, but ChatGPT registers when you press Create and connects later, so the approval page said "This connection request is not valid." Unapproved apps are now kept for a day, and the page says plainly to remove the StagePilot connection in the app and add it again.
 - **Your AI's connection report says plainly what each connection is.** Every connection in `get_connection_details` and `diagnose_connections` now has a one-word `status` (`connected`, `ready`, `idle`, `off`, `not_configured`, `degraded`, `down` or `unknown`), an `ok` flag, a `mark` (✓ fine, ⚠ works badly, ✗ broken, ? unknown) and a one-sentence `summary`. A connection you never set up or switched off (MIDI, Auto-Presenter, the ProPresenter Link on a Mac that runs ProPresenter itself) is `ok`: nothing is wrong. Built-in parts such as VerseVision say `ready` instead of an unknown `connected: null`, which ChatGPT showed as "Disconnected". The list also carries one `overall` answer naming only what needs attention.
