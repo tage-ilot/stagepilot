@@ -93,7 +93,7 @@ export function ConnectSample({ prompt = "copies", web = "off", preferences = "o
     revoke: async () => undefined,
   }), [prompt]);
   // The gallery has no clipboard of its own to show: it keeps the last copy in the page, and a "blocked" sample refuses like a browser that says no.
-  const writeText = useMemo(() => async (text: string) => { if (prompt === "blocked") throw new Error("blocked"); setCopied(text.length + " characters copied (made up: nothing reached a real clipboard)"); }, [prompt]);
+  const writeText = useMemo(() => async (words: string | Promise<string>) => { const text = await words; if (prompt === "blocked") throw new Error("blocked"); setCopied(text.length + " characters copied (made up: nothing reached a real clipboard)"); }, [prompt]);
   return <Panel variant="setup" tone="backend">
     <div className="mb-3"><Switch checked={remoteOn} label="Remote Access (made up: switch it to watch the note)" onChange={(event) => setRemoteOn(event.target.checked)} /></div>
     <ConnectAiEntry actionsApi={actionsApi} api={api} defaultPreferencesOpen={open} defaultRevokeAsking={asking} defaultChatAppsOpen={chatApps} preferencesApi={preferencesApi} remote={remote} webApi={webApi} writeText={writeText} />

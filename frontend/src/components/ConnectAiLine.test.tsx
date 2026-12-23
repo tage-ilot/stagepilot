@@ -248,6 +248,29 @@ describe("the Model context protocol access line", () => {
     expect(document.documentElement.outerHTML).not.toContain(SECRET);
   });
 
+  // The macOS app and Safari refuse a copy that starts after a wait, so it has to start in the click and get its words later.
+  it("starts the copy in the click itself, before the server has answered", async () => {
+    const written: string[] = [];
+    class Item { constructor(readonly parts: Record<string, Promise<Blob>>) {} }
+    const write = vi.fn(async ([item]: Item[]) => { written.push(await (await item!.parts["text/plain"]!).text()); });
+    vi.stubGlobal("ClipboardItem", Item);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { write, writeText: clipboard } });
+    const f = fakes({ enabled: true });
+    entry(f, ON);
+    press();
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(written).toEqual([]);
+    expect(await screen.findByText("Copied. Paste it into your AI.")).toBeInTheDocument();
+    expect(written[0]).toContain(REMOTE_ADDRESS);
+    pressCode();
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(await screen.findByText(CODE_COPIED)).toBeInTheDocument();
+    expect(written[1]).toBe(SECRET);
+    expect(clipboard).not.toHaveBeenCalled();
+    expectNowhere(SECRET);
+    vi.unstubAllGlobals();
+  });
+
   it("shows the prompt in the box when there is no clipboard at all", async () => {
     Reflect.deleteProperty(navigator, "clipboard");
     entry(fakes(), OFF);

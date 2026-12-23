@@ -6,6 +6,7 @@ import { AllowMcpActions, type McpActionsApi } from "./AllowMcpActions";
 import { ConnectChatApps } from "./ConnectChatApps";
 import { McpPreferences, type PreferencesApi } from "./McpPreferences";
 import { OptionalSection } from "./sections";
+import type { WriteText } from "./PromptDelivery";
 
 const NO_REMOTE: RemoteFacts = { on: false, url: null };
 
@@ -24,7 +25,7 @@ export function ConnectAiEntry({ remote = NO_REMOTE, api = agentAdmin, webApi = 
   defaultPreferencesOpen?: boolean;
   defaultRevokeAsking?: boolean;
   defaultChatAppsOpen?: boolean;
-  writeText?: (text: string) => Promise<void>;
+  writeText?: WriteText;
 }) {
   const [open, setOpen] = useState(defaultPreferencesOpen);
   return <div className="space-y-4 rounded-ds-lg border border-edge p-4" data-testid="connect-ai-entry">

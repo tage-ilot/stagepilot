@@ -6,7 +6,7 @@ import { agentError } from "../hooks/useAgentAccess";
 import { mcpAddress, type RemoteFacts } from "../webAiAddress";
 import { ActionButton, ActionRow, SectionNotice, SettingsSection } from "./sections";
 import { Button } from "./ui/Button";
-import { PromptByHand, toClipboard, usePromptDelivery } from "./PromptDelivery";
+import { PromptByHand, toClipboard, usePromptDelivery, type WriteText } from "./PromptDelivery";
 import type { ReactNode } from "react";
 
 const COPIED = "Copied. Paste it into your AI.";
@@ -26,13 +26,15 @@ export type WebAiApi = Pick<typeof agentAdmin, "oauth" | "setOauthSwitch">;
  * goes to the clipboard and nowhere else: it is not drawn, kept, stored or logged. Only if the clipboard is refused is it shown once in a
  * read-only box. LAN and desktop only: the page does not draw it for a phone.
  */
+type Copy = ReturnType<ReturnType<typeof usePromptDelivery>["prepare"]>;
+
 export function ConnectAiLine({ remote, api = agentAdmin, webApi = agentAdmin, writeText = toClipboard, children }: {
   /** What Remote Access says about itself, live: the note and the address follow it. */
   remote: RemoteFacts;
   api?: PromptApi;
   webApi?: WebAiApi;
   /** For the gallery: how the prompt reaches the clipboard (the browser's own by default). */
-  writeText?: (text: string) => Promise<void>;
+  writeText?: WriteText;
   /** What sits in this section below the prompt line: the Allow MCP actions switch. */
   children?: ReactNode;
 }) {
@@ -44,7 +46,7 @@ export function ConnectAiLine({ remote, api = agentAdmin, webApi = agentAdmin, w
   const [shown, setShown] = useState<"prompt" | "code">("prompt");
   const lock = useRef(false);
   const alive = useRef(false);
-  const { byHand, deliver, clear: clearByHand } = usePromptDelivery(writeText, alive);
+  const { byHand, prepare, clear: clearByHand } = usePromptDelivery(writeText, alive);
   const latest = useRef(remote);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   useEffect(() => { latest.current = remote; });
@@ -52,56 +54,58 @@ export function ConnectAiLine({ remote, api = agentAdmin, webApi = agentAdmin, w
   const noteShown = remote.known !== false && !remote.on;
 
   // Builds the prompt (no secret in it) and puts it on the clipboard. It signs in when Remote Access has an address and the person allows.
-  const finish = async (said: string, forceLocal = false) => {
+  const finish = async (copy: Copy, said: string, forceLocal = false) => {
     const live = latest.current;
     const address = live.on && !forceLocal ? mcpAddress(live.url) : null;
     const text = connectPrompt(address ?? LOCAL_MCP_ADDRESS, address !== null);
     if (!alive.current) return;
     setShown("prompt");
-    if (await deliver(text) && alive.current) setNotice(said);
+    if (await copy.deliver(text) && alive.current) setNotice(said);
   };
 
   // Makes one access and copies its code alone. It may be used over the internet only if that door is already open: this never opens it.
-  const copyCode = () => void start(async () => {
+  const copyCode = () => void start(async (copy) => {
     const live = latest.current;
     const web = live.on && mcpAddress(live.url) !== null ? await webApi.oauth() : null;
     const internet = web !== null && web.remote_enabled && web.enabled;
     const created = await api.create(promptAccessName(), "propose", internet, promptAccessExpiry());
     if (!alive.current) return;
     setShown("code");
-    if (await deliver(created.secret) && alive.current) setNotice(CODE_COPIED);
+    if (await copy.deliver(created.secret) && alive.current) setNotice(CODE_COPIED);
   }, "Couldn't make the access code. Try again.");
 
-  const start = async (work: () => Promise<void>, fallback: string) => {
+  // `work` runs with a copy already started in this click (see toClipboard); one that never gets words changes nothing.
+  const start = async (work: (copy: Copy) => Promise<void>, fallback: string) => {
     if (lock.current) return;
     lock.current = true;
     setBusy(true); setError(""); setNotice(""); clearByHand();
-    try { await work(); }
+    const copy = prepare();
+    try { await work(copy); }
     catch (cause) { if (alive.current) setError(agentError(cause, fallback)); }
-    finally { lock.current = false; if (alive.current) setBusy(false); }
+    finally { copy.drop(); lock.current = false; if (alive.current) setBusy(false); }
   };
 
-  const press = () => void start(async () => {
+  const press = () => void start(async (copy) => {
     const live = latest.current;
-    if (live.on && mcpAddress(live.url) === null) { await finish(NO_ADDRESS_YET, true); return; }
+    if (live.on && mcpAddress(live.url) === null) { await finish(copy, NO_ADDRESS_YET, true); return; }
     if (live.on) {
       const web = await webApi.oauth();
-      if (!web.remote_enabled) { await finish(NO_ADDRESS_YET, true); return; }
+      if (!web.remote_enabled) { await finish(copy, NO_ADDRESS_YET, true); return; }
       // The internet door is opened only by the person's own answer to this question.
       if (!web.enabled) { setAsking(true); return; }
     }
-    await finish(live.on ? COPIED : LOCAL);
+    await finish(copy, live.on ? COPIED : LOCAL);
   }, "Couldn't make the prompt. Try again.");
 
-  const allow = () => void start(async () => {
+  const allow = () => void start(async (copy) => {
     await webApi.setOauthSwitch(true);
     if (alive.current) setAsking(false);
-    await finish(COPIED);
+    await finish(copy, COPIED);
   }, "Couldn't turn on internet access. Try again.");
 
   const keepLocal = () => {
     setAsking(false);
-    void start(async () => { await finish(LOCAL_ONLY, true); }, "Couldn't make the prompt. Try again.");
+    void start(async (copy) => { await finish(copy, LOCAL_ONLY, true); }, "Couldn't make the prompt. Try again.");
   };
 
   return <SettingsSection columns="single" divided title="Model context protocol access" testId="connect-ai-line">

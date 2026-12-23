@@ -2,25 +2,52 @@ import { useState } from "react";
 import { ActionRow, SectionNotice } from "./sections";
 import { Button } from "./ui/Button";
 
-/** How a prompt reaches the clipboard: the browser's own. It rejects when the browser says no (the by-hand box takes over). */
-export const toClipboard = (text: string): Promise<void> => navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject(new Error("no clipboard"));
+/**
+ * How a prompt reaches the clipboard: the browser's own. It rejects when the browser says no (the by-hand box takes over).
+ * WebKit (the macOS app, Safari) only takes a copy that starts in the click itself, so words that are still on their way from the
+ * server are handed over at once as a promise.
+ */
+export const toClipboard: WriteText = (text) => {
+  const clipboard = navigator.clipboard;
+  if (!clipboard) return Promise.reject(new Error("no clipboard"));
+  if (typeof text === "string") return clipboard.writeText(text);
+  const later = () => text.then((words) => clipboard.writeText(words));
+  if (typeof ClipboardItem === "undefined" || !clipboard.write) return later();
+  try {
+    return clipboard.write([new ClipboardItem({ "text/plain": text.then((words) => new Blob([words], { type: "text/plain" })) })]).catch(later);
+  } catch {
+    return later();
+  }
+};
 
-export type WriteText = (text: string) => Promise<void>;
+export type WriteText = (text: string | Promise<string>) => Promise<void>;
 
 /**
  * The one place a prompt (and so an access code) leaves the page: onto the clipboard, or, only when the browser refuses, shown ONCE in a
- * read-only box to copy by hand. Used by Copy prompt and by Revoke MCP Access. The code is held in memory only while the box is open: it is
+ * read-only box to copy by hand. Used by Copy prompt and Copy access code. The code is held in memory only while the box is open: it is
  * never put in storage, a URL, the console or the DOM outside this box, and Hide prompt clears it.
  */
 export function usePromptDelivery(writeText: WriteText, alive: { current: boolean }) {
   const [byHand, setByHand] = useState<string | null>(null);
-  /** Copy `text`. Resolves true when it reached the clipboard; false when the by-hand box took over. */
-  const deliver = async (text: string): Promise<boolean> => {
-    try { await writeText(text); return true; }
-    catch { if (alive.current) setByHand(text); return false; }
+  /** Call in the click itself, before any wait: the copy starts now and `deliver` gives it the words. `drop` when there are none. */
+  const prepare = () => {
+    let give: (text: string) => void = () => undefined;
+    let drop: () => void = () => undefined;
+    const words = new Promise<string>((resolve, reject) => { give = resolve; drop = () => reject(new Error("nothing to copy")); });
+    words.catch(() => undefined);
+    const written = writeText(words).then(() => true, () => false);
+    return {
+      drop,
+      deliver: async (text: string): Promise<boolean> => {
+        give(text);
+        if (await written) return true;
+        if (alive.current) setByHand(text);
+        return false;
+      },
+    };
   };
   const clear = () => setByHand(null);
-  return { byHand, deliver, clear };
+  return { byHand, prepare, clear };
 }
 
 export function PromptByHand({ text, onCopied, onFailed, onHide, writeText, what = "prompt" }: {
