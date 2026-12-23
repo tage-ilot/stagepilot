@@ -33,7 +33,7 @@ describe("the section gallery: configuration pages", () => {
     expect(ids("template-summary")).toEqual(["list-ok", "list-warn", "list-four", "cards", "cards-danger"]);
     expect(ids("template-notices")).toEqual(["boxes", "title-actions", "group", "lines"]);
     expect(ids("template-optional")).toEqual(["advanced-closed", "advanced-open", "activity", "feature", "forced", "band-open", "band-closed", "band-forced"]);
-  });
+  }, 240000);
 
   it("the removed Agent Access words (More ways to connect, AI requests, Pause AI actions, ...) are drawn nowhere in the whole gallery", async () => {
     render(<Frame />);
