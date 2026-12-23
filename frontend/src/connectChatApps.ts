@@ -57,6 +57,7 @@ export const GEMINI_STEPS: ChatAppSteps = {
     "Open gemini.google.com and go to Customize, then Connectors.",
     "Press + Custom, paste the StagePilot address and press Next.",
     "Tick I understand and accept the security and privacy risks, then press Connect.",
+    "Google shows a page about sharing data with the app (Gemini names it after StagePilot's address). Press Agree and continue.",
     "StagePilot's page opens: sign in if it asks, then press Allow.",
     "In a new chat, type @ and pick StagePilot, then ask for your next service plan. Gemini asks you to confirm anything it changes.",
   ],

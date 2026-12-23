@@ -34,7 +34,8 @@ pub const UNUSED_CLIENT_SECONDS: i64 = 24 * 60 * 60;
 const USED_CLIENT_SECONDS: i64 = 30 * 24 * 60 * 60;
 /// Used authorization codes are kept this long past their expiry, to notice a replay.
 const CODE_MEMORY_SECONDS: i64 = 24 * 60 * 60;
-pub const MAX_STATE: usize = 512;
+/// The longest `state` an app may send. Gemini sends 1,155 characters; the whole sign-in address is capped at 4,096 (`QUERY_CAP`).
+pub const MAX_STATE: usize = 2048;
 pub const MAX_NAME: usize = 80;
 pub const MAX_REDIRECT: usize = 200;
 pub const MAX_EXTRA_REDIRECTS: usize = 5;

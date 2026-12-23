@@ -1605,9 +1605,25 @@ async fn authorize_errors_after_a_valid_redirect_go_back_with_state_and_iss_and_
             "{what}: state echoed"
         );
     }
+    // Gemini sends a 1,155-character state: a good request with it waits for a person, and an error comes back with it in full.
+    let gemini = "G".repeat(1155);
+    let waits = env
+        .authorize(&Env::query(&client, &[("state", &gemini)]))
+        .await;
+    assert_eq!(waits.status, 302);
+    assert!(waits.header("location").starts_with("/?connect="));
+    let answer = env
+        .authorize(&Env::query(
+            &client,
+            &[("state", &gemini), ("scope", "bogus")],
+        ))
+        .await;
+    let (_, pairs) = query_of(&answer.header("location"));
+    assert_eq!(pairs["error"], "invalid_scope");
+    assert_eq!(pairs["state"], gemini, "a long state is echoed in full");
     // A state that is too long is refused (and not echoed).
     let answer = env
-        .authorize(&Env::query(&client, &[("state", &"s".repeat(600))]))
+        .authorize(&Env::query(&client, &[("state", &"s".repeat(2100))]))
         .await;
     let (_, pairs) = query_of(&answer.header("location"));
     assert_eq!(pairs["error"], "invalid_request");
