@@ -105,7 +105,7 @@ describe("MCP Preferences", () => {
     fireEvent.click(screen.getByRole("button", { name: "Revoke MCP Access" }));
     const question = screen.getByRole("group", { name: "Confirm revoke MCP access" });
     expect(question).toHaveTextContent(REVOKE_QUESTION);
-    expect(REVOKE_QUESTION).toBe("This disconnects every AI that was connected to StagePilot. Their sign-ins and access codes stop working at once.");
+    expect(REVOKE_QUESTION).toBe("This disconnects every AI that was connected to StagePilot. Their access stops working at once.");
     expect(within(question).getAllByRole("button").map((b) => b.textContent)).toEqual(["Cancel", "Revoke MCP Access"]);
     expect(api.revokeAll).not.toHaveBeenCalled();
     fireEvent.click(within(question).getByRole("button", { name: "Cancel" }));
