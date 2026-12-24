@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Removed
+
+- **Copy access code is gone.** AI apps now connect one way: press Copy prompt, sign in, press Allow. This needs Remote Access, so Copy prompt is off while Remote Access is, and an app that cannot sign in can no longer be connected from this page.
+
+### Fixed
+
+- **Copy prompt now copies in the Mac app.** It showed the text to copy by hand instead.
+
 ## [2.48.2-rc.2] - 2026-12-23
 
 ### Changed

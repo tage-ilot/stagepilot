@@ -7,7 +7,7 @@ import {
 } from "../connectChatApps";
 import { mcpAddress, type RemoteFacts } from "../webAiAddress";
 import { ActionButton, ActionRow, OptionalSection, SectionNotice } from "./sections";
-import { toClipboard } from "./PromptDelivery";
+import { toClipboard, type WriteText } from "./PromptDelivery";
 import { Button } from "./ui/Button";
 import type { WebAiApi } from "./ConnectAiLine";
 
@@ -30,7 +30,7 @@ export function ConnectChatApps({ remote, webApi = agentAdmin, writeText = toCli
   /** For the gallery. */
   defaultOpen?: boolean;
   webApi?: WebAiApi;
-  writeText?: (text: string) => Promise<void>;
+  writeText?: WriteText;
 }) {
   const address = remote.on ? mcpAddress(remote.url) : null;
   const [open, setOpen] = useState(defaultOpen);
