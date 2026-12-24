@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [2.48.2-rc.4] - 2026-12-24
+
 ### Changed
 
 - **Your AI can tell you whether you are ready for a service.** It gets one check of the time left, which computer each connection runs on, how Playback, Planning Center and ProPresenter differ, what StagePilot can fix and what only you can check.
