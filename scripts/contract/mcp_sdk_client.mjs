@@ -48,7 +48,7 @@ try {
   assert.equal(transport.sessionId, undefined);
   await client.ping();
   const { tools } = await client.listTools();
-  assert.equal(tools.length, 39);
+  assert.equal(tools.length, 40);
   const plan = await client.callTool({ name: 'get_service_plan', arguments: {} });
   for (const tool of tools) {
     assert.equal(tool.annotations.readOnlyHint, true);
@@ -110,7 +110,7 @@ try {
     env: { STAGEPILOT_TOKEN: secret, STAGEPILOT_URL: base.origin },
     stderr: 'pipe',
   }));
-  assert.equal((await stdio.listTools()).tools.length, 39);
+  assert.equal((await stdio.listTools()).tools.length, 40);
   const stdioPlan = await stdio.callTool({ name: 'get_service_plan', arguments: {} });
   assert.deepEqual(stdioPlan.structuredContent.songs[0].title, 'Battle Belongs');
   assert.ok(!JSON.stringify(stdioPlan).includes(secret));

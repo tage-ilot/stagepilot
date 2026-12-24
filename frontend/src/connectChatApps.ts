@@ -3,12 +3,9 @@
  * Nothing here carries an access code: these apps sign in with StagePilot's own approval page.
  */
 
-export const CHAT_APPS_TITLE = "Connect Webpage AI";
-export const CHAT_APPS_SUMMARY = "Steps for the ChatGPT, Claude and Gemini websites. No access code needed.";
+export const CHAT_APPS_TITLE = "Webpage AI Plugin";
 
-export const CHAT_APPS_INTRO = "Do this on the ChatGPT, Claude or Gemini website. You sign in to StagePilot once and press Allow, so there is no access code to paste. Never paste the access code from Copy prompt into a chat app.";
-
-export const CHAT_APPS_NEEDS_REMOTE = "Turn on Remote Access above first. ChatGPT, Claude and Gemini reach StagePilot over the internet and need its address.";
+export const CHAT_APPS_INTRO = "Do this on the ChatGPT, Claude or Gemini website. You sign in to StagePilot once and press Allow, so there is nothing secret to paste.";
 
 export const CHAT_APPS_ADDRESS_LABEL = "StagePilot address";
 
@@ -63,4 +60,11 @@ export const GEMINI_STEPS: ChatAppSteps = {
   ],
 };
 
-export const CHAT_APPS_AFTER = "What your AI may change is decided by Allow MCP actions above. If a connection stops working, remove StagePilot in the app and add it again. Revoke MCP Access in MCP Preferences ends these connections too.";
+export const CHAT_APPS_AFTER = "What your AI may change is decided by Allow MCP actions below. If a connection stops working, remove StagePilot in the app and add it again. Revoke MCP Access in MCP Preferences ends these connections too.";
+
+export const HARNESS_TITLE = "Agentic Harness Connection";
+export const HARNESS_STEPS: readonly string[] = [
+  "Press Copy prompt.",
+  "Paste it into your agent app.",
+  "StagePilot's page opens: sign in if it asks, then press Allow.",
+];

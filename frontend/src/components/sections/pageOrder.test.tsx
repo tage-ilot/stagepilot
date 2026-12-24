@@ -93,12 +93,12 @@ describe("every configuration page follows PanelLayout's order", () => {
     expect(parts).toEqual(["summary", "optional", "other", "saveBar"]);
   });
 
-  it("Model context protocol access: the line first, then the MCP Preferences fold with the two switches, then Revoke MCP Access last", async () => {
+  it("Model context protocol access: the websites section, then the agent apps section, then the MCP Preferences fold with the two switches, then Revoke MCP Access last", async () => {
     const access = draw(connectAiPages, "mcp-preferences");
     const entry = access.container.querySelector("[data-testid=connect-ai-entry]")!;
     const line = entry.querySelector("[data-testid=connect-ai-line]")!;
     const fold = entry.querySelector("[data-testid=mcp-preferences-fold]")!;
-    expect(line.querySelector("[data-section=actions]")!.querySelectorAll("button")).toHaveLength(1);
+    expect([...line.querySelectorAll("[data-testid=connect-chat-apps], [data-testid=connect-harness]")].map((node) => node.getAttribute("data-testid"))).toEqual(["connect-chat-apps", "connect-harness"]);
     expect(before(line, fold)).toBe(true);
     await waitFor(() => expect(entry.querySelector("[data-testid=mcp-preferences]")).not.toBeNull());
     expect([...fold.querySelectorAll("[data-section=settings]")].map((node) => node.getAttribute("data-testid"))).toEqual(["mcp-controls"]);

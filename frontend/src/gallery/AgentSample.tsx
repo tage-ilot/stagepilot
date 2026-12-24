@@ -75,7 +75,7 @@ function useActionsApi(kind: ActionsKind): McpActionsApi {
 export type PromptKind = "copies" | "blocked" | "error";
 
 /** Model context protocol access in the gallery: the prompt line with a made-up Remote Access switch above it, and the MCP Preferences fold. */
-export function ConnectSample({ prompt = "copies", web = "off", preferences = "on", actions = "off", open = false, asking = false, chatApps = false }: { prompt?: PromptKind; web?: "off" | "on" | "no-remote"; preferences?: PreferencesKind; actions?: ActionsKind; /** Start with MCP Preferences open. */ open?: boolean; /** Start with the Revoke MCP Access question showing. */ asking?: boolean; chatApps?: boolean }) {
+export function ConnectSample({ prompt = "copies", web = "off", preferences = "on", actions = "off", open = false, asking = false, chatApps = false, harness = false }: { prompt?: PromptKind; web?: "off" | "on" | "no-remote"; preferences?: PreferencesKind; actions?: ActionsKind; /** Start with MCP Preferences open. */ open?: boolean; /** Start with the Revoke MCP Access question showing. */ asking?: boolean; chatApps?: boolean; harness?: boolean }) {
   const [remoteOn, setRemoteOn] = useState(web !== "no-remote");
   const webApi = useWebApi(web, remoteOn, prompt === "error");
   const preferencesApi = usePreferencesApi(preferences);
@@ -86,7 +86,7 @@ export function ConnectSample({ prompt = "copies", web = "off", preferences = "o
   const writeText = useMemo(() => async (words: string | Promise<string>) => { const text = await words; if (prompt === "blocked") throw new Error("blocked"); setCopied(text.length + " characters copied (made up: nothing reached a real clipboard)"); }, [prompt]);
   return <Panel variant="setup" tone="backend">
     <div className="mb-3"><Switch checked={remoteOn} label="Remote Access (made up: switch it to watch the note)" onChange={(event) => setRemoteOn(event.target.checked)} /></div>
-    <ConnectAiEntry actionsApi={actionsApi} defaultPreferencesOpen={open} defaultRevokeAsking={asking} defaultChatAppsOpen={chatApps} preferencesApi={preferencesApi} remote={remote} webApi={webApi} writeText={writeText} />
+    <ConnectAiEntry actionsApi={actionsApi} defaultPreferencesOpen={open} defaultRevokeAsking={asking} defaultChatAppsOpen={chatApps} defaultHarnessOpen={harness} preferencesApi={preferencesApi} remote={remote} webApi={webApi} writeText={writeText} />
     {copied && <p className="mt-2 text-xs text-ink-muted" data-testid="sample-clipboard">{copied}</p>}
   </Panel>;
 }

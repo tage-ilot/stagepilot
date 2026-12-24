@@ -10,7 +10,7 @@ const webApi = (web: Partial<OauthSummary> = {}) => {
   let enabled = web.enabled ?? true;
   return { oauth: vi.fn(async () => oauth({ ...web, enabled })), setOauthSwitch: vi.fn(async (next: boolean) => { enabled = next; return { enabled: next }; }) };
 };
-const open = () => fireEvent.click(screen.getByRole("button", { name: /Connect Webpage AI/ }));
+const open = () => fireEvent.click(screen.getByRole("button", { name: /Webpage AI Plugin/ }));
 afterEach(cleanup);
 
 describe("Connect ChatGPT or Claude in a browser", () => {
@@ -48,10 +48,10 @@ describe("Connect ChatGPT or Claude in a browser", () => {
     await waitFor(() => expect(screen.queryByRole("button", { name: "Allow AI apps over the internet" })).toBeNull());
   });
 
-  it("says Remote Access must be on first, and shows no address, while it is off", () => {
+  it("shows no address or steps while Remote Access is off (the card above says why)", () => {
     render(<ConnectChatApps remote={{ on: false, url: null }} webApi={webApi()} />);
     open();
-    expect(screen.getByTestId("chat-apps-needs-remote")).toBeTruthy();
+    expect(screen.queryByTestId("chat-apps-no-address")).toBeNull();
     expect(screen.queryByTestId("chat-apps-address")).toBeNull();
     expect(screen.queryByText(/Add custom/)).toBeNull();
   });

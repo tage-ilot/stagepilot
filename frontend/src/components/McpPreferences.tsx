@@ -7,7 +7,7 @@ import { Button } from "./ui/Button";
 import { Switch } from "./ui/Switch";
 
 export type PreferencesApi = Pick<typeof agentAdmin, "revokeAll" | "revoke" | "habits" | "setLearning" | "routines" | "setRoutinesGlobal">;
-export const REVOKE_QUESTION = "This disconnects every AI that was connected to StagePilot. Their sign-ins and access codes stop working at once.";
+export const REVOKE_QUESTION = "This disconnects every AI that was connected to StagePilot. Their access stops working at once.";
 export const REVOKED = "All MCP access was revoked. Press Copy prompt to reconnect your AI.";
 
 /** The server's own plain words for what it refused, or the fallback when it said nothing a person can read. */

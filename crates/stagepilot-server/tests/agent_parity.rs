@@ -150,6 +150,87 @@ async fn the_gap_report_says_what_differs_song_by_song_and_changes_nothing() {
     r.runtime.stop().await;
 }
 
+#[tokio::test]
+async fn the_readiness_check_gives_an_ai_what_it_needs_to_answer() {
+    let r = the_rig().await;
+    let writes = r.pco_writes().len();
+    let sent = r.sent_to_playback();
+    let body = r.read("check_service_readiness", json!({})).await;
+    assert_eq!(body["available"], true, "{body}");
+    assert_eq!(body["service"]["date"], r.date(), "{body}");
+    assert!(body["service"]["days_from_today"].is_i64(), "{body}");
+    assert!(
+        body["now"]["time_zone"].is_string() && body["now"]["time"].is_string(),
+        "{body}"
+    );
+    // Planning Center's lengths differ from Playback's: the AI is told, song by song, and which step fixes it.
+    assert_eq!(body["songs"]["playback_compared"], true, "{body}");
+    assert!(
+        body["songs"]["difference_counts"]["length"]
+            .as_u64()
+            .unwrap()
+            >= 1,
+        "{body}"
+    );
+    let steps = body["songs"]["steps_stagepilot_can_take"].to_string();
+    assert!(
+        steps.contains("update_planning_center_song_lengths"),
+        "{steps}"
+    );
+    // Nothing has been read from Playback's order yet, so that comes first.
+    let scan = steps
+        .find("scan_playback_library_order")
+        .expect("scan first");
+    assert!(
+        scan < steps.find("update_planning_center_song_lengths").unwrap(),
+        "{steps}"
+    );
+    // Keys StagePilot can set are offered; Auto-Presenter, which is off, is not.
+    assert!(!steps.contains("set_auto_presenter"), "{steps}");
+    let first = &body["songs"]["songs_that_differ"][0];
+    assert!(
+        first["plan_position"].is_u64() && first["playback"]["position"].is_u64(),
+        "{first}"
+    );
+    if body["songs"]["difference_counts"]
+        .get("key_missing_in_planning_center")
+        .is_some()
+    {
+        assert!(steps.contains("set_planning_center_item_key"), "{steps}");
+    }
+    // Auto-Presenter is off here, so it is not reported as a difference on every song.
+    assert!(
+        !body["songs"]
+            .to_string()
+            .contains("auto_presenter_not_following"),
+        "{body}"
+    );
+    assert!(
+        body["planning_center_song_lengths"]["available"].is_boolean(),
+        "{body}"
+    );
+    assert!(
+        body["needs_attention"].is_array() && body["cannot_verify"].is_array(),
+        "{body}"
+    );
+    assert!(
+        body["how_to_answer"]
+            .as_str()
+            .unwrap()
+            .contains("playback_compared"),
+        "{body}"
+    );
+    assert_eq!(body["can_change"], "yes", "{body}");
+    let text = body.to_string();
+    assert!(
+        !text.contains(PCO_CANARY) && !text.contains(LIBRARY_KEY),
+        "{text}"
+    );
+    assert_eq!(r.pco_writes().len(), writes);
+    assert_eq!(r.sent_to_playback(), sent);
+    r.runtime.stop().await;
+}
+
 /// An MCP `tools/call` with the rig's propose token; returns the HTTP status and `structuredContent`.
 async fn order_rig_mcp(r: &Rig, name: &str, args: Value) -> (u16, Value) {
     let (code, body) = agent::request(

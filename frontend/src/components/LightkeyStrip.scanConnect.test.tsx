@@ -38,8 +38,8 @@ describe("Lighting Live Link: the Host caption", () => {
 
   it("says the same words in the Details, so the information is not lost", async () => {
     render(<LightkeyStrip connection={connection} lightingEnabled />);
-    await screen.findByLabelText(HOST_LABEL);
-    expect(within(screen.getByTestId("live-link-details")).getByTestId("lightkey-host-help")).toHaveTextContent(HOST_HELP);
+    // The Host box draws before the live link has answered; the Details only after it.
+    expect(within(await screen.findByTestId("live-link-details")).getByTestId("lightkey-host-help")).toHaveTextContent(HOST_HELP);
     expect(HOST_HELP).toContain("OSC output + Live Link");
   });
 
