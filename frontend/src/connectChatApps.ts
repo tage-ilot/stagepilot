@@ -3,8 +3,7 @@
  * Nothing here carries an access code: these apps sign in with StagePilot's own approval page.
  */
 
-export const CHAT_APPS_TITLE = "Webpage AI Connection";
-export const CHAT_APPS_SUMMARY = "For ChatGPT, Claude and Gemini on their websites.";
+export const CHAT_APPS_TITLE = "Webpage AI Plugin";
 
 export const CHAT_APPS_INTRO = "Do this on the ChatGPT, Claude or Gemini website. You sign in to StagePilot once and press Allow, so there is nothing secret to paste.";
 

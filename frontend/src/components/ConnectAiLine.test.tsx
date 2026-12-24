@@ -47,7 +47,7 @@ describe("the Model context protocol access line", () => {
     render(<ConnectAiEntry remote={ON} webApi={fakes().webApi} />);
     const line = screen.getByTestId("connect-ai-line");
     expect(within(line).getByText("Model context protocol access")).toBeInTheDocument();
-    const web = screen.getByRole("button", { name: /Webpage AI Connection/ });
+    const web = screen.getByRole("button", { name: /Webpage AI Plugin/ });
     const agents = screen.getByRole("button", { name: /Agentic Harness Connection/ });
     expect(web).toHaveAttribute("aria-expanded", "false");
     expect(agents).toHaveAttribute("aria-expanded", "false");

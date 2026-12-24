@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { agentAdmin } from "../api";
 import { agentError } from "../hooks/useAgentAccess";
 import {
-  CHAT_APPS_ADDRESS_LABEL, CHAT_APPS_AFTER, CHAT_APPS_INTRO, CHAT_APPS_NEEDS_SWITCH, CHAT_APPS_SUMMARY, CHAT_APPS_TITLE,
+  CHAT_APPS_ADDRESS_LABEL, CHAT_APPS_AFTER, CHAT_APPS_INTRO, CHAT_APPS_NEEDS_SWITCH, CHAT_APPS_TITLE,
   CHATGPT_STEPS, CLAUDE_STEPS, GEMINI_STEPS, type ChatAppSteps,
 } from "../connectChatApps";
 import { mcpAddress, type RemoteFacts } from "../webAiAddress";
@@ -60,7 +60,7 @@ export function ConnectChatApps({ remote, webApi = agentAdmin, writeText = toCli
     );
   };
 
-  return <OptionalSection onOpenChange={setOpen} open={open} summary={CHAT_APPS_SUMMARY} testId="connect-chat-apps" title={CHAT_APPS_TITLE} variant="activity">
+  return <OptionalSection onOpenChange={setOpen} open={open} testId="connect-chat-apps" title={CHAT_APPS_TITLE} variant="activity">
     {open && <div className="space-y-4">
       <p className="text-sm text-ink-body">{CHAT_APPS_INTRO}</p>
       {address === null

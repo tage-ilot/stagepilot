@@ -4,7 +4,7 @@
 
 ### Changed
 
-- **Connecting an AI is split in two.** Under Model context protocol access, **Webpage AI Connection** has the steps for the ChatGPT, Claude and Gemini websites, and **Agentic Harness Connection** has the steps and Copy prompt for agent apps.
+- **Connecting an AI is split in two.** Under Model context protocol access, **Webpage AI Plugin** has the steps for the ChatGPT, Claude and Gemini websites, and **Agentic Harness Connection** has the steps and Copy prompt for agent apps.
 
 ### Fixed
 

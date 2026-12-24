@@ -10,7 +10,7 @@ const webApi = (web: Partial<OauthSummary> = {}) => {
   let enabled = web.enabled ?? true;
   return { oauth: vi.fn(async () => oauth({ ...web, enabled })), setOauthSwitch: vi.fn(async (next: boolean) => { enabled = next; return { enabled: next }; }) };
 };
-const open = () => fireEvent.click(screen.getByRole("button", { name: /Webpage AI Connection/ }));
+const open = () => fireEvent.click(screen.getByRole("button", { name: /Webpage AI Plugin/ }));
 afterEach(cleanup);
 
 describe("Connect ChatGPT or Claude in a browser", () => {
