@@ -1454,6 +1454,26 @@ async fn mcp_session(
     (tools, hello)
 }
 
+// Gemini sends the newest revision it knows in the header, on `initialize` and after it. StagePilot answered 400, and Gemini gave up.
+#[tokio::test]
+async fn mcp_newer_revision_headers_do_not_lock_an_app_out() {
+    let rt = demo();
+    let app = app(&rt);
+    let (_, bearer) = mint(&app, &cookie(&rt), "MCP test").await;
+    for header in ["2025-11-25", "2099-01-01"] {
+        let reply = mcp(&app, &bearer, init(header), Some((VERSION.0, header))).await;
+        assert_eq!(reply.status, 200, "{header}");
+        assert_eq!(reply.json()["result"]["protocolVersion"], VERSION.1);
+    }
+    let list = rpc(json!(2), "tools/list", json!({}));
+    let reply = mcp(&app, &bearer, list.clone(), Some((VERSION.0, "2025-11-25"))).await;
+    assert_eq!(reply.status, 200);
+    assert!(reply.json()["result"]["tools"].is_array());
+    // A revision that does not exist here is still refused after `initialize`.
+    let reply = mcp(&app, &bearer, list, Some((VERSION.0, "2099-01-01"))).await;
+    assert_eq!(reply.status, 400);
+}
+
 #[tokio::test]
 async fn mcp_protocol_errors_versions_and_legacy_batches() {
     let rt = demo();

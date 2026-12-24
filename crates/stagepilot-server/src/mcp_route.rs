@@ -26,6 +26,9 @@ const MAX_BODY: usize = 64 * 1024;
 const MAX_CHUNK_BODY: usize = crate::agent_uploads::CHUNK_BODY_BYTES;
 const MAX_BATCH: usize = 16;
 const PROTOCOL_HEADER: &str = "mcp-protocol-version";
+/// A newer Streamable HTTP revision that works unchanged for what StagePilot serves. `initialize` still answers with `mcp::CURRENT`,
+/// but some apps (Gemini) keep sending their own.
+const NEWER: &str = "2025-11-25";
 const ENDED: RpcError = RpcError(
     -32001,
     "This StagePilot access was revoked or switched off.",
@@ -45,6 +48,16 @@ pub(crate) async fn handle(
         Ok(()) => response,
         Err(failure) => failure.into_response(),
     }
+}
+
+/// `YYYY-MM-DD` and nothing else: safe to write to the log.
+fn revision_date(value: &[u8]) -> Option<String> {
+    let dated = value.len() == 10
+        && value.iter().enumerate().all(|(at, byte)| match at {
+            4 | 7 => *byte == b'-',
+            _ => byte.is_ascii_digit(),
+        });
+    dated.then(|| String::from_utf8_lossy(value).into_owned())
 }
 
 fn transport_reply(status: StatusCode, error: RpcError) -> (Response, Vec<Audit>) {
@@ -75,17 +88,14 @@ async fn handle_authenticated(
         );
     }
     let versions = request.headers().get_all(PROTOCOL_HEADER);
-    let legacy = match versions.iter().collect::<Vec<_>>().as_slice() {
+    // `Some(legacy)` for a header StagePilot speaks; otherwise the header's text, when it at least reads as a revision date.
+    let header = match versions.iter().collect::<Vec<_>>().as_slice() {
         // The March revision does not send this header.
-        [] => true,
-        [version] if *version == mcp::LEGACY => true,
-        [version] if *version == mcp::CURRENT => false,
-        _ => {
-            return transport_reply(
-                StatusCode::BAD_REQUEST,
-                RpcError(-32600, "Unsupported MCP protocol header."),
-            )
-        }
+        [] => Ok(true),
+        [version] if *version == mcp::LEGACY => Ok(true),
+        [version] if *version == mcp::CURRENT || *version == NEWER => Ok(false),
+        [version] => Err(revision_date(version.as_bytes())),
+        _ => Err(None),
     };
     let raw = match agent_routes::read_json_body(request, MAX_CHUNK_BODY).await {
         Ok(raw) => raw,
@@ -101,6 +111,21 @@ async fn handle_authenticated(
                 .into_response(),
         );
     }
+    // `initialize` agrees the revision in its body, so a date this server does not know in the header must not stop it.
+    let legacy = match header {
+        Ok(legacy) => legacy,
+        Err(Some(_)) if body["method"] == "initialize" => false,
+        Err(date) => {
+            tracing::warn!(
+                version = date.as_deref().unwrap_or("not a date"),
+                "refused MCP protocol header"
+            );
+            return transport_reply(
+                StatusCode::BAD_REQUEST,
+                RpcError(-32600, "Unsupported MCP protocol header."),
+            );
+        }
+    };
     let (batch, items) = match body {
         Value::Array(items) if legacy && (1..=MAX_BATCH).contains(&items.len()) => (true, items),
         Value::Array(_) => return transport_reply(StatusCode::OK, INVALID_REQUEST),

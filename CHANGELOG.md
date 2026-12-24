@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- **Gemini can finish connecting.** It signed in and then reported "trouble connecting", because StagePilot refused the newer protocol version it sends.
 - **Connect Webpage AI no longer mentions an access code.** It still warned against pasting one that Copy prompt has not held since 2.48.2-rc.2.
 
 ## [2.48.2-rc.3] - 2026-12-23
