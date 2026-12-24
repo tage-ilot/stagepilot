@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OauthSummary } from "../agentAccess";
 import { ApiError } from "../api";
 import { REMOTE_OFF_NOTE } from "../connectAiPrompt";
+import { HARNESS_STEPS } from "../connectChatApps";
 import type { RemoteFacts } from "../webAiAddress";
 import { ConnectAiEntry } from "./ConnectAiEntry";
 
@@ -26,7 +27,7 @@ const preferencesApi = { revoke: vi.fn().mockResolvedValue(undefined), revokeAll
 
 type Fakes = ReturnType<typeof fakes>;
 function entry(f: Fakes, remote: RemoteFacts, extra: Partial<React.ComponentProps<typeof ConnectAiEntry>> = {}) {
-  const props = { webApi: f.webApi, preferencesApi, actionsApi, remote, ...extra };
+  const props = { defaultHarnessOpen: true, webApi: f.webApi, preferencesApi, actionsApi, remote, ...extra };
   const view = render(<ConnectAiEntry {...props} />);
   return { ...view, props, again: (next: RemoteFacts) => view.rerender(<ConnectAiEntry {...props} remote={next} />) };
 }
@@ -42,21 +43,34 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); Reflect.deleteProperty(navigator, "clipboard"); });
 
 describe("the Model context protocol access line", () => {
-  it("is one line: the label, one button and, while Remote Access is off, the note. Nothing else is shown and MCP Preferences is folded", () => {
-    entry(fakes(), OFF);
+  it("is two folded sections, one for AI websites and one for agent apps, each with only its own instructions", () => {
+    render(<ConnectAiEntry remote={ON} webApi={fakes().webApi} />);
     const line = screen.getByTestId("connect-ai-line");
     expect(within(line).getByText("Model context protocol access")).toBeInTheDocument();
-    expect(within(line).getAllByRole("button").map((b) => b.textContent)).toEqual(["Copy prompt"]);
+    const web = screen.getByRole("button", { name: /Webpage AI Connection/ });
+    const agents = screen.getByRole("button", { name: /Agentic Harness Connection/ });
+    expect(web).toHaveAttribute("aria-expanded", "false");
+    expect(agents).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("button", { name: "Copy prompt" })).not.toBeInTheDocument();
+    expect(screen.queryByTestId("chat-apps-address")).not.toBeInTheDocument();
+    fireEvent.click(agents);
+    expect(screen.getByRole("button", { name: "Copy prompt" })).toBeEnabled();
+    for (const step of HARNESS_STEPS) expect(screen.getByText(step)).toBeInTheDocument();
+    expect(screen.queryByTestId("chat-apps-address")).not.toBeInTheDocument();
+    fireEvent.click(web);
+    expect(screen.getByTestId("chat-apps-address")).toHaveTextContent(REMOTE_ADDRESS);
+    // The one other fold: MCP Preferences, closed, with nothing of it mounted.
+    expect(screen.getByRole("button", { name: "MCP Preferences" })).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByTestId("mcp-preferences")).not.toBeInTheDocument();
+  });
+
+  it("says once, above both sections, that Remote Access must be on", () => {
+    entry(fakes(), OFF);
+    expect(screen.getAllByTestId("remote-off-note")).toHaveLength(1);
     expect(screen.getByTestId("remote-off-note")).toHaveTextContent(REMOTE_OFF_NOTE);
     expect(REMOTE_OFF_NOTE).toBe("Internet Connection Access needs to be turned on above to use AI apps.");
     expect(screen.getByText(REMOTE_OFF_NOTE).tagName).toBe("STRONG");
     expect(screen.getByRole("button", { name: "Copy prompt" })).toHaveAccessibleDescription(REMOTE_OFF_NOTE);
-    // No form, no recipes, no code box, no fold of more ways.
-    for (const gone of ["Create access", "Name", "Claude Desktop", "Download the connector file", "More ways to connect", "Connect an AI"]) expect(screen.queryByText(gone)).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /More ways/ })).not.toBeInTheDocument();
-    // The one fold: MCP Preferences, closed, with nothing of it mounted.
-    expect(screen.getByRole("button", { name: "MCP Preferences" })).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByTestId("mcp-preferences")).not.toBeInTheDocument();
   });
 
   it("shows the note only while Remote Access is off, and follows it live in both directions", () => {

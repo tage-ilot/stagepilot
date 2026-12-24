@@ -1,12 +1,12 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { agentAdmin } from "../api";
+import { HARNESS_STEPS, HARNESS_SUMMARY, HARNESS_TITLE } from "../connectChatApps";
 import { connectPrompt, INTERNET_QUESTION, REMOTE_OFF_NOTE } from "../connectAiPrompt";
 import { agentError } from "../hooks/useAgentAccess";
 import { mcpAddress, type RemoteFacts } from "../webAiAddress";
-import { ActionButton, ActionRow, SectionNotice, SettingsSection } from "./sections";
+import { ActionButton, ActionRow, OptionalSection, SectionNotice } from "./sections";
 import { Button } from "./ui/Button";
 import { PromptByHand, toClipboard, usePromptDelivery, type WriteText } from "./PromptDelivery";
-import type { ReactNode } from "react";
 
 const COPIED = "Copied. Paste it into your AI.";
 const NO_ADDRESS_YET = "Remote Access has no address yet. Try again in a moment.";
@@ -15,22 +15,24 @@ const NO_ADDRESS_YET = "Remote Access has no address yet. Try again in a moment.
 export type WebAiApi = Pick<typeof agentAdmin, "oauth" | "setOauthSwitch">;
 
 /**
- * "Model context protocol access": Copy prompt copies a short prompt with no secret in it (the app signs in and the person presses Allow).
- * Signing in only works at the Remote Access address, so the button is off while Remote Access is. LAN and desktop only: the page does not
- * draw it for a phone.
+ * "Agentic Harness Connection": the steps for an agent app on a computer, and Copy prompt, which copies a short prompt with no secret in it
+ * (the app signs in and the person presses Allow). Signing in only works at the Remote Access address, so the button is off while Remote
+ * Access is; the card above says why. LAN and desktop only: the page does not draw it for a phone.
  */
 type Copy = ReturnType<ReturnType<typeof usePromptDelivery>["prepare"]>;
 
-export function ConnectAiLine({ remote, webApi = agentAdmin, writeText = toClipboard, children }: {
+export function ConnectAiLine({ remote, webApi = agentAdmin, writeText = toClipboard, noteId, defaultOpen = false }: {
   /** What Remote Access says about itself, live: the note and the address follow it. */
   remote: RemoteFacts;
   webApi?: WebAiApi;
   /** For the gallery: how the prompt reaches the clipboard (the browser's own by default). */
   writeText?: WriteText;
-  /** What sits in this section below the prompt line: the Allow MCP actions switch. */
-  children?: ReactNode;
+  /** The Remote Access note on the card, which explains the disabled button. */
+  noteId: string;
+  /** For the gallery and tests. */
+  defaultOpen?: boolean;
 }) {
-  const noteId = useId();
+  const [open, setOpen] = useState(defaultOpen);
   const [busy, setBusy] = useState(false);
   const [asking, setAsking] = useState(false);
   const [notice, setNotice] = useState("");
@@ -80,13 +82,14 @@ export function ConnectAiLine({ remote, webApi = agentAdmin, writeText = toClipb
     await finish(copy);
   }, "Couldn't turn on internet access. Try again.");
 
-  return <SettingsSection columns="single" divided title="Model context protocol access" testId="connect-ai-line">
-    <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-      <ActionRow>
-        <ActionButton aria-describedby={noteShown ? noteId : undefined} busy={busy} busyLabel="Copying…" label="Copy prompt" onClick={press} reason={asking ? "Answer the question below first." : undefined} tone="backend" variant="tinted" disabled={busy || noteShown} />
-      </ActionRow>
-      {noteShown && <SectionNotice id={noteId} quiet testId="remote-off-note" tone="info" variant="line"><strong>{REMOTE_OFF_NOTE}</strong></SectionNotice>}
-    </div>
+  return <OptionalSection forceOpen={asking || byHand !== null} onOpenChange={setOpen} open={open} summary={HARNESS_SUMMARY} testId="connect-harness" title={HARNESS_TITLE} variant="activity">
+    {(open || asking || byHand !== null) && <div className="space-y-4">
+    <ol className="list-decimal space-y-1 pl-5 text-sm text-ink-body">
+      {HARNESS_STEPS.map((step) => <li key={step}>{step}</li>)}
+    </ol>
+    <ActionRow>
+      <ActionButton aria-describedby={noteShown ? noteId : undefined} busy={busy} busyLabel="Copying…" label="Copy prompt" onClick={press} reason={asking ? "Answer the question below first." : undefined} tone="backend" variant="tinted" disabled={busy || noteShown} />
+    </ActionRow>
     {asking && <SectionNotice group="Let AI apps reach StagePilot over the internet" tone="warning" actions={<ActionRow>
       <Button type="button" variant="secondary" disabled={busy} onClick={() => setAsking(false)}>Not now</Button>
       <Button type="button" variant="primary" disabled={busy} onClick={allow}>Allow and copy prompt</Button>
@@ -96,6 +99,6 @@ export function ConnectAiLine({ remote, webApi = agentAdmin, writeText = toClipb
       onFailed={() => { if (alive.current) setError("Couldn't copy. Select the prompt and copy it."); }} />}
     {notice && <SectionNotice live testId="prompt-copied" tone="success" role="status" variant="line">{notice}</SectionNotice>}
     {error && <SectionNotice tone="danger" variant="line" role="alert">{error}</SectionNotice>}
-    {children}
-  </SettingsSection>;
+    </div>}
+  </OptionalSection>;
 }

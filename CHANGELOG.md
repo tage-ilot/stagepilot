@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **Connecting an AI is split in two.** Under Model context protocol access, **Webpage AI Connection** has the steps for the ChatGPT, Claude and Gemini websites, and **Agentic Harness Connection** has the steps and Copy prompt for agent apps.
+
 ### Fixed
 
 - **Gemini can finish connecting.** It signed in and then reported "trouble connecting", because StagePilot refused the newer protocol version it sends.

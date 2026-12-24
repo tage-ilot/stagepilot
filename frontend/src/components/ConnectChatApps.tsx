@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { agentAdmin } from "../api";
 import { agentError } from "../hooks/useAgentAccess";
 import {
-  CHAT_APPS_ADDRESS_LABEL, CHAT_APPS_AFTER, CHAT_APPS_INTRO, CHAT_APPS_NEEDS_REMOTE, CHAT_APPS_NEEDS_SWITCH, CHAT_APPS_SUMMARY, CHAT_APPS_TITLE,
+  CHAT_APPS_ADDRESS_LABEL, CHAT_APPS_AFTER, CHAT_APPS_INTRO, CHAT_APPS_NEEDS_SWITCH, CHAT_APPS_SUMMARY, CHAT_APPS_TITLE,
   CHATGPT_STEPS, CLAUDE_STEPS, GEMINI_STEPS, type ChatAppSteps,
 } from "../connectChatApps";
 import { mcpAddress, type RemoteFacts } from "../webAiAddress";
@@ -64,7 +64,7 @@ export function ConnectChatApps({ remote, webApi = agentAdmin, writeText = toCli
     {open && <div className="space-y-4">
       <p className="text-sm text-ink-body">{CHAT_APPS_INTRO}</p>
       {address === null
-        ? <SectionNotice quiet testId="chat-apps-needs-remote" tone="info" variant="line"><strong>{CHAT_APPS_NEEDS_REMOTE}</strong></SectionNotice>
+        ? remote.on && <SectionNotice quiet testId="chat-apps-no-address" tone="info" variant="line">Remote Access has no address yet. Try again in a moment.</SectionNotice>
         : <>
           <div className="flex flex-wrap items-center gap-3">
             <span className="text-sm text-ink-muted">{CHAT_APPS_ADDRESS_LABEL}</span>

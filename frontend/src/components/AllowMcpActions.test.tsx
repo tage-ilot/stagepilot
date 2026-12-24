@@ -122,7 +122,7 @@ describe("Allow MCP actions", () => {
   });
 
   it("sits in the Model context protocol access section, below Copy prompt and ABOVE the closed MCP Preferences fold", async () => {
-    render(<ConnectAiEntry actionsApi={fakes()} />);
+    render(<ConnectAiEntry actionsApi={fakes()} defaultHarnessOpen />);
     const section = screen.getByTestId("connect-ai-line");
     const copy = screen.getByRole("button", { name: "Copy prompt" });
     await waitFor(() => expect(control()).toBeEnabled());
@@ -134,7 +134,7 @@ describe("Allow MCP actions", () => {
   });
 
   it("draws one thin outline around the whole section: Copy prompt, the switch and the MCP Preferences fold", async () => {
-    render(<ConnectAiEntry actionsApi={fakes()} />);
+    render(<ConnectAiEntry actionsApi={fakes()} defaultHarnessOpen />);
     const outline = screen.getByTestId("connect-ai-entry");
     expect(outline).toHaveClass("border", "border-edge", "rounded-ds-lg");
     expect(outline).toContainElement(screen.getByRole("button", { name: "Copy prompt" }));
