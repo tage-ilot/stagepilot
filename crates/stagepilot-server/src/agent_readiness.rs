@@ -44,7 +44,7 @@ pub(crate) async fn act(
             let today = today(rt);
             json!({
                 "plan_id": p.id, "title": p.title, "date": p.date.to_string(), "times": p.service_times,
-                "days_from_today": (p.date - today).num_days(), "songs": p.songs.len(),
+                "days_from_today": (p.date - today).num_days(), "songs": p.songs.len(), "time_zone": zone(rt).1,
             })
         }),
         "can_change": can_change(rt, caller.scope),
@@ -216,6 +216,22 @@ fn scan_first(songs: &mut Value, lengths: &Value) {
     }
 }
 
+/// The gap report's steps, without Auto-Presenter while it is off, and with the key step StagePilot also has.
+fn steps(report: &Value, auto_on: bool) -> Vec<Value> {
+    let mut steps = report["consider_steps"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    if !auto_on {
+        steps.retain(|step| *step != crate::agent_setup::AUTO_PRESENTER);
+    }
+    let keys = &report["differences"];
+    if keys["key"].is_u64() || keys["key_missing_in_planning_center"].is_u64() {
+        steps.push(json!(crate::agent_pco_notes::KEY));
+    }
+    steps
+}
+
 /// The gap report, down to what differs.
 fn songs(report: &Value) -> Value {
     if report["available"] != true {
@@ -237,9 +253,9 @@ fn songs(report: &Value) -> Value {
             let differs: Vec<&Value> = row["differs"].as_array()?.iter().filter(keep).collect();
             (!differs.is_empty()).then(|| {
                 json!({
-                    "title": row["title"], "differs": differs,
+                    "title": row["title"], "plan_position": row["position"], "differs": differs,
                     "planning_center": row["planning_center"],
-                    "playback": {"seconds": row["playback"]["seconds"], "key": row["playback"]["key"]},
+                    "playback": {"position": row["playback"]["position"], "seconds": row["playback"]["seconds"], "key": row["playback"]["key"]},
                     "similar_files_in_propresenter": row["similar_in_propresenter"],
                 })
             })
@@ -254,7 +270,7 @@ fn songs(report: &Value) -> Value {
         "difference_counts": differences,
         "songs_that_differ": rows,
         "playback_songs_not_in_plan": report["in_playback_not_in_plan"],
-        "steps_stagepilot_can_take": report["consider_steps"],
+        "steps_stagepilot_can_take": steps(report, auto_on),
         "note": "not_in_propresenter_library means no file has exactly that title; check similar_files_in_propresenter before calling a song missing.",
     })
 }

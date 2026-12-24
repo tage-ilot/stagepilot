@@ -185,6 +185,19 @@ async fn the_readiness_check_gives_an_ai_what_it_needs_to_answer() {
         scan < steps.find("update_planning_center_song_lengths").unwrap(),
         "{steps}"
     );
+    // Keys StagePilot can set are offered; Auto-Presenter, which is off, is not.
+    assert!(!steps.contains("set_auto_presenter"), "{steps}");
+    let first = &body["songs"]["songs_that_differ"][0];
+    assert!(
+        first["plan_position"].is_u64() && first["playback"]["position"].is_u64(),
+        "{first}"
+    );
+    if body["songs"]["difference_counts"]
+        .get("key_missing_in_planning_center")
+        .is_some()
+    {
+        assert!(steps.contains("set_planning_center_item_key"), "{steps}");
+    }
     // Auto-Presenter is off here, so it is not reported as a difference on every song.
     assert!(
         !body["songs"]
