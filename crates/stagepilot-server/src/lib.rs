@@ -16,6 +16,7 @@ mod agent_pco_notes;
 mod agent_pco_order;
 mod agent_pco_titles;
 mod agent_proposals;
+mod agent_readiness;
 mod agent_reads;
 pub use agent_reads::{
     agent_read_cache_len_for_test, clear_agent_read_cache_for_test, seed_agent_read_cache_for_test,

@@ -457,6 +457,22 @@ async fn gap_report(
         }
     };
 
+    // For a title with no file of exactly that name, the files that look like it, so nobody is told a song is missing when it is
+    // only named a little differently ("Hark! The Herald", "Silent Night 2").
+    let similar: BTreeMap<String, Vec<String>> = if found.values().any(|state| state == "missing") {
+        let files = crate::propresenter_add_songs::library_song_files(rt)
+            .await
+            .unwrap_or_default();
+        found
+            .iter()
+            .filter(|(_, state)| *state == "missing")
+            .map(|(title, _)| (title.clone(), similar_files(title, &files)))
+            .filter(|(_, files)| !files.is_empty())
+            .collect()
+    } else {
+        BTreeMap::new()
+    };
+
     // Auto-Presenter, per song: only for the loaded plan (it follows the loaded plan).
     let follow_on = uses_loaded
         && crate::agent_tools::pp_configured(rt)
@@ -568,6 +584,7 @@ async fn gap_report(
                 "planning_center": {"seconds": plan_seconds, "key": plan_key.map(|k| b.text(k))},
                 "playback": p.map(|p| playback_fields(p, b, !matched)),
                 "propresenter_library": pp,
+                "similar_in_propresenter": similar.get(&song.title.trim().to_lowercase()).map(|files| files.iter().map(|f| b.text(f)).collect::<Vec<_>>()),
                 "auto_presenter": auto,
                 "differs": differs,
             }));
@@ -637,6 +654,47 @@ async fn gap_report(
     }))
 }
 
+/// A title without its bracketed parts, letters and digits only.
+fn loose(title: &str) -> String {
+    let mut depth = 0u32;
+    title
+        .chars()
+        .filter(|c| match c {
+            '(' | '[' => {
+                depth += 1;
+                false
+            }
+            ')' | ']' => {
+                depth = depth.saturating_sub(1);
+                false
+            }
+            _ => depth == 0 && c.is_alphanumeric(),
+        })
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Up to three files whose names read like this title: the same, or one inside the other when both are long enough to mean something.
+fn similar_files(title: &str, files: &[String]) -> Vec<String> {
+    const LONG: usize = 10;
+    let wanted = loose(title);
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    files
+        .iter()
+        .filter(|file| {
+            let name = file.rsplit('/').next().unwrap_or(file).trim();
+            let name = loose(name.strip_suffix(".pro").unwrap_or(name));
+            name == wanted
+                || (name.len().min(wanted.len()) >= LONG
+                    && (name.contains(&wanted) || wanted.contains(&name)))
+        })
+        .take(3)
+        .cloned()
+        .collect()
+}
+
 fn playback_fields(song: &LibrarySong, b: &mut Bounds, only_alike: bool) -> Value {
     let max_sections = 8;
     let sections: Vec<_> = song
@@ -687,4 +745,32 @@ fn steps_to_consider(counts: &BTreeMap<&str, usize>) -> Vec<&'static str> {
         steps.push(crate::agent_setup::AUTO_PRESENTER);
     }
     steps
+}
+
+#[cfg(test)]
+mod similar_tests {
+    use super::similar_files;
+
+    #[test]
+    fn a_title_named_a_little_differently_is_offered_and_an_unrelated_one_is_not() {
+        let files: Vec<String> = [
+            "Songs / Hark! The Herald Angels Sing.pro",
+            "Songs / Silent Night 2.pro",
+            "Songs / Joy To The World (Joyful, Joyful).pro",
+            "Songs / The First Noel.pro",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert_eq!(
+            similar_files("Hark The Herald Angels Sing", &files),
+            files[..1]
+        );
+        assert_eq!(
+            similar_files("Silent Night (Stille Nacht)", &files),
+            files[1..2]
+        );
+        assert_eq!(similar_files("Joy To The World", &files), files[2..3]);
+        assert!(similar_files("Noel (He Is Born)", &files).is_empty());
+        assert!(similar_files("O Little Town Of Bethlehem", &files).is_empty());
+    }
 }

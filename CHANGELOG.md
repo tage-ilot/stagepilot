@@ -4,6 +4,7 @@
 
 ### Changed
 
+- **Your AI can tell you whether you are ready for a service.** It gets one check of the time left, which computer each connection runs on, how Playback, Planning Center and ProPresenter differ, what StagePilot can fix and what only you can check.
 - **Connecting an AI is split in two.** Under Model context protocol access, **Webpage AI Plugin** has the steps for the ChatGPT, Claude and Gemini websites, and **Agentic Harness Connection** has the steps and Copy prompt for agent apps.
 
 ### Fixed
