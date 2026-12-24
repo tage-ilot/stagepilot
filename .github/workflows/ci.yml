@@ -96,6 +96,9 @@ jobs:
       - name: StagePilot MCP stdio bridge (loopback fakes only)
         run: node --test scripts/stagepilot_mcp.test.mjs
 
+      - name: Mac App Store listing (text limits, screenshot sizes, icon)
+        run: node --test scripts/store_listing.test.mjs
+
   multitracks-cues:
     name: MultiTracks cues — Node 22
     runs-on: ubuntu-24.04
