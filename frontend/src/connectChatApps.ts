@@ -63,7 +63,6 @@ export const GEMINI_STEPS: ChatAppSteps = {
 export const CHAT_APPS_AFTER = "What your AI may change is decided by Allow MCP actions below. If a connection stops working, remove StagePilot in the app and add it again. Revoke MCP Access in MCP Preferences ends these connections too.";
 
 export const HARNESS_TITLE = "Agentic Harness Connection";
-export const HARNESS_SUMMARY = "For Claude Code, Codex, OpenCode and other agent apps.";
 export const HARNESS_STEPS: readonly string[] = [
   "Press Copy prompt.",
   "Paste it into your agent app.",

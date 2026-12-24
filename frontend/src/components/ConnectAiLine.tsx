@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { agentAdmin } from "../api";
-import { HARNESS_STEPS, HARNESS_SUMMARY, HARNESS_TITLE } from "../connectChatApps";
+import { HARNESS_STEPS, HARNESS_TITLE } from "../connectChatApps";
 import { connectPrompt, INTERNET_QUESTION, REMOTE_OFF_NOTE } from "../connectAiPrompt";
 import { agentError } from "../hooks/useAgentAccess";
 import { mcpAddress, type RemoteFacts } from "../webAiAddress";
@@ -82,7 +82,7 @@ export function ConnectAiLine({ remote, webApi = agentAdmin, writeText = toClipb
     await finish(copy);
   }, "Couldn't turn on internet access. Try again.");
 
-  return <OptionalSection forceOpen={asking || byHand !== null} onOpenChange={setOpen} open={open} summary={HARNESS_SUMMARY} testId="connect-harness" title={HARNESS_TITLE} variant="activity">
+  return <OptionalSection forceOpen={asking || byHand !== null} onOpenChange={setOpen} open={open} testId="connect-harness" title={HARNESS_TITLE} variant="activity">
     {(open || asking || byHand !== null) && <div className="space-y-4">
     <ol className="list-decimal space-y-1 pl-5 text-sm text-ink-body">
       {HARNESS_STEPS.map((step) => <li key={step}>{step}</li>)}
