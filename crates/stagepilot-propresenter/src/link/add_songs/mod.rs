@@ -137,9 +137,14 @@ impl WantedSong {
     }
 }
 
-/// Playback's content type of a MultiTracks song (the helper's `content_type_id`): the only one offered for import. The others
-/// measured: 12 click tracks, 33 soundbeds, 13, 18 and 44 other items.
+/// Playback's usual content type of a MultiTracks song (the helper's `content_type_id`).
 pub const SONG_CONTENT_TYPE: u32 = 26;
+
+/// The second content type real MultiTracks songs come as (measured: Silent Night 10999, O Come All Ye Faithful 18376).
+pub const SONG_CONTENT_TYPE_ALT: u32 = 13;
+
+/// The content types offered for import. The others measured are not songs: 12 click tracks, 33 soundbeds, 18 and 44 other items.
+pub const SONG_CONTENT_TYPES: [u32; 2] = [SONG_CONTENT_TYPE, SONG_CONTENT_TYPE_ALT];
 
 /// What the plan says of an item Playback does not give as a song: the row, with no pick and no failure.
 pub const NOT_A_SONG_ROW: &str = "Playback item, not a song: nothing to import";
@@ -148,7 +153,7 @@ pub const NOT_A_SONG_ROW: &str = "Playback item, not a song: nothing to import";
 /// not a MultiTracks song number, so a lookup or a Search for it finds another song or none (a soundbed with id 70 was offered as
 /// MultiTracks song 70, "Our God Saves"). `false` when the type is not known.
 pub fn not_a_song(content_type_id: Option<u32>) -> bool {
-    content_type_id.is_some_and(|t| t != SONG_CONTENT_TYPE)
+    content_type_id.is_some_and(|t| !SONG_CONTENT_TYPES.contains(&t))
 }
 
 /// Where in the playlist the songs go.
@@ -321,7 +326,7 @@ pub struct SongPlan {
     pub position: u32,
     #[ts(type = "number | null")]
     pub content_id: Option<u64>,
-    /// Playback's content type of the item (the helper's `content_type_id`; a MultiTracks song is 26); `None` when not known.
+    /// Playback's content type of the item (the helper's `content_type_id`; a MultiTracks song is 26 or 13); `None` when not known.
     #[ts(type = "number | null")]
     pub content_type_id: Option<u32>,
     pub action: SongAction,
