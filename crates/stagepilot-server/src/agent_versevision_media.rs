@@ -64,6 +64,8 @@ enum Place {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MediaArgs {
+    /// Pictures and videos. May be empty (or left out) when `notes_upload_id` is given: the notes alone become the presentation.
+    #[serde(default)]
     uploads: Vec<UploadArg>,
     notes_upload_id: Option<String>,
     title: Option<String>,
@@ -122,9 +124,15 @@ fn parse(args: &Map<String, Value>) -> Result<Request, StepError> {
     if a.append_to_presentation.is_some() {
         return err("Adding slides to a presentation that already exists is not available to an AI: it would change a file ProPresenter may have open. This step makes a NEW presentation; a person can append in VerseVision's own page.");
     }
-    if !(1..=agent_uploads::MAX_FILES).contains(&a.uploads.len()) {
+    if a.uploads.len() > agent_uploads::MAX_FILES {
         return err(format!(
-            "Give between 1 and {} uploaded files.",
+            "Give at most {} uploaded pictures and videos.",
+            agent_uploads::MAX_FILES
+        ));
+    }
+    if a.uploads.is_empty() && a.notes_upload_id.is_none() {
+        return err(format!(
+            "Give between 1 and {} uploaded pictures or videos, or a notes_upload_id (the notes alone then become the presentation).",
             agent_uploads::MAX_FILES
         ));
     }
@@ -538,7 +546,7 @@ fn plan_all(
     for item in &request.items {
         items.push(read_item(rt, root, owner, item)?);
     }
-    if !items.iter().any(ItemPlan::kept) {
+    if !items.is_empty() && !items.iter().any(ItemPlan::kept) {
         return err("None of those files can be imported (see the reasons in the preview of each). Nothing would be made.");
     }
     let (notes, planned, report, notes_text) = match &request.notes {
@@ -628,6 +636,7 @@ fn plan_all(
         .unwrap_or_default();
     let title = match &request.title {
         Some(t) => t.clone(),
+        None if notes.is_some() && !items.iter().any(ItemPlan::kept) => "Sermon Notes".to_string(),
         None if notes.is_some() => "Sermon Notes with media".to_string(),
         None => format!("Media - {stem}"),
     };
@@ -855,10 +864,14 @@ async fn prepare_all(
         )
     } else {
         format!(
-            "Make ONE new presentation \"{}\" in ProPresenter's library '{}' with {slides} slide(s) from {} file(s){into_playlist}.",
+            "Make ONE new presentation \"{}\" in ProPresenter's library '{}' with {slides} slide(s) from {}{into_playlist}.",
             prep.name,
             prep.library,
-            kept.len()
+            if kept.is_empty() {
+                "the notes alone".to_string()
+            } else {
+                format!("{} file(s)", kept.len())
+            }
         )
     };
     let digest = digest_of(&prep, playlist.as_ref().map(|(p, _)| p));
@@ -1035,7 +1048,11 @@ async fn work(
         let graphics_job = GraphicsJob { items: graphics };
         let review = ReviewedImport {
             text: &prep.source,
-            source_name: "AI import: pictures and videos",
+            source_name: if graphics_job.items.is_empty() {
+                "AI import: notes"
+            } else {
+                "AI import: pictures and videos"
+            },
             mode: "new",
             title: &prep.name,
             library: Some(&prep.library),
@@ -1043,7 +1060,7 @@ async fn work(
             target: None,
             report: &prep.report,
             run_id: None,
-            graphics: Some(&graphics_job),
+            graphics: (!graphics_job.items.is_empty()).then_some(&graphics_job),
             playlist: None,
         };
         let outcome = apply_reviewed(
