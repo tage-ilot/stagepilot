@@ -2265,3 +2265,581 @@ async fn the_library_list_and_the_playlist_items_are_capped_and_say_how_many_mor
     assert_eq!(items["more_not_shown"], 10, "{items}");
     assert_eq!(items["item_count"], 160);
 }
+
+// ---- AG 2.49: loading a whole service: the preview read tool, custom arrangements, arranging the playlist ------------------
+
+const ARRANGE: &str = "arrange_propresenter_playlist";
+const RESTORE_LIST: &str = "restore_propresenter_playlist";
+
+/// A playlist of Welcome, Alpha, Beta, Worship, Echo (Live), Alpha (the same file twice).
+fn lineup(w: &World) -> String {
+    let uuid = |file: &str| entry_uuid("Songs", file);
+    w.api.add_playlist(
+        "Lineup",
+        None,
+        vec![
+            FakeApi::header_item("Welcome", 0.1),
+            FakeApi::presentation_item(&uuid("Alpha.pro"), "Alpha", "Full", 10.0),
+            FakeApi::presentation_item(&uuid("Beta.pro"), "Beta", "Full", 20.0),
+            FakeApi::header_item("Worship", 0.2),
+            FakeApi::presentation_item(&uuid("Echo (Live).pro"), "Echo (Live)", "Full", 30.0),
+            FakeApi::presentation_item(&uuid("Alpha.pro"), "Alpha", "Full", 40.0),
+        ],
+    )
+}
+
+fn names(items: &[Value]) -> Vec<String> {
+    items
+        .iter()
+        .map(|i| i["id"]["name"].as_str().unwrap_or_default().to_string())
+        .collect()
+}
+
+fn library_files(w: &World) -> Vec<(String, Vec<u8>)> {
+    let mut all = w.host.files_of("Songs");
+    all.extend(w.host.files_of("Playback"));
+    all
+}
+
+fn nothing_shown_or_deleted(w: &World) {
+    assert!(w.api.triggers().is_empty(), "{:?}", w.api.triggers());
+    let calls = w.host.calls().join(" ");
+    assert!(
+        !calls.contains("delete")
+            && !calls.contains("create_file")
+            && !calls.contains("search_import"),
+        "{calls}"
+    );
+}
+
+#[tokio::test]
+async fn arrange_moves_and_removes_entries_only_keeps_the_old_list_and_restore_puts_it_back() {
+    let w = world(Loading::Immediately).await;
+    let (cookie, bearer) = agent::token(&w.app, &w.rt, "propose").await;
+    let id = lineup(&w);
+    let files = library_files(&w);
+    let expected = json!([
+        "Welcome",
+        "Alpha",
+        "Beta",
+        "Worship",
+        "Echo (Live)",
+        "Alpha"
+    ]);
+    // The two Alphas are named by position; the others by name. Beta goes first, Echo is taken out.
+    let args = json!({
+        "playlist_id": id, "expected": expected,
+        "remove": ["Echo (Live)"],
+        "order": ["Welcome", "Beta", 2, "Worship", 6],
+    });
+    let (code, made) = agent::propose(&w.app, &bearer, ARRANGE, args).await;
+    assert_eq!(code, StatusCode::OK, "{made}");
+    let run = agent::approve(&w.app, &cookie, &made).await;
+    let view = agent::finish(&w.app, &cookie, &run).await;
+    assert_eq!(view["status"], "done", "{view}");
+    let result = &view["steps"][0]["result"];
+    assert_eq!(
+        names(&w.api.stored(&id)),
+        ["Welcome", "Beta", "Alpha", "Worship", "Alpha"]
+    );
+    assert_eq!(
+        result["previous_items"],
+        json!([
+            "Welcome",
+            "Alpha",
+            "Beta",
+            "Worship",
+            "Echo (Live)",
+            "Alpha"
+        ]),
+        "the previous list is in the outcome: {result}"
+    );
+    assert_eq!(result["removed"], json!(["Echo (Live)"]));
+    assert_eq!(result["restore"]["restore_with"], RESTORE_LIST);
+    assert_eq!(result["restore"]["proposal_id"], run.as_str());
+    // Only the playlist's entries changed: no library file, no trigger, nothing shown, nothing deleted or made.
+    assert_eq!(library_files(&w), files, "no library file changed");
+    nothing_shown_or_deleted(&w);
+    assert_eq!(w.api.puts().len(), 1, "one write of the entries");
+    // The read tool shows the new order.
+    let (_, items) = agent::tool(
+        &w.app,
+        &bearer,
+        "get_propresenter_playlist_items",
+        json!({"playlist_id": id}),
+    )
+    .await;
+    assert_eq!(items["items"][1]["name"], "Beta", "{items}");
+    // A person changes the playlist: the restore leaves it alone and says so.
+    let (code, restore) =
+        agent::propose(&w.app, &bearer, RESTORE_LIST, json!({"proposal_id": run})).await;
+    assert_eq!(code, StatusCode::OK, "{restore}");
+    let back = agent::approve(&w.app, &cookie, &restore).await;
+    let done = agent::finish(&w.app, &cookie, &back).await;
+    assert_eq!(done["status"], "done", "{done}");
+    assert_eq!(
+        names(&w.api.stored(&id)),
+        [
+            "Welcome",
+            "Alpha",
+            "Beta",
+            "Worship",
+            "Echo (Live)",
+            "Alpha"
+        ],
+        "the earlier list is back"
+    );
+    assert_eq!(
+        library_files(&w),
+        files,
+        "restore changes no library file either"
+    );
+    nothing_shown_or_deleted(&w);
+    // Asked again, the list already is the earlier one: nothing more is written.
+    let writes = w.api.puts().len();
+    let (code, again) =
+        agent::propose(&w.app, &bearer, RESTORE_LIST, json!({"proposal_id": run})).await;
+    assert_eq!(code, StatusCode::OK, "{again}");
+    let again_id = agent::approve(&w.app, &cookie, &again).await;
+    assert_eq!(
+        agent::finish(&w.app, &cookie, &again_id).await["status"],
+        "done"
+    );
+    assert_eq!(w.api.puts().len(), writes, "no second write");
+    // A request that is not an arrange request has nothing to restore.
+    let (code, refused) = agent::propose(
+        &w.app,
+        &bearer,
+        RESTORE_LIST,
+        json!({"proposal_id": "a".repeat(32)}),
+    )
+    .await;
+    assert!(code.is_client_error(), "{refused}");
+}
+
+#[tokio::test]
+async fn restore_leaves_a_playlist_a_person_changed_since_alone() {
+    let w = world(Loading::Immediately).await;
+    let (cookie, bearer) = agent::token(&w.app, &w.rt, "propose").await;
+    let id = lineup(&w);
+    let (_, made) = agent::propose(
+        &w.app,
+        &bearer,
+        ARRANGE,
+        json!({"playlist_id": id, "expected": ["Welcome", "Alpha", "Beta", "Worship", "Echo (Live)", "Alpha"], "remove": ["Beta"]}),
+    )
+    .await;
+    let run = agent::approve(&w.app, &cookie, &made).await;
+    assert_eq!(agent::finish(&w.app, &cookie, &run).await["status"], "done");
+    // A person adds Beta (1)... here: puts another entry at the end by hand.
+    assert!(w.api.add_by_hand(&id, "Songs", "Beta"));
+    let writes = w.api.puts().len();
+    let (code, refused) =
+        agent::propose(&w.app, &bearer, RESTORE_LIST, json!({"proposal_id": run})).await;
+    assert!(code.is_client_error(), "{refused}");
+    assert!(refused.to_string().contains("changed since"), "{refused}");
+    assert_eq!(w.api.puts().len(), writes);
+}
+
+#[tokio::test]
+async fn arrange_refuses_what_it_cannot_do_honestly_and_changes_nothing() {
+    let w = world(Loading::Immediately).await;
+    let (_, bearer) = agent::token(&w.app, &w.rt, "propose").await;
+    let id = lineup(&w);
+    let now = json!([
+        "Welcome",
+        "Alpha",
+        "Beta",
+        "Worship",
+        "Echo (Live)",
+        "Alpha"
+    ]);
+    let files = library_files(&w);
+    let before = names(&w.api.stored(&id));
+    let refused = |args: Value, needle: &'static str| {
+        let (app, bearer) = (w.app.clone(), bearer.clone());
+        async move {
+            let (code, body) = agent::propose(&app, &bearer, ARRANGE, args).await;
+            assert!(code.is_client_error(), "{body}");
+            assert!(
+                body.to_string().contains(needle),
+                "wanted {needle:?}: {body}"
+            );
+        }
+    };
+    // The playlist is not what the AI read.
+    refused(
+        json!({"playlist_id": id, "expected": ["Welcome", "Alpha", "Beta"], "remove": ["Beta"]}),
+        "does not read as expected",
+    )
+    .await;
+    // A name that is on two entries needs a position.
+    refused(
+        json!({"playlist_id": id, "expected": now, "remove": ["Alpha"]}),
+        "names 2 entries",
+    )
+    .await;
+    // An order that leaves an entry out says which.
+    refused(
+        json!({"playlist_id": id, "expected": now, "order": ["Welcome", "Beta", 2, "Worship", 6]}),
+        "Echo (Live)",
+    )
+    .await;
+    // An entry named in both lists, a name that is not there, a position past the end, the same entry twice.
+    refused(
+        json!({"playlist_id": id, "expected": now, "remove": ["Beta"], "order": ["Welcome", 2, "Beta", "Worship", "Echo (Live)", 6]}),
+        "which remove takes out",
+    )
+    .await;
+    refused(
+        json!({"playlist_id": id, "expected": now, "remove": ["Nothing here"]}),
+        "no entry is named",
+    )
+    .await;
+    refused(
+        json!({"playlist_id": id, "expected": now, "remove": [9]}),
+        "not in the playlist",
+    )
+    .await;
+    refused(
+        json!({"playlist_id": id, "expected": now, "remove": ["Beta", 3]}),
+        "listed twice",
+    )
+    .await;
+    // Every entry removed, or nothing asked, or a made-up playlist, or a field it does not have.
+    refused(
+        json!({"playlist_id": id, "expected": now, "remove": [1, 2, 3, 4, 5, 6]}),
+        "empty",
+    )
+    .await;
+    refused(json!({"playlist_id": id, "expected": now}), "Give order").await;
+    refused(
+        json!({"playlist_id": "made-up-id", "expected": now, "remove": [1]}),
+        "no playlist with that id",
+    )
+    .await;
+    refused(
+        json!({"playlist_id": id, "expected": now, "remove": [1], "delete_files": true}),
+        "not accepted",
+    )
+    .await;
+    // Behind an add step of the same request the names are not known yet.
+    let (code, body) = agent::tool(
+        &w.app,
+        &bearer,
+        "propose_setup",
+        json!({"title": "Load", "reason": "Load the service", "steps": [
+            {"tool": AGENT_ADD, "why": "Add", "args": ask(&w, &[11], json!({"place": "end"}))},
+            {"tool": ARRANGE, "why": "Order", "args": {"playlist_id": w.playlist, "expected": ["Welcome"], "remove": [1]}},
+        ]}),
+    )
+    .await;
+    assert!(
+        code.is_client_error() && body.to_string().contains("new request"),
+        "{body}"
+    );
+    assert_eq!(names(&w.api.stored(&id)), before);
+    assert!(w.api.puts().is_empty(), "nothing was written");
+    assert_eq!(library_files(&w), files);
+    // A read token cannot propose either step.
+    let (_, reader) = agent::token(&w.app, &w.rt, "read").await;
+    for step in [ARRANGE, RESTORE_LIST] {
+        let (code, _) = agent::propose(&w.app, &reader, step, json!({})).await;
+        assert!(code.is_client_error(), "{step}");
+    }
+}
+
+#[tokio::test]
+async fn arrange_names_the_entries_propresenter_has_not_opened_and_writes_nothing() {
+    let w = world(Loading::Immediately).await;
+    let (_, bearer) = agent::token(&w.app, &w.rt, "propose").await;
+    let id = lineup(&w);
+    // ProPresenter lists Beta but has not opened it: it answers 404 to any playlist that holds it.
+    w.api.unopen("Songs", "Beta");
+    let files = library_files(&w);
+    let (code, body) = agent::propose(
+        &w.app,
+        &bearer,
+        ARRANGE,
+        json!({"playlist_id": id, "expected": ["Welcome", "Alpha", "Beta", "Worship", "Echo (Live)", "Alpha"], "order": ["Welcome", "Beta", 2, "Worship", "Echo (Live)", 6]}),
+    )
+    .await;
+    assert!(code.is_client_error(), "{body}");
+    let text = body.to_string();
+    assert!(
+        text.contains("\\\"Beta\\\"")
+            && text.contains("has not opened")
+            && text.contains("A person must open that library"),
+        "says what the person must do: {text}"
+    );
+    assert!(!text.contains("delete"), "{text}");
+    assert!(w.api.puts().is_empty(), "nothing was written");
+    // Taking the unopened entry OUT is possible: the list that is written no longer holds it.
+    let (cookie, _) = agent::token(&w.app, &w.rt, "propose").await;
+    let (code, made) = agent::propose(
+        &w.app,
+        &bearer,
+        ARRANGE,
+        json!({"playlist_id": id, "expected": ["Welcome", "Alpha", "Beta", "Worship", "Echo (Live)", "Alpha"], "remove": ["Beta"]}),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{made}");
+    let run = agent::approve(&w.app, &cookie, &made).await;
+    assert_eq!(agent::finish(&w.app, &cookie, &run).await["status"], "done");
+    assert_eq!(
+        names(&w.api.stored(&id)),
+        ["Welcome", "Alpha", "Worship", "Echo (Live)", "Alpha"]
+    );
+    assert_eq!(library_files(&w), files);
+    nothing_shown_or_deleted(&w);
+}
+
+#[tokio::test]
+async fn arrange_is_not_done_while_a_song_plays_or_the_screen_is_live_and_when_the_playlist_changes_between_check_and_run(
+) {
+    let w = world(Loading::Immediately).await;
+    let (cookie, _) = agent::token(&w.app, &w.rt, "propose").await;
+    let id = lineup(&w);
+    let now = json!([
+        "Welcome",
+        "Alpha",
+        "Beta",
+        "Worship",
+        "Echo (Live)",
+        "Alpha"
+    ]);
+    let args = json!({"playlist_id": id, "expected": now, "remove": ["Beta"]});
+    // Something is on the screen: refused when checked, nothing written.
+    w.api.set_layers(Layers {
+        slide: true,
+        ..Layers::default()
+    });
+    let (_, bearer) = agent::token(&w.app, &w.rt, "propose").await;
+    let (code, body) = agent::propose(&w.app, &bearer, ARRANGE, args.clone()).await;
+    assert!(
+        code.is_client_error() && body.to_string().contains("showing"),
+        "{body}"
+    );
+    w.api.set_layers(Layers::default());
+    assert!(w.api.puts().is_empty());
+    // The world changes between the check and the run (a request that waits for a person, as before "Allow MCP actions").
+    let made = agent::waiting(&w.app, &w.rt, &cookie, ARRANGE, args).await;
+    w.api.add_by_hand(&id, "Songs", "Beta");
+    let run = agent::approve(&w.app, &cookie, &made).await;
+    let view = agent::finish(&w.app, &cookie, &run).await;
+    assert_eq!(view["status"], "failed", "{view}");
+    assert_eq!(view["steps"][0]["status"], "stale", "{view}");
+    assert!(
+        view.to_string().contains("does not read as expected"),
+        "{view}"
+    );
+    assert!(w.api.puts().is_empty(), "the stale step wrote nothing");
+}
+
+#[tokio::test]
+async fn the_playlist_items_say_each_songs_arrangement_and_a_header_has_none() {
+    let w = world(Loading::Immediately).await;
+    let (_, reader) = agent::token(&w.app, &w.rt, "read").await;
+    let id = lineup(&w);
+    let (code, items) = agent::tool(
+        &w.app,
+        &reader,
+        "get_propresenter_playlist_items",
+        json!({"playlist_id": id}),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{items}");
+    let rows = items["items"].as_array().unwrap();
+    assert!(
+        rows[0].get("arrangement").is_none(),
+        "a header has none: {items}"
+    );
+    assert_eq!(rows[1]["arrangement"], "Full", "{items}");
+    // The standard playlist's Alpha is stored with a blank arrangement: it reads as null, never as an empty text.
+    let (_, plain) = agent::tool(
+        &w.app,
+        &reader,
+        "get_propresenter_playlist_items",
+        json!({"playlist_id": w.playlist}),
+    )
+    .await;
+    assert!(
+        plain["items"][1]["arrangement"].is_string() || plain["items"][1]["arrangement"].is_null(),
+        "{plain}"
+    );
+    assert_ne!(plain["items"][1]["arrangement"], json!(""), "{plain}");
+}
+
+#[tokio::test]
+async fn the_preview_tool_says_what_each_song_would_get_with_the_files_group_names_and_writes_nothing(
+) {
+    let w = world(Loading::Immediately).await;
+    let (_, reader) = agent::token(&w.app, &w.rt, "read").await;
+    let files = library_files(&w);
+    let args = json!({
+        "setlist_song_ids": [11, 12, 13], "playlist_id": w.playlist, "after_header": "Worship",
+        "arrangements": {"11": {"name": "Two verses", "groups": ["Verse 1", "Chorus", "Verse 1", "Chorus"]}},
+    });
+    let (code, preview) = agent::tool(
+        &w.app,
+        &reader,
+        "preview_add_songs_to_propresenter",
+        args.clone(),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{preview}");
+    assert_eq!(preview["writes"], false);
+    assert_eq!(preview["would_add"], 3, "{preview}");
+    let alpha = &preview["songs"][0];
+    assert_eq!(alpha["ref_id"], "11");
+    assert_eq!(alpha["action"], "copy", "{alpha}");
+    assert_eq!(alpha["arrangement_name"], "Two verses");
+    assert_eq!(
+        alpha["arrangement_order"],
+        json!(["Verse 1", "Chorus", "Verse 1", "Chorus"])
+    );
+    assert_eq!(
+        alpha["group_names"],
+        json!(["Intro", "Verse 1", "Chorus"]),
+        "the file's group names: {alpha}"
+    );
+    assert!(
+        alpha["what_happens"].as_str().unwrap().contains("new file"),
+        "{alpha}"
+    );
+    assert_eq!(preview["songs"][1]["action"], "import_then_copy");
+    assert_eq!(
+        preview["songs"][2]["arrangement_order"],
+        json!(["Chorus", "Intro"])
+    );
+    assert_eq!(preview["playlist"]["name"], "Sunday");
+    // Nothing was written, imported or made.
+    assert_eq!(library_files(&w), files);
+    assert!(w.api.puts().is_empty() && w.host.imports().is_empty());
+    let calls = w.host.calls().join(" ");
+    assert!(
+        !calls.contains("create_file")
+            && !calls.contains("ensure_library")
+            && !calls.contains("search_import"),
+        "{calls}"
+    );
+    // Same arguments, and the same refusals as the step: a group the file does not have is refused with the names it has.
+    let mut bad = args.clone();
+    bad["arrangements"]["11"]["groups"] = json!(["Verse 2", "Chorus"]);
+    let (_, preview) = agent::tool(&w.app, &reader, "preview_add_songs_to_propresenter", bad).await;
+    let song = &preview["songs"][0];
+    assert_eq!(song["action"], "blocked", "{song}");
+    assert!(
+        song["reason"].as_str().unwrap().contains("Verse 2")
+            && song["reason"].as_str().unwrap().contains("\"Verse 1\""),
+        "{song}"
+    );
+    assert!(song["needs_a_person"].is_string());
+    assert_eq!(preview["needs_a_person"][0]["ref_id"], "11");
+    assert!(
+        preview["step_would_be_refused"].is_string(),
+        "the add step would be refused: {preview}"
+    );
+    // An arrangement for a song that is not in the request is refused.
+    let mut stray = args.clone();
+    stray["arrangements"] = json!({"99": {"groups": ["Chorus"]}});
+    let (code, body) =
+        agent::tool(&w.app, &reader, "preview_add_songs_to_propresenter", stray).await;
+    assert!(
+        code.is_client_error() && body.to_string().contains("not one of the songs"),
+        "{body}"
+    );
+    // Unknown arguments are refused, as for the step.
+    let mut extra = args;
+    extra["delete"] = json!(true);
+    let (code, _) = agent::tool(&w.app, &reader, "preview_add_songs_to_propresenter", extra).await;
+    assert!(code.is_client_error());
+}
+
+#[tokio::test]
+async fn a_custom_arrangement_through_the_add_step_makes_a_new_file_and_never_edits_the_song_file()
+{
+    let w = world(Loading::AfterReads(1)).await;
+    let (cookie, bearer) = agent::token(&w.app, &w.rt, "propose").await;
+    load_service(&w);
+    let songs_before = w.host.files_of("Songs");
+    let mut args = ask(&w, &[11], worship());
+    args["arrangements"] =
+        json!({"11": {"name": "Short", "groups": ["Verse 1", "Chorus", "Verse 1", "Chorus"]}});
+    let (code, made) = agent::propose(&w.app, &bearer, AGENT_ADD, args).await;
+    assert_eq!(code, StatusCode::OK, "{made}");
+    assert!(
+        made.to_string().contains("Short"),
+        "the approver sees the arrangement: {made}"
+    );
+    let id = agent::approve(&w.app, &cookie, &made).await;
+    let view = agent::finish(&w.app, &cookie, &id).await;
+    assert_eq!(view["status"], "done", "{view}");
+    assert_eq!(
+        w.host.files_of("Songs"),
+        songs_before,
+        "the song's own file is not edited"
+    );
+    let made_files = w.host.files_of("Playback");
+    assert_eq!(made_files.len(), 1);
+    let copy = Song::read(&made_files[0].1).unwrap();
+    let selected = copy.selected_arrangement().unwrap();
+    assert_eq!(selected.name, "Short");
+    assert_eq!(
+        copy.arrangement_group_names(selected),
+        ["Verse 1", "Chorus", "Verse 1", "Chorus"]
+    );
+    // The playlist item reads back with that arrangement.
+    let (_, reader) = agent::token(&w.app, &w.rt, "read").await;
+    let (_, items) = agent::tool(
+        &w.app,
+        &reader,
+        "get_propresenter_playlist_items",
+        json!({"playlist_id": w.playlist}),
+    )
+    .await;
+    assert!(items.to_string().contains("\"Short\""), "{items}");
+    // An unknown group name refuses the whole request, with the names the file has; no file is made.
+    let mut bad = ask(&w, &[13], worship());
+    bad["arrangements"] = json!({"13": {"groups": ["Verse 9"]}});
+    let (code, refused) = agent::propose(&w.app, &bearer, AGENT_ADD, bad).await;
+    assert!(code.is_client_error(), "{refused}");
+    let text = refused.to_string();
+    assert!(
+        text.contains("Verse 9") && text.contains("\\\"Verse 1\\\""),
+        "{text}"
+    );
+    assert_eq!(w.host.files_of("Playback").len(), 1);
+}
+
+#[tokio::test]
+async fn a_404_on_the_write_itself_is_reported_as_it_is_with_nothing_changed() {
+    let w = world(Loading::Immediately).await;
+    let (cookie, bearer) = agent::token(&w.app, &w.rt, "propose").await;
+    let id = lineup(&w);
+    let files = library_files(&w);
+    // Every check passes, then ProPresenter refuses the write as a whole.
+    w.api.fail_put(Some(ApiError::NotFound));
+    let (code, made) = agent::propose(
+        &w.app,
+        &bearer,
+        ARRANGE,
+        json!({"playlist_id": id, "expected": ["Welcome", "Alpha", "Beta", "Worship", "Echo (Live)", "Alpha"], "remove": ["Beta"]}),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{made}");
+    let run = agent::approve(&w.app, &cookie, &made).await;
+    let view = agent::finish(&w.app, &cookie, &run).await;
+    assert_eq!(view["status"], "failed", "{view}");
+    let text = view.to_string();
+    assert!(
+        text.contains("refused the new order") && text.contains("Nothing was changed"),
+        "{text}"
+    );
+    assert_eq!(
+        names(&w.api.stored(&id)),
+        ["Welcome", "Alpha", "Beta", "Worship", "Echo (Live)", "Alpha"]
+    );
+    assert_eq!(library_files(&w), files);
+    nothing_shown_or_deleted(&w);
+}

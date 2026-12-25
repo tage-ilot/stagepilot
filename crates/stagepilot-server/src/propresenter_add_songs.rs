@@ -166,6 +166,11 @@ impl AddSongsService {
         *self.cue_wait.lock().unwrap_or_else(|p| p.into_inner()) = (poll, give_up);
     }
 
+    /// The playlist list is read again next time (a playlist was written).
+    pub(crate) fn forget_playlists(&self) {
+        self.lock().playlists = None;
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|p| p.into_inner())
     }
@@ -1685,10 +1690,13 @@ const AGENT_LIST_MAX: usize = 58;
 pub(crate) async fn agent_read_plan(
     rt: &Rt,
     args: &Map<String, Value>,
-) -> Result<(Plan, Option<String>), StepError> {
-    let (plan, _) = preview_for(rt, agent_request(args)?, false)
-        .await
-        .map_err(agent_error)?;
+) -> Result<(Plan, Option<String>), (bool, StepError)> {
+    // `true`: the request itself is wrong (the AI can correct it); `false`: ProPresenter or Playback cannot be read now.
+    let asked = agent_request(args).map_err(|e| (true, e))?;
+    let (plan, _) = preview_for(rt, asked, false).await.map_err(|answer| {
+        let wrong = matches!(answer.0.as_u16(), 400 | 422);
+        (wrong, agent_error(answer))
+    })?;
     let refused = check_agent_plan(rt, &plan)
         .await
         .err()

@@ -81,7 +81,7 @@ pub(crate) fn specs() -> Vec<ToolSpec> {
     let mut preview = ToolSpec::read(
         PREVIEW_ADD,
         "Preview adding songs to a ProPresenter playlist",
-        "Look before you load a service. Takes the SAME arguments as the add_songs_to_propresenter_playlist step (playlist_id; one of titles, setlist_song_ids, content_ids or use_song_order; after_header or place: end; sources?; fallbacks?; arrangements?) and says, song by song, what would happen (reuse a copy, make a copy, import then copy, add as it is, or why not), the ProPresenter file choices, the order the song's arrangement plays, the group names of the song's file (use them for arrangements: {\"<song number or title>\": {name?, groups: [\"Verse 1\", \"Chorus\", ...]}} to play a different order, for example a plan note \"2 verses\"), and what needs a person (a file to pick, a blocked song, a screen that is not ready). Also says whether the add step would be refused right now. Order of work to load a service: 1 this preview, 2 add_songs_to_propresenter_playlist in plan order, 3 arrange_propresenter_playlist if the order needs fixing, 4 get_propresenter_playlist_items to check. Reads ProPresenter's files and playlist only; writes nothing and shows nothing.",
+        "Look before you load a service. Takes the SAME arguments as the step that adds songs to a playlist (playlist_id; one of titles, setlist_song_ids, content_ids or use_song_order; after_header or place: end; sources?; fallbacks?; arrangements?) and says, song by song, what would happen (reuse a copy, make a copy, import then copy, add as it is, or why not), the ProPresenter file choices, the order the song's arrangement plays, the group names of the song's file (use them for arrangements: {\"<song number or title>\": {name?, groups: [\"Verse 1\", \"Chorus\", ...]}} to play a different order, for example a plan note \"2 verses\"), and what needs a person (a file to pick, a blocked song, a screen that is not ready). Also says whether the add step would be refused right now (step_would_be_refused). Order of work to load a service: 1 this preview, 2 the step that adds the songs, in plan order (the instructions name the steps), 3 the step that arranges the playlist if its order needs fixing, 4 get_propresenter_playlist_items to check. Reads ProPresenter's files and playlist only; writes nothing and shows nothing.",
         |ctx, caller, args| ctx.act(caller, PREVIEW_ADD, args),
     );
     preview.input_schema = json!({
@@ -364,7 +364,8 @@ async fn preview_add(
         .map_err(|e| ToolError::Rejected(b.text(&e.0)))?;
     let (plan, refused) = match crate::propresenter_add_songs::agent_read_plan(rt, &ready).await {
         Ok(read) => read,
-        Err(error) => return Ok(unavailable(&error.0, b)),
+        Err((true, error)) => return Err(ToolError::Rejected(b.text(&error.0))),
+        Err((false, error)) => return Ok(unavailable(&error.0, b)),
     };
     let mut needs: Vec<Value> = Vec::new();
     let songs: Vec<Value> = plan

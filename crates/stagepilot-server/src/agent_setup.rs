@@ -6,7 +6,7 @@ use crate::{
     agent_connections,
     agent_habits::Source,
     agent_helper_links, agent_lengths, agent_lights, agent_order, agent_pco_notes, agent_pco_order,
-    agent_pco_titles,
+    agent_pco_titles, agent_playlist,
     agent_tools::{library_configured, pp_configured, NO_LIBRARY, NO_PCO, NO_PP},
     agent_versevision, agent_versevision_media,
     app::{apply_settings, run_action},
@@ -73,6 +73,8 @@ pub const TOOLS: &[&str] = &[
     agent_connections::RESTORE,
     agent_helper_links::RESTART,
     agent_helper_links::UPDATE,
+    agent_playlist::ARRANGE,
+    agent_playlist::RESTORE,
 ];
 
 /// Warnings a step's check always carries and that are no news (the second only when the screen
@@ -680,6 +682,7 @@ impl SetupSteps for RuntimeSteps {
             t if agent_helper_links::STEPS.contains(&t) => {
                 return agent_helper_links::prepare(t, args)
             }
+            t if agent_playlist::STEPS.contains(&t) => return agent_playlist::prepare(t, args),
             _ => return err("That is not a setup step."),
         };
         Ok(value.as_object().cloned().unwrap_or_default())
@@ -750,6 +753,9 @@ impl SetupSteps for RuntimeSteps {
                 }
                 t if agent_helper_links::STEPS.contains(&t) => {
                     agent_helper_links::dry_run(&self.0, t, args, earlier).await
+                }
+                t if agent_playlist::STEPS.contains(&t) => {
+                    agent_playlist::dry_run(&self.0, t, args, earlier).await
                 }
                 _ => err("That is not a setup step."),
             }
@@ -909,6 +915,9 @@ impl SetupSteps for RuntimeSteps {
                 t if agent_helper_links::STEPS.contains(&t) => {
                     agent_helper_links::execute(rt, t, args, preview, run).await
                 }
+                t if agent_playlist::STEPS.contains(&t) => {
+                    agent_playlist::execute(rt, t, args, preview, run).await
+                }
                 _ => err("That is not a setup step."),
             }
             }
@@ -955,6 +964,7 @@ impl SetupSteps for RuntimeSteps {
             t if agent_pco_order::STEPS.contains(&t) => agent_pco_order::CHANGED,
             t if agent_connections::STEPS.contains(&t) => agent_connections::CHANGED,
             t if agent_helper_links::STEPS.contains(&t) => agent_helper_links::CHANGED,
+            t if agent_playlist::STEPS.contains(&t) => agent_playlist::CHANGED,
             _ => stagepilot_agent::proposals::STALE_MESSAGE,
         }
     }

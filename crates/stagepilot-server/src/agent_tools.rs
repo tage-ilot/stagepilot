@@ -3,8 +3,8 @@
 
 use crate::{
     agent_connections, agent_habits, agent_helper_links, agent_lengths, agent_lights, agent_order,
-    agent_parity, agent_pco_order, agent_proposals, agent_readiness, agent_reads, agent_routines,
-    agent_setup, agent_uploads, agent_versevision,
+    agent_parity, agent_pco_order, agent_playlist, agent_proposals, agent_readiness, agent_reads,
+    agent_routines, agent_setup, agent_uploads, agent_versevision,
     app::backend_healthy,
     pco_routes::picker_plugin,
     propresenter_add_songs::{find_titles, read_playlists},
@@ -149,6 +149,15 @@ async fn get_planning_center_lengths_status(rt: &Runtime, _: &mut Bounds) -> Ans
 pub(crate) type Answer = Result<Value, ToolError>;
 const LIST_LIMIT: usize = 64;
 const TEXT_LIMIT: usize = 384;
+
+/// A name as the read tools show it: credential-shaped text removed and cut at the same length as [`Bounds::text`].
+pub(crate) fn shown_text(input: &str) -> String {
+    let mut text = safe_text(input);
+    if text.len() > TEXT_LIMIT {
+        text.truncate(text.floor_char_boundary(TEXT_LIMIT));
+    }
+    text
+}
 
 pub(crate) struct Bounds {
     pub(crate) truncated: bool,
@@ -537,7 +546,11 @@ async fn list_capabilities(rt: &Runtime, b: &mut Bounds) -> Answer {
                 .proposes(
                     scope,
                     if pp_configured(rt) {
-                        &[agent_setup::ADD_SONGS]
+                        &[
+                            agent_setup::ADD_SONGS,
+                            agent_playlist::ARRANGE,
+                            agent_playlist::RESTORE,
+                        ]
                     } else {
                         &[]
                     },

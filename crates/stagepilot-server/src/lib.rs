@@ -15,6 +15,7 @@ mod agent_parity;
 mod agent_pco_notes;
 mod agent_pco_order;
 mod agent_pco_titles;
+mod agent_playlist;
 mod agent_proposals;
 mod agent_readiness;
 mod agent_reads;
