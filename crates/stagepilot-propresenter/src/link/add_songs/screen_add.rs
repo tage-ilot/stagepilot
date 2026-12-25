@@ -602,6 +602,22 @@ impl AddSongs {
                 .await;
         }
 
+        // The new songs read the arrangement the plan gave them (AG-24 item 3b); set on the screen when they do not.
+        if hazard.is_none() {
+            let wanted: Vec<(String, String)> = kept
+                .iter()
+                .map(|(_, item, arrangement)| (item_name(item), arrangement.clone()))
+                .collect();
+            self.settle_arrangements(
+                run,
+                &job.plan.playlist.id,
+                &job.plan.playlist.name,
+                &wanted,
+                report,
+            )
+            .await;
+        }
+
         // 4. read it back and say what differs
         run.say(
             None,

@@ -989,6 +989,84 @@ fn title_songs(titles: &[String]) -> Vec<WantedSong> {
         .collect()
 }
 
+/// A title as compared with another: letters and digits only, lower case.
+fn title_key(text: &str) -> String {
+    text.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Gives each title-only song the tracks data of the ONE song of Playback's setlist (else of Playback's library) that has the title.
+/// Several songs with the title: the request is refused with the choices (StagePilot does not guess); none: the song stays a title.
+fn with_tracks_data(
+    plan: &LibraryPlan,
+    titles: &[String],
+    mut songs: Vec<WantedSong>,
+) -> Result<Vec<WantedSong>, Json> {
+    let now = chrono::Utc::now();
+    for (at, title) in titles.iter().enumerate() {
+        let key = title_key(title);
+        if key.is_empty() {
+            continue;
+        }
+        let in_setlist: Vec<(&LibrarySong, Option<&str>)> = plan
+            .songs
+            .iter()
+            .filter_map(|s| {
+                let named =
+                    (s.confidence == Some(MatchConfidence::ByHand)).then_some(s.title.as_str());
+                Some((s.library.as_ref()?, named))
+            })
+            .filter(|(s, _)| title_key(&s.title) == key)
+            .collect();
+        let found = if in_setlist.is_empty() {
+            plan.playback_only
+                .iter()
+                .filter(|s| title_key(&s.title) == key)
+                .map(|s| (s, None))
+                .collect()
+        } else {
+            in_setlist
+        };
+        match found.as_slice() {
+            [] => {}
+            [(song, named)] => {
+                let mut wanted = wanted(song, *named, now);
+                let old = songs[at].clone();
+                wanted.ref_id = old.ref_id;
+                wanted.position = old.position;
+                wanted.title = old.title;
+                wanted.plan_name = None;
+                songs[at] = wanted;
+            }
+            several => {
+                let names: Vec<String> = several
+                    .iter()
+                    .map(|(s, _)| {
+                        format!(
+                            "{} (setlist number {})",
+                            clean_text(&s.title, 80, false),
+                            s.setlist_song_id
+                                .map_or("none".to_string(), |i| i.to_string())
+                        )
+                    })
+                    .collect();
+                return Err(coded(
+                    422,
+                    "ambiguous_title",
+                    &format!(
+                        "More than one song of Playback is called \"{}\": {}. StagePilot does not guess. Ask for the song by its setlist number (setlist_song_ids) or its content id (content_ids).",
+                        clean_text(title, 80, false),
+                        names.join("; ")
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(songs)
+}
+
 /// The Playback plan as the window gets it.
 pub(crate) async fn library_plan(rt: &Rt) -> Result<LibraryPlan, Json> {
     if let Some(plan) = rt
@@ -1026,6 +1104,12 @@ async fn songs_for(
 ) -> Result<Vec<WantedSong>, Json> {
     if let Selection::Titles(titles) = selection {
         let mut songs = title_songs(titles);
+        // AG-24 item 3b: a title is first looked up in Playback's setlist, then in the rest of Playback's library; exactly one match
+        // gives that song's tracks data, so it gets a Playback arrangement like a song asked for by its number. With no data (Playback
+        // is off, or it does not know the title) the song goes in from Songs with `Full`.
+        if let Ok(plan) = library_plan(rt).await {
+            songs = with_tracks_data(&plan, titles, songs)?;
+        }
         apply_arrangements(&mut songs, arrangements)?;
         return Ok(songs);
     }

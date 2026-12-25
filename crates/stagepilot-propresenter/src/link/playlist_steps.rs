@@ -928,6 +928,218 @@ pub async fn repair_arrangements(
     (left, steps.steps)
 }
 
+/// The arrangements nobody chose for a song entry: the file's `Full`, Master (blank) or nothing.
+pub fn is_unchosen_arrangement(arrangement: &str) -> bool {
+    matches!(arrangement, "" | "Master" | "Full")
+}
+
+/// A copy's file name without the ` (1)` ProPresenter adds: the name of the song's own file.
+pub fn original_name(copy_stem: &str) -> &str {
+    if let Some(open) = copy_stem.rfind(" (") {
+        let tail = &copy_stem[open + 2..];
+        if let Some(digits) = tail.strip_suffix(')') {
+            if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+                return copy_stem[..open].trim_end();
+            }
+        }
+    }
+    copy_stem
+}
+
+/// What the playlist holds of the song whose Playback copy is `copy_stem` (AG-24 item 3b: the song's own `Songs` file).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Original {
+    /// Not in the playlist (or the copy has no copy suffix, so it has no original).
+    None,
+    /// In the playlist with an arrangement nobody chose (`Full`, `Master`, blank): it is switched to the copy.
+    Unchosen { at: usize, name: String },
+    /// In the playlist with an arrangement a person chose (`2 verses`): left alone and reported.
+    Chosen { name: String, arrangement: String },
+}
+
+/// Looks for the original of `copy_stem` among `entries`.
+pub fn original_of(entries: &[Entry], copy_stem: &str) -> Original {
+    let name = original_name(copy_stem);
+    if name == copy_stem || name.is_empty() {
+        return Original::None;
+    }
+    match entries
+        .iter()
+        .enumerate()
+        .find(|(_, e)| !e.is_header() && e.name.eq_ignore_ascii_case(name))
+    {
+        None => Original::None,
+        Some((at, e)) if is_unchosen_arrangement(&e.arrangement) => Original::Unchosen {
+            at,
+            name: e.name.clone(),
+        },
+        Some((_, e)) => Original::Chosen {
+            name: e.name.clone(),
+            arrangement: e.arrangement.clone(),
+        },
+    }
+}
+
+fn arrangement_by_hand(name: &str, playlist: &str, was: &str, wanted: &str, why: &str) -> String {
+    format!(
+        "\"{}\" in \"{}\" reads {}; it should read \"{}\" ({why}). Choose it again: right-click its row in the playlist, Arrangement.",
+        clip(name),
+        clip(playlist),
+        if was.is_empty() { "Master".to_string() } else { format!("\"{}\"", clip(was)) },
+        clip(wanted),
+    )
+}
+
+/// AG-24 item 3b: makes the new entries read the arrangement the plan gave them (`Playback` for a copy, `Full` for a song that goes in
+/// from `Songs`). `wanted`: (entry name, arrangement). The playlist is read; an entry that reads another arrangement is set with its
+/// Arrangement menu on the screen (mouse only), each step read back. Returns the sentences for what could not be set (empty: all read as
+/// wanted) and the number of steps.
+pub async fn settle_arrangements(
+    host: &dyn ProPresenterHost,
+    api: &dyn ProPresenterApi,
+    playlist_id: &str,
+    playlist_name: &str,
+    wanted: &[(String, String)],
+) -> (Vec<String>, u32) {
+    let wanted: Vec<&(String, String)> = wanted.iter().filter(|(_, a)| !a.is_empty()).collect();
+    if wanted.is_empty() {
+        return (Vec::new(), 0);
+    }
+    let Ok(value) = api.playlist(playlist_id).await else {
+        return (
+            vec!["The playlist could not be read back to check that the new songs have their arrangement. Look at it in ProPresenter.".into()],
+            0,
+        );
+    };
+    let now = entries(value["items"].as_array().map_or(&[][..], Vec::as_slice));
+    // First the entries that already read right claim their wish; the rest is set.
+    let mut used = vec![false; now.len()];
+    let mut todo: Vec<(usize, &str, &str)> = Vec::new();
+    let mut pending: Vec<&(String, String)> = Vec::new();
+    for w in &wanted {
+        match now
+            .iter()
+            .enumerate()
+            .find(|(at, e)| !used[*at] && e.name == w.0 && e.arrangement == w.1)
+        {
+            Some((at, _)) => used[at] = true,
+            None => pending.push(w),
+        }
+    }
+    for w in pending {
+        if let Some((at, _)) = now
+            .iter()
+            .enumerate()
+            .find(|(at, e)| !used[*at] && e.name == w.0 && !e.is_header())
+        {
+            used[at] = true;
+            todo.push((at, &w.0, &w.1));
+        }
+    }
+    if todo.is_empty() {
+        return (Vec::new(), 0);
+    }
+    let by_hand = |why: &str| -> Vec<String> {
+        todo.iter()
+            .map(|(at, name, arrangement)| {
+                arrangement_by_hand(name, playlist_name, &now[*at].arrangement, arrangement, why)
+            })
+            .collect()
+    };
+    let usable = match host.row_steps_available().await {
+        Err(why) => Err(why),
+        Ok(()) => Guard::begin(host, api).await,
+    };
+    let guard = match usable {
+        Ok(guard) => guard,
+        Err(why) => return (by_hand(&why), 0),
+    };
+    let mut steps = Steps::new(host, api, guard, playlist_id, playlist_name);
+    let mut cur = now.clone();
+    let mut left: Vec<String> = Vec::new();
+    for (n, (at, name, arrangement)) in todo.iter().enumerate() {
+        match steps.set_arrangement(&cur, *at, arrangement).await {
+            Ok(next) => cur = next,
+            Err(stopped) => {
+                left.extend(todo[n..].iter().map(|(at, name, arrangement)| {
+                    arrangement_by_hand(
+                        name,
+                        playlist_name,
+                        &now[*at].arrangement,
+                        arrangement,
+                        &stopped.0,
+                    )
+                }));
+                let _ = name;
+                break;
+            }
+        }
+    }
+    (left, steps.steps)
+}
+
+/// AG-24 item 3b: the song's own `Songs` row is replaced by its Playback copy IN THE SAME PLACE: the copy (already in the playlist and
+/// reading `copy_arrangement`) is dragged to the original's place, checked, and only then the original is taken out (one try, read
+/// back). `Ok(steps)`; `Err(words)` says what is there now; nothing is guessed and the original is only removed when the copy is proven.
+pub async fn switch_original(
+    host: &dyn ProPresenterHost,
+    api: &dyn ProPresenterApi,
+    playlist_id: &str,
+    playlist_name: &str,
+    original: &str,
+    copy: &str,
+    copy_arrangement: &str,
+) -> Result<u32, String> {
+    host.row_steps_available().await?;
+    let guard = Guard::begin(host, api).await?;
+    let mut steps = Steps::new(host, api, guard, playlist_id, playlist_name);
+    let mut cur = steps.read().await.map_err(|s| s.0)?;
+    let at_original = match original_of(&cur, copy) {
+        Original::Unchosen { at, .. } => at,
+        Original::None => return Ok(0),
+        Original::Chosen { name, arrangement } => {
+            return Err(format!(
+                "\"{}\" has the arrangement \"{}\" a person chose, so it was left alone.",
+                clip(&name),
+                clip(&arrangement)
+            ))
+        }
+    };
+    let _ = original;
+    let Some(at_copy) = cur.iter().position(|e| e.name == copy && !e.is_header()) else {
+        return Err(format!(
+            "The copy \"{}\" is not in the playlist, so the original was not taken out.",
+            clip(copy)
+        ));
+    };
+    if !copy_arrangement.is_empty() && cur[at_copy].arrangement != copy_arrangement {
+        return Err(format!(
+            "The copy \"{}\" reads \"{}\" and not \"{}\", so the original was not taken out.",
+            clip(copy),
+            clip(&cur[at_copy].arrangement),
+            clip(copy_arrangement)
+        ));
+    }
+    // The copy takes the place of the original: put it where the original is (after it when it comes from below, so the original is
+    // taken out last), then take the original out.
+    if at_copy != at_original {
+        let to = at_original;
+        cur = steps.move_entry(&cur, at_copy, to).await.map_err(|s| s.0)?;
+    }
+    let at_original = cur
+        .iter()
+        .position(|e| e.name.eq_ignore_ascii_case(original_name(copy)) && !e.is_header())
+        .ok_or("The original is no longer in the playlist.")?;
+    if cur[at_original].name == copy {
+        return Err("The original and the copy read the same, so nothing was taken out.".into());
+    }
+    steps
+        .remove_entry(&cur, at_original)
+        .await
+        .map_err(|s| s.0)?;
+    Ok(steps.steps)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

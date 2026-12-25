@@ -188,6 +188,8 @@ fn rig(loading: Loading) -> Rig {
 
 fn rig_from(host: Arc<FakeHost>, loading: Loading) -> Rig {
     let api = Arc::new(FakeApi::new(host.clone(), loading));
+    // AG-24: the fake ProPresenter's screen changes the fake playlist (a Songs original is switched to its copy on screen).
+    api.wire_screen();
     let alpha_uuid = stagepilot_propresenter::link::api::fake::entry_uuid("Songs", "Alpha.pro");
     let playlist = api.add_playlist(
         "Sunday",
@@ -1141,15 +1143,16 @@ async fn apply_imports_copies_and_writes_the_playlist_once_keeping_every_other_i
     // ONE playlist write.
     assert_eq!(rig.api.puts().len(), 1);
     let after = rig.api.stored(&rig.playlist);
-    assert_eq!(after.len(), before.len() + 3);
+    // AG-24 item 3b: the first Songs row of Alpha is switched to its Playback copy in the same place (the copy is added, then the
+    // original is taken out), so the playlist has three new songs and one row less.
+    assert_eq!(after.len(), before.len() + 2);
     assert_eq!(
         names_of(&after),
         [
             "Welcome",
-            "Alpha",
+            "Alpha (1)",
             "Worship",
             "Alpha",
-            "Alpha (1)",
             "Delta (1)",
             "Beta (1)",
             "Message",
@@ -1168,17 +1171,22 @@ async fn apply_imports_copies_and_writes_the_playlist_once_keeping_every_other_i
             })
             .collect()
     };
-    let old_after: Vec<Value> = after[..4].iter().chain(&after[7..]).cloned().collect();
-    assert_eq!(renumber(&old_after), renumber(&before));
-    assert_eq!(old_after[1]["duration"], json!(12.5));
-    assert_eq!(old_after[3]["duration"], json!(80.0));
-    assert_eq!(old_after[2]["header_color"]["red"], json!(0.2));
-    assert_eq!(old_after[5]["is_hidden"], json!(true));
+    let old_after: Vec<Value> = after[..1]
+        .iter()
+        .chain(&after[2..4])
+        .chain(&after[6..])
+        .cloned()
+        .collect();
+    let old_before: Vec<Value> = before[..1].iter().chain(&before[2..]).cloned().collect();
+    assert_eq!(renumber(&old_after), renumber(&old_before));
+    assert_eq!(old_after[2]["duration"], json!(80.0));
+    assert_eq!(old_after[1]["header_color"]["red"], json!(0.2));
+    assert_eq!(old_after[4]["is_hidden"], json!(true));
     for (i, item) in after.iter().enumerate() {
         assert_eq!(item["id"]["index"], json!(i), "indexes are renumbered");
     }
     // The new items: library entry uuid twice, display name without the suffix, the arrangement.
-    let item = &after[4];
+    let item = &after[1];
     assert_eq!(item["type"], "presentation");
     assert_eq!(
         item["id"]["uuid"],
@@ -1897,7 +1905,7 @@ async fn a_read_back_that_differs_is_reported_item_by_item() {
     let rig = rig(Loading::Immediately);
     let req = request(
         &rig,
-        vec![wanted("1", "Alpha", 1, Some(1001), &["Intro"])],
+        vec![wanted("1", "Beta", 1, Some(1002), &["Intro"])],
         worship(),
     );
     let plan = rig.engine.preview(&req).await.unwrap();
@@ -1932,7 +1940,17 @@ async fn a_read_back_that_differs_is_reported_item_by_item() {
         all.contains("shows the arrangement \"Default\" instead of \"Playback\""),
         "{all}"
     );
-    assert_eq!(report.differences.len(), 3);
+    // The three differences, and what AG-24 item 3b adds: the new song reads another arrangement, StagePilot tried to set it on the
+    // screen, the read-back still shows the other one, so the result tells the person to choose it.
+    assert_eq!(report.differences.len(), 4, "{:?}", report.differences);
+    assert!(
+        report
+            .differences
+            .iter()
+            .any(|d| d.contains("Choose it again") || d.contains("was not set to")),
+        "{:?}",
+        report.differences
+    );
     // A shorter list is reported too.
     let second = rig_from(standard_host(), Loading::Immediately);
     let plan = second
@@ -2853,10 +2871,22 @@ async fn a_song_as_it_is_and_a_copy_can_go_in_together_in_the_order_asked() {
     assert_eq!(report.outcome, ApplyOutcome::Done, "{report:#?}");
     assert!(report.differences.is_empty(), "{:?}", report.differences);
     let after = rig.api.stored(&rig.playlist);
-    assert_eq!(names_of(&after)[4..6], ["Beta", "Alpha (1)"]);
+    // The asked order puts Beta before Alpha (1); AG-24 item 3b then switches the first Songs row of Alpha to its copy in place.
+    assert_eq!(
+        names_of(&after),
+        [
+            "Welcome",
+            "Alpha (1)",
+            "Worship",
+            "Alpha",
+            "Beta",
+            "Message",
+            "Sermon placeholder"
+        ]
+    );
     assert_eq!(after[4]["presentation_info"]["arrangement_name"], "Full");
     assert_eq!(
-        after[5]["presentation_info"]["arrangement_name"],
+        after[1]["presentation_info"]["arrangement_name"],
         "Playback"
     );
     // Only the copy was made.

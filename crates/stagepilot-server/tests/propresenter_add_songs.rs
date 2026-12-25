@@ -157,6 +157,7 @@ async fn world(loading: Loading) -> World {
     host.set_import_song(2002, &song_file("Delta", 2002, 0xD4000000));
     rt.propresenter_link.set_local_host_for_test(host.clone());
     let api = Arc::new(FakeApi::new(host.clone(), loading));
+    api.wire_screen();
     let alpha = entry_uuid("Songs", "Alpha.pro");
     let playlist = api.add_playlist(
         "Sunday",
@@ -623,15 +624,15 @@ async fn apply_is_a_job_that_adds_the_songs_and_reports_each_song_and_step() {
         names,
         [
             "Welcome",
-            "Alpha",
-            "Worship",
             "Alpha (1)",
+            "Worship",
             "Delta (1)",
             "Beta (1)",
             "Message"
         ]
     );
-    assert_eq!(stored[1]["duration"], json!(12.5));
+    // AG-24 item 3b: Alpha's Songs row was switched to its Playback copy in the same place (a new row), so the old row's duration is gone with it.
+    assert_eq!(stored[1]["id"]["name"], "Alpha (1)");
     let copy = Song::read(&w.host.file("Playback", "Delta (1).pro").unwrap()).unwrap();
     assert_eq!(copy.selected_arrangement().unwrap().name, "Playback");
     assert_eq!(copy.music.user_text, "Eb");
@@ -1316,6 +1317,23 @@ async fn titles_are_looked_up_and_added_as_they_are_with_no_playback_data_at_all
     assert_eq!(names, ["Welcome", "Alpha", "Worship", "Beta", "Message"]);
 }
 
+/// AG-24 item 3b: a title is looked up in Playback's setlist first; one match gives that song's tracks data, so it is made as a Playback copy
+/// like a song asked for by its number (Delta has no file in Songs: it is imported and copied), not added from Songs as it is.
+#[tokio::test]
+async fn a_title_that_playback_knows_gets_its_tracks_data_and_a_playback_arrangement() {
+    let w = world(Loading::Immediately).await;
+    let body = json!({"titles": ["delta", "Nowhere Song"], "playlist_id": w.playlist, "after_header": "Worship"});
+    let (status, plan) = call(&w.app, "POST", PREVIEW, Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{plan}");
+    let songs = plan["songs"].as_array().unwrap();
+    assert_eq!(songs[0]["ref_id"], "t1");
+    assert_eq!(songs[0]["title"], "delta");
+    assert_eq!(songs[0]["action"], "import_then_copy", "{plan}");
+    assert_eq!(songs[0]["content_id"], 2002);
+    // A title Playback does not know stays a title.
+    assert_eq!(songs[1]["action"], "blocked");
+}
+
 #[tokio::test]
 async fn the_title_inputs_are_checked_too() {
     let w = world(Loading::Immediately).await;
@@ -1680,9 +1698,8 @@ async fn agent_add_songs_approves_the_worship_section_and_reports_each_song() {
         names,
         [
             "Welcome",
-            "Alpha",
-            "Worship",
             "Alpha (1)",
+            "Worship",
             "Delta (1)",
             "Beta (1)",
             "Message"

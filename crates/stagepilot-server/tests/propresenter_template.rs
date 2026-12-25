@@ -252,6 +252,7 @@ async fn world(setup: Setup) -> World {
     let host = Arc::new(FakeHost::new().with_file("Songs", "Alpha.pro", &song_file()));
     rt.propresenter_link.set_local_host_for_test(host.clone());
     let api = Arc::new(FakeApi::new(host.clone(), Loading::Immediately));
+    api.wire_screen();
     let alpha_uuid = entry_uuid("Songs", "Alpha.pro");
     let playlist = api.add_playlist(
         "Sunday",

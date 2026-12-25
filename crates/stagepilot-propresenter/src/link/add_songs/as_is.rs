@@ -125,7 +125,7 @@ impl AddSongs {
             plan.notes.push(used_note(by, &only.file, false));
         }
         plan.notes.push(
-            "Added as it is in ProPresenter: no copy is made and its arrangement and key are not changed."
+            "Added as it is in ProPresenter: no copy is made and nothing in its file is changed."
                 .into(),
         );
         plan

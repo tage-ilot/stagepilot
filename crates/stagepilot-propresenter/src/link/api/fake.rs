@@ -246,6 +246,33 @@ impl FakeApi {
         self.lock().layers = Ok(layers);
     }
 
+    /// Nothing is the active presentation any more.
+    pub fn clear_active(&self) {
+        self.lock().active = None;
+    }
+
+    /// The presentation of a library file is the active one (on screen) from now on. `false` when ProPresenter does not list the file.
+    pub fn set_active_file(&self, library: &str, stem: &str) -> bool {
+        let file = format!("{stem}.pro");
+        let mut s = self.lock();
+        let Some(uuid) = self
+            .entries(&s, Some(library))
+            .into_iter()
+            .find(|(_, f, id)| *f == file && id.is_some())
+            .and_then(|(_, _, id)| id)
+        else {
+            return false;
+        };
+        s.active = Some(Active {
+            library: library.to_string(),
+            file,
+            uuid,
+            from: None,
+            slide: 0,
+        });
+        true
+    }
+
     /// `/v1/status/layers` answers, from now on, with something that is not the expected shape.
     pub fn set_layers_unreadable(&self) {
         self.lock().layers = Err(ApiError::Unreadable);
@@ -584,7 +611,7 @@ impl FakeApi {
     }
 
     fn apply_after_step(&self) {
-        let after = self.lock().after_step.clone();
+        let after = self.lock().after_step;
         if let Some((layers, slide)) = after {
             if let Some(layers) = layers {
                 self.lock().layers = Ok(layers);
