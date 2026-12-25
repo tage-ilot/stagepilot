@@ -84,7 +84,7 @@ export const AUTO_PRESENTER_WORKS = { works: true, code: "cues", text: "Followin
 
 export const addSong = (over: Partial<AddSongsSong> & Pick<AddSongsSong, "ref_id" | "title">): AddSongsSong => ({
   auto_presenter: AUTO_PRESENTER_WORKS, position: 1, content_id: 23_126, content_type_id: 26, action: "copy", file: `${over.title} (1)`, source: `Songs / ${over.title}.pro`, import_as: null, reason: null,
-  choices: [], offer: null, via: null, chosen_by: null, chosen_file: null, notes: [], metadata: [], mapping: [], guesses: [], sections: 9, key: "G", already_in_playlist: false, ...over,
+  choices: [], offer: null, via: null, chosen_by: null, chosen_file: null, notes: [], groups: [], arrangement: [], arrangement_name: null, metadata: [], mapping: [], guesses: [], sections: 9, key: "G", already_in_playlist: false, ...over,
 });
 
 export const addPlan = (songs: AddSongsSong[], over: Partial<AddSongsPlan> = {}): AddSongsPlan => {

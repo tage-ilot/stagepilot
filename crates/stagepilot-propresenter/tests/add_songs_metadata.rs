@@ -662,6 +662,7 @@ fn wanted(meta: CopyMetadata) -> WantedSong {
         rental_expired: false,
         as_is: false,
         plan_name: None,
+        custom: None,
         lines_per_slide: None,
         lyric_cue_type_id: None,
         metadata: meta,

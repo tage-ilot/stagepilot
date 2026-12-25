@@ -431,6 +431,61 @@ async fn notes_and_pictures_go_together_with_guessed_places_marked_and_the_ais_o
 }
 
 #[tokio::test]
+async fn notes_alone_make_one_presentation_with_the_verses_and_points_in_order_and_no_pictures_are_needed(
+) {
+    let w = world().await;
+    let notes = up(&w, "sermon.md", b"John 3:16\nPsalm 23:1\n".to_vec()).await;
+    let (made, view) = w
+        .run(
+            MEDIA,
+            json!({"uploads": [], "notes_upload_id": notes, "title": "Sunday Notes"}),
+        )
+        .await;
+    let preview = made["steps"][0].to_string();
+    assert!(
+        preview.contains("The notes make 2 slide(s)") && preview.contains("the notes alone"),
+        "{preview}"
+    );
+    assert!(
+        preview.contains("0: John 3:16") && preview.contains("1: Psalms 23:1"),
+        "verses and points in order: {preview}"
+    );
+    assert_eq!(view["status"], "done", "{view}");
+    assert_eq!(view["steps"][0]["result"]["slides"], 2, "{view}");
+    assert!(
+        std::fs::read(w.library().join("Sunday Notes.pro")).is_ok(),
+        "{:?}",
+        w.files()
+    );
+    assert!(
+        asset_files(&w).is_empty(),
+        "no media is copied: {:?}",
+        asset_files(&w)
+    );
+    nothing_triggered(&w);
+    // Leaving `uploads` out says the same.
+    let again = up(&w, "second.md", b"John 3:16\n".to_vec()).await;
+    let (_, view) = w
+        .run(
+            MEDIA,
+            json!({"notes_upload_id": again, "title": "Second Notes"}),
+        )
+        .await;
+    assert_eq!(view["status"], "done", "{view}");
+    assert!(std::fs::read(w.library().join("Second Notes.pro")).is_ok());
+    // Neither pictures nor notes is still refused, with the way out.
+    let (code, refused) = w.step(MEDIA, json!({"uploads": []})).await;
+    assert_eq!(code, 422, "{refused}");
+    assert!(
+        refused["detail"]
+            .as_str()
+            .unwrap()
+            .contains("notes_upload_id"),
+        "{refused}"
+    );
+}
+
+#[tokio::test]
 async fn a_mov_is_rewrapped_as_an_mp4_and_a_movie_that_needs_a_converter_is_left_out_without_one() {
     let w = world().await;
     let mov = up(&w, "Sunday intro.mov", H264_MOV.to_vec()).await;

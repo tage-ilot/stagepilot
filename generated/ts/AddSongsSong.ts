@@ -9,7 +9,7 @@ import type { AutoPresenterVerdict } from "./AutoPresenterVerdict";
 
 export type AddSongsSong = { ref_id: string, title: string, position: number, content_id: number | null, 
 /**
- * Playback's content type of the item (the helper's `content_type_id`; a MultiTracks song is 26); `None` when not known.
+ * Playback's content type of the item (the helper's `content_type_id`; a MultiTracks song is 26 or 13); `None` when not known.
  */
 content_type_id: number | null, action: AddSongsAction, 
 /**
@@ -53,6 +53,19 @@ chosen_file: string | null,
  * Plain lines about this song: how sections were matched, what happens to the key.
  */
 notes: Array<string>, 
+/**
+ * The group names of the song's file that is used or copied, in the file's order (a name once). A custom arrangement is
+ * written with these. Empty when the file is not there yet (a song that is imported first) or cannot be read.
+ */
+groups: Array<string>, 
+/**
+ * The groups the arrangement plays, in order, repeats included (a blank Count Off group is `Count Off`).
+ */
+arrangement: Array<string>, 
+/**
+ * The name of the arrangement the playlist item will have (`Playback`, a custom name, or the one the file has selected).
+ */
+arrangement_name: string | null, 
 /**
  * For a song that is copied: each song-information field of the copy (original key, album, artist, notes, CCLI) with where its
  * value comes from or that it is left blank, and what to check. Empty when no copy is made.

@@ -139,8 +139,11 @@ impl AddSongs {
             SongAction::Reuse | SongAction::Copy | SongAction::ImportThenCopy
         ) && !plan.already_in_playlist;
         if !adds
+            || wanted.custom.is_some()
             || plan.auto_presenter.code != "no_cues"
-            || wanted.content_type_id != Some(super::SONG_CONTENT_TYPE)
+            || wanted
+                .content_type_id
+                .is_none_or(|t| super::not_a_song(Some(t)))
             || wanted.lyric_cue_type_id != Some(USER_CUES)
         {
             return;

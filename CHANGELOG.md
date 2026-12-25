@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Your AI can load a whole service into ProPresenter.** It first previews what adding the songs would do (which files, the order each song plays, the song file's group names and what needs a person), then adds them in plan order, then fixes the playlist order, then checks. The preview writes nothing.
+- **A plan note like "2 verses" can be followed.** The AI can ask for a song's own groups in another order (Verse 1, Chorus, Verse 2, Chorus). StagePilot makes a new copy for it and never edits the song's own file; a group the song does not have is refused and the song's group names are listed.
+- **Your AI can put the playlist in order.** It can move and remove the entries of a playlist, never a song file, and it never shows or starts anything. The list from before is kept for 30 days and one step puts it back. If ProPresenter has not opened a file in the playlist, the AI says what you need to do instead of guessing.
+- **Sermon notes alone can become a presentation.** Notes with verses and points no longer need a picture along with them.
+- **A playlist's songs show their arrangement** when your AI reads the playlist.
+
+### Fixed
+
+- **Songs that Playback files under another type are no longer skipped.** Silent Night and O Come All Ye Faithful were treated as "not a song" because Playback gave them type 13.
+
 ## [2.48.2-rc.4] - 2026-12-24
 
 ### Changed

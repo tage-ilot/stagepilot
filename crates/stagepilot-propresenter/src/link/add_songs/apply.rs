@@ -1201,6 +1201,10 @@ impl AddSongs {
                             "Using the copy \"{stem}\" that is already in the Playback library."
                         ),
                     );
+                    if let Some(wanted) = wanted.filter(|w| w.custom.is_some()) {
+                        arrangements
+                            .insert(song.ref_id.clone(), wanted.arrangement_name().to_string());
+                    }
                     Ok((stem, Vec::new(), song.auto_presenter.clone()))
                 }
                 (Some(_), SongAction::AsIs) => {
@@ -1218,6 +1222,10 @@ impl AddSongs {
                     Ok((stem, Vec::new(), song.auto_presenter.clone()))
                 }
                 (Some(wanted), SongAction::Copy | SongAction::ImportThenCopy) => {
+                    if wanted.custom.is_some() {
+                        arrangements
+                            .insert(song.ref_id.clone(), wanted.arrangement_name().to_string());
+                    }
                     self.make_song(
                         run,
                         wanted,
@@ -1978,12 +1986,17 @@ impl AddSongs {
         items_before: usize,
         differences: &mut Vec<String>,
     ) -> Result<(String, Vec<SongGuess>, AutoPresenterVerdict), Failure> {
-        let id = wanted.content_id.ok_or_else(|| {
-            failure(
-                "no_id",
-                "Playback gave no MultiTracks number for this song.",
-            )
-        })?;
+        // A song asked for by its title with a custom arrangement has no MultiTracks number: it is copied from its Songs file.
+        let id = match (wanted.content_id, &wanted.custom) {
+            (Some(id), _) => Some(id),
+            (None, Some(_)) => None,
+            (None, None) => {
+                return Err(failure(
+                    "no_id",
+                    "Playback gave no MultiTracks number for this song.",
+                ))
+            }
+        };
         let ref_id = Some(song.ref_id.as_str());
         let mut next = {
             let gen = self.new_uuid.clone();
@@ -1992,6 +2005,12 @@ impl AddSongs {
         let now = (self.now)();
         let (bytes, mapping, key, added_count_off, filled) = {
             let (library, file) = if song.action == SongAction::ImportThenCopy {
+                let id = id.ok_or_else(|| {
+                    failure(
+                        "no_id",
+                        "Playback gave no MultiTracks number for this song.",
+                    )
+                })?;
                 let name = song.import_as.clone().unwrap_or_default();
                 run.say(ref_id, Step::Import, StepState::Running, format!("Importing the song through ProPresenter's Search as \"{name}\". This takes a few seconds."));
                 // Right before the screen is touched, ask again: something may have gone live since the check at the start.
@@ -2069,18 +2088,18 @@ impl AddSongs {
                 .await
                 .map_err(|e| link_failure("Reading the song", &e))?;
             // A copy made by a way out carries Playback's number, so the Auto-Presenter finds it by the exact Playback song.
-            let licence = song.via.map(|_| id);
+            let licence = song.via.and(id);
             let copy = build_copy_for_cues(
                 &source,
                 &CopyRequest {
                     sections: &wanted.copy_sections(),
                     key: wanted.key.as_deref(),
-                    arrangement_name: PLAYBACK_ARRANGEMENT,
+                    arrangement_name: wanted.arrangement_name(),
                     now,
                     metadata: Some(&wanted.metadata),
                 },
                 licence,
-                &wanted.cues,
+                wanted.copy_cues(),
                 &mut next,
             )
             .map_err(|e| match e {
@@ -2344,18 +2363,23 @@ impl AddSongs {
     async fn same_copy(
         &self,
         stem: &str,
-        id: u64,
+        id: Option<u64>,
         wanted: &WantedSong,
     ) -> Option<crate::pro_file::Song> {
+        // A custom copy of a song with no number is never taken for the person's: a taken name just gets the next number.
+        let id = id?;
         let song = self
             .song_of(PLAYBACK_LIBRARY, &format!("{stem}.pro"))
             .await?;
         (song.multitracks_id == Some(id)
             && song.already_plays_with(
                 &wanted.copy_sections(),
-                &wanted.cues,
+                wanted.copy_cues(),
                 wanted.key.as_deref(),
-            ))
+            )
+            && song
+                .selected_arrangement()
+                .is_some_and(|a| a.name == wanted.arrangement_name()))
         .then_some(song)
     }
 

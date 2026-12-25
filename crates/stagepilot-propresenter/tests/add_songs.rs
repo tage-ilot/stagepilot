@@ -71,6 +71,7 @@ fn wanted(ref_id: &str, title: &str, position: u32, id: Option<u64>, names: &[&s
         rental_expired: false,
         as_is: false,
         plan_name: None,
+        custom: None,
         lines_per_slide: None,
         lyric_cue_type_id: None,
         metadata: Default::default(),
@@ -92,6 +93,7 @@ fn titled(ref_id: &str, title: &str, position: u32) -> WantedSong {
         rental_expired: false,
         as_is: true,
         plan_name: None,
+        custom: None,
         lines_per_slide: None,
         lyric_cue_type_id: None,
         metadata: Default::default(),
@@ -791,12 +793,12 @@ async fn a_song_not_in_propresenter_is_imported_then_copied_when_it_can_be() {
         song.reason.as_deref(),
         Some("Playback item, not a song: nothing to import.")
     );
-    // Only a MultiTracks song (26) and an unknown type are offered an import: the other types measured (12 click tracks, 33
-    // soundbeds, 13, 18 and 44 others) are not songs.
-    for kind in [Some(26), None] {
+    // Only a MultiTracks song (26, or 13 as Silent Night 10999 and O Come All Ye Faithful 18376 are) and an unknown type are
+    // offered an import: the other types measured (12 click tracks, 33 soundbeds, 18 and 44 others) are not songs.
+    for kind in [Some(26), Some(13), None] {
         assert!(!stagepilot_propresenter::link::add_songs::not_a_song(kind));
     }
-    for kind in [12, 13, 18, 30, 32, 33, 44] {
+    for kind in [12, 18, 30, 32, 33, 44] {
         assert!(stagepilot_propresenter::link::add_songs::not_a_song(Some(
             kind
         )));

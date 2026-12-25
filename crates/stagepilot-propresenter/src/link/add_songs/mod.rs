@@ -51,6 +51,22 @@ pub const MAX_SONGS: usize = 60;
 
 use crate::follow::prepare::{AutoPresenterVerdict, SongInput};
 
+/// The most groups one custom arrangement may list.
+pub const MAX_CUSTOM_GROUPS: usize = 64;
+
+/// The arrangement a song gets when its name is not given.
+pub const CUSTOM_ARRANGEMENT: &str = "Custom";
+
+/// An arrangement a person (or an AI) wants instead of the one Playback plays: the song file's own group names in the order they
+/// are to play (`Verse 1`, `Chorus`, `Verse 2`, `Chorus`). Built into a NEW file by the same copy builder; the song's own file is never edited.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustomArrangement {
+    /// The new arrangement's name; never one the song already has.
+    pub name: String,
+    /// The group names in playing order, repeats included. Every one must be a group of the song's file.
+    pub groups: Vec<String>,
+}
+
 /// A song from Playback's plan as far as this needs it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WantedSong {
@@ -92,15 +108,37 @@ pub struct WantedSong {
     /// only where neither the file nor Playback has the field. Used only when a copy is made. Never part of the "No change needed"
     /// match (a copy that is there is not made again because this differs).
     pub metadata: crate::pro_file::metadata::CopyMetadata,
+    /// A custom arrangement: the copy plays exactly these groups, whatever Playback's sections and cues say. Works with or without
+    /// Playback data (a song asked for by its title is then copied from the one Songs file with that title instead of added as it is).
+    pub custom: Option<CustomArrangement>,
 }
 
 impl WantedSong {
+    /// The name of the arrangement the copy gets and the playlist item reads back with.
+    pub fn arrangement_name(&self) -> &str {
+        self.custom
+            .as_ref()
+            .map_or(PLAYBACK_ARRANGEMENT, |c| c.name.as_str())
+    }
+
+    /// The lyric cues the copy is built by: none for a custom arrangement (it is the person's order, not the cues').
+    pub fn copy_cues(&self) -> &[u32] {
+        if self.custom.is_some() {
+            &[]
+        } else {
+            &self.cues
+        }
+    }
+
     /// The opening Click / Count Off sections, or why the Click is refused. The Click check is the follower's own
     /// ([`crate::follow::clock::repair_for`]); the preview has no song file to score the cue list's clock by names, so it refuses
     /// only what that function proves without one (a cue inside the Click on the played clock) and says nothing about a clock it
     /// cannot decide: whether the song can be followed is the Auto-Presenter verdict's to say, as for any song.
     pub(super) fn click_lead_in(&self) -> Result<usize, crate::follow::CueProblem> {
         use crate::follow::{click_lead_in, clock, CueProblem};
+        if self.custom.is_some() {
+            return Ok(0);
+        }
         let count = click_lead_in(self.sections.iter().map(String::as_str))?;
         if count > 0 {
             let timed = self.follow.as_ref();
@@ -126,6 +164,9 @@ impl WantedSong {
     /// The preview rejects an invalid Click before looking for a copy. The valid lead-in has one
     /// arrangement entry, regardless of how many opening Click/Count Off sections Playback reports.
     pub(super) fn copy_sections(&self) -> std::borrow::Cow<'_, [String]> {
+        if let Some(custom) = &self.custom {
+            return std::borrow::Cow::Borrowed(&custom.groups);
+        }
         match self.click_lead_in() {
             Ok(count) if count > 0 => std::borrow::Cow::Owned(
                 std::iter::once("Count Off".to_string())
@@ -137,9 +178,14 @@ impl WantedSong {
     }
 }
 
-/// Playback's content type of a MultiTracks song (the helper's `content_type_id`): the only one offered for import. The others
-/// measured: 12 click tracks, 33 soundbeds, 13, 18 and 44 other items.
+/// Playback's usual content type of a MultiTracks song (the helper's `content_type_id`).
 pub const SONG_CONTENT_TYPE: u32 = 26;
+
+/// The second content type real MultiTracks songs come as (measured: Silent Night 10999, O Come All Ye Faithful 18376).
+pub const SONG_CONTENT_TYPE_ALT: u32 = 13;
+
+/// The content types offered for import. The others measured are not songs: 12 click tracks, 33 soundbeds, 18 and 44 other items.
+pub const SONG_CONTENT_TYPES: [u32; 2] = [SONG_CONTENT_TYPE, SONG_CONTENT_TYPE_ALT];
 
 /// What the plan says of an item Playback does not give as a song: the row, with no pick and no failure.
 pub const NOT_A_SONG_ROW: &str = "Playback item, not a song: nothing to import";
@@ -148,7 +194,7 @@ pub const NOT_A_SONG_ROW: &str = "Playback item, not a song: nothing to import";
 /// not a MultiTracks song number, so a lookup or a Search for it finds another song or none (a soundbed with id 70 was offered as
 /// MultiTracks song 70, "Our God Saves"). `false` when the type is not known.
 pub fn not_a_song(content_type_id: Option<u32>) -> bool {
-    content_type_id.is_some_and(|t| t != SONG_CONTENT_TYPE)
+    content_type_id.is_some_and(|t| !SONG_CONTENT_TYPES.contains(&t))
 }
 
 /// Where in the playlist the songs go.
@@ -321,7 +367,7 @@ pub struct SongPlan {
     pub position: u32,
     #[ts(type = "number | null")]
     pub content_id: Option<u64>,
-    /// Playback's content type of the item (the helper's `content_type_id`; a MultiTracks song is 26); `None` when not known.
+    /// Playback's content type of the item (the helper's `content_type_id`; a MultiTracks song is 26 or 13); `None` when not known.
     #[ts(type = "number | null")]
     pub content_type_id: Option<u32>,
     pub action: SongAction,
@@ -352,6 +398,13 @@ pub struct SongPlan {
     pub chosen_file: Option<String>,
     /// Plain lines about this song: how sections were matched, what happens to the key.
     pub notes: Vec<String>,
+    /// The group names of the song's file that is used or copied, in the file's order (a name once). A custom arrangement is
+    /// written with these. Empty when the file is not there yet (a song that is imported first) or cannot be read.
+    pub groups: Vec<String>,
+    /// The groups the arrangement plays, in order, repeats included (a blank Count Off group is `Count Off`).
+    pub arrangement: Vec<String>,
+    /// The name of the arrangement the playlist item will have (`Playback`, a custom name, or the one the file has selected).
+    pub arrangement_name: Option<String>,
     /// For a song that is copied: each song-information field of the copy (original key, album, artist, notes, CCLI) with where its
     /// value comes from or that it is left blank, and what to check. Empty when no copy is made.
     pub metadata: Vec<String>,

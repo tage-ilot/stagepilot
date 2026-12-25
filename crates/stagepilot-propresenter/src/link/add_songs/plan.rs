@@ -2,7 +2,7 @@
 
 use super::{
     guesses_of, AddSongs, ChosenBy, Fallback, MappingLine, Place, Plan, PlanRequest, PlaylistPlan,
-    SongAction, SongPlan, WantedSong, MAX_SONGS, PLAYBACK_ARRANGEMENT,
+    SongAction, SongPlan, WantedSong, MAX_SONGS,
 };
 use crate::follow::prepare::{assess, AutoPresenterVerdict, Readiness};
 use crate::follow::{CueProblem, SongMap};
@@ -548,6 +548,9 @@ impl AddSongs {
             chosen_by: None,
             chosen_file: None,
             notes: Vec::new(),
+            groups: Vec::new(),
+            arrangement: Vec::new(),
+            arrangement_name: None,
             metadata: Vec::new(),
             mapping: Vec::new(),
             guesses: Vec::new(),
@@ -561,7 +564,33 @@ impl AddSongs {
             plan
         };
         if wanted.as_is {
-            return Self::plan_as_is(plan, wanted, world, in_playlist, pick);
+            let fresh = plan.clone();
+            let found = Self::plan_as_is(plan, wanted, world, in_playlist, pick);
+            if wanted.custom.is_none() {
+                return self.describe_as_is(found).await;
+            }
+            // A custom arrangement is never "as it is": the one Songs file with this title is copied, with the groups in the order asked.
+            let Some(file) = found
+                .source
+                .as_deref()
+                .and_then(|s| s.strip_prefix(&format!("{SONGS_LIBRARY} / ")))
+                .filter(|_| found.action == SongAction::AsIs)
+                .map(str::to_string)
+            else {
+                return found;
+            };
+            let entry = IndexEntry {
+                library: SONGS_LIBRARY.to_string(),
+                file,
+                multitracks_id: None,
+            };
+            let mut made = self
+                .plan_copy(fresh, wanted, &[entry], taken, false, None)
+                .await;
+            made.chosen_by = found.chosen_by;
+            made.chosen_file = found.chosen_file;
+            made.choices = found.choices;
+            return made;
         }
         // An item that is not a song has no MultiTracks song number whatever ProPresenter's library holds: no file is looked up by
         // it, nothing is imported, nothing is copied. A plain row, not a failure.
@@ -583,7 +612,7 @@ impl AddSongs {
                 "The rental of this song has run out in Playback.".into(),
             );
         }
-        if wanted.sections.is_empty() {
+        if wanted.custom.is_none() && wanted.sections.is_empty() {
             return stuck(
                 plan,
                 "Playback gave no arrangement (no sections) for this song, so there is nothing to copy.".into(),
@@ -623,8 +652,15 @@ impl AddSongs {
         });
         for copy in copies.iter().take(MAX_COPIES_LOOKED_AT) {
             if let Some(song) = self.song_of(&copy.library, &copy.file).await {
-                if song.already_plays_with(&sections, &wanted.cues, wanted.key.as_deref()) {
+                if song.already_plays_with(&sections, wanted.copy_cues(), wanted.key.as_deref())
+                    && wanted.custom.as_ref().is_none_or(|c| {
+                        song.selected_arrangement()
+                            .is_some_and(|a| a.name == c.name)
+                    })
+                {
                     plan.action = SongAction::Reuse;
+                    describe_song(&mut plan, &song);
+                    plan.arrangement_name = Some(wanted.arrangement_name().to_string());
                     plan.auto_presenter = follow_copy(wanted, &song);
                     plan.file = Some(stem(&copy.file).to_string());
                     plan.source = Some(format!("{PLAYBACK_LIBRARY} / {}", copy.file));
@@ -672,6 +708,12 @@ impl AddSongs {
                     .await;
             }
             let offer = self.offer_for(wanted, id, world, taken).await;
+            if wanted.custom.is_some() {
+                return stuck(
+                    plan,
+                    "ProPresenter does not have this song yet, so its group names are not known and a custom arrangement cannot be checked. Add the song once without a custom arrangement (or import it in ProPresenter), then ask again with the group names from the preview.".into(),
+                );
+            }
             let mut plan = self.plan_import(plan, wanted, world, taken);
             plan.offer = Some(offer);
             return plan;
@@ -761,14 +803,18 @@ impl AddSongs {
             /// The mapping is the cue sequence's (see `pro_file::resolve_by_cues`).
             from_cues: bool,
             full: bool,
+            groups: Vec<String>,
+            arrangements: Vec<String>,
         }
         let mut read: Vec<Candidate> = Vec::new();
         for entry in candidates {
             if let Some((song, bytes)) = self.song_with_bytes(&entry.library, &entry.file).await {
                 let (mapping, from_cues) =
-                    resolve_for(&song, &wanted.copy_sections(), &wanted.cues);
+                    resolve_for(&song, &wanted.copy_sections(), wanted.copy_cues());
                 let full = song.arrangements.iter().any(|a| a.name == "Full");
                 read.push(Candidate {
+                    groups: group_names(&song),
+                    arrangements: song.arrangements.iter().map(|a| a.name.clone()).collect(),
                     entry: entry.clone(),
                     bytes,
                     mapping,
@@ -846,13 +892,43 @@ impl AddSongs {
                 line: confidence_line(m),
             })
             .collect();
+        plan.groups = chosen.groups.clone();
         if !mapped(chosen) {
-            plan.reason = Some(format!(
-                "These sections have no group with that name in the song: {}. Nothing is made for this song.",
-                unmapped_names(&chosen.mapping).join(", ")
-            ));
+            plan.reason = Some(if wanted.custom.is_some() {
+                format!(
+                    "These group names are not in the song's file: {}. The file's groups are: {}. Nothing is made for this song.",
+                    unmapped_names(&chosen.mapping).join(", "),
+                    quoted_list(&chosen.groups)
+                )
+            } else {
+                format!(
+                    "These sections have no group with that name in the song: {}. Nothing is made for this song.",
+                    unmapped_names(&chosen.mapping).join(", ")
+                )
+            });
             return plan;
         }
+        if let Some(custom) = &wanted.custom {
+            if chosen
+                .arrangements
+                .iter()
+                .any(|a| a.eq_ignore_ascii_case(&custom.name))
+            {
+                plan.reason = Some(format!(
+                    "The song's file already has an arrangement named \"{}\" (it has: {}). Choose another arrangement name. Nothing is made for this song.",
+                    custom.name,
+                    quoted_list(&chosen.arrangements)
+                ));
+                return plan;
+            }
+            plan.notes.push(format!(
+                "A custom arrangement \"{}\" of {} groups is built into a new file; the song's own file is not edited.",
+                custom.name,
+                custom.groups.len()
+            ));
+        }
+        plan.arrangement = chosen.mapping.iter().map(shown_group).collect();
+        plan.arrangement_name = Some(wanted.arrangement_name().to_string());
         if chosen.from_cues {
             plan.notes.push(cue_arrangement_note(
                 chosen.mapping.len(),
@@ -889,8 +965,75 @@ impl AddSongs {
     }
 }
 
+/// The group names of a song file in the file's order, each once (a blank group is `Count Off`).
+pub(super) fn group_names(song: &Song) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for group in &song.groups {
+        let name = shown_name(&group.name);
+        if !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    out
+}
+
+fn shown_name(name: &str) -> String {
+    if name.trim().is_empty() {
+        "Count Off".to_string()
+    } else {
+        name.to_string()
+    }
+}
+
+fn shown_group(mapped: &Mapped) -> String {
+    shown_name(mapped.group_name.as_deref().unwrap_or(&mapped.section))
+}
+
+fn quoted_list(names: &[String]) -> String {
+    names
+        .iter()
+        .map(|n| format!("\"{n}\""))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// What a file has: its group names and the groups of the arrangement it has selected, in order.
+pub(super) fn describe_song(plan: &mut SongPlan, song: &Song) {
+    plan.groups = group_names(song);
+    if let Some(selected) = song.selected_arrangement() {
+        plan.arrangement = song
+            .arrangement_group_names(selected)
+            .iter()
+            .map(|n| shown_name(n))
+            .collect();
+        plan.arrangement_name = Some(selected.name.clone());
+    }
+}
+
+impl AddSongs {
+    /// A song that goes in as it is: its file's groups and the arrangement the file has selected (read only).
+    async fn describe_as_is(&self, mut plan: SongPlan) -> SongPlan {
+        if plan.action == SongAction::AsIs {
+            if let Some(file) = plan
+                .source
+                .as_deref()
+                .and_then(|s| s.strip_prefix(&format!("{SONGS_LIBRARY} / ")))
+            {
+                if let Some(song) = self.song_of(SONGS_LIBRARY, file).await {
+                    describe_song(&mut plan, &song);
+                }
+            }
+        }
+        plan
+    }
+}
+
 /// When there is no file yet, don't promise that its slides match the cues. A lack of cues can already be reported.
 fn follow_before_copy(wanted: &WantedSong) -> AutoPresenterVerdict {
+    if wanted.custom.is_some() {
+        // The person's own order is not the order Playback's cues follow.
+        return AutoPresenterVerdict::new(&Readiness::ArrangementChanged, None);
+    }
     let readiness = match &wanted.follow {
         _ if wanted.as_is || super::not_a_song(wanted.content_type_id) => Readiness::NotInPlayback,
         None => Readiness::LibraryNotReady,
@@ -905,6 +1048,9 @@ fn follow_before_copy(wanted: &WantedSong) -> AutoPresenterVerdict {
 }
 
 pub(super) fn follow_copy(wanted: &WantedSong, copy: &Song) -> AutoPresenterVerdict {
+    if wanted.custom.is_some() {
+        return follow_before_copy(wanted);
+    }
     let Some(input) = &wanted.follow else {
         return follow_before_copy(wanted);
     };
@@ -922,7 +1068,7 @@ pub(super) fn preview_follow_copy(
     source: &[u8],
     licence: Option<u64>,
 ) -> AutoPresenterVerdict {
-    if wanted.follow.is_none() {
+    if wanted.follow.is_none() || wanted.custom.is_some() {
         return follow_before_copy(wanted);
     }
     let mut id = 0u64;
@@ -931,12 +1077,12 @@ pub(super) fn preview_follow_copy(
         &CopyRequest {
             sections: &wanted.copy_sections(),
             key: wanted.key.as_deref(),
-            arrangement_name: PLAYBACK_ARRANGEMENT,
+            arrangement_name: wanted.arrangement_name(),
             now: 0,
             metadata: None,
         },
         licence,
-        &wanted.cues,
+        wanted.copy_cues(),
         &mut || {
             id += 1;
             format!("00000000-0000-4000-8000-{id:012X}")
