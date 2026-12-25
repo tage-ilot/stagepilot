@@ -53,7 +53,7 @@ layers, or lights; read or change passwords, keys, tokens, or PINs; change Remot
 or update anything; switch 'Allow MCP actions' or any other switch; or approve, reject, pause, or undo requests, or create, change or switch on a routine. If propose_setup is not in \
 your tool list, this connection is read-only. Say in plain words what is not set up and what the \
 user needs to do in the StagePilot app.";
-const INSTRUCTIONS_VERSION: &str = "18";
+const INSTRUCTIONS_VERSION: &str = "19";
 
 #[derive(Clone, Copy)]
 pub struct RpcError(pub i32, pub &'static str);
