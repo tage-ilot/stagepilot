@@ -41,6 +41,8 @@ property startedAt : missing value
 property reached : "starting"
 -- The first AXMenu element found by findMenu: where the open context menu was (see menuIsOpen).
 property knownMenu : missing value
+-- false in the by-title way (something may be live): then no key is sent, not even the Escape that closes a menu.
+property keysAllowed : true
 
 -- At most 40 characters, on one line, safe to print: control characters become ? and | becomes /.
 on shortText(v)
@@ -193,6 +195,7 @@ end menuIsOpen
 
 -- THE ONLY PLACE A KEY IS SENT. ProPresenter must be the front app and a context menu must be open right now, else an error and no key.
 on pressMenuKey(procName, theCode)
+	if (my keysAllowed) is not true then error "Keys are not allowed in this run, so no key was pressed."
 	my assertFront(procName)
 	if not (my menuIsOpen(procName)) then error "ProPresenter's right-click menu is not open, so no key was pressed."
 	tell application "System Events" to key code theCode
@@ -209,7 +212,7 @@ on closeMenus(procName)
 	end repeat
 end closeMenus
 
--- Closes the context menu that is still open: AXCancel on the menu itself, then (only while it still is open) Escape through pressMenuKey.
+-- Closes the context menu that is still open: AXCancel on the menu itself, then (only while it still is open, and only when keys are allowed) Escape through pressMenuKey.
 on closeOpenMenu(procName)
 	try
 		if my rememberedMenuIsOpen() then
@@ -219,7 +222,7 @@ on closeOpenMenu(procName)
 		end if
 	end try
 	try
-		if my rememberedMenuIsOpen() then my closeMenus(procName)
+		if (my keysAllowed) and (my rememberedMenuIsOpen()) then my closeMenus(procName)
 	end try
 end closeOpenMenu
 
@@ -472,6 +475,7 @@ on run argv
 	set my startedAt to (current date)
 	set my reached to "starting"
 	set my knownMenu to missing value
+	set my keysAllowed to true
 	try
 		if (count of argv) is not 8 and (count of argv) is not 9 and (count of argv) is not 10 then error "The script needs the library, the song, the playlist, its place, how many playlists there are, the item to go after, the folder of the screen programs and how many libraries there are (and \"move\" or \"add\", and \"titles\" or \"keys\")."
 		set libraryName to item 1 of argv
@@ -490,6 +494,7 @@ on run argv
 		if (count of argv) is 10 then
 			if (item 10 of argv) is "titles" then
 				set useKeys to false
+				set my keysAllowed to false
 			else if (item 10 of argv) is not "keys" then
 				error "The way to choose Add to is titles or keys."
 			end if

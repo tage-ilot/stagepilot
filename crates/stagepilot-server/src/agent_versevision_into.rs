@@ -230,7 +230,7 @@ pub(crate) fn preview_lines(swap: &Swap, added: usize) -> Vec<String> {
     lines
 }
 
-/// The words for a presentation that is on screen now, or `None`.
+/// The words for a presentation that is on screen now (or may be: it cannot be read), or `None`.
 pub(crate) async fn on_screen(rt: &Arc<Runtime>, swap: &Swap) -> Option<String> {
     let api = rt.propresenter_add_songs.api_for(rt);
     match api.active_presentation_identity().await {
@@ -244,7 +244,12 @@ pub(crate) async fn on_screen(rt: &Arc<Runtime>, swap: &Swap) -> Option<String> 
                 clean_text(&swap.target.name, 80, false)
             ))
         }
-        _ => None,
+        Ok(_) => None,
+        Err(error) => Some(format!(
+            "StagePilot could not tell what is on ProPresenter's screen ({}), and it may be \"{}\". It is not changed until that can be read.",
+            clean_text(&error.words(), 120, false),
+            clean_text(&swap.target.name, 80, false)
+        )),
     }
 }
 

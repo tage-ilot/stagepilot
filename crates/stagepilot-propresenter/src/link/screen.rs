@@ -2719,32 +2719,28 @@ mod tests {
     }
 
     /// AG-24, fact 11 and 12: a playlist row is moved, removed or given an arrangement with the mouse and AXPress only. No key is ever
-    /// sent for it (the one Escape is the cleanup that first checks that ProPresenter is in front and a menu is open), the menu entry is
+    /// sent for it, not even an Escape to close a menu (something may be live), the menu entry is
     /// chosen by its identifier or by its title inside a named submenu, and the rows on screen must be the playlist's rows in order.
     #[test]
     fn the_row_script_uses_no_key_and_chooses_menu_entries_by_identifier_or_title() {
         let code = code_of(PLAYLIST_ROW);
         assert!(!code.contains("keystroke"));
-        // The one `key code` is inside pressMenuKey, which closeMenus (the Escape cleanup) goes through.
-        assert_eq!(code.matches("key code").count(), 1);
+        assert!(!code.contains("key code") && !code.contains("pressMenuKey"));
+        // The by-title add runs with something live too: keys are switched off for that run, in the one handler that sends them.
+        let add = code_of(LOCAL_PLAYLIST_ADD);
         assert!(
-            handler(&code, "pressMenuKey(procName, theCode)", "pressMenuKey")
-                .contains("key code theCode")
+            handler(&add, "pressMenuKey(procName, theCode)", "pressMenuKey")
+                .contains("if (my keysAllowed) is not true then error")
         );
+        let titles = &add[add.find("(item 10 of argv) is \"titles\"").unwrap()..];
+        assert!(titles[..titles.find("else if").unwrap()].contains("set my keysAllowed to false"));
         let run = &code[code.find("on run argv").unwrap()..];
-        assert_eq!(run.matches("pressMenuKey(").count(), 0);
-        assert_eq!(run.matches("key code").count(), 0);
         // The only presses are AXPress on one entry and AXCancel on the menu.
         assert_eq!(code.matches("perform action").count(), 2);
         assert!(handler(&code, "pressEntry(theMenu, i)", "pressEntry")
             .contains("perform action \"AXPress\""));
         assert!(handler(&code, "closeOpenMenu(procName)", "closeOpenMenu")
             .contains("perform action \"AXCancel\""));
-        let close = handler(&code, "closeOpenMenu(procName)", "closeOpenMenu");
-        assert!(
-            close.find("AXCancel").unwrap() < close.find("my closeMenus(procName)").unwrap(),
-            "AXCancel first, Escape only after it"
-        );
         // Entries are chosen by identifier or by title, never by counting (no `menu item N`, no number given to a press).
         assert!(run.contains(
             "my findEntry(theMenu, \"deleteMenuAction:\", \"\", 1, \"deleteMenuAction:\", true)"

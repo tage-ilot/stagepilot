@@ -704,8 +704,21 @@ async fn into_refuses_a_presentation_on_screen_an_unknown_name_and_a_file_edited
         code >= 400 && body.to_string().contains("is on ProPresenter's screen now"),
         "{body}"
     );
-    // edited between the check and the run
+    // what is on screen cannot be read: it may be this presentation, so it is not changed
     w.api.clear_active();
+    w.api.set_active_unreadable(true);
+    let (code, body) = w
+        .step(POINTS, ask(json!({"mode": "append", "presentation": DECK})))
+        .await;
+    assert!(
+        code >= 400
+            && body
+                .to_string()
+                .contains("could not tell what is on ProPresenter's screen"),
+        "{body}"
+    );
+    w.api.set_active_unreadable(false);
+    // edited between the check and the run
     let (code, made) = w
         .step(POINTS, ask(json!({"mode": "append", "presentation": DECK})))
         .await;

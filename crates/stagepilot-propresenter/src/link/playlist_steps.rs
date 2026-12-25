@@ -718,8 +718,10 @@ impl<'a> Steps<'a> {
             after: None,
         };
         // The library's row must be listed on screen for Add to (a click that only selects it; best effort, the add checks what it finds).
-        let _ = self.host.select_library(library).await;
+        // It is a step of its own for the guard: a person is looked for before the click, and the click moves the pointer.
         self.guard.before_step().await.map_err(Stopped)?;
+        let _ = self.host.select_library(library).await;
+        self.guard.after_step().await.map_err(Stopped)?;
         let answer = self
             .host
             .playlist_add_by_screen_titles(&request, self.guard.keys_allowed())

@@ -2699,6 +2699,45 @@ async fn a_write_that_keeps_every_arrangement_is_still_used_and_one_that_would_r
     );
 }
 
+/// The failure says that the restore can put the earlier list back, so the restore must accept that playlist, which is neither the
+/// earlier list nor the one that was written. An entry somebody added since is never written over.
+#[tokio::test]
+async fn a_write_that_reads_back_differently_can_be_restored_but_never_over_a_new_entry() {
+    let w = world(Loading::Immediately).await;
+    let (cookie, bearer) = agent::token(&w.app, &w.rt, "propose").await;
+    let id = lineup(&w);
+    w.api.corrupt_reads(Some(Arc::new(|items: &mut Vec<Value>| {
+        items[1]["presentation_info"]["arrangement_name"] = json!("");
+    })));
+    let (code, made) = agent::propose(
+        &w.app,
+        &bearer,
+        ARRANGE,
+        json!({"playlist_id": id, "expected": ["Welcome", "Alpha", "Beta", "Worship", "Echo (Live)", "Alpha"], "order": ["Welcome", "Beta", 2, "Worship", "Echo (Live)", 6]}),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{made}");
+    let run = agent::approve(&w.app, &cookie, &made).await;
+    let view = agent::finish(&w.app, &cookie, &run).await;
+    assert_eq!(view["status"], "failed", "{view}");
+    assert!(view.to_string().contains(&run), "names the request: {view}");
+    let (code, restore) =
+        agent::propose(&w.app, &bearer, RESTORE_LIST, json!({"proposal_id": run})).await;
+    assert_eq!(code, StatusCode::OK, "{restore}");
+    let back = agent::approve(&w.app, &cookie, &restore).await;
+    agent::finish(&w.app, &cookie, &back).await;
+    let written = w.api.puts().len();
+    // Somebody added an entry since.
+    w.api.corrupt_reads(Some(Arc::new(|items: &mut Vec<Value>| {
+        items.push(FakeApi::header_item("Added by hand", 0.9));
+    })));
+    let (code, refused) =
+        agent::propose(&w.app, &bearer, RESTORE_LIST, json!({"proposal_id": run})).await;
+    assert!(code.is_client_error(), "{refused}");
+    assert!(refused.to_string().contains("Added by hand"), "{refused}");
+    assert_eq!(w.api.puts().len(), written, "nothing more was written");
+}
+
 #[tokio::test]
 async fn a_screen_arrange_is_refused_before_anything_changes_when_the_screen_cannot_be_used() {
     let (w, host, api, id) = screen_world().await;

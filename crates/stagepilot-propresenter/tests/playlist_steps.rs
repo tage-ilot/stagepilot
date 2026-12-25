@@ -451,3 +451,38 @@ fn the_plan_and_the_words_for_a_list() {
     }
     assert_eq!(cur, [1, 2, 0]);
 }
+
+/// Add to first clicks the song's library. That click moves the pointer, and with something live it was taken for a person's: every
+/// add on a live screen stopped itself.
+#[tokio::test]
+async fn an_add_with_a_video_live_does_not_take_its_own_library_click_for_a_person() {
+    let w = world();
+    let mut steps = steps(&w).await.unwrap();
+    let cur = now(&w).await;
+    let cur = steps.remove_entry(&cur, 4).await.unwrap();
+    let cur = steps.add_entry(&cur, "Playback", "D (1)", 2).await.unwrap();
+    assert_eq!(cur.last().unwrap().name, "D (1)");
+}
+
+/// A person who moved the pointer before the add is still seen, and then nothing is clicked, the library included.
+#[tokio::test]
+async fn an_add_sees_a_moved_pointer_before_it_clicks_the_library() {
+    let w = world();
+    let mut steps = steps(&w).await.unwrap();
+    let cur = now(&w).await;
+    w.host.set_pointer(vec![Some((700, 700))]);
+    let stopped = steps
+        .add_entry(&cur, "Songs", "A", 2)
+        .await
+        .expect_err("someone is using the computer");
+    assert!(
+        stopped.0.contains("someone is using the computer"),
+        "{stopped}"
+    );
+    assert_eq!(words(&now(&w).await), words(&cur));
+    assert!(!w
+        .host
+        .calls()
+        .iter()
+        .any(|c| c.starts_with("select_library")));
+}

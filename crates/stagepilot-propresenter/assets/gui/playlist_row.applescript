@@ -10,7 +10,7 @@
 -- script stops and nothing was done. A row's text is its name or `<name> - [ <arrangement> ]`.
 -- A menu entry is chosen by its AXIdentifier (deleteMenuAction:) or by its title inside a named submenu (Arrangement), never by counting
 -- and never with a key. An entry that is not there, is disabled or is there twice is an error that says so, and the menu is closed only
--- by AXCancel on the menu itself (Escape goes only through pressMenuKey, which checks that ProPresenter is in front and a menu is open).
+-- by AXCancel on the menu itself. This script sends no key at all, not even Escape: something may be live.
 -- Prints OK (a remove or arrange entry was pressed; the caller reads the playlist back, which is the only proof), DRAG|x1|y1|x2|y2 (drag the
 -- row from the first point to the second), ERR|slow|<where it was> (the script stopped itself after slowAfter seconds) or
 -- ERR|<step>|<reason> (nothing was changed, unless the step says a menu entry was pressed).
@@ -172,24 +172,6 @@ on menuIsOpen(procName)
 	return my findMenu(procName)
 end menuIsOpen
 
--- THE ONLY PLACE A KEY IS SENT. ProPresenter must be the front app and a context menu must be open right now, else an error and no key.
-on pressMenuKey(procName, theCode)
-	my assertFront(procName)
-	if not (my menuIsOpen(procName)) then error "ProPresenter's right-click menu is not open, so no key was pressed."
-	tell application "System Events" to key code theCode
-end pressMenuKey
-
--- Closes a right-click menu that is still open: Escape, at most three times, and only while a menu is verified open.
-on closeMenus(procName)
-	repeat 3 times
-		try
-			if not (my menuIsOpen(procName)) then return
-			my pressMenuKey(procName, 53)
-			delay 0.3
-		end try
-	end repeat
-end closeMenus
-
 -- ProPresenter's floating Search panel and every click and every typed key need ProPresenter to be the ACTIVE app. Before anything is
 -- clicked or typed (also when its main window already exists): ProPresenter is made the front process and the script waits (up to
 -- about 3 s) until `frontmost` reads true; else the one error below and nothing is touched.
@@ -318,18 +300,17 @@ on ensureMainWindow(procName)
 	error "ProPresenter's main window did not open."
 end ensureMainWindow
 
--- Closes the context menu that is still open: AXCancel on the menu itself, then (only while it still is open) Escape through pressMenuKey.
+-- Closes the context menu that is still open: AXCancel on the menu itself, at most three times. Never a key: a menu that stays open is
+-- harmless, an Escape that reaches ProPresenter is not.
 on closeOpenMenu(procName)
-	try
-		if my rememberedMenuIsOpen() then
+	repeat 3 times
+		try
+			if not (my rememberedMenuIsOpen()) then return
 			set theMenu to my knownMenu
 			tell application "System Events" to perform action "AXCancel" of theMenu
-			delay 0.4
-		end if
-	end try
-	try
-		if my rememberedMenuIsOpen() then my closeMenus(procName)
-	end try
+		end try
+		delay 0.4
+	end repeat
 end closeOpenMenu
 
 -- One entry of a menu: {identifier, title, enabled}. A missing identifier or title is "".

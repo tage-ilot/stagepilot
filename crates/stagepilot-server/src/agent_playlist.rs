@@ -453,7 +453,7 @@ struct Kept {
     before: Vec<Value>,
     /// What the playlist reads like once this request's change is in (kind, name, file and arrangement of each entry).
     written: String,
-    /// The change was made on the screen and stopped half way: the playlist may be in any state between the two lists.
+    /// The change stopped half way or did not read back as written: the playlist may be in any state between the two lists.
     #[serde(default)]
     interrupted: bool,
 }
@@ -711,6 +711,8 @@ pub(crate) async fn dry_run(
 enum Put {
     /// ProPresenter answered 404 and wrote nothing.
     Refused,
+    /// The list was written, but it does not read back as written (or cannot be read back).
+    Unsure(String),
     Failed(StepError),
 }
 
@@ -729,14 +731,14 @@ async fn write_list(rt: &Arc<Runtime>, playlist: &Now, list: &[Value]) -> Result
     }
     rt.propresenter_add_songs.forget_playlists();
     let back = api.playlist(&playlist.id).await.map_err(|e| {
-        Put::Failed(StepError(format!(
+        Put::Unsure(format!(
             "The playlist was written, but reading it back failed: {}",
             clean_text(&e.words(), 200, false)
-        )))
+        ))
     })?;
     let back: Vec<Value> = back["items"].as_array().cloned().unwrap_or_default();
     if fingerprint(&back) != fingerprint(list) {
-        return Err(Put::Failed(StepError("ProPresenter did not keep the list as written: reading it back shows another order, other entries or other arrangements. Read the playlist with get_propresenter_playlist_items; restore_propresenter_playlist can put the earlier list back.".into())));
+        return Err(Put::Unsure("ProPresenter did not keep the list as written: reading it back shows another order, other entries or other arrangements.".into()));
     }
     Ok(())
 }
@@ -854,6 +856,10 @@ pub(crate) async fn execute(
                 match write_list(rt, &plan.playlist, &after).await {
                     Ok(()) => {}
                     Err(Put::Failed(error)) => return Err(error),
+                    Err(Put::Unsure(words)) => {
+                        mark_interrupted(rt, run);
+                        return Err(stopped_words(&words, run));
+                    }
                     Err(Put::Refused) => {
                         // ProPresenter answered 404 and wrote nothing: the screen is the way, when it can be used.
                         let api = rt.propresenter_add_songs.api_for(rt);
@@ -921,6 +927,10 @@ pub(crate) async fn execute(
                 Way::Write => match write_list(rt, &plan.playlist, &before).await {
                     Ok(()) => {}
                     Err(Put::Failed(error)) => return Err(error),
+                    Err(Put::Unsure(words)) => {
+                        mark_interrupted(rt, &plan.request);
+                        return Err(stopped_words(&words, &plan.request));
+                    }
                     Err(Put::Refused) => {
                         screen_steps = restore_on_screen(rt, &host, &plan, &gate, true).await?;
                     }
@@ -955,6 +965,8 @@ enum State {
 }
 
 struct RestorePlan {
+    /// The arrange request this puts back.
+    request: String,
     kept: Kept,
     playlist: Now,
     state: State,
@@ -981,6 +993,7 @@ async fn plan_restore(
         return err("The playlist was changed since that request, so it is left as it is. Read it with get_propresenter_playlist_items and arrange it again if you want.");
     };
     Ok(RestorePlan {
+        request: a.proposal_id,
         kept,
         playlist,
         state,
@@ -1028,13 +1041,13 @@ async fn restore_way(
     let host = link(rt).await?;
     let api = rt.propresenter_add_songs.api_for(rt);
     let before = renumbered(plan.kept.before.clone());
+    // Neither way may drop an entry somebody added since (possible when the arrange stopped half way).
+    let target = entries_of(&before);
+    let matched = match_entries(&entries_of(&plan.playlist.items), &target)
+        .map_err(|w| StepError(format!("{w} Nothing was changed.")))?;
     match put_loses_nothing(&*host, &*api, &before).await {
         Ok(()) => Ok((Way::Write, host)),
         Err(why) => {
-            let now_entries = entries_of(&plan.playlist.items);
-            let target = entries_of(&before);
-            let matched = match_entries(&now_entries, &target)
-                .map_err(|w| StepError(format!("{why} {w} Nothing was changed.")))?;
             let ids = file_ids(&*api).await.map_err(|e| {
                 StepError(format!(
                     "{why} The libraries could not be read ({}). Nothing was changed.",

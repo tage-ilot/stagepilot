@@ -85,6 +85,7 @@ struct State {
     down: bool,
     fail_put: Option<ApiError>,
     corrupt: Option<Corrupt>,
+    active_unreadable: bool,
     calls: Vec<String>,
     puts: Vec<Vec<Value>>,
     version: String,
@@ -163,6 +164,7 @@ impl FakeApi {
                 down: false,
                 fail_put: None,
                 corrupt: None,
+                active_unreadable: false,
                 calls: Vec::new(),
                 puts: Vec::new(),
                 version: "ProPresenter 19.0.1 (API v1)".to_string(),
@@ -244,6 +246,11 @@ impl FakeApi {
     /// What `/v1/status/layers` says from now on.
     pub fn set_layers(&self, layers: Layers) {
         self.lock().layers = Ok(layers);
+    }
+
+    /// Asking which presentation is on screen fails from now on.
+    pub fn set_active_unreadable(&self, on: bool) {
+        self.lock().active_unreadable = on;
     }
 
     /// Nothing is the active presentation any more.
@@ -1201,6 +1208,9 @@ impl ProPresenterApi for FakeApi {
     ) -> Result<Option<super::ActivePresentation>, ApiError> {
         self.pause().await;
         let s = self.up("active_presentation".into())?;
+        if s.active_unreadable {
+            return Err(ApiError::Unreadable);
+        }
         Ok(s.active.as_ref().map(|a| super::ActivePresentation {
             uuid: a.uuid.clone(),
             name: a.file.strip_suffix(".pro").unwrap_or(&a.file).to_string(),

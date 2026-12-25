@@ -739,6 +739,10 @@ impl ProPresenterHost for FakeHost {
         let mut s = self.begin(format!("select_library({name})"))?;
         library_name(name)?;
         s.selected.push(name.to_string());
+        // As on a Mac: the click that selects the library leaves the pointer on its row.
+        if s.select_tries && s.pointers.len() == 1 && s.pointers[0].is_some() {
+            s.pointers[0] = Some((60, 400));
+        }
         Ok(SelectOutcome {
             tried: s.select_tries,
             detail: s.select_detail.clone().filter(|_| !s.select_tries),
