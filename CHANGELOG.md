@@ -2,17 +2,23 @@
 
 ## [Unreleased]
 
-### Added
+## [2.48.2] - 2026-12-24
 
-- **Your AI can load a whole service into ProPresenter.** It first previews what adding the songs would do (which files, the order each song plays, the song file's group names and what needs a person), then adds them in plan order, then fixes the playlist order, then checks. The preview writes nothing.
-- **A plan note like "2 verses" can be followed.** The AI can ask for a song's own groups in another order (Verse 1, Chorus, Verse 2, Chorus). StagePilot makes a new copy for it and never edits the song's own file; a group the song does not have is refused and the song's group names are listed.
-- **Your AI can put the playlist in order.** It can move and remove the entries of a playlist, never a song file, and it never shows or starts anything. The list from before is kept for 30 days and one step puts it back. If ProPresenter has not opened a file in the playlist, the AI says what you need to do instead of guessing.
-- **Sermon notes alone can become a presentation.** Notes with verses and points no longer need a picture along with them.
-- **A playlist's songs show their arrangement** when your AI reads the playlist.
+### Changed
+
+- **Your AI can load a service into ProPresenter.** It can preview the songs before adding them, make an arrangement such as two verses in a new copy, reorder or remove playlist entries (and put the old list back), see which arrangement each entry uses, and turn sermon notes into one presentation. It never deletes a song file or puts anything on screen.
+- **Your AI can tell you whether you are ready for a service.** It gets one check of the time left, which computer each connection runs on, how Playback, Planning Center and ProPresenter differ, what StagePilot can fix and what only you can check.
+- **Connecting an AI is split in two.** Under Model context protocol access, **Webpage AI Plugin** has the steps for the ChatGPT, Claude and Gemini websites, and **Agentic Harness Connection** has Copy prompt and the steps for agent apps.
+- **The prompt for your AI no longer contains an access code.** It holds only StagePilot's address. The app signs in on StagePilot's page and you press Allow, so connecting now needs Remote Access. An app that cannot sign in can no longer be connected from this page. Revoke MCP Access ends every connection.
+- **Your AI's connection report says plainly what each connection is.** Each one has a status and a one-sentence summary, and something you never set up or switched off is no longer reported as a fault.
 
 ### Fixed
 
-- **Songs that Playback files under another type are no longer skipped.** Silent Night and O Come All Ye Faithful were treated as "not a song" because Playback gave them type 13.
+- **Songs such as “Silent Night” are no longer skipped as “not a song”** when Playback lists them under its other song type.
+- **Gemini can connect.** StagePilot now accepts Google's return addresses, the long value Gemini sends when signing in and the newer protocol version it uses.
+- **More agent apps can sign in.** Antigravity's and Cursor's web return addresses are accepted.
+- **A ChatGPT connection added hours before you finish it no longer fails.** An app waiting for approval is now kept for a day.
+- **Copy prompt copies in the Mac app** instead of showing the text to copy by hand.
 
 ## [2.48.2-rc.4] - 2026-12-24
 
