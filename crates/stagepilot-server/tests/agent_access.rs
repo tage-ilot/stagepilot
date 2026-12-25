@@ -799,7 +799,7 @@ async fn an_unfinished_request_body_expires_with_a_json_error() {
     assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
 }
 
-const READS: [&str; 40] = [
+const READS: [&str; 41] = [
     "find_propresenter_songs",
     "get_planning_center_lengths_status",
     "list_capabilities",
@@ -840,6 +840,7 @@ const READS: [&str; 40] = [
     "check_service_readiness",
     "list_propresenter_library_songs",
     "get_propresenter_playlist_items",
+    "preview_add_songs_to_propresenter",
 ];
 
 async fn read_every_tool(
@@ -864,6 +865,9 @@ async fn read_every_tool(
         let arguments = match name {
             "get_playback_gap_report" => Some(json!({"expected_date": date})),
             "get_propresenter_playlist_items" => Some(json!({"playlist_id": "fixture-playlist"})),
+            "preview_add_songs_to_propresenter" => Some(
+                json!({"playlist_id": "fixture-playlist", "titles": ["Battle Belongs"], "place": "end"}),
+            ),
             "find_propresenter_songs" => Some(json!({"titles":["Battle Belongs"]})),
             "get_playback_library_setlist" | "get_playback_library_song" => Some(json!({"id":1})),
             "get_planning_center_song" | "get_planning_center_song_arrangements" => {
@@ -1339,6 +1343,7 @@ async fn mcp_session(
             "get_playback_gap_report",
             "list_propresenter_library_songs",
             "get_propresenter_playlist_items",
+            "preview_add_songs_to_propresenter",
         ]
         .contains(&name)
         {
@@ -1359,6 +1364,9 @@ async fn mcp_session(
             "get_playback_gap_report" => json!({"name":name,"arguments":{"expected_date":date}}),
             "get_propresenter_playlist_items" => {
                 json!({"name":name,"arguments":{"playlist_id":"fixture-playlist"}})
+            }
+            "preview_add_songs_to_propresenter" => {
+                json!({"name":name,"arguments":{"playlist_id":"fixture-playlist","titles":["Battle Belongs"],"place":"end"}})
             }
             "find_propresenter_songs" => {
                 json!({"name":name,"arguments":{"titles":["Battle Belongs"]}})

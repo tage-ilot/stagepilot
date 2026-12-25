@@ -1460,6 +1460,22 @@ async fn a_song_that_needs_a_choice_is_continued_through_a_second_preview_and_ap
         call(&w.app, "POST", PREVIEW, Some(ask(&w, &[11, 12], worship()))).await;
     assert_eq!(status, StatusCode::OK, "{preview}");
     assert_eq!(preview["songs"][1]["action"], "import_then_copy");
+    // Only the allow-listed fields: no credential, no folder of this computer.
+    let canary = "CANARY_PREVIEW_HELPER_KEY";
+    w.rt.playback_library.set_key_for_test(canary);
+    let (_, again) = agent::tool(
+        &w.app,
+        &reader,
+        "preview_add_songs_to_propresenter",
+        args.clone(),
+    )
+    .await;
+    let shown = again.to_string();
+    assert!(!shown.contains(canary), "{shown}");
+    assert!(
+        !shown.contains(&w.backups.path().to_string_lossy().to_string()),
+        "{shown}"
+    );
     // No other file has Delta's sections: there is NO default (a song with no lyrics is never made).
     assert!(preview["songs"][1]["offer"]["default"].is_null());
     assert_eq!(preview["preflight"]["checks"].as_array().unwrap().len(), 3);
