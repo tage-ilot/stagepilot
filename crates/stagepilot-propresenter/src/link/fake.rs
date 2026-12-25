@@ -107,6 +107,7 @@ impl FakeHost {
         let mut state = State {
             can_import: true,
             idle: Some(3600),
+            pointers: vec![Some((200, 200))].into(),
             import_bytes: b"imported".to_vec(),
             select_tries: true,
             select_detail: None,
@@ -678,6 +679,18 @@ impl ProPresenterHost for FakeHost {
             RowStep::Arrange(request.clone(), arrangement.to_string()),
         )
         .map(|_| ())
+    }
+
+    async fn row_steps_available(&self) -> Result<(), String> {
+        let s = self.lock();
+        if s.can_import && s.os.as_deref().is_none_or(|os| os == "macOS") {
+            Ok(())
+        } else {
+            Err(s
+                .blocker
+                .clone()
+                .unwrap_or_else(|| super::screen::NO_ROW_STEPS.to_string()))
+        }
     }
 
     async fn input_idle_seconds(&self) -> Option<u64> {

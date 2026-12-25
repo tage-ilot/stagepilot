@@ -29,6 +29,7 @@ pub mod local;
 #[cfg(test)]
 pub(crate) mod log_capture;
 pub mod paths;
+pub mod playlist_steps;
 pub mod protobuf;
 pub mod screen;
 pub mod status;
@@ -458,6 +459,12 @@ pub trait ProPresenterHost: Send + Sync {
         _arrangement: &str,
     ) -> Result<(), LinkError> {
         Err(LinkError::CannotImport(screen::NO_ROW_STEPS.into()))
+    }
+
+    /// `Ok` when this host can move, remove and set the arrangement of playlist rows on screen right now (a Mac with StagePilot allowed
+    /// to control ProPresenter); `Err` says why not, in plain words. Asked BEFORE a job changes anything.
+    async fn row_steps_available(&self) -> Result<(), String> {
+        Err(screen::NO_ROW_STEPS.to_string())
     }
 
     /// Seconds since the person at this computer last used the keyboard or the mouse; `None` when this host cannot tell (never guessed:
