@@ -8,7 +8,10 @@
 //! Nothing here could be proven without a Mac running ProPresenter: the control names are those seen on ProPresenter 19.0.1
 //! (see `docs/propresenter.md`).
 
-use super::{ImportRequest, LinkError, ScreenAdd, ScreenSelect, SelectOutcome};
+use super::{
+    ImportRequest, LinkError, RowSide, ScreenAdd, ScreenMove, ScreenRow, ScreenSelect,
+    SelectOutcome,
+};
 use async_trait::async_trait;
 use stagepilot_core::permissions;
 use std::path::{Path, PathBuf};
@@ -20,12 +23,15 @@ pub const IMPORT_SONG: &str = include_str!("../../assets/gui/import_song.applesc
 pub const SELECT_LIBRARY: &str = include_str!("../../assets/gui/select_library.applescript");
 pub const CLICK_SWIFT: &str = include_str!("../../assets/gui/click.swift");
 pub const LOCAL_PLAYLIST_ADD: &str = include_str!("../../assets/gui/playlist_add.applescript");
+/// Moves, removes or chooses the arrangement of ONE playlist row with the mouse and AXPress only (no key).
+pub const PLAYLIST_ROW: &str = include_str!("../../assets/gui/playlist_row.applescript");
 // The parity test in the untouched helper_assets.rs checks the signed helper's copy, not the local script.
 // Keep this reference in assets/gui so Git preserves its bytes on Windows. Remove it and check the app script
 // again when the helper is next signed.
 #[cfg(test)]
 pub(crate) const PLAYLIST_ADD: &str =
     include_str!("../../assets/gui/playlist_add_helper_0_1_7.applescript");
+pub const POINTER_SWIFT: &str = include_str!("../../assets/gui/pointer.swift");
 pub const DRAG_SWIFT: &str = include_str!("../../assets/gui/drag.swift");
 pub const RCLICK_SWIFT: &str = include_str!("../../assets/gui/rclick.swift");
 pub const SCROLL_SWIFT: &str = include_str!("../../assets/gui/scroll.swift");
@@ -133,6 +139,45 @@ pub trait Screen: Send + Sync {
             "Selecting a playlist row on screen is not possible from here.".into(),
         ))
     }
+    /// [`Self::playlist_add`] that chooses Add to by TITLE (no key) and uses the arrow keys only as the fallback for a submenu with no
+    /// readable titles, and only when `keys_allowed` (the caller saw a clear screen). A screen that does not know the difference
+    /// does the old add (with keys) when keys are allowed and refuses otherwise, so nothing ever presses a key with something live.
+    async fn playlist_add_titles(
+        &self,
+        request: &ScreenAdd,
+        keys_allowed: bool,
+    ) -> Result<Option<String>, LinkError> {
+        if keys_allowed {
+            self.playlist_add(request).await
+        } else {
+            Err(LinkError::CannotImport(NO_KEY_FREE_ADD.into()))
+        }
+    }
+    /// Drags ONE playlist row before or after another row (mouse only, no key). `Ok(Some(why))`: the pointer let go somewhere else.
+    async fn playlist_row_move(&self, _request: &ScreenMove) -> Result<Option<String>, LinkError> {
+        Err(LinkError::CannotImport(NO_ROW_STEPS.into()))
+    }
+    /// Removes ONE playlist row through its right-click menu (AXPress on `deleteMenuAction:`; no key). The answer only says the entry
+    /// was pressed: the caller reads the playlist back, and never repeats a delete whose result it does not know.
+    async fn playlist_row_remove(&self, _request: &ScreenRow) -> Result<(), LinkError> {
+        Err(LinkError::CannotImport(NO_ROW_STEPS.into()))
+    }
+    /// Chooses the arrangement of ONE playlist row through its right-click menu (Arrangement submenu, by title; no key).
+    async fn playlist_row_arrangement(
+        &self,
+        _request: &ScreenRow,
+        _arrangement: &str,
+    ) -> Result<(), LinkError> {
+        Err(LinkError::CannotImport(NO_ROW_STEPS.into()))
+    }
+    /// Seconds since the last keyboard or mouse input of the person at this computer (`HIDIdleTime`); `None` when that cannot be told.
+    async fn idle_seconds(&self) -> Option<u64> {
+        None
+    }
+    /// Where the mouse pointer is now; `None` when that cannot be told.
+    async fn pointer(&self) -> Option<(i64, i64)> {
+        None
+    }
     /// Best effort selection of a library row.
     async fn select_library(&self, name: &str) -> SelectOutcome;
     /// Whether this computer's screen is locked; `None` when that cannot be told.
@@ -140,6 +185,12 @@ pub trait Screen: Send + Sync {
         None
     }
 }
+
+/// Why a song cannot be added by title from here (and the arrow keys are not allowed).
+pub const NO_KEY_FREE_ADD: &str =
+    "Adding a song to a playlist on screen without a key is not possible from here.";
+/// Why a playlist row cannot be moved, removed or given an arrangement from here.
+pub const NO_ROW_STEPS: &str = "Changing a playlist row on screen is only possible on the ProPresenter computer itself, with StagePilot running there.";
 
 /// What the Mac App Store edition says when a song would have to be imported through ProPresenter's screen.
 pub const NEEDS_COMPANION: &str = "Importing songs into ProPresenter needs the StagePilot Companion, a small separate app on this Mac. Install the Companion to use it.";
@@ -266,6 +317,7 @@ impl MacScreen {
         &self,
         request: &ScreenAdd,
         move_only: bool,
+        way: AddWay,
     ) -> Result<Option<String>, LinkError> {
         if !cfg!(target_os = "macos") {
             return Err(LinkError::CannotImport(NOT_A_MAC.to_string()));
@@ -277,7 +329,7 @@ impl MacScreen {
             .and_then(|_| self.script("scroll.swift", SCROLL_SWIFT))
             .map_err(|_| LinkError::Io("The screen programs could not be prepared.".into()))?;
         let folder = format!("{}/", self.dir.display());
-        let args = playlist_add_args(request, &folder, move_only);
+        let args = playlist_add_args_way(request, &folder, move_only, way);
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         // ProPresenter must be the front app before anything is clicked.
         self.activate_propresenter().await;
@@ -292,48 +344,109 @@ impl MacScreen {
         match parse_playlist_add_answer(&line)? {
             AddAnswer::Added(why) => Ok(why),
             AddAnswer::Drag(drag) => {
-                let script = self
-                    .script("drag.swift", DRAG_SWIFT)
-                    .map_err(|_| LinkError::Io("The drag program could not be prepared.".into()))?;
-                let started = Instant::now();
-                let run = tokio::process::Command::new("/usr/bin/xcrun")
-                    .arg("swift")
-                    .arg(script)
-                    .args(drag.args())
-                    .stdin(std::process::Stdio::null())
-                    .kill_on_drop(true)
-                    .output();
-                match tokio::time::timeout(PLAYLIST_ADD_TIMEOUT, run).await {
-                    // A success exit only means the mouse events were posted: where the row ended up is the read-back's to say. The
-                    // program says where the pointer was when it let go; when that is not the place asked for, the job says so.
-                    Ok(Ok(output)) if output.status.success() => {
-                        let said = String::from_utf8_lossy(&output.stdout);
-                        let report = parse_drag_output(&said, drag.to);
-                        log_screen_step("drag.swift", &report.words(drag), started.elapsed());
-                        Ok(report.not_where_asked(drag))
-                    }
-                    Ok(Ok(output)) if output.status.code() == Some(NOT_TRUSTED_EXIT) => {
-                        log_screen_step(
-                            "drag.swift",
-                            "macOS does not trust StagePilot (exit 3)",
-                            started.elapsed(),
-                        );
-                        Err(LinkError::CannotImport(NO_ACCESS.to_string()))
-                    }
-                    other => {
-                        let why = match &other {
-                            Ok(Ok(output)) => format!("failed, exit {:?}", output.status.code()),
-                            Ok(Err(_)) => "could not be started".to_string(),
-                            Err(_) => "no answer in time (timeout)".to_string(),
-                        };
-                        log_screen_step("drag.swift", &why, started.elapsed());
-                        Err(LinkError::Screen {
-                            step: "move the song".into(),
-                            message: "The song's row could not be dragged to its place.".into(),
-                        })
-                    }
-                }
+                self.drag_row(
+                    drag,
+                    "move the song",
+                    "The song's row could not be dragged to its place.",
+                )
+                .await
             }
+        }
+    }
+
+    /// Drags once with `drag.swift` (the mouse only): `Ok(None)` when the pointer let go where it was asked, `Ok(Some(why))` when it let
+    /// go somewhere else. That the events were posted proves nothing about where the row ended up: only the playlist read back does.
+    async fn drag_row(
+        &self,
+        drag: Drag,
+        step: &str,
+        failed_words: &str,
+    ) -> Result<Option<String>, LinkError> {
+        let script = self
+            .script("drag.swift", DRAG_SWIFT)
+            .map_err(|_| LinkError::Io("The drag program could not be prepared.".into()))?;
+        let started = Instant::now();
+        let run = tokio::process::Command::new("/usr/bin/xcrun")
+            .arg("swift")
+            .arg(script)
+            .args(drag.args())
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .output();
+        match tokio::time::timeout(PLAYLIST_ADD_TIMEOUT, run).await {
+            // A success exit only means the mouse events were posted: where the row ended up is the read-back's to say. The
+            // program says where the pointer was when it let go; when that is not the place asked for, the job says so.
+            Ok(Ok(output)) if output.status.success() => {
+                let said = String::from_utf8_lossy(&output.stdout);
+                let report = parse_drag_output(&said, drag.to);
+                log_screen_step("drag.swift", &report.words(drag), started.elapsed());
+                Ok(report.not_where_asked(drag))
+            }
+            Ok(Ok(output)) if output.status.code() == Some(NOT_TRUSTED_EXIT) => {
+                log_screen_step(
+                    "drag.swift",
+                    "macOS does not trust StagePilot (exit 3)",
+                    started.elapsed(),
+                );
+                Err(LinkError::CannotImport(NO_ACCESS.to_string()))
+            }
+            other => {
+                let why = match &other {
+                    Ok(Ok(output)) => format!("failed, exit {:?}", output.status.code()),
+                    Ok(Err(_)) => "could not be started".to_string(),
+                    Err(_) => "no answer in time (timeout)".to_string(),
+                };
+                log_screen_step("drag.swift", &why, started.elapsed());
+                Err(LinkError::Screen {
+                    step: step.into(),
+                    message: failed_words.into(),
+                })
+            }
+        }
+    }
+
+    /// Runs `playlist_row.applescript` with its nine arguments and reads its answer. Every run needs the front app and the mouse programs
+    /// that sit beside the script.
+    async fn row_job(&self, args: &[String; 9]) -> Result<RowAnswer, LinkError> {
+        if !cfg!(target_os = "macos") {
+            return Err(LinkError::CannotImport(NOT_A_MAC.to_string()));
+        }
+        self.step_allowed().await.map_err(LinkError::CannotImport)?;
+        self.script("rclick.swift", RCLICK_SWIFT)
+            .and_then(|_| self.script("click.swift", CLICK_SWIFT))
+            .and_then(|_| self.script("scroll.swift", SCROLL_SWIFT))
+            .map_err(|_| LinkError::Io("The screen programs could not be prepared.".into()))?;
+        let folder = format!("{}/", self.dir.display());
+        let mut full: Vec<&str> = Vec::with_capacity(9);
+        for (n, arg) in args.iter().enumerate() {
+            full.push(if n == 5 {
+                folder.as_str()
+            } else {
+                arg.as_str()
+            });
+        }
+        // ProPresenter must be the front app before anything is clicked.
+        self.activate_propresenter().await;
+        let line = self
+            .run(
+                "playlist_row.applescript",
+                PLAYLIST_ROW,
+                &full,
+                PLAYLIST_ADD_TIMEOUT,
+            )
+            .await?;
+        parse_row_answer(&line)
+    }
+
+    /// A row step that must end with the menu entry pressed (`OK`): a drag answer there is a script that does not know its mode.
+    async fn row_done(&self, args: &[String; 9]) -> Result<(), LinkError> {
+        match self.row_job(args).await? {
+            RowAnswer::Done => Ok(()),
+            RowAnswer::Drag(_) => Err(LinkError::Screen {
+                step: "answer".into(),
+                message: "The screen script asked for a drag where a menu entry was to be pressed."
+                    .into(),
+            }),
         }
     }
 
@@ -476,11 +589,103 @@ impl Screen for MacScreen {
     }
 
     async fn playlist_add(&self, request: &ScreenAdd) -> Result<Option<String>, LinkError> {
-        self.playlist_job(request, false).await
+        self.playlist_job(request, false, AddWay::Legacy).await
     }
 
     async fn playlist_move(&self, request: &ScreenAdd) -> Result<Option<String>, LinkError> {
-        self.playlist_job(request, true).await
+        self.playlist_job(request, true, AddWay::Legacy).await
+    }
+
+    async fn playlist_add_titles(
+        &self,
+        request: &ScreenAdd,
+        keys_allowed: bool,
+    ) -> Result<Option<String>, LinkError> {
+        match self.playlist_job(request, false, AddWay::Titles).await {
+            // The Add to list has no readable titles: the arrow keys are the way, and only with a clear screen. The first run closed its
+            // menu again and pressed nothing, so the song is not in the playlist yet.
+            Err(LinkError::Screen { message, .. }) if is_no_titles(&message) => {
+                if keys_allowed {
+                    self.playlist_job(request, false, AddWay::Keys).await
+                } else {
+                    Err(LinkError::CannotImport(NO_TITLES_NEEDS_KEYS.into()))
+                }
+            }
+            other => other,
+        }
+    }
+
+    async fn playlist_row_move(&self, request: &ScreenMove) -> Result<Option<String>, LinkError> {
+        let args = move_args(request);
+        match self.row_job(&args).await? {
+            RowAnswer::Drag(drag) => {
+                self.drag_row(
+                    drag,
+                    "move the row",
+                    "The row could not be dragged to its place.",
+                )
+                .await
+            }
+            RowAnswer::Done => Ok(Some(
+                "The script pressed something instead of asking for a drag.".into(),
+            )),
+        }
+    }
+
+    async fn playlist_row_remove(&self, request: &ScreenRow) -> Result<(), LinkError> {
+        let args = row_args("remove", request, "", "", "", "");
+        self.row_done(&args).await
+    }
+
+    async fn playlist_row_arrangement(
+        &self,
+        request: &ScreenRow,
+        arrangement: &str,
+    ) -> Result<(), LinkError> {
+        let args = row_args("arrange", request, arrangement, "", "", "");
+        self.row_done(&args).await
+    }
+
+    async fn idle_seconds(&self) -> Option<u64> {
+        if !cfg!(target_os = "macos") {
+            return None;
+        }
+        let run = tokio::process::Command::new("/usr/sbin/ioreg")
+            .args(["-c", "IOHIDSystem"])
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .output();
+        let output = tokio::time::timeout(Duration::from_secs(5), run)
+            .await
+            .ok()?
+            .ok()?;
+        output
+            .status
+            .success()
+            .then(|| idle_seconds_of(&String::from_utf8_lossy(&output.stdout)))
+            .flatten()
+    }
+
+    async fn pointer(&self) -> Option<(i64, i64)> {
+        if !cfg!(target_os = "macos") {
+            return None;
+        }
+        let script = self.script("pointer.swift", POINTER_SWIFT).ok()?;
+        let run = tokio::process::Command::new("/usr/bin/xcrun")
+            .arg("swift")
+            .arg(script)
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .output();
+        let output = tokio::time::timeout(Duration::from_secs(60), run)
+            .await
+            .ok()?
+            .ok()?;
+        output
+            .status
+            .success()
+            .then(|| parse_pointer(&String::from_utf8_lossy(&output.stdout)))
+            .flatten()
     }
 
     async fn select_item(&self, request: &ScreenSelect) -> Result<(), LinkError> {
@@ -685,6 +890,163 @@ pub fn playlist_add_args(request: &ScreenAdd, programs: &str, move_only: bool) -
         args.push("move".to_string());
     }
     args
+}
+
+/// How `playlist_add.applescript` chooses the Add to entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AddWay {
+    /// No tenth argument: the arrow keys, as before (the Companion and old callers).
+    Legacy,
+    /// By the titles of the Add to list (no key).
+    Titles,
+    /// The arrow keys, because the Add to list has no readable titles and the screen is clear.
+    Keys,
+}
+
+/// [`playlist_add_args`] with the way Add to is chosen: `Titles` and `Keys` add the ninth (`add` or `move`) and tenth argument.
+pub fn playlist_add_args_way(
+    request: &ScreenAdd,
+    programs: &str,
+    move_only: bool,
+    way: AddWay,
+) -> Vec<String> {
+    let mut args = playlist_add_args(request, programs, move_only);
+    let word = match way {
+        AddWay::Legacy => return args,
+        AddWay::Titles => "titles",
+        AddWay::Keys => "keys",
+    };
+    if args.len() == 8 {
+        args.push("add".to_string());
+    }
+    args.push(word.to_string());
+    args
+}
+
+/// What the Add to step says when the Add to list has no readable titles (the script's `NO_TITLES`).
+pub const NO_TITLES_WORDS: &str = "NO_TITLES";
+
+/// Whether a script's words say the Add to list had no readable titles.
+pub fn is_no_titles(message: &str) -> bool {
+    message.starts_with(NO_TITLES_WORDS)
+}
+
+/// Why a song is not added when the Add to list has no readable titles and the arrow keys may not be used now.
+pub const NO_TITLES_NEEDS_KEYS: &str = "ProPresenter's Add to list shows no titles StagePilot can read, so the only way left is the arrow keys, and they are only used while ProPresenter shows nothing on screen. Nothing was added.";
+
+/// The nine arguments of `playlist_row.applescript` (the sixth, the folder of the screen programs, is filled in by the caller).
+pub fn row_args(
+    mode: &str,
+    row: &ScreenRow,
+    arrangement: &str,
+    target: &str,
+    target_name: &str,
+    side: &str,
+) -> [String; 9] {
+    [
+        mode.to_string(),
+        row.playlist.clone(),
+        row.position.to_string(),
+        row.name.clone(),
+        row.rows.join("\n"),
+        String::new(),
+        if mode == "move" {
+            target.to_string()
+        } else {
+            arrangement.to_string()
+        },
+        target_name.to_string(),
+        side.to_string(),
+    ]
+}
+
+/// The arguments of a move.
+pub fn move_args(request: &ScreenMove) -> [String; 9] {
+    row_args(
+        "move",
+        &request.row,
+        "",
+        &request.target.to_string(),
+        &request.target_name,
+        match request.side {
+            RowSide::Before => "before",
+            RowSide::After => "after",
+        },
+    )
+}
+
+/// What `playlist_row.applescript` answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RowAnswer {
+    /// `OK`: the menu entry was pressed. Only the playlist read back says what happened.
+    Done,
+    /// `DRAG|x1|y1|x2|y2`: the row must be dragged now.
+    Drag(Drag),
+}
+
+/// `OK`, `DRAG|x1|y1|x2|y2` or `ERR|<step>|<why>`.
+pub fn parse_row_answer(line: &str) -> Result<RowAnswer, LinkError> {
+    if line == "OK" {
+        return Ok(RowAnswer::Done);
+    }
+    if line.starts_with("DRAG|") {
+        return match parse_playlist_add_answer(line)? {
+            AddAnswer::Drag(drag) => Ok(RowAnswer::Drag(drag)),
+            AddAnswer::Added(_) => Err(LinkError::Screen {
+                step: "answer".into(),
+                message: "The screen script gave an answer that was not understood.".into(),
+            }),
+        };
+    }
+    // `ERR|slow|..`, the click programs' `not trusted` and every other ERR are read the way the playlist script's are.
+    if line.starts_with("ERR|") {
+        return match parse_playlist_add_answer(line) {
+            Err(error) => Err(error),
+            Ok(_) => Err(LinkError::Screen {
+                step: "answer".into(),
+                message: "The screen script gave an answer that was not understood.".into(),
+            }),
+        };
+    }
+    Err(LinkError::Screen {
+        step: "answer".into(),
+        message: "The screen script gave an answer that was not understood.".into(),
+    })
+}
+
+/// Whether a row step's error says the two rows do not fit on the panel together (a long move is then made in shorter steps).
+pub fn is_fit_error(error: &LinkError) -> bool {
+    matches!(error, LinkError::Screen { message, .. } if message.starts_with("FIT:"))
+}
+
+/// The seconds since the last input from `ioreg -c IOHIDSystem`'s text (`"HIDIdleTime" = <nanoseconds>`): the smallest of the values,
+/// `None` when there is none.
+pub fn idle_seconds_of(ioreg: &str) -> Option<u64> {
+    ioreg
+        .lines()
+        .filter_map(|line| {
+            let (_, rest) = line.split_once("\"HIDIdleTime\"")?;
+            let digits: String = rest
+                .trim_start_matches([' ', '='])
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect();
+            digits.parse::<u64>().ok()
+        })
+        .min()
+        .map(|nanos| nanos / 1_000_000_000)
+}
+
+/// `pointer X Y` as two whole numbers.
+pub fn parse_pointer(output: &str) -> Option<(i64, i64)> {
+    output.lines().rev().find_map(|line| {
+        let mut words = line.split_whitespace();
+        (words.next()? == "pointer").then_some(())?;
+        let x = words.next()?.parse::<f64>().ok()?;
+        let y = words.next()?.parse::<f64>().ok()?;
+        (x.is_finite() && y.is_finite() && words.next().is_none())
+            .then_some((x.round() as i64, y.round() as i64))
+    })
 }
 
 /// The arguments of `select_item.applescript`: the playlist, the song's row and the folder of the screen programs (with a trailing
@@ -1391,10 +1753,26 @@ mod tests {
         // The iMac run: no AXShowMenu (it opens nothing), no `menu 1`; a real right click, then Down, Right, Down x N, Return, and
         // Escape (to close a menu after an error). Every key is sent by `pressMenuKey` (BUILD-22D), only while ProPresenter is the front
         // app and a context menu is verified open.
-        assert!(
-            !LOCAL_PLAYLIST_ADD.contains("perform action")
-                && !LOCAL_PLAYLIST_ADD.contains("menu 1 of")
-        );
+        // AG-24: the by-title way presses an entry with AXPress (pressEntry) and reads the submenu (submenuOf); AXCancel closes a menu
+        // (closeOpenMenu). They are the only places, each in its own handler, and none of them sends a key.
+        let code = code_of(LOCAL_PLAYLIST_ADD);
+        assert_eq!(code.matches("perform action").count(), 2);
+        assert_eq!(code.matches("menu 1 of").count(), 1);
+        for (head, name, action) in [
+            (
+                "pressEntry(theMenu, i)",
+                "pressEntry",
+                "perform action \"AXPress\"",
+            ),
+            (
+                "closeOpenMenu(procName)",
+                "closeOpenMenu",
+                "perform action \"AXCancel\"",
+            ),
+        ] {
+            assert!(handler(&code, head, name).contains(action), "{name}");
+        }
+        assert!(handler(&code, "submenuOf(theMenu, i)", "submenuOf").contains("menu 1 of"));
         assert_eq!(code_of(LOCAL_PLAYLIST_ADD).matches("key code").count(), 1);
         for key in [
             "my pressMenuKey(procName, 53)",
@@ -1406,6 +1784,7 @@ mod tests {
         }
         assert!(LOCAL_PLAYLIST_ADD.contains("repeat ((libraryCount - 1) + playlistIndex) times"));
         assert!(LOCAL_PLAYLIST_ADD.contains("(count of argv) is not 8"));
+        assert!(LOCAL_PLAYLIST_ADD.contains("(count of argv) is not 10"));
         assert!(LOCAL_PLAYLIST_ADD.contains("on assertFront(procName)"));
         // The row text becomes `<name> - [ Playback ]` once ProPresenter has an id for the copy.
         assert!(LOCAL_PLAYLIST_ADD.contains("on nameMatches(shown, wanted)"));
@@ -1513,7 +1892,7 @@ mod tests {
         );
         // The error handler closes a menu only when one may be open, and never blind.
         let handler = &run[run.rfind("\ton error msg").unwrap()..];
-        assert!(handler.contains("if menuMayBeOpen then my closeMenus(procName)"));
+        assert!(handler.contains("if menuMayBeOpen then my closeOpenMenu(procName)"));
         assert!(!handler.contains("key code") && !handler.contains("pressMenuKey"));
         // No menu: the answer says what happened and that nothing was pressed or triggered.
         assert!(LOCAL_PLAYLIST_ADD.contains(
@@ -1657,7 +2036,7 @@ mod tests {
         let on_error = &run[run.rfind("\ton error msg").unwrap()..];
         assert!(
             on_error
-                .find("if menuMayBeOpen then my closeMenus(procName)")
+                .find("if menuMayBeOpen then my closeOpenMenu(procName)")
                 .unwrap()
                 < on_error
                     .find("return \"ERR|slow|\" & (text 6 thru -1 of msg)")
@@ -1979,6 +2358,7 @@ mod tests {
             ("select_library", SELECT_LIBRARY),
             ("import_song", IMPORT_SONG),
             ("playlist_add", LOCAL_PLAYLIST_ADD),
+            ("playlist_row", PLAYLIST_ROW),
         ] {
             assert!(text.contains("on ensureMainWindow(procName)"), "{name}");
             assert!(
@@ -2020,6 +2400,7 @@ mod tests {
             ("import_song", IMPORT_SONG),
             ("select_library", SELECT_LIBRARY),
             ("playlist_add", LOCAL_PLAYLIST_ADD),
+            ("playlist_row", PLAYLIST_ROW),
             ("select_item", SELECT_ITEM),
         ] {
             let bring = handler(text, "bringToFront(procName)", "bringToFront");
@@ -2214,6 +2595,7 @@ mod tests {
             ("import_song.applescript", IMPORT_SONG),
             ("select_library.applescript", SELECT_LIBRARY),
             ("playlist_add.applescript", LOCAL_PLAYLIST_ADD),
+            ("playlist_row.applescript", PLAYLIST_ROW),
             ("select_item.applescript", SELECT_ITEM),
         ] {
             let source = dir.path().join(name);
@@ -2233,6 +2615,7 @@ mod tests {
         for (name, text) in [
             ("click.swift", CLICK_SWIFT),
             ("drag.swift", DRAG_SWIFT),
+            ("pointer.swift", POINTER_SWIFT),
             ("rclick.swift", RCLICK_SWIFT),
             ("scroll.swift", SCROLL_SWIFT),
         ] {
@@ -2266,6 +2649,7 @@ mod tests {
             ("select_library", SELECT_LIBRARY),
             ("import_song", IMPORT_SONG),
             ("playlist_add", LOCAL_PLAYLIST_ADD),
+            ("playlist_row", PLAYLIST_ROW),
         ] {
             assert!(
                 !text.contains("repeat with e in"),
@@ -2287,6 +2671,7 @@ mod tests {
         ];
         for (name, text) in [
             ("playlist_add", LOCAL_PLAYLIST_ADD),
+            ("playlist_row", PLAYLIST_ROW),
             ("select_item", SELECT_ITEM),
         ] {
             for helper in ["on rolesOf", "on textsOf", "set bulk"] {
@@ -2323,6 +2708,245 @@ mod tests {
         let count = &LOCAL_PLAYLIST_ADD[LOCAL_PLAYLIST_ADD.find("on findMenu").unwrap()
             ..LOCAL_PLAYLIST_ADD.find("end findMenu").unwrap()];
         assert!(count.contains("(role of e) is \"AXMenu\""));
+    }
+
+    /// AG-24, fact 11 and 12: a playlist row is moved, removed or given an arrangement with the mouse and AXPress only. No key is ever
+    /// sent for it (the one Escape is the cleanup that first checks that ProPresenter is in front and a menu is open), the menu entry is
+    /// chosen by its identifier or by its title inside a named submenu, and the rows on screen must be the playlist's rows in order.
+    #[test]
+    fn the_row_script_uses_no_key_and_chooses_menu_entries_by_identifier_or_title() {
+        let code = code_of(PLAYLIST_ROW);
+        assert!(!code.contains("keystroke"));
+        // The one `key code` is inside pressMenuKey, which closeMenus (the Escape cleanup) goes through.
+        assert_eq!(code.matches("key code").count(), 1);
+        assert!(
+            handler(&code, "pressMenuKey(procName, theCode)", "pressMenuKey")
+                .contains("key code theCode")
+        );
+        let run = &code[code.find("on run argv").unwrap()..];
+        assert_eq!(run.matches("pressMenuKey(").count(), 0);
+        assert_eq!(run.matches("key code").count(), 0);
+        // The only presses are AXPress on one entry and AXCancel on the menu.
+        assert_eq!(code.matches("perform action").count(), 2);
+        assert!(handler(&code, "pressEntry(theMenu, i)", "pressEntry")
+            .contains("perform action \"AXPress\""));
+        assert!(handler(&code, "closeOpenMenu(procName)", "closeOpenMenu")
+            .contains("perform action \"AXCancel\""));
+        let close = handler(&code, "closeOpenMenu(procName)", "closeOpenMenu");
+        assert!(
+            close.find("AXCancel").unwrap() < close.find("my closeMenus(procName)").unwrap(),
+            "AXCancel first, Escape only after it"
+        );
+        // Entries are chosen by identifier or by title, never by counting (no `menu item N`, no number given to a press).
+        assert!(run.contains(
+            "my findEntry(theMenu, \"deleteMenuAction:\", \"\", 1, \"deleteMenuAction:\", true)"
+        ));
+        assert!(
+            run.contains("my findEntry(theMenu, \"\", \"Arrangement\", 1, \"Arrangement\", true)")
+        );
+        assert!(run.contains("my findEntry(subMenu, \"\", extra1, 1,"));
+        assert!(
+            !code.contains("menu item (")
+                && !code.contains("menu item k")
+                && !code.contains("menu item i")
+        );
+        let find = handler(&code, "findEntry(", "findEntry");
+        assert!(find.contains("(count of hits) is 0 then error"));
+        assert!(find.contains("(count of hits) is not 1 then error"));
+        assert!(find.contains("is disabled, so nothing was pressed"));
+        // Pressing comes after the entry was found and the time was checked, and says that the row may be gone.
+        let find_delete = run
+            .find("my findEntry(theMenu, \"deleteMenuAction:\"")
+            .unwrap();
+        let press_delete = run.find("my pressEntry(theMenu, entryAt)").unwrap();
+        assert!(find_delete < press_delete);
+        assert!(run.contains("set stepName to \"press Delete (the row may be gone)\""));
+        assert!(run.contains("set stepName to \"press the arrangement (it may be set)\""));
+        // The rows on screen are checked against the playlist's rows BEFORE the right click, and the row is told by its place and name.
+        let check = run
+            .find("my sameRows(sortedRows, uniqueNames, expected)")
+            .unwrap();
+        let right_click = run.find("rclick.swift").unwrap();
+        assert!(check < right_click);
+        assert!(run.contains("are not the playlist's rows in order"));
+        assert!(run.contains("so nothing was done."));
+        assert!(run.contains("(count of goodRows) is not 1"));
+        // A missing menu stops with nothing pressed; a menu that is still open is closed by AXCancel, never blindly.
+        assert!(run.contains("if not (my menuIsOpen(procName)) then error \"The row's right-click menu did not open, so nothing was pressed.\""));
+        let on_error = &run[run.rfind("\ton error msg").unwrap()..];
+        assert!(on_error.contains("if menuMayBeOpen then my closeOpenMenu(procName)"));
+        assert!(!on_error.contains("pressMenuKey") && !on_error.contains("key code"));
+        // The drag is the swift program's, from two numbers; a drop is on the line between two rows.
+        assert!(run.contains("return \"DRAG|\" & fromX"));
+        assert!(run.contains("FIT:"));
+        // The script stops itself before StagePilot's limit.
+        assert!(PLAYLIST_ROW.contains(&format!("property slowAfter : {PLAYLIST_ADD_SELF_STOP_S}")));
+        // Mouse programs only, with numbers read off the screen: click, rclick and scroll (drag.swift is run by StagePilot).
+        assert_eq!(PLAYLIST_ROW.matches("do shell script").count(), 3);
+        for program in ["rclick.swift", "click.swift", "scroll.swift"] {
+            assert!(PLAYLIST_ROW.contains(&format!("quoted form of (scriptDir & \"{program}\")")));
+        }
+        // 240 s is the script's own limit; one run reads the window twice (the playlist's row, then the panel) and looks for the menu once.
+        assert_eq!(run.matches("entire contents of").count(), 2);
+        assert_eq!(code.matches("my findMenu(").count(), 1);
+    }
+
+    /// AG-24, fact 6: Add to is chosen by title, only after the entry titled PLAYLIST, and a submenu with no readable title never has an
+    /// entry pressed; the arrow keys are the fallback that only the caller (with a clear screen) asks for.
+    #[test]
+    fn the_add_script_chooses_the_playlist_by_title_after_the_playlist_heading() {
+        let code = code_of(LOCAL_PLAYLIST_ADD);
+        let titles = handler(&code, "addToByTitle(theMenu, playlistName)", "addToByTitle");
+        let heading = titles.find("\"PLAYLIST\"").unwrap();
+        let pick = titles.find("headAt + 1").unwrap();
+        assert!(
+            heading < pick,
+            "the playlist is looked for after the heading"
+        );
+        assert!(titles.contains("if readable is 0 then return \"no titles\""));
+        assert!(
+            titles.find("if readable is 0").unwrap()
+                < titles.find("my pressEntry(subMenu, pickAt)").unwrap()
+        );
+        assert!(!titles.contains("pressMenuKey") && !titles.contains("key code"));
+        let run = &code[code.find("on run argv").unwrap()..];
+        assert!(run.contains("if useKeys then"));
+        assert!(run.contains("set pressed to my addToByTitle(my knownMenu, playlistName)"));
+        assert!(run.contains("error \"NO_TITLES:"));
+        // Every key of the add is in the useKeys branch; the titles' branch comes after it and has none.
+        let keys_branch = run.find("if useKeys then").unwrap();
+        let titles_branch = run.find("my addToByTitle(").unwrap();
+        for key in ["pressMenuKey(procName, 125)", "pressMenuKey(procName, 36)"] {
+            assert!(run.find(key).unwrap() > keys_branch && run.find(key).unwrap() < titles_branch);
+        }
+        assert!(LOCAL_PLAYLIST_ADD.contains("(item 10 of argv) is \"titles\""));
+        assert!(LOCAL_PLAYLIST_ADD.contains("The way to choose Add to is titles or keys."));
+    }
+
+    #[test]
+    fn the_add_arguments_say_how_add_to_is_chosen() {
+        let add = ScreenAdd {
+            library: "Playback".into(),
+            item: "Song (1)".into(),
+            playlist: "Sunday".into(),
+            playlist_index: 2,
+            playlists: 5,
+            libraries: 3,
+            after: Some("Song".into()),
+        };
+        let folder = "/x/";
+        // Without a way: exactly the old eight arguments (and `move` for a move).
+        assert_eq!(
+            playlist_add_args_way(&add, folder, false, AddWay::Legacy).len(),
+            8
+        );
+        assert_eq!(
+            playlist_add_args_way(&add, folder, true, AddWay::Legacy).len(),
+            9
+        );
+        let by_title = playlist_add_args_way(&add, folder, false, AddWay::Titles);
+        assert_eq!(by_title.len(), 10);
+        assert_eq!(
+            (by_title[8].as_str(), by_title[9].as_str()),
+            ("add", "titles")
+        );
+        let keys = playlist_add_args_way(&add, folder, false, AddWay::Keys);
+        assert_eq!(keys[9], "keys");
+        let moving = playlist_add_args_way(&add, folder, true, AddWay::Titles);
+        assert_eq!((moving[8].as_str(), moving[9].as_str()), ("move", "titles"));
+        assert!(is_no_titles(
+            "NO_TITLES: the Add to list has no readable titles"
+        ));
+        assert!(!is_no_titles("The playlist is not in the Add to list."));
+    }
+
+    #[test]
+    fn the_row_arguments_and_answers_are_read_by_their_first_word() {
+        let row = ScreenRow {
+            playlist: "Sunday".into(),
+            position: 2,
+            name: "Who Else".into(),
+            rows: vec!["A".into(), "B".into(), "Who Else".into()],
+        };
+        let remove = row_args("remove", &row, "", "", "", "");
+        assert_eq!(remove[0], "remove");
+        assert_eq!(remove[2], "2");
+        assert_eq!(remove[3], "Who Else");
+        assert_eq!(remove[4], "A\nB\nWho Else");
+        assert_eq!(remove.len(), 9);
+        let arrange = row_args("arrange", &row, "Full", "", "", "");
+        assert_eq!(arrange[6], "Full");
+        let moving = move_args(&ScreenMove {
+            row: row.clone(),
+            target: 0,
+            target_name: "A".into(),
+            side: RowSide::Before,
+        });
+        assert_eq!(
+            [&moving[0], &moving[6], &moving[7], &moving[8]],
+            ["move", "0", "A", "before"]
+        );
+        assert_eq!(parse_row_answer("OK"), Ok(RowAnswer::Done));
+        assert_eq!(
+            parse_row_answer("DRAG|130|841|130|781"),
+            Ok(RowAnswer::Drag(Drag {
+                from: (130, 841),
+                to: (130, 781)
+            }))
+        );
+        assert_eq!(
+            parse_row_answer("ERR|check the rows on screen|The rows of the playlist on screen are not the playlist's rows in order, so nothing was done."),
+            Err(LinkError::Screen {
+                step: "check the rows on screen".into(),
+                message: "The rows of the playlist on screen are not the playlist's rows in order, so nothing was done.".into()
+            })
+        );
+        let fit = parse_row_answer(
+            "ERR|work out the drag|FIT: the row and the row it goes next to do not fit.",
+        )
+        .unwrap_err();
+        assert!(is_fit_error(&fit));
+        assert!(matches!(
+            parse_row_answer("ERR|slow|pressing the delete entry (the row may be gone)"),
+            Err(LinkError::Screen { step, .. }) if step == "slow"
+        ));
+        for bad in ["", "ADDED", "DRAG|1|2|3", "DONE", "OK|x"] {
+            assert!(parse_row_answer(bad).is_err(), "{bad:?}");
+        }
+        // The request is checked before it is sent: a name that is not at its place is refused.
+        assert!(row.check().is_ok());
+        let mut wrong = row.clone();
+        wrong.name = "B".into();
+        assert!(wrong.check().is_err());
+        let mut far = row.clone();
+        far.position = 9;
+        assert!(far.check().is_err());
+        let mut broken = row;
+        broken.rows[0] = "A\nB".into();
+        assert!(broken.check().is_err());
+    }
+
+    /// AG-24 item 2: the idle time and the pointer are read from the system, the way the lock is.
+    #[test]
+    fn the_idle_time_and_the_pointer_are_read_from_what_the_system_prints() {
+        let io =
+            "    | |   \"HIDIdleTime\" = 61000000000\n    | |   \"HIDIdleTime\" = 1500000000\n";
+        // The person may use more than one input device: the most recent input counts.
+        assert_eq!(idle_seconds_of(io), Some(1));
+        assert_eq!(idle_seconds_of("\"HIDIdleTime\" = 125000000000"), Some(125));
+        assert_eq!(idle_seconds_of(""), None);
+        assert_eq!(idle_seconds_of("\"HIDIdleTime\" = nothing"), None);
+        assert_eq!(parse_pointer("pointer 130 841"), Some((130, 841)));
+        assert_eq!(parse_pointer("pointer 1.6 -1"), Some((2, -1)));
+        assert_eq!(parse_pointer("pointer 1"), None);
+        assert_eq!(parse_pointer("pointer a b"), None);
+        assert_eq!(parse_pointer(""), None);
+        // The program only reads the position.
+        let swift = code_of_swift(POINTER_SWIFT);
+        assert!(swift.contains("CGEvent(source: nil)?.location"));
+        for banned in ["post(", "leftMouse", "rightMouse", "keyboardEventSource"] {
+            assert!(!swift.contains(banned), "{banned}");
+        }
     }
 
     #[tokio::test]

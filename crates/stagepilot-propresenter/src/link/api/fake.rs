@@ -7,6 +7,11 @@
 //! * a playlist write replaces the whole list; a song item must carry the library entry's id twice and its display name
 //!   without the suffix, else the WHOLE write is refused with 404 and nothing changes;
 //! * the `arrangement_name` that is sent is ignored: a song reads back with the arrangement its file has selected.
+//! * [`FakeApi::keep_chosen_arrangements`] switches on what ProPresenter 19.0.1 really does (measured 2026-12-25): an arrangement a person
+//!   chose for a playlist entry (`Full`) is kept in the playlist, and `PUT /v1/playlist/{id}` RESETS every entry to the arrangement its
+//!   `.pro` FILE has selected (a Songs file with none: blank, "Master"). [`FakeApi::refuse_put_for`] makes the PUT answer 404 for ONE
+//!   file the GET still accepts (a copy ProPresenter has not registered); [`FakeApi::wire_screen`] lets the fake host's screen steps
+//!   (move, remove, arrangement, Add to) change this playlist the way the real screen does, keeping arrangements and item ids.
 //!
 //! * following Playback: `GET /v1/playlist/{id}/{index}/trigger` makes the item's presentation the active one and shows its first
 //!   slide; `GET /v1/presentation/active/{n}/trigger` shows slide `n`, counted in the arrangement the FILE has selected (a
@@ -20,7 +25,8 @@ use super::{
     ActivePlaylist, ApiError, FocusedItem, Layers, LibraryEntry, LibraryRef, PlaylistRef,
     ProPresenterApi, SlidePosition,
 };
-use crate::link::fake::FakeHost;
+use crate::link::fake::{FakeHost, RowStep};
+use crate::link::{LinkError, RowSide, ScreenAdd};
 use crate::pro_file::Song;
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -107,6 +113,10 @@ struct State {
     unopened_files: BTreeSet<(String, String)>,
     /// A playlist that holds a file ProPresenter answers 403 for is refused as a whole (404), as the rig showed (BUILD-22C).
     refuse_unauthorised: bool,
+    /// ProPresenter 19.0.1: the arrangement chosen for a playlist entry is kept, and a playlist write resets it to the file's.
+    keep_arrangements: bool,
+    /// Files whose presence in a playlist write makes the whole write answer 404 although `GET /v1/presentation/{uuid}` is fine.
+    put_refused: BTreeSet<(String, String)>,
     /// Files ProPresenter answers 403 for (MultiTracks has not authorised them), as (library, file).
     forbidden: BTreeMap<(String, String), u32>,
     /// The next triggers that answer 403 (MultiTracks has not authorised the song yet).
@@ -174,6 +184,8 @@ impl FakeApi {
                 opened: BTreeSet::new(),
                 unopened_files: BTreeSet::new(),
                 refuse_unauthorised: false,
+                keep_arrangements: false,
+                put_refused: BTreeSet::new(),
             }),
         }
     }
@@ -424,6 +436,19 @@ impl FakeApi {
             .insert((library.to_string(), format!("{stem}.pro")));
     }
 
+    /// ProPresenter 19.0.1's real arrangement rules (see the module docs): what a person chose stays, a playlist write resets it.
+    pub fn keep_chosen_arrangements(&self, on: bool) {
+        self.lock().keep_arrangements = on;
+    }
+
+    /// A playlist write that holds this file (`Alpha (1)`, without `.pro`) answers 404 and writes nothing, although the GET of the
+    /// presentation answers fine (the rig: most Playback copies, also after a person opens them).
+    pub fn refuse_put_for(&self, library: &str, stem: &str) {
+        self.lock()
+            .put_refused
+            .insert((library.to_string(), format!("{stem}.pro")));
+    }
+
     /// A playlist that holds a file this API answers 403 for is refused as a whole (404).
     pub fn set_refuse_unauthorised(&self, on: bool) {
         self.lock().refuse_unauthorised = on;
@@ -527,6 +552,155 @@ impl FakeApi {
             item["id"]["index"] = json!(index);
         }
         true
+    }
+
+    // ---- ProPresenter's own screen acting on a playlist (what the fake host's screen steps do) ---------------------------
+
+    /// Makes the fake host's screen steps change THIS API's playlists the way ProPresenter's screen does: a move, a remove and a chosen
+    /// arrangement keep every other entry as it is (arrangement and item id too), and an Add to puts the file at the END of the playlist
+    /// with the arrangement its file has selected. Like the real script, a step does nothing (and says so) unless the playlist's rows in
+    /// order are exactly the names the step was given, and it works for every file, also those a playlist write is refused for.
+    pub fn wire_screen(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        let rows = weak.clone();
+        self.host.on_row_step(move |step| match rows.upgrade() {
+            Some(api) => api.screen_row_step(step),
+            None => Err(LinkError::NoAnswer),
+        });
+        let adds = weak;
+        self.host
+            .on_screen_add(move |request| match adds.upgrade() {
+                Some(api) => api.screen_add_to(request),
+                None => Err(LinkError::NoAnswer),
+            });
+    }
+
+    fn screen_rows_error() -> LinkError {
+        LinkError::Screen {
+            step: "check the rows on screen".into(),
+            message: "The rows of the playlist on screen are not the playlist's rows in order, so nothing was done.".into(),
+        }
+    }
+
+    fn screen_row_step(&self, step: &RowStep) -> Result<Option<String>, LinkError> {
+        let mut s = self.lock();
+        let (row, _) = match step {
+            RowStep::Move(m) => (&m.row, ()),
+            RowStep::Remove(r) | RowStep::Arrange(r, _) => (r, ()),
+        };
+        let Some(at) = s.playlists.iter().position(|p| p.name == row.playlist) else {
+            return Err(LinkError::Screen {
+                step: "find the playlist".into(),
+                message: "The playlist is not on screen.".into(),
+            });
+        };
+        let names: Vec<String> = s.playlists[at]
+            .items
+            .iter()
+            .map(|i| i["id"]["name"].as_str().unwrap_or_default().to_string())
+            .collect();
+        if names != row.rows {
+            return Err(Self::screen_rows_error());
+        }
+        let from = row.position as usize;
+        match step {
+            RowStep::Move(m) => {
+                let target = m.target as usize;
+                let items = &mut s.playlists[at].items;
+                let moved = items.remove(from);
+                // The target's place after the row was lifted out.
+                let target_now = if target > from { target - 1 } else { target };
+                let to = match m.side {
+                    RowSide::Before => target_now,
+                    RowSide::After => target_now + 1,
+                };
+                items.insert(to, moved);
+            }
+            RowStep::Remove(_) => {
+                s.playlists[at].items.remove(from);
+            }
+            RowStep::Arrange(_, arrangement) => {
+                let uuid = s.playlists[at].items[from]["id"]["uuid"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                let Some((library, file)) = self.song_by_uuid(&s, &uuid) else {
+                    return Err(LinkError::Screen {
+                        step: "choose the arrangement".into(),
+                        message: "The row has no Arrangement list.".into(),
+                    });
+                };
+                let known: Vec<String> = self
+                    .host
+                    .files_of(&library)
+                    .into_iter()
+                    .find(|(f, _)| *f == file)
+                    .and_then(|(_, bytes)| Song::read(&bytes).ok())
+                    .map(|song| song.arrangements.iter().map(|a| a.name.clone()).collect())
+                    .unwrap_or_default();
+                // `Master` is always there and reads back as a blank arrangement name.
+                let chosen = if arrangement == "Master" {
+                    String::new()
+                } else if known.contains(arrangement) {
+                    arrangement.clone()
+                } else {
+                    return Err(LinkError::Screen {
+                        step: "choose the arrangement".into(),
+                        message: format!(
+                            "The menu has no entry \"{arrangement}\" in the Arrangement list, so nothing was pressed."
+                        ),
+                    });
+                };
+                s.playlists[at].items[from]["presentation_info"]["arrangement_name"] =
+                    json!(chosen);
+            }
+        }
+        for (index, item) in s.playlists[at].items.iter_mut().enumerate() {
+            item["id"]["index"] = json!(index);
+        }
+        Ok(None)
+    }
+
+    /// Add to > the playlist, then (when the request names an item to go after) the drag that puts the row right after it.
+    fn screen_add_to(&self, request: &ScreenAdd) -> Result<(), LinkError> {
+        let mut s = self.lock();
+        let file = format!("{}.pro", request.item);
+        let Some(at) = s.playlists.iter().position(|p| p.name == request.playlist) else {
+            return Err(LinkError::Screen {
+                step: "choose the playlist".into(),
+                message: "The playlist is not in the Add to list.".into(),
+            });
+        };
+        if !self
+            .host
+            .files_of(&request.library)
+            .iter()
+            .any(|(f, _)| *f == file)
+        {
+            return Err(LinkError::Screen {
+                step: "find the song's row".into(),
+                message: "The song's row is not in the list on screen.".into(),
+            });
+        }
+        let arrangement = self.arrangement_of(&request.library, &file);
+        let uuid = entry_uuid(&request.library, &file);
+        s.opened.insert((request.library.clone(), file));
+        let mut item = Self::presentation_item(&uuid, &request.item, &arrangement, 0.0);
+        let items = &mut s.playlists[at].items;
+        item["id"]["index"] = json!(items.len());
+        items.push(item);
+        if let Some(after) = &request.after {
+            let name = |i: &Value| i["id"]["name"].as_str().unwrap_or_default().to_string();
+            let last = items.len() - 1;
+            if let Some(place) = items[..last].iter().rposition(|i| name(i) == *after) {
+                let moved = items.remove(last);
+                items.insert(place + 1, moved);
+            }
+        }
+        for (index, item) in items.iter_mut().enumerate() {
+            item["id"]["index"] = json!(index);
+        }
+        Ok(())
     }
 
     fn is_unopened(&self, s: &State, library: &str, file: &str) -> bool {
@@ -701,6 +875,10 @@ impl ProPresenterApi for FakeApi {
                 continue;
             }
             let uuid = item["id"]["uuid"].as_str().unwrap_or_default().to_string();
+            if s.keep_arrangements {
+                // The arrangement a person chose is kept in the playlist, as ProPresenter 19.0.1 keeps it.
+                continue;
+            }
             if let Some((library, file)) = self.song_by_uuid(&s, &uuid) {
                 // The arrangement is the one the file itself has selected, whatever was sent.
                 item["presentation_info"] = json!({
@@ -755,15 +933,34 @@ impl ProPresenterApi for FakeApi {
             {
                 return Err(ApiError::NotFound);
             }
-            let _ = library;
+            if s.put_refused.contains(&(library.clone(), file.clone())) {
+                return Err(ApiError::NotFound);
+            }
         }
         s.puts.push(items.to_vec());
+        let keep = s.keep_arrangements;
         let stored: Vec<Value> = items
             .iter()
             .enumerate()
             .map(|(index, item)| {
                 let mut item = item.clone();
                 item["id"]["index"] = json!(index);
+                if keep
+                    && item
+                        .get("type")
+                        .and_then(Value::as_str)
+                        .unwrap_or("presentation")
+                        == "presentation"
+                {
+                    // ProPresenter 19.0.1 ignores the arrangement that is sent: the entry gets the one its file has selected.
+                    let uuid = item["id"]["uuid"].as_str().unwrap_or_default().to_string();
+                    if let Some((library, file)) = self.song_by_uuid(&s, &uuid) {
+                        item["presentation_info"] = json!({
+                            "presentation_uuid": uuid,
+                            "arrangement_name": self.arrangement_of(&library, &file)
+                        });
+                    }
+                }
                 item
             })
             .collect();

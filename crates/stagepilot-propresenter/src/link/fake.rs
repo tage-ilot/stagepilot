@@ -9,7 +9,8 @@ use super::paths::{
 use super::protobuf::multitracks_id;
 use super::{
     HostInfo, ImportRequest, IndexEntry, LibraryFile, LinkError, ProPresenterHost, ScreenAdd,
-    ScreenSelect, SelectOutcome, MAX_FILE_BYTES, PLAYBACK_LIBRARY, SONGS_LIBRARY,
+    ScreenMove, ScreenRow, ScreenSelect, SelectOutcome, MAX_FILE_BYTES, PLAYBACK_LIBRARY,
+    SONGS_LIBRARY,
 };
 use async_trait::async_trait;
 use sha2::{Digest, Sha256};
@@ -17,8 +18,31 @@ use std::collections::BTreeMap;
 use std::io::Cursor;
 use std::sync::Mutex;
 
+/// One playlist row step on screen as the fake was asked for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RowStep {
+    Move(ScreenMove),
+    Remove(ScreenRow),
+    Arrange(ScreenRow, String),
+}
+
+type RowEffect =
+    std::sync::Arc<dyn Fn(&RowStep) -> Result<Option<String>, LinkError> + Send + Sync>;
+
 #[derive(Default)]
 struct State {
+    /// Every playlist row step as asked, what every one answers (`None`: it works) and what it does in the world of the test.
+    row_steps: Vec<RowStep>,
+    row_error: Option<LinkError>,
+    row_effect: Option<RowEffect>,
+    /// The seconds the person at the computer has been idle (`None`: cannot be told) and where the pointer is, one answer per ask
+    /// (the last one stays).
+    idle: Option<u64>,
+    pointers: std::collections::VecDeque<Option<(i64, i64)>>,
+    /// Every add by title: the request and whether keys were allowed. When the Add to list has no readable titles
+    /// (`no_titles`), only an add with keys allowed works.
+    title_adds: Vec<(ScreenAdd, bool)>,
+    no_titles: bool,
     libraries: BTreeMap<String, BTreeMap<String, Vec<u8>>>,
     calls: Vec<String>,
     fail_next: Option<LinkError>,
@@ -82,6 +106,7 @@ impl FakeHost {
     pub fn new() -> Self {
         let mut state = State {
             can_import: true,
+            idle: Some(3600),
             import_bytes: b"imported".to_vec(),
             select_tries: true,
             select_detail: None,
@@ -145,6 +170,44 @@ impl FakeHost {
     /// The operating system the host says it has in `info` (`Windows`: no screen step of any kind is tried).
     pub fn set_os(&self, os: &str) {
         self.lock().os = Some(os.to_string());
+    }
+
+    /// The seconds since the person last used the keyboard or the mouse (`None`: cannot be told). The default is an hour.
+    pub fn set_idle(&self, idle: Option<u64>) {
+        self.lock().idle = idle;
+    }
+
+    /// The pointer answers, one per ask; the last one stays (`None`: cannot be told).
+    pub fn set_pointer(&self, answers: Vec<Option<(i64, i64)>>) {
+        self.lock().pointers = answers.into();
+    }
+
+    /// The Add to list has no readable titles: only an add that may use the arrow keys works.
+    pub fn set_add_to_without_titles(&self, none: bool) {
+        self.lock().no_titles = none;
+    }
+
+    /// Every add by title, as asked, with whether the arrow keys were allowed for it.
+    pub fn title_adds(&self) -> Vec<(ScreenAdd, bool)> {
+        self.lock().title_adds.clone()
+    }
+
+    /// The playlist row steps (move, remove, arrangement) as asked.
+    pub fn row_steps(&self) -> Vec<RowStep> {
+        self.lock().row_steps.clone()
+    }
+
+    /// Every row step fails with this (`None` clears it).
+    pub fn fail_row_steps(&self, error: Option<LinkError>) {
+        self.lock().row_error = error;
+    }
+
+    /// What every row step does to the test's world (the fake API's playlist), and what it answers.
+    pub fn on_row_step(
+        &self,
+        effect: impl Fn(&RowStep) -> Result<Option<String>, LinkError> + Send + Sync + 'static,
+    ) {
+        self.lock().row_effect = Some(std::sync::Arc::new(effect));
     }
 
     /// What `screen_locked` answers (`None`: the host cannot tell).
@@ -280,6 +343,32 @@ impl FakeHost {
             .get(library)
             .map(|l| l.iter().map(|(n, b)| (n.clone(), b.clone())).collect())
             .unwrap_or_default()
+    }
+
+    /// One playlist row step: logged, checked like the real host checks it, answered by the error that was set or by the effect.
+    fn row_step(
+        &self,
+        call: String,
+        checked: Result<(), LinkError>,
+        step: RowStep,
+    ) -> Result<Option<String>, LinkError> {
+        let mut s = self.begin(call)?;
+        checked?;
+        if let Some(error) = s.row_error.clone() {
+            return Err(error);
+        }
+        if !s.can_import {
+            return Err(LinkError::CannotImport(s.blocker.clone().unwrap_or_else(
+                || "StagePilot may not control ProPresenter on screen.".into(),
+            )));
+        }
+        s.row_steps.push(step.clone());
+        let effect = s.row_effect.clone();
+        drop(s);
+        match effect {
+            Some(effect) => effect(&step),
+            None => Ok(None),
+        }
     }
 
     fn begin(&self, call: String) -> Result<std::sync::MutexGuard<'_, State>, LinkError> {
@@ -527,6 +616,81 @@ impl ProPresenterHost for FakeHost {
 
     async fn screen_locked(&self) -> Option<bool> {
         self.lock().locked
+    }
+
+    async fn playlist_add_by_screen_titles(
+        &self,
+        request: &ScreenAdd,
+        keys_allowed: bool,
+    ) -> Result<Option<String>, LinkError> {
+        {
+            let mut s = self.begin(format!(
+                "playlist_add_by_screen_titles({},{},{},{keys_allowed})",
+                request.library, request.item, request.playlist
+            ))?;
+            s.title_adds.push((request.clone(), keys_allowed));
+            if s.no_titles && !keys_allowed {
+                return Err(LinkError::CannotImport(
+                    super::screen::NO_TITLES_NEEDS_KEYS.into(),
+                ));
+            }
+        }
+        self.playlist_add_by_screen(request).await
+    }
+
+    async fn playlist_row_move_by_screen(
+        &self,
+        request: &ScreenMove,
+    ) -> Result<Option<String>, LinkError> {
+        self.row_step(
+            format!(
+                "playlist_row_move_by_screen({},{},{})",
+                request.row.playlist, request.row.position, request.target
+            ),
+            request.check(),
+            RowStep::Move(request.clone()),
+        )
+    }
+
+    async fn playlist_row_remove_by_screen(&self, request: &ScreenRow) -> Result<(), LinkError> {
+        self.row_step(
+            format!(
+                "playlist_row_remove_by_screen({},{})",
+                request.playlist, request.position
+            ),
+            request.check(),
+            RowStep::Remove(request.clone()),
+        )
+        .map(|_| ())
+    }
+
+    async fn playlist_row_arrangement_by_screen(
+        &self,
+        request: &ScreenRow,
+        arrangement: &str,
+    ) -> Result<(), LinkError> {
+        self.row_step(
+            format!(
+                "playlist_row_arrangement_by_screen({},{},{arrangement})",
+                request.playlist, request.position
+            ),
+            request.check(),
+            RowStep::Arrange(request.clone(), arrangement.to_string()),
+        )
+        .map(|_| ())
+    }
+
+    async fn input_idle_seconds(&self) -> Option<u64> {
+        self.lock().idle
+    }
+
+    async fn pointer_position(&self) -> Option<(i64, i64)> {
+        let mut s = self.lock();
+        if s.pointers.len() > 1 {
+            s.pointers.pop_front().flatten()
+        } else {
+            s.pointers.front().copied().flatten()
+        }
     }
 
     async fn select_item_by_screen(&self, request: &ScreenSelect) -> Result<(), LinkError> {
