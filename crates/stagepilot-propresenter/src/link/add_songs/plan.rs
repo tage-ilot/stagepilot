@@ -833,6 +833,16 @@ impl AddSongs {
             if let Some((song, bytes)) = self.song_with_bytes(&entry.library, &entry.file).await {
                 let (mapping, from_cues) =
                     resolve_for(&song, &wanted.copy_sections(), wanted.copy_cues());
+                // AG-24 item 3b rule 3: a group of a similar name stands in for a missing one only when the file IS the right song (it
+                // has Playback's MultiTracks number, or a person picked it). A custom arrangement's group names stay exact.
+                let right = wanted.content_id.is_some()
+                    && entry.multitracks_id == wanted.content_id
+                    || pick.is_some_and(|p| *p == file_label(&entry.library, &entry.file));
+                let mapping = if right && wanted.custom.is_none() {
+                    mapping
+                } else {
+                    crate::pro_file::without_similar(mapping)
+                };
                 let full = song.arrangements.iter().any(|a| a.name == "Full");
                 read.push(Candidate {
                     groups: group_names(&song),
@@ -859,7 +869,14 @@ impl AddSongs {
             &read[0]
         } else {
             let labels: Vec<String> = read.iter().map(label).collect();
-            let good: Vec<&Candidate> = read.iter().filter(|c| c.full && mapped(c)).collect();
+            let mut good: Vec<&Candidate> = read.iter().filter(|c| c.full && mapped(c)).collect();
+            // Files where every name matches exactly are preferred over files that need a similar group.
+            if good
+                .iter()
+                .any(|c| !c.mapping.iter().any(Mapped::is_similar))
+            {
+                good.retain(|c| !c.mapping.iter().any(Mapped::is_similar));
+            }
             if let Some(i) = picked_index(pick, &labels) {
                 // The person's pick is used as it is: a file that cannot make the arrangement says why below.
                 settled = Some(ChosenBy::Pick);
@@ -1130,6 +1147,7 @@ pub(crate) fn how_word(how: How) -> &'static str {
         How::Identical => "identical",
         How::Guessed => "guessed",
         How::AddedCountOff => "added",
+        How::Similar => "similar",
         How::Missing => "missing",
     }
 }
@@ -1160,6 +1178,7 @@ fn confidence_line(m: &Mapped) -> Option<String> {
             "\"{}\": the song has no blank Count Off group, so the copy gets one (one blank slide) at its start.",
             m.section
         )),
+        How::Similar => m.similar_words(),
         How::Missing => Some(format!("\"{}\": no group has that name.", m.section)),
     }
 }

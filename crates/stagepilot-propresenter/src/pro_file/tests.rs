@@ -1128,3 +1128,175 @@ fn count_off_in_the_middle_of_the_list_is_not_made_up() {
         Err(ProError::Unmapped(_))
     ));
 }
+
+// ---- AG-24 item 3b rule 3: a similar group stands in for a section no group is named after ----------------------------------
+
+fn similar_song() -> Song {
+    // 0 blank, 1 Intro (no words), 2 Verse 1, 3 Verse 1b, 4 Chorus, 5 Chorus 2, 6 Pre-Chorus, 7 Refrain 3, 8 Verse 5, 9 Tag
+    let source = SyntheticSong::new("Similar Song")
+        .id(4242)
+        .group("", &["count"])
+        .group_with_blanks("Intro", &[None])
+        .group("Verse 1", &["v1"])
+        .group("Verse 1b", &["v1b"])
+        .group("Chorus", &["c"])
+        .group("Chorus 2", &["c2"])
+        .group("Pre-Chorus", &["pc"])
+        .group("Refrain 3", &["r3"])
+        .group("Verse 5", &["v5"])
+        .group("Tag", &["tag"])
+        .arrangement("Full", &[0, 1, 2, 4])
+        .selected(0)
+        .build();
+    Song::read(&source).unwrap()
+}
+
+fn similar(section: &str) -> (How, String) {
+    let song = similar_song();
+    let m = resolve(&song, &s(&[section])).remove(0);
+    (m.how, m.group_name.unwrap_or_default())
+}
+
+#[test]
+fn rule_a_same_word_and_number_with_another_suffix() {
+    assert_eq!(similar("Verse 1a"), (How::Similar, "Verse 1".into()));
+    assert_eq!(similar("Verse 1c"), (How::Similar, "Verse 1".into()));
+}
+
+#[test]
+fn rule_b_takes_the_group_without_a_number_before_the_nearest_number() {
+    // `Chorus 3`: the file has `Chorus` (b) and `Chorus 2` (c): b is first.
+    assert_eq!(similar("Chorus 3"), (How::Similar, "Chorus".into()));
+}
+
+#[test]
+fn rule_b_the_reverse_takes_the_lowest_number() {
+    let song = Song::read(
+        &SyntheticSong::new("B")
+            .group("", &["x"])
+            .group("Bridge 2", &["b2"])
+            .group("Bridge 1", &["b1"])
+            .arrangement("Full", &[0])
+            .selected(0)
+            .build(),
+    )
+    .unwrap();
+    let m = resolve(&song, &s(&["Bridge"])).remove(0);
+    assert_eq!(
+        (m.how, m.group_name.as_deref()),
+        (How::Similar, Some("Bridge 1"))
+    );
+}
+
+#[test]
+fn rule_c_takes_the_nearest_lower_number_else_the_nearest_higher() {
+    let song = Song::read(
+        &SyntheticSong::new("C")
+            .group("", &["x"])
+            .group("Verse 1", &["v1"])
+            .group("Verse 2", &["v2"])
+            .group("Verse 5", &["v5"])
+            .arrangement("Full", &[0])
+            .selected(0)
+            .build(),
+    )
+    .unwrap();
+    let pick = |name: &str| {
+        let m = resolve(&song, &s(&[name])).remove(0);
+        (m.how, m.group_name.unwrap_or_default())
+    };
+    assert_eq!(pick("Verse 4"), (How::Similar, "Verse 2".into()));
+    assert_eq!(pick("Verse 3"), (How::Similar, "Verse 2".into()));
+    assert_eq!(pick("Verse 9"), (How::Similar, "Verse 5".into()));
+    // nothing lower: the nearest higher
+    let song = Song::read(
+        &SyntheticSong::new("C2")
+            .group("", &["x"])
+            .group("Verse 3", &["v3"])
+            .group("Verse 6", &["v6"])
+            .arrangement("Full", &[0])
+            .selected(0)
+            .build(),
+    )
+    .unwrap();
+    let m = resolve(&song, &s(&["Verse 1"])).remove(0);
+    assert_eq!(m.group_name.as_deref(), Some("Verse 3"));
+}
+
+#[test]
+fn rule_d_names_that_mean_the_same_and_a_wordless_section_never_takes_lyrics() {
+    // Lift -> Pre-Chorus; Chorus-less: Refrain 3 for a Chorus when the file has no Chorus
+    assert_eq!(similar("Lift"), (How::Similar, "Pre-Chorus".into()));
+    assert_eq!(similar("Ending"), (How::Similar, "Tag".into()));
+    let song = Song::read(
+        &SyntheticSong::new("D")
+            .group("", &["x"])
+            .group("Refrain 3", &["r3"])
+            .group("Interlude", &["has words"])
+            .arrangement("Full", &[0])
+            .selected(0)
+            .build(),
+    )
+    .unwrap();
+    let chorus = resolve(&song, &s(&["Chorus 3"])).remove(0);
+    assert_eq!(
+        (chorus.how, chorus.group_name.as_deref()),
+        (How::Similar, Some("Refrain 3"))
+    );
+    // a wordless section never takes a group with lyrics
+    let solo = resolve(&song, &s(&["Solo"])).remove(0);
+    assert_eq!(solo.how, How::Missing);
+    // but it takes a wordless one
+    let song = Song::read(
+        &SyntheticSong::new("D2")
+            .group("", &["x"])
+            .group_with_blanks("Turnaround", &[None])
+            .arrangement("Full", &[0])
+            .selected(0)
+            .build(),
+    )
+    .unwrap();
+    assert_eq!(resolve(&song, &s(&["Solo"])).remove(0).how, How::Similar);
+}
+
+#[test]
+fn nothing_similar_stays_missing_and_exact_names_do_not_change() {
+    assert_eq!(similar("Bridge"), (How::Missing, String::new()));
+    assert_eq!(similar("Verse 1").0, How::Full);
+    assert_eq!(similar("Chorus").0, How::Full);
+}
+
+#[test]
+fn a_reused_group_is_worded_with_check_the_words_for_a_verse_and_the_copy_is_the_same_copy_next_time(
+) {
+    let song = similar_song();
+    let m = resolve(&song, &s(&["Verse 3"])).remove(0);
+    assert_eq!(m.how, How::Similar);
+    assert_eq!(
+        m.similar_words().unwrap(),
+        "Verse 3 is not in this song's file: Verse 1 is used instead. Check the words."
+    );
+    let chorus = resolve(&song, &s(&["Chorus 4"])).remove(0);
+    assert!(!chorus.similar_words().unwrap().contains("Check the words"));
+    // a copy built with a reused group is recognised as the same copy by already_plays
+    let sections = s(&["Count Off", "Intro", "Verse 3", "Chorus"]);
+    let bytes = SyntheticSong::new("Similar Song")
+        .id(4242)
+        .group("", &["count"])
+        .group_with_blanks("Intro", &[None])
+        .group("Verse 1", &["v1"])
+        .group("Chorus", &["c"])
+        .arrangement("Full", &[0, 1, 2, 3])
+        .selected(0)
+        .build();
+    let request = CopyRequest {
+        sections: &sections,
+        key: None,
+        arrangement_name: "Playback",
+        now: 1,
+        metadata: None,
+    };
+    let copy = build_copy(&bytes, &request, &mut ids()).unwrap();
+    let made = Song::read(&copy.bytes).unwrap();
+    assert!(made.already_plays(&sections, None));
+}
