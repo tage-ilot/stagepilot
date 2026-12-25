@@ -1642,17 +1642,28 @@ async fn check_agent_plan(rt: &Rt, plan: &Plan) -> Result<(), Json> {
     if song_is_playing(rt) {
         return Err(coded(409, "song_playing", PLAYING_WORDS));
     }
-    // An AI proposal does not operate on an active screen. Keep the existing per-screen
-    // write guards in the add engine too: layers can change while the job runs.
+    // AG-24: an AI proposal may run while something is live (a background video, a slide that stays) when the plan needs no key: the
+    // screen steps that add a copy ProPresenter's API refuses are made by title (no key) under the live guard, which needs nobody
+    // using the computer for 60 seconds and refuses on its own when that is not so. Only a song that has to be imported through
+    // ProPresenter's Search (it types a number there) needs a clear screen, and the refusal names those songs.
     let api = rt.propresenter_add_songs.api_for(rt);
+    let typed: Vec<String> = plan
+        .songs
+        .iter()
+        .filter(|s| s.action == SongAction::ImportThenCopy && !s.already_in_playlist)
+        .map(|s| format!("\"{}\"", clean_text(&s.title, 80, false)))
+        .collect();
     match api.layers().await {
-        Ok(layers) if !layers.on_screen().is_empty() => {
+        Ok(layers) if !layers.on_screen().is_empty() && !typed.is_empty() => {
             return Err(coded(
                 409,
                 "live_on_screen",
                 &format!(
-                    "ProPresenter is showing {}. Wait until the screen is clear.",
-                    layers.on_screen().join(", ")
+                    "ProPresenter is showing {}. {} must be imported through ProPresenter's Search, which types on the screen, so the screen must be clear for {}. Wait until the screen is clear, or leave {} out of this request.",
+                    layers.on_screen().join(", "),
+                    typed.join(", "),
+                    if typed.len() == 1 { "it" } else { "them" },
+                    if typed.len() == 1 { "it" } else { "them" },
                 ),
             ))
         }
@@ -1667,6 +1678,43 @@ async fn check_agent_plan(rt: &Rt, plan: &Plan) -> Result<(), Json> {
     }
     if let Some(problem) = plan.preflight.as_ref().and_then(|p| p.first_problem()) {
         return Err(coded(409, "screen_not_ready", &problem.text));
+    }
+    // AG-24: ProPresenter's playlist write resets the arrangement a person chose for the entries already in the playlist (unless their
+    // files select the same one). StagePilot sets them again on ProPresenter's screen after the write; an AI request whose arrangements
+    // could not be set again is refused HERE, before anything is written, and says which entries and why the screen cannot be used.
+    if plan.to_add > 0 {
+        if let (Some((_, host)), Ok(value)) = (
+            rt.propresenter_link.connect().await,
+            playlist_value(rt, &plan.playlist.id).await,
+        ) {
+            let items = value["items"].as_array().cloned().unwrap_or_default();
+            if let Ok(names) = stagepilot_propresenter::link::playlist_steps::unproven_entries(
+                &*host, &*api, &items,
+            )
+            .await
+            {
+                if !names.is_empty() {
+                    let usable = match host.row_steps_available().await {
+                        Err(why) => Err(why),
+                        Ok(()) => stagepilot_propresenter::link::playlist_steps::Guard::begin(
+                            &*host, &*api,
+                        )
+                        .await
+                        .map(|_| ()),
+                    };
+                    if let Err(why) = usable {
+                        return Err(coded(
+                            409,
+                            "arrangements_would_reset",
+                            &format!(
+                                "{} StagePilot would set them again on ProPresenter's screen after the write, and cannot: {why} Nothing was changed.",
+                                stagepilot_propresenter::link::playlist_steps::reset_words(&names)
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
     }
     Ok(())
 }

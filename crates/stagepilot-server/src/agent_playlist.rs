@@ -1,15 +1,19 @@
 //! `arrange_propresenter_playlist` and `restore_propresenter_playlist`: reorder and remove the ENTRIES of one ProPresenter playlist,
 //! and nothing else.
 //!
-//! * Only the playlist's list of entries is written (`PUT /v1/playlist/{id}`, the whole list, every kept entry exactly as it was
-//!   read). No library file is created, edited, renamed or deleted; no entry is created; nothing is triggered, cleared or shown.
+//! * Only the playlist's list of entries changes. No library file is created, edited, renamed or deleted; no song entry is created
+//!   except by a restore (Add to, as a person does it); nothing is triggered, cleared or shown.
+//! * ProPresenter 19.0.1's playlist write (`PUT /v1/playlist/{id}`) RESETS the arrangement a person chose for an entry and answers 404
+//!   for most Playback copies (AG-24, measured on the rig). So the write is used only when it provably loses nothing (every entry's
+//!   arrangement is the one its `.pro` file has selected), and otherwise the change is made on ProPresenter's own screen, one drag,
+//!   remove or arrangement choice at a time with the mouse and no key, each step read back by the API
+//!   ([`stagepilot_propresenter::link::playlist_steps`]). A 404 from the write falls back to the screen. When neither can be used the
+//!   step is refused BEFORE anything changes, and says why.
 //! * The step names what the playlist holds now (`expected`, the entry names in order, exactly what `get_propresenter_playlist_items`
 //!   shows). A playlist that reads differently when the step is checked, or when it runs, is refused: nothing is guessed.
-//! * Before the write the previous list is kept (30 days, beside the playlist backups) and the outcome names it; the matching
-//!   `restore_propresenter_playlist {proposal_id}` puts it back, only while the playlist still is what the arrange wrote.
-//! * ProPresenter answers 404 to a PUT whose list holds a file it has not opened. The add-songs screen fallback only ADDS a song; it
-//!   cannot reorder or remove, so it is not used here: the step is refused, naming the entries, and says what a person must do
-//!   (open that library in ProPresenter). Nothing has been changed when that happens.
+//! * Before the first change the previous list is kept (30 days, beside the playlist backups) with every entry's arrangement, and the
+//!   outcome names it; the matching `restore_propresenter_playlist {proposal_id}` puts it back (removed songs with Add to, their
+//!   place and their arrangement), only while the playlist still is what the arrange wrote or the arrange stopped half way.
 
 use crate::{
     agent_tools::shown_text,
@@ -26,6 +30,11 @@ use stagepilot_agent::{
     proposals::{clean_text, sha, Preview},
 };
 use stagepilot_propresenter::link::api::{plain_id, ApiError, ProPresenterApi};
+use stagepilot_propresenter::link::playlist_steps::{
+    describe, entries as entries_of, file_ids, moved, place_of, plan_moves, put_loses_nothing,
+    Entry as Row, Guard as ScreenGuard, Steps,
+};
+use stagepilot_propresenter::link::ProPresenterHost;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -188,14 +197,27 @@ fn presentation_id(item: &Value) -> String {
         .to_string()
 }
 
-/// What makes an entry the same entry: its kind, its name and, for a song, the file's id. Durations and colours are not part of it.
+/// The arrangement an entry reads with (blank: Master, or a header).
+fn arrangement_of(item: &Value) -> &str {
+    item["presentation_info"]["arrangement_name"]
+        .as_str()
+        .unwrap_or_default()
+}
+
+/// What makes an entry the same entry: its kind, its name, for a song the file's id, and the arrangement it reads with (a change of
+/// arrangement is a change of the playlist). Durations and colours are not part of it.
 fn identity(item: &Value) -> String {
     let id = if kind_of(item) == "presentation" {
         presentation_id(item).to_ascii_uppercase()
     } else {
         String::new()
     };
-    format!("{}\u{1f}{}\u{1f}{id}", kind_of(item), name_of(item))
+    format!(
+        "{}\u{1f}{}\u{1f}{id}\u{1f}{}",
+        kind_of(item),
+        name_of(item),
+        arrangement_of(item)
+    )
 }
 
 fn fingerprint(items: &[Value]) -> String {
@@ -253,19 +275,13 @@ async fn now(rt: &Arc<Runtime>, playlist_id: &str) -> Result<Now, StepError> {
     })
 }
 
-/// The same guard the add-songs request has: nothing is written while a song plays or something is on a screen.
-async fn quiet(rt: &Arc<Runtime>) -> Result<(), StepError> {
+/// Nothing is changed while a song plays or the service timer runs. (Something live on the screen is handled by the screen guard, only
+/// for the steps that use the screen: a write of the entries needs no clear screen.)
+fn quiet(rt: &Arc<Runtime>) -> Result<(), StepError> {
     if song_is_playing(rt) {
         return err(PLAYING_WORDS);
     }
-    match rt.propresenter_add_songs.api_for(rt).layers().await {
-        Ok(layers) if !layers.on_screen().is_empty() => err(format!(
-            "ProPresenter is showing {}. Wait until the screen is clear.",
-            layers.on_screen().join(", ")
-        )),
-        Err(_) => err("StagePilot could not tell whether the ProPresenter screen is clear."),
-        _ => Ok(()),
-    }
+    Ok(())
 }
 
 // ---- the plan --------------------------------------------------------------------------------------------------------------
@@ -427,48 +443,19 @@ async fn plan_arrange(rt: &Arc<Runtime>, args: &Map<String, Value>) -> Result<Pl
     })
 }
 
-/// The kept entries ProPresenter has listed but not opened: it answers 404 (and writes nothing) to a playlist that holds one.
-async fn unopened(api: &Arc<dyn ProPresenterApi>, items: &[Value]) -> Vec<String> {
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(4);
-    let mut out: Vec<String> = Vec::new();
-    for item in items.iter().filter(|i| kind_of(i) == "presentation") {
-        let id = presentation_id(item);
-        if plain_id(&id).is_err() {
-            continue;
-        }
-        let asked = tokio::time::timeout_at(deadline, api.presentation_opened(&id)).await;
-        if matches!(asked, Ok(Ok(false))) {
-            let name = clean_text(&name_of(item), 80, false);
-            if !out.contains(&name) {
-                out.push(name);
-            }
-        }
-    }
-    out
-}
-
-fn unopened_words(names: &[String], playlist: &str) -> String {
-    format!(
-        "ProPresenter will not take a new order for the playlist \"{}\": it answers 404 to a playlist that holds a file it has not opened, here {}. Nothing was changed. A person must open that library once in ProPresenter (select the library in its Library panel so the file loads), then this can be asked again. StagePilot does not use ProPresenter's screen for this step: that can only add a song, not reorder or remove.",
-        clean_text(playlist, 80, false),
-        names
-            .iter()
-            .map(|n| format!("\"{n}\""))
-            .collect::<Vec<_>>()
-            .join(", ")
-    )
-}
-
 // ---- the kept previous list --------------------------------------------------------------------------------------------------
 
 #[derive(Serialize, Deserialize)]
 struct Kept {
     playlist_id: String,
     playlist_name: String,
-    /// The playlist exactly as it was read, every entry.
+    /// The playlist exactly as it was read, every entry (with the arrangement each one reads with).
     before: Vec<Value>,
-    /// What the playlist reads like once this request's write is in (kind, name and file of each entry).
+    /// What the playlist reads like once this request's change is in (kind, name, file and arrangement of each entry).
     written: String,
+    /// The change was made on the screen and stopped half way: the playlist may be in any state between the two lists.
+    #[serde(default)]
+    interrupted: bool,
 }
 
 fn keep_dir(rt: &Runtime) -> PathBuf {
@@ -514,9 +501,110 @@ fn load_kept(dir: &Path, run: &str) -> Option<Kept> {
     serde_json::from_slice(&std::fs::read(keep_path(dir, run)).ok()?).ok()
 }
 
+// ---- how the change is made -------------------------------------------------------------------------------------------------
+
+/// How a change is made: by writing the entries (provably loses nothing), or on ProPresenter's own screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Way {
+    Write,
+    /// On the screen; the reason the write is not used.
+    Screen(String),
+}
+
+async fn link(rt: &Arc<Runtime>) -> Result<Arc<dyn ProPresenterHost>, StepError> {
+    match rt.propresenter_link.connect().await {
+        Some((_, host)) => Ok(host),
+        None => err("The ProPresenter Link is not set up in StagePilot, so StagePilot cannot read the song files that tell whether ProPresenter's playlist write keeps the arrangements, and cannot use ProPresenter's screen."),
+    }
+}
+
+fn plain_names(items: &[Value]) -> bool {
+    items.iter().all(|i| {
+        let name = name_of(i);
+        stagepilot_propresenter::link::paths::screen_name(&name).is_ok()
+    })
+}
+
+/// `Ok` when the playlist can be changed on ProPresenter's screen right now: this computer can do it, the names can be passed to the
+/// script, and the screen guard lets it (nobody at the computer when something is live). `why` is why the write is not used.
+async fn screen_usable(
+    host: &Arc<dyn ProPresenterHost>,
+    api: &Arc<dyn ProPresenterApi>,
+    items: &[Value],
+    removes_header: bool,
+    why: &str,
+) -> Result<(), StepError> {
+    // The reason comes first: a step's refusal is cut at 300 characters.
+    let refuse = |reason: &str| -> Result<(), StepError> {
+        err(format!(
+            "The screen cannot be used for this: {reason} Nothing was changed. (Why it is needed: {why})"
+        ))
+    };
+    if let Err(words) = host.row_steps_available().await {
+        return refuse(&words);
+    }
+    if removes_header {
+        return refuse("a header cannot be taken out on screen, only by writing the playlist.");
+    }
+    if !plain_names(items) || items.len() > stagepilot_propresenter::link::MAX_SCREEN_ROWS {
+        return refuse("an entry has a name the screen steps cannot work with (empty, over 120 characters or with a control character), or the playlist is too long.");
+    }
+    if let Err(words) = ScreenGuard::begin(&**host, &**api).await {
+        return refuse(&words);
+    }
+    Ok(())
+}
+
+async fn choose_way(
+    rt: &Arc<Runtime>,
+    plan: &Plan,
+) -> Result<(Way, Arc<dyn ProPresenterHost>), StepError> {
+    let host = link(rt).await?;
+    let api = rt.propresenter_add_songs.api_for(rt);
+    let after = plan.after();
+    match put_loses_nothing(&*host, &*api, &after).await {
+        Ok(()) => Ok((Way::Write, host)),
+        Err(why) => {
+            let removes_header = plan
+                .removed
+                .iter()
+                .any(|i| kind_of(&plan.playlist.items[*i]) == "header");
+            screen_usable(&host, &api, &plan.playlist.items, removes_header, &why).await?;
+            Ok((Way::Screen(why), host))
+        }
+    }
+}
+
+/// The screen steps an arrange needs: removals, then the fewest drags.
+fn arrange_steps(plan: &Plan) -> (Vec<usize>, Vec<usize>) {
+    let mut removed = plan.removed.clone();
+    removed.sort_unstable_by(|a, b| b.cmp(a));
+    let rest: Vec<usize> = (0..plan.names.len())
+        .filter(|i| !plan.removed.contains(i))
+        .collect();
+    let desired: Vec<usize> = plan
+        .keep
+        .iter()
+        .filter_map(|o| rest.iter().position(|r| r == o))
+        .collect();
+    (removed, desired)
+}
+
 // ---- the preview ---------------------------------------------------------------------------------------------------------------
 
-fn arrange_preview(plan: &Plan) -> Preview {
+fn way_warning(way: &Way, removals: usize, drags: usize) -> String {
+    match way {
+        Way::Write => "The change is written as one new list of entries: StagePilot checked that ProPresenter keeps every entry's arrangement when it does.".into(),
+        Way::Screen(why) => format!(
+            "{why} So StagePilot makes the change on ProPresenter's own screen, with the mouse and one menu press and no key: {removals} entr{} taken out and {drags} drag{}. Every step is read back; a delete is never repeated; it may run while something is live only when nobody has used the computer for {} seconds, and it stops when what is on screen changes. Nothing is cleared.",
+            if removals == 1 { "y" } else { "ies" },
+            if drags == 1 { "" } else { "s" },
+            stagepilot_propresenter::link::playlist_steps::MIN_IDLE_SECONDS
+        ),
+    }
+}
+
+fn arrange_preview(plan: &Plan, way: &Way) -> Preview {
     let moved = plan
         .keep
         .iter()
@@ -538,9 +626,13 @@ fn arrange_preview(plan: &Plan) -> Preview {
         .enumerate()
         .map(|(at, i)| {
             format!(
-                "{}. {}{}",
+                "{}. {}{}{}",
                 at + 1,
                 clean_text(&plan.names[*i], 80, false),
+                match arrangement_of(&plan.playlist.items[*i]) {
+                    "" => String::new(),
+                    arrangement => format!(" [{}]", clean_text(arrangement, 40, false)),
+                },
                 if at == *i { "" } else { " (moves)" }
             )
         })
@@ -549,6 +641,7 @@ fn arrange_preview(plan: &Plan) -> Preview {
     if order.len() > room {
         changes.push(format!("...and {} more entries.", order.len() - room));
     }
+    let (removals, desired) = arrange_steps(plan);
     Preview {
         summary: format!(
             "Rearrange the ProPresenter playlist \"{}\": {} entr{} stay ({moved} in a new place), {} taken out.",
@@ -560,25 +653,11 @@ fn arrange_preview(plan: &Plan) -> Preview {
         changes,
         warnings: vec![
             NOTHING_ELSE.into(),
-            "The list as it is now is kept for 30 days, and restore_propresenter_playlist with this request's id puts it back (only while nobody has changed the playlist since).".into(),
+            "Every entry keeps the arrangement it has now (shown in [ ]). The list as it is now is kept for 30 days, and restore_propresenter_playlist with this request's id puts it back.".into(),
+            way_warning(way, removals.len(), plan_moves(&desired).len()),
         ],
         writes_external: plan.changes(),
         content_digest: Some(plan.digest()),
-    }
-}
-
-async fn refuse_if_unopened(rt: &Arc<Runtime>, plan: &Plan) -> Result<(), StepError> {
-    let api = rt.propresenter_add_songs.api_for(rt);
-    let kept: Vec<Value> = plan
-        .keep
-        .iter()
-        .map(|i| plan.playlist.items[*i].clone())
-        .collect();
-    let names = unopened(&api, &kept).await;
-    if names.is_empty() {
-        Ok(())
-    } else {
-        err(unopened_words(&names, &plan.playlist.name))
     }
 }
 
@@ -609,56 +688,129 @@ pub(crate) async fn dry_run(
                     content_digest: Some(plan.digest()),
                 });
             }
-            quiet(rt).await?;
-            refuse_if_unopened(rt, &plan).await?;
-            Ok(arrange_preview(&plan))
+            quiet(rt)?;
+            let (way, _) = choose_way(rt, &plan).await?;
+            Ok(arrange_preview(&plan, &way))
         }
         RESTORE => {
             let plan = plan_restore(rt, args).await?;
-            Ok(restore_preview(&plan))
+            let way = if plan.state == State::AlreadyBack {
+                Way::Write
+            } else {
+                restore_way(rt, &plan).await?.0
+            };
+            Ok(restore_preview(&plan, &way))
         }
         _ => err("That is not a playlist step."),
     }
 }
 
-// ---- the write ---------------------------------------------------------------------------------------------------------------------
+// ---- the change ---------------------------------------------------------------------------------------------------------------------
 
-/// Writes `list` as the playlist and reads it back. `Err` says why nothing was written, or what the read-back shows.
-async fn write_list(rt: &Arc<Runtime>, playlist: &Now, list: &[Value]) -> Result<(), StepError> {
+/// Why the write of the entries did not happen.
+enum Put {
+    /// ProPresenter answered 404 and wrote nothing.
+    Refused,
+    Failed(StepError),
+}
+
+/// Writes `list` as the playlist and reads it back (names, order AND arrangements).
+async fn write_list(rt: &Arc<Runtime>, playlist: &Now, list: &[Value]) -> Result<(), Put> {
     let api = rt.propresenter_add_songs.api_for(rt);
     match api.put_playlist(&playlist.id, list).await {
         Ok(()) => {}
-        Err(ApiError::NotFound) => {
-            // The whole write was refused: which entries has ProPresenter not opened?
-            let names = unopened(&api, list).await;
-            return err(if names.is_empty() {
-                format!(
-                    "ProPresenter refused the new order for the playlist \"{}\" (404) and did not say why. Nothing was changed. Open the libraries that hold its songs in ProPresenter once, then ask again.",
-                    clean_text(&playlist.name, 80, false)
-                )
-            } else {
-                unopened_words(&names, &playlist.name)
-            });
-        }
+        Err(ApiError::NotFound) => return Err(Put::Refused),
         Err(error) => {
-            return err(format!(
+            return Err(Put::Failed(StepError(format!(
                 "{} Nothing was changed.",
                 clean_text(&error.words(), 200, false)
-            ))
+            ))))
         }
     }
     rt.propresenter_add_songs.forget_playlists();
     let back = api.playlist(&playlist.id).await.map_err(|e| {
-        StepError(format!(
+        Put::Failed(StepError(format!(
             "The playlist was written, but reading it back failed: {}",
             clean_text(&e.words(), 200, false)
-        ))
+        )))
     })?;
     let back: Vec<Value> = back["items"].as_array().cloned().unwrap_or_default();
     if fingerprint(&back) != fingerprint(list) {
-        return err("ProPresenter did not keep the list as written: reading it back shows another order or other entries. Read the playlist with get_propresenter_playlist_items; restore_propresenter_playlist can put the earlier list back.");
+        return Err(Put::Failed(StepError("ProPresenter did not keep the list as written: reading it back shows another order, other entries or other arrangements. Read the playlist with get_propresenter_playlist_items; restore_propresenter_playlist can put the earlier list back.".into())));
     }
     Ok(())
+}
+
+fn stopped_words(words: &str, run: &str) -> StepError {
+    StepError(format!(
+        "{words} Some steps may have been made before it stopped. The list from before is kept: restore_propresenter_playlist with the request id {run} puts it back from wherever the playlist is now."
+    ))
+}
+
+/// Marks a kept list as one whose change stopped half way, so the restore may run from any state.
+fn mark_interrupted(rt: &Runtime, run: &str) {
+    let dir = keep_dir(rt);
+    if let Some(mut kept) = load_kept(&dir, run) {
+        kept.interrupted = true;
+        let _ = save_kept(&dir, run, &kept);
+    }
+}
+
+/// Makes the change of an arrange on the screen, step by step, each proven by the read-back. Returns the number of screen steps.
+async fn arrange_on_screen(
+    rt: &Arc<Runtime>,
+    host: &Arc<dyn ProPresenterHost>,
+    plan: &Plan,
+    gate: &AgentGate,
+    run: &str,
+) -> Result<u32, StepError> {
+    let api = rt.propresenter_add_songs.api_for(rt);
+    let guard = ScreenGuard::begin(&**host, &*api)
+        .await
+        .map_err(StepError)?;
+    let mut steps = Steps::new(
+        &**host,
+        &*api,
+        guard,
+        &plan.playlist.id,
+        &plan.playlist.name,
+    );
+    let mut cur = steps.read().await.map_err(|stopped| StepError(stopped.0))?;
+    if cur != entries_of(&plan.playlist.items) {
+        return err(CHANGED);
+    }
+    let (removals, desired) = arrange_steps(plan);
+    let outcome: Result<(), String> = async {
+        for at in &removals {
+            gate.check()?;
+            cur = steps.remove_entry(&cur, *at).await.map_err(|s| s.0)?;
+        }
+        let mut order: Vec<usize> = (0..cur.len()).collect();
+        for mv in plan_moves(&desired) {
+            gate.check()?;
+            let (from, to) = place_of(&order, mv);
+            cur = steps.move_entry(&cur, from, to).await.map_err(|s| s.0)?;
+            order = moved(&order, from, to);
+        }
+        Ok(())
+    }
+    .await;
+    if let Err(words) = outcome {
+        mark_interrupted(rt, run);
+        return Err(stopped_words(&words, run));
+    }
+    rt.propresenter_add_songs.forget_playlists();
+    if cur != entries_of(&plan.after()) {
+        mark_interrupted(rt, run);
+        return Err(stopped_words(
+            &format!(
+                "The playlist does not read as planned after the last step. It reads {}.",
+                describe(&cur)
+            ),
+            run,
+        ));
+    }
+    Ok(steps.steps)
 }
 
 pub(crate) async fn execute(
@@ -684,19 +836,41 @@ pub(crate) async fn execute(
                     "nothing_deleted": true,
                 })));
             }
-            quiet(rt).await?;
-            refuse_if_unopened(rt, &plan).await?;
+            quiet(rt)?;
+            let (mut way, host) = choose_way(rt, &plan).await?;
             let after = plan.after();
-            // The earlier list is kept BEFORE anything is written: if it cannot be kept, nothing is changed.
+            // The earlier list is kept BEFORE anything is changed: if it cannot be kept, nothing is changed.
             let kept = Kept {
                 playlist_id: plan.playlist.id.clone(),
                 playlist_name: plan.playlist.name.clone(),
                 before: plan.playlist.items.clone(),
                 written: fingerprint(&after),
+                interrupted: false,
             };
             save_kept(&keep_dir(rt), run, &kept).map_err(StepError)?;
             gate.check().map_err(StepError)?;
-            write_list(rt, &plan.playlist, &after).await?;
+            let mut screen_steps = 0;
+            if way == Way::Write {
+                match write_list(rt, &plan.playlist, &after).await {
+                    Ok(()) => {}
+                    Err(Put::Failed(error)) => return Err(error),
+                    Err(Put::Refused) => {
+                        // ProPresenter answered 404 and wrote nothing: the screen is the way, when it can be used.
+                        let api = rt.propresenter_add_songs.api_for(rt);
+                        let why = "ProPresenter refused to write the playlist (404, it does not take a file it has not registered) and changed nothing.";
+                        let removes_header = plan
+                            .removed
+                            .iter()
+                            .any(|i| kind_of(&plan.playlist.items[*i]) == "header");
+                        screen_usable(&host, &api, &plan.playlist.items, removes_header, why)
+                            .await?;
+                        way = Way::Screen(why.into());
+                    }
+                }
+            }
+            if let Way::Screen(_) = &way {
+                screen_steps = arrange_on_screen(rt, &host, &plan, &gate, run).await?;
+            }
             let removed: Vec<String> = plan
                 .removed
                 .iter()
@@ -705,18 +879,25 @@ pub(crate) async fn execute(
             let now_names: Vec<String> = plan.keep.iter().map(|i| plan.names[*i].clone()).collect();
             Ok(StepOutcome::Done(json!({
                 "message": format!(
-                    "The playlist \"{}\" now has {} entries in the new order; {} taken out. No song file was touched and nothing was shown.",
+                    "The playlist \"{}\" now has {} entries in the new order; {} taken out. {} No song file was touched and nothing was shown.",
                     clean_text(&plan.playlist.name, 80, false),
                     now_names.len(),
-                    removed.len()
+                    removed.len(),
+                    if matches!(way, Way::Screen(_)) {
+                        format!("Done on ProPresenter's own screen in {screen_steps} step(s), each read back; every entry kept its arrangement.")
+                    } else {
+                        "Every entry kept its arrangement.".to_string()
+                    }
                 ),
                 "previous_items": names_now,
                 "items_now": now_names,
                 "removed": removed,
+                "made_by": if matches!(way, Way::Screen(_)) { "screen" } else { "playlist_write" },
+                "screen_steps": screen_steps,
                 "nothing_deleted": true,
                 "restore": {
                     "proposal_id": run, "restore_with": RESTORE, "keeps_for_days": 30,
-                    "note": "Puts the previous list back, only while nobody has changed the playlist since.",
+                    "note": "Puts the previous list back (taken-out songs are added again with Add to, in their place and with their arrangement), only while nobody has changed the playlist since.",
                 },
             })))
         }
@@ -731,17 +912,32 @@ pub(crate) async fn execute(
                     "nothing_deleted": true,
                 })));
             }
-            quiet(rt).await?;
+            quiet(rt)?;
             gate.check().map_err(StepError)?;
+            let (way, host) = restore_way(rt, &plan).await?;
             let before = renumbered(plan.kept.before.clone());
-            write_list(rt, &plan.playlist, &before).await?;
+            let mut screen_steps = 0;
+            match way {
+                Way::Write => match write_list(rt, &plan.playlist, &before).await {
+                    Ok(()) => {}
+                    Err(Put::Failed(error)) => return Err(error),
+                    Err(Put::Refused) => {
+                        screen_steps = restore_on_screen(rt, &host, &plan, &gate, true).await?;
+                    }
+                },
+                Way::Screen(_) => {
+                    screen_steps = restore_on_screen(rt, &host, &plan, &gate, false).await?;
+                }
+            }
             Ok(StepOutcome::Done(json!({
                 "message": format!(
-                    "Put the earlier list back in the playlist \"{}\" ({} entries). No song file was touched.",
+                    "Put the earlier list back in the playlist \"{}\" ({} entries){}. No song file was touched.",
                     clean_text(&plan.playlist.name, 80, false),
-                    before.len()
+                    before.len(),
+                    if screen_steps > 0 { format!(", on ProPresenter's own screen in {screen_steps} step(s), each read back") } else { String::new() }
                 ),
                 "items_now": before.iter().map(|i| shown_text(&name_of(i))).collect::<Vec<_>>(),
+                "screen_steps": screen_steps,
                 "nothing_deleted": true,
             })))
         }
@@ -753,7 +949,7 @@ pub(crate) async fn execute(
 
 #[derive(PartialEq, Eq)]
 enum State {
-    /// The playlist still reads as that request left it: it can be put back.
+    /// The playlist still reads as that request left it, or the request stopped half way: it can be put back.
     Ready,
     AlreadyBack,
 }
@@ -777,10 +973,10 @@ async fn plan_restore(
     };
     let playlist = now(rt, &kept.playlist_id).await?;
     let here = fingerprint(&playlist.items);
-    let state = if here == kept.written {
-        State::Ready
-    } else if here == fingerprint(&kept.before) {
+    let state = if here == fingerprint(&kept.before) {
         State::AlreadyBack
+    } else if here == kept.written || kept.interrupted {
+        State::Ready
     } else {
         return err("The playlist was changed since that request, so it is left as it is. Read it with get_propresenter_playlist_items and arrange it again if you want.");
     };
@@ -800,13 +996,186 @@ fn restore_digest(plan: &RestorePlan) -> String {
     ))
 }
 
-fn restore_preview(plan: &RestorePlan) -> Preview {
+/// For every entry of the earlier list (in order), the place of the entry of the playlist now that is the same entry, or `None` when
+/// it has to be added back. `Err`: the playlist holds an entry the earlier list did not have.
+fn match_entries(now: &[Row], target: &[Row]) -> Result<Vec<Option<usize>>, String> {
+    let mut used = vec![false; now.len()];
+    let mut out = Vec::with_capacity(target.len());
+    for wanted in target {
+        let found = now
+            .iter()
+            .enumerate()
+            .find(|(at, e)| !used[*at] && e.same_entry(wanted))
+            .map(|(at, _)| at);
+        if let Some(at) = found {
+            used[at] = true;
+        }
+        out.push(found);
+    }
+    match now.iter().zip(&used).find(|(_, used)| !**used) {
+        Some((extra, _)) => Err(format!(
+            "The playlist holds \"{}\", which the earlier list did not have.",
+            clean_text(&extra.name, 80, false)
+        )),
+        None => Ok(out),
+    }
+}
+
+async fn restore_way(
+    rt: &Arc<Runtime>,
+    plan: &RestorePlan,
+) -> Result<(Way, Arc<dyn ProPresenterHost>), StepError> {
+    let host = link(rt).await?;
+    let api = rt.propresenter_add_songs.api_for(rt);
+    let before = renumbered(plan.kept.before.clone());
+    match put_loses_nothing(&*host, &*api, &before).await {
+        Ok(()) => Ok((Way::Write, host)),
+        Err(why) => {
+            let now_entries = entries_of(&plan.playlist.items);
+            let target = entries_of(&before);
+            let matched = match_entries(&now_entries, &target)
+                .map_err(|w| StepError(format!("{why} {w} Nothing was changed.")))?;
+            let ids = file_ids(&*api).await.map_err(|e| {
+                StepError(format!(
+                    "{why} The libraries could not be read ({}). Nothing was changed.",
+                    clean_text(&e.words(), 120, false)
+                ))
+            })?;
+            let missing_header = target
+                .iter()
+                .zip(&matched)
+                .any(|(e, m)| m.is_none() && e.is_header());
+            let unknown = target
+                .iter()
+                .zip(&matched)
+                .find(|(e, m)| m.is_none() && !e.is_header() && !ids.contains_key(&e.uuid))
+                .map(|(e, _)| e.name.clone());
+            if let Some(name) = unknown {
+                return err(format!(
+                    "{why} \"{}\" was taken out and ProPresenter lists no library file for it, so it cannot be added back on screen. Nothing was changed.",
+                    clean_text(&name, 80, false)
+                ));
+            }
+            screen_usable(&host, &api, &plan.playlist.items, missing_header, &why).await?;
+            Ok((Way::Screen(why), host))
+        }
+    }
+}
+
+/// Puts the earlier list back on the screen: adds the taken-out songs (Add to, by title), moves every entry to its place with the
+/// fewest drags and sets every arrangement that differs. Returns the number of screen steps.
+async fn restore_on_screen(
+    rt: &Arc<Runtime>,
+    host: &Arc<dyn ProPresenterHost>,
+    plan: &RestorePlan,
+    gate: &AgentGate,
+    after_refused_write: bool,
+) -> Result<u32, StepError> {
+    let _ = after_refused_write;
+    let api = rt.propresenter_add_songs.api_for(rt);
+    let guard = ScreenGuard::begin(&**host, &*api)
+        .await
+        .map_err(StepError)?;
+    let mut steps = Steps::new(
+        &**host,
+        &*api,
+        guard,
+        &plan.playlist.id,
+        &plan.playlist.name,
+    );
+    let places = api
+        .playlists()
+        .await
+        .map_err(|e| StepError(clean_text(&e.words(), 160, false)))?;
+    if let Some(at) = places.iter().position(|p| p.uuid == plan.playlist.id) {
+        steps.playlist_place = Some((
+            u32::try_from(at).unwrap_or(0),
+            u32::try_from(places.len()).unwrap_or(1),
+        ));
+    }
+    let libraries = u32::try_from(api.libraries().await.map(|l| l.len()).unwrap_or(0)).unwrap_or(0);
+    let ids = file_ids(&*api)
+        .await
+        .map_err(|e| StepError(clean_text(&e.words(), 160, false)))?;
+    let target = entries_of(&renumbered(plan.kept.before.clone()));
+    let mut cur = steps.read().await.map_err(|stopped| StepError(stopped.0))?;
+    if fingerprint(&plan.playlist.items) != fingerprint(&now(rt, &plan.playlist.id).await?.items) {
+        return err(CHANGED);
+    }
+    let outcome: Result<(), String> = async {
+        let matched = match_entries(&cur, &target)?;
+        // 1. the taken-out songs, each added at the end (the arrangement their file selects)
+        for (wanted, found) in target.iter().zip(&matched) {
+            if found.is_some() {
+                continue;
+            }
+            gate.check()?;
+            let file = ids.get(&wanted.uuid).ok_or_else(|| {
+                format!("\"{}\" has no library file to add it from.", wanted.name)
+            })?;
+            cur = steps
+                .add_entry(&cur, &file.library, &file.stem, libraries)
+                .await
+                .map_err(|s| s.0)?;
+        }
+        // 2. every entry to its place
+        let matched = {
+            // The added songs are at the end now, in the order they were added: match again, which finds them as the same entries.
+            match_entries(&cur, &target)?
+        };
+        let desired: Vec<usize> = matched
+            .iter()
+            .map(|m| m.expect("every entry is there now"))
+            .collect();
+        let mut order: Vec<usize> = (0..cur.len()).collect();
+        for mv in plan_moves(&desired) {
+            gate.check()?;
+            let (from, to) = place_of(&order, mv);
+            cur = steps.move_entry(&cur, from, to).await.map_err(|s| s.0)?;
+            order = moved(&order, from, to);
+        }
+        // 3. the arrangements
+        for (at, wanted) in target.iter().enumerate() {
+            if wanted.is_header() || cur[at].arrangement == wanted.arrangement {
+                continue;
+            }
+            gate.check()?;
+            cur = steps
+                .set_arrangement(&cur, at, &wanted.arrangement)
+                .await
+                .map_err(|s| s.0)?;
+        }
+        Ok(())
+    }
+    .await;
+    if let Err(words) = outcome {
+        return Err(StepError(format!(
+            "{words} Some steps may have been made before it stopped; the earlier list is still kept, and the same request can be asked again from where the playlist is now."
+        )));
+    }
+    rt.propresenter_add_songs.forget_playlists();
+    if cur != target {
+        return err(format!(
+            "The playlist does not read as the earlier list after the last step. It reads {}.",
+            describe(&cur)
+        ));
+    }
+    Ok(steps.steps)
+}
+
+fn restore_preview(plan: &RestorePlan, way: &Way) -> Preview {
     let names: Vec<String> = plan
         .kept
         .before
         .iter()
         .map(|i| shown_text(&name_of(i)))
         .collect();
+    let mut warnings = vec![NOTHING_ELSE.into()];
+    if let Way::Screen(why) = way {
+        warnings.push(format!(
+            "{why} So the earlier list is put back on ProPresenter's own screen (taken-out songs with Add to, drags, and the arrangement list), with no key; each step is read back."
+        ));
+    }
     Preview {
         summary: if plan.state == State::AlreadyBack {
             format!(
@@ -825,7 +1194,7 @@ fn restore_preview(plan: &RestorePlan) -> Preview {
         } else {
             vec![format!("The list will read: {}.", listed(&names))]
         },
-        warnings: vec![NOTHING_ELSE.into()],
+        warnings,
         writes_external: plan.state == State::Ready,
         content_digest: Some(restore_digest(plan)),
     }

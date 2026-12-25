@@ -170,6 +170,10 @@ pub trait Screen: Send + Sync {
     ) -> Result<(), LinkError> {
         Err(LinkError::CannotImport(NO_ROW_STEPS.into()))
     }
+    /// Whether this screen can move, remove and set the arrangement of playlist rows (the local Mac screen can; the Companion cannot).
+    fn supports_row_steps(&self) -> bool {
+        false
+    }
     /// Seconds since the last keyboard or mouse input of the person at this computer (`HIDIdleTime`); `None` when that cannot be told.
     async fn idle_seconds(&self) -> Option<u64> {
         None
@@ -644,6 +648,10 @@ impl Screen for MacScreen {
     ) -> Result<(), LinkError> {
         let args = row_args("arrange", request, arrangement, "", "", "");
         self.row_done(&args).await
+    }
+
+    fn supports_row_steps(&self) -> bool {
+        true
     }
 
     async fn idle_seconds(&self) -> Option<u64> {

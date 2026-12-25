@@ -17,6 +17,7 @@ use stagepilot_playback::library::{
 };
 use stagepilot_propresenter::link::add_songs::Timing;
 use stagepilot_propresenter::link::api::fake::{entry_uuid, FakeApi, Loading};
+use stagepilot_propresenter::link::api::ProPresenterApi as _;
 use stagepilot_propresenter::link::api::{ApiError, Layers};
 use stagepilot_propresenter::link::fake::FakeHost;
 use stagepilot_propresenter::pro_file::synthetic::SyntheticSong;
@@ -1735,13 +1736,15 @@ async fn agent_add_songs_refuses_a_missing_header_or_blocked_song_before_approva
 
 #[tokio::test]
 async fn agent_add_songs_stales_on_removed_song_renamed_playlist_and_live_layer() {
+    // AG-24: something live on the screen is no reason for a song that is added by writing the playlist (see the next test): the
+    // live layer is only a reason for the typed import, which is refused when the request is made and stales when it runs.
     for change in ["song", "rename", "layer"] {
         let w = world(Loading::Immediately).await;
         let (cookie, _bearer) = agent::token(&w.app, &w.rt, "propose").await;
         // A request that waits holds still while the world changes (one the switch approved would already be
         // running; its Stale stop is proved in `stagepilot-agent`'s engine tests with the same executor).
-        let made =
-            agent::waiting(&w.app, &w.rt, &cookie, AGENT_ADD, ask(&w, &[11], worship())).await;
+        let ids: &[i64] = if change == "layer" { &[12] } else { &[11] };
+        let made = agent::waiting(&w.app, &w.rt, &cookie, AGENT_ADD, ask(&w, ids, worship())).await;
         let renamed_api = Arc::new(FakeApi::new(w.host.clone(), Loading::Immediately));
         let reason = match change {
             "song" => {
@@ -1786,6 +1789,42 @@ async fn agent_add_songs_stales_on_removed_song_renamed_playlist_and_live_layer(
         );
         assert!(w.host.file("Playback", "Alpha (1).pro").is_none());
     }
+}
+
+/// AG-24 item 2: a copy that goes in by writing the playlist needs no clear screen; only a song that has to be imported through
+/// ProPresenter's Search (it types a number there) does, and the refusal names that song.
+#[tokio::test]
+async fn agent_add_songs_may_run_with_a_background_video_live_but_a_typed_import_needs_a_clear_screen(
+) {
+    let w = world(Loading::Immediately).await;
+    let (cookie, bearer) = agent::token(&w.app, &w.rt, "propose").await;
+    let video = Layers {
+        media: true,
+        video_input: true,
+        ..Layers::default()
+    };
+    w.api.set_layers(video);
+    // Delta has no file in ProPresenter: it is typed into the Search, so it needs a clear screen. Said by name; nothing is written.
+    let (code, body) = agent::propose(&w.app, &bearer, AGENT_ADD, ask(&w, &[12], worship())).await;
+    assert!(code.is_client_error(), "{body}");
+    let text = body.to_string();
+    assert!(
+        text.contains("Delta") && text.contains("must be imported through ProPresenter's Search"),
+        "{text}"
+    );
+    assert!(w.api.puts().is_empty() && w.host.imports().is_empty());
+    // Alpha has a file: its copy is written into the playlist with the video still playing.
+    let (code, made) = agent::propose(&w.app, &bearer, AGENT_ADD, ask(&w, &[11], worship())).await;
+    assert_eq!(code, StatusCode::OK, "{made}");
+    let run = agent::approve(&w.app, &cookie, &made).await;
+    let view = agent::finish(&w.app, &cookie, &run).await;
+    assert_eq!(view["status"], "done", "{view}");
+    assert_eq!(
+        w.api.layers().await.unwrap(),
+        video,
+        "the video was not touched"
+    );
+    assert!(w.host.screen_adds().is_empty(), "no screen step was needed");
 }
 
 #[tokio::test]
@@ -2441,6 +2480,320 @@ async fn restore_leaves_a_playlist_a_person_changed_since_alone() {
     assert_eq!(w.api.puts().len(), writes);
 }
 
+// ---- AG-24: the playlist keeps every entry's arrangement, also when ProPresenter's own write would reset it -----------------------
+
+/// Songs files that select no arrangement (a person chose `Full` in the playlist) and a Playback copy ProPresenter's write refuses.
+fn bare_song(title: &str, id: u64) -> Vec<u8> {
+    SyntheticSong::new(title)
+        .id(id)
+        .seed(7)
+        .group("Intro", &["i"])
+        .group("Chorus", &["c"])
+        .arrangement("Full", &[0, 1, 1])
+        .arrangement("Playback", &[0, 1])
+        .build()
+}
+
+fn playback_copy(title: &str, id: u64) -> Vec<u8> {
+    SyntheticSong::new(title)
+        .id(id)
+        .seed(9)
+        .group("Intro", &["i"])
+        .group("Chorus", &["c"])
+        .arrangement("Full", &[0, 1, 1])
+        .arrangement("Playback", &[0, 1])
+        .selected(1)
+        .build()
+}
+
+fn arrangements(items: &[Value]) -> Vec<String> {
+    items
+        .iter()
+        .map(|i| {
+            i["presentation_info"]["arrangement_name"]
+                .as_str()
+                .unwrap_or("-")
+                .to_string()
+        })
+        .collect()
+}
+
+/// `Lineup`: Welcome (header), Alpha [Full], Beta [Full], Worship (header), Echo (1) [Playback]. ProPresenter 19.0.1 behaves as measured:
+/// a playlist write resets `Full` (the Songs files select none) and is refused for the Playback copy `Echo (1)`. A background video is live
+/// and nobody has used the computer for an hour.
+async fn screen_world() -> (World, Arc<FakeHost>, Arc<FakeApi>, String) {
+    let w = world(Loading::Immediately).await;
+    let host = Arc::new(
+        FakeHost::new()
+            .with_library("Playback")
+            .with_file("Songs", "Alpha.pro", &bare_song("Alpha", 1001))
+            .with_file("Songs", "Beta.pro", &bare_song("Beta", 1002))
+            .with_file("Playback", "Echo (1).pro", &playback_copy("Echo", 3030)),
+    );
+    w.rt.propresenter_link.set_local_host_for_test(host.clone());
+    let api = Arc::new(FakeApi::new(host.clone(), Loading::Immediately));
+    api.keep_chosen_arrangements(true);
+    api.wire_screen();
+    api.refuse_put_for("Playback", "Echo (1)");
+    w.rt.propresenter_add_songs
+        .set_api_for_test(Some(api.clone()));
+    let item = |library: &str, name: &str, arrangement: &str| {
+        FakeApi::presentation_item(
+            &entry_uuid(library, &format!("{name}.pro")),
+            name,
+            arrangement,
+            10.0,
+        )
+    };
+    let id = api.add_playlist(
+        "Lineup",
+        None,
+        vec![
+            FakeApi::header_item("Welcome", 0.1),
+            item("Songs", "Alpha", "Full"),
+            item("Songs", "Beta", "Full"),
+            FakeApi::header_item("Worship", 0.2),
+            item("Playback", "Echo (1)", "Playback"),
+        ],
+    );
+    api.set_layers(Layers {
+        media: true,
+        video_input: true,
+        ..Layers::default()
+    });
+    (w, host, api, id)
+}
+
+const SCREEN_NOW: [&str; 5] = ["Welcome", "Alpha", "Beta", "Worship", "Echo (1)"];
+
+/// FAILS on v2.48.2: the old arrange wrote the whole list (which turned every `Full` into a blank arrangement), refused the playlist
+/// because of the Playback copy, and told a person to open the library once.
+#[tokio::test]
+async fn arrange_keeps_every_arrangement_and_works_with_a_playback_copy_the_write_refuses() {
+    let (w, host, api, id) = screen_world().await;
+    let (cookie, bearer) = agent::token(&w.app, &w.rt, "propose").await;
+    let video = api.layers().await.unwrap();
+    // Beta first, Echo (1) taken out of the section and put right after Welcome.
+    let (code, made) = agent::propose(
+        &w.app,
+        &bearer,
+        ARRANGE,
+        json!({"playlist_id": id, "expected": SCREEN_NOW, "order": ["Welcome", "Echo (1)", "Beta", "Alpha", "Worship"]}),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{made}");
+    let preview = made.to_string();
+    assert!(
+        preview.contains("on ProPresenter's own screen") && preview.contains("no key"),
+        "the preview says how it is made: {preview}"
+    );
+    let run = agent::approve(&w.app, &cookie, &made).await;
+    let view = agent::finish(&w.app, &cookie, &run).await;
+    assert_eq!(view["status"], "done", "{view}");
+    assert_eq!(view["steps"][0]["result"]["made_by"], "screen", "{view}");
+    let stored = api.stored(&id);
+    assert_eq!(
+        names(&stored),
+        ["Welcome", "Echo (1)", "Beta", "Alpha", "Worship"]
+    );
+    assert_eq!(
+        arrangements(&stored),
+        ["-", "Playback", "Full", "Full", "-"]
+    );
+    assert!(
+        api.puts().is_empty(),
+        "nothing was written with the playlist write"
+    );
+    assert!(!host.row_steps().is_empty());
+    // The video was live all the time, and no key was needed or allowed.
+    assert_eq!(api.layers().await.unwrap(), video);
+    assert!(host.title_adds().is_empty());
+    nothing_shown_or_deleted(&w);
+}
+
+#[tokio::test]
+async fn remove_and_restore_put_a_playback_copy_back_with_its_place_and_arrangement() {
+    let (w, host, api, id) = screen_world().await;
+    let (cookie, bearer) = agent::token(&w.app, &w.rt, "propose").await;
+    let video = api.layers().await.unwrap();
+    let (code, made) = agent::propose(
+        &w.app,
+        &bearer,
+        ARRANGE,
+        json!({"playlist_id": id, "expected": SCREEN_NOW, "remove": ["Echo (1)", "Beta"]}),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{made}");
+    let run = agent::approve(&w.app, &cookie, &made).await;
+    let view = agent::finish(&w.app, &cookie, &run).await;
+    assert_eq!(view["status"], "done", "{view}");
+    assert_eq!(names(&api.stored(&id)), ["Welcome", "Alpha", "Worship"]);
+    assert_eq!(arrangements(&api.stored(&id))[1], "Full");
+    let before = names(&api.stored(&id));
+    assert_eq!(before.len(), 3);
+    // Restore: Beta and Echo (1) are added again (Add to by title, no key: a video is live), moved to their places, arranged.
+    let (code, restore) =
+        agent::propose(&w.app, &bearer, RESTORE_LIST, json!({"proposal_id": run})).await;
+    assert_eq!(code, StatusCode::OK, "{restore}");
+    let back = agent::approve(&w.app, &cookie, &restore).await;
+    let done = agent::finish(&w.app, &cookie, &back).await;
+    assert_eq!(done["status"], "done", "{done}");
+    let stored = api.stored(&id);
+    assert_eq!(names(&stored), SCREEN_NOW);
+    assert_eq!(
+        arrangements(&stored),
+        ["-", "Full", "Full", "-", "Playback"]
+    );
+    assert!(api.puts().is_empty());
+    assert!(!host.title_adds().is_empty());
+    assert!(
+        host.title_adds().iter().all(|(_, keys)| !keys),
+        "no arrow key with a video live"
+    );
+    assert_eq!(api.layers().await.unwrap(), video);
+}
+
+/// FAILS on v2.48.2 (the write turned every `Full` blank): the write is used only when it provably loses nothing.
+#[tokio::test]
+async fn a_write_that_keeps_every_arrangement_is_still_used_and_one_that_would_reset_one_is_not() {
+    let w = world(Loading::Immediately).await;
+    let (cookie, bearer) = agent::token(&w.app, &w.rt, "propose").await;
+    let id = lineup(&w);
+    // The Songs files of this world select `Full`: the write keeps it, so the write is used.
+    let (code, made) = agent::propose(
+        &w.app,
+        &bearer,
+        ARRANGE,
+        json!({"playlist_id": id, "expected": ["Welcome", "Alpha", "Beta", "Worship", "Echo (Live)", "Alpha"], "order": ["Welcome", "Beta", 2, "Worship", "Echo (Live)", 6]}),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{made}");
+    let run = agent::approve(&w.app, &cookie, &made).await;
+    let view = agent::finish(&w.app, &cookie, &run).await;
+    assert_eq!(
+        view["steps"][0]["result"]["made_by"], "playlist_write",
+        "{view}"
+    );
+    assert_eq!(w.api.puts().len(), 1);
+    // The arrangements read back are the ones before.
+    assert_eq!(
+        arrangements(&w.api.stored(&id)),
+        ["-", "Full", "Full", "-", "Full", "Full"]
+    );
+}
+
+#[tokio::test]
+async fn a_screen_arrange_is_refused_before_anything_changes_when_the_screen_cannot_be_used() {
+    let (w, host, api, id) = screen_world().await;
+    let (_, bearer) = agent::token(&w.app, &w.rt, "propose").await;
+    let args = json!({"playlist_id": id, "expected": SCREEN_NOW, "order": ["Welcome", "Beta", "Alpha", "Worship", "Echo (1)"]});
+    let refused = |args: Value, needle: &'static str| {
+        let (app, bearer) = (w.app.clone(), bearer.clone());
+        async move {
+            let (code, body) = agent::propose(&app, &bearer, ARRANGE, args).await;
+            assert!(code.is_client_error(), "{body}");
+            assert!(
+                body.to_string().contains(needle),
+                "wanted {needle:?}: {body}"
+            );
+        }
+    };
+    // Something is live and somebody used the computer 10 seconds ago.
+    host.set_idle(Some(10));
+    refused(args.clone(), "10 seconds ago").await;
+    // The time cannot be told: counts as in use.
+    host.set_idle(None);
+    refused(
+        args.clone(),
+        "cannot tell whether someone is using this computer",
+    )
+    .await;
+    host.set_idle(Some(3600));
+    // The pointer cannot be read.
+    host.set_pointer(vec![None]);
+    refused(args.clone(), "cannot read where the mouse pointer is").await;
+    host.set_pointer(vec![Some((5, 5))]);
+    // The screen is locked.
+    host.set_locked(Some(true));
+    refused(args.clone(), "locked").await;
+    host.set_locked(Some(false));
+    // StagePilot is not allowed to control ProPresenter.
+    host.set_import(
+        false,
+        Some("Allow StagePilot in System Settings > Privacy & Security > Accessibility."),
+    );
+    refused(args.clone(), "Accessibility").await;
+    host.set_import(true, None);
+    // A header cannot be taken out on screen, and the write would reset the arrangements: said, nothing changed.
+    refused(
+        json!({"playlist_id": id, "expected": SCREEN_NOW, "remove": ["Welcome"]}),
+        "header",
+    )
+    .await;
+    // Everything above changed nothing.
+    assert!(host.row_steps().is_empty());
+    assert!(api.puts().is_empty());
+    assert_eq!(names(&api.stored(&id)), SCREEN_NOW);
+    // And with the screen clear, the idle time is no reason (the arrow keys are never needed here).
+    host.set_idle(Some(0));
+    api.set_layers(Layers::default());
+    let (code, made) = agent::propose(&w.app, &bearer, ARRANGE, args).await;
+    assert_eq!(code, StatusCode::OK, "{made}");
+}
+
+#[tokio::test]
+async fn a_layer_that_changes_while_a_screen_arrange_runs_stops_it_and_restore_goes_on_from_there()
+{
+    let (w, host, api, id) = screen_world().await;
+    let (cookie, bearer) = agent::token(&w.app, &w.rt, "propose").await;
+    // A slide goes live after the first step.
+    api.change_after_screen_steps(
+        Some(Layers {
+            media: true,
+            slide: true,
+            video_input: true,
+            ..Layers::default()
+        }),
+        None,
+    );
+    let (code, made) = agent::propose(
+        &w.app,
+        &bearer,
+        ARRANGE,
+        json!({"playlist_id": id, "expected": SCREEN_NOW, "order": ["Welcome", "Echo (1)", "Beta", "Alpha", "Worship"]}),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{made}");
+    let run = agent::approve(&w.app, &cookie, &made).await;
+    let view = agent::finish(&w.app, &cookie, &run).await;
+    assert_eq!(view["status"], "failed", "{view}");
+    let text = view.to_string();
+    assert!(
+        text.contains("cleared nothing") && text.contains("restore_propresenter_playlist"),
+        "{text}"
+    );
+    assert_eq!(host.row_steps().len(), 1, "no step after the change");
+    let layers = api.layers().await.unwrap();
+    assert!(layers.slide && layers.media, "nothing was cleared");
+    // The playlist is half way; the entries are all still there with their arrangements, and the restore puts the earlier list back.
+    assert_eq!(api.stored(&id).len(), 5);
+    api.change_after_screen_steps(None, None);
+    let (code, restore) =
+        agent::propose(&w.app, &bearer, RESTORE_LIST, json!({"proposal_id": run})).await;
+    assert_eq!(code, StatusCode::OK, "{restore}");
+    let back = agent::approve(&w.app, &cookie, &restore).await;
+    assert_eq!(
+        agent::finish(&w.app, &cookie, &back).await["status"],
+        "done"
+    );
+    let stored = api.stored(&id);
+    assert_eq!(names(&stored), SCREEN_NOW);
+    assert_eq!(
+        arrangements(&stored),
+        ["-", "Full", "Full", "-", "Playback"]
+    );
+}
+
 #[tokio::test]
 async fn arrange_refuses_what_it_cannot_do_honestly_and_changes_nothing() {
     let w = world(Loading::Immediately).await;
@@ -2550,53 +2903,50 @@ async fn arrange_refuses_what_it_cannot_do_honestly_and_changes_nothing() {
 }
 
 #[tokio::test]
-async fn arrange_names_the_entries_propresenter_has_not_opened_and_writes_nothing() {
+async fn arrange_moves_an_entry_propresenter_has_not_opened_on_the_screen_and_gives_no_open_the_library_advice(
+) {
     let w = world(Loading::Immediately).await;
-    let (_, bearer) = agent::token(&w.app, &w.rt, "propose").await;
+    let (cookie, bearer) = agent::token(&w.app, &w.rt, "propose").await;
     let id = lineup(&w);
-    // ProPresenter lists Beta but has not opened it: it answers 404 to any playlist that holds it.
+    w.api.wire_screen();
+    // ProPresenter lists Beta but has not opened it: it answers 404 to any playlist that holds it (AG-24: the GET does not say so).
     w.api.unopen("Songs", "Beta");
     let files = library_files(&w);
-    let (code, body) = agent::propose(
+    let (code, made) = agent::propose(
         &w.app,
         &bearer,
         ARRANGE,
         json!({"playlist_id": id, "expected": ["Welcome", "Alpha", "Beta", "Worship", "Echo (Live)", "Alpha"], "order": ["Welcome", "Beta", 2, "Worship", "Echo (Live)", 6]}),
     )
     .await;
-    assert!(code.is_client_error(), "{body}");
-    let text = body.to_string();
-    assert!(
-        text.contains("\\\"Beta\\\"")
-            && text.contains("has not opened")
-            && text.contains("A person must open that library"),
-        "says what the person must do: {text}"
-    );
-    assert!(!text.contains("delete"), "{text}");
-    assert!(w.api.puts().is_empty(), "nothing was written");
-    // Taking the unopened entry OUT is possible: the list that is written no longer holds it.
-    let (cookie, _) = agent::token(&w.app, &w.rt, "propose").await;
-    let (code, made) = agent::propose(
-        &w.app,
-        &bearer,
-        ARRANGE,
-        json!({"playlist_id": id, "expected": ["Welcome", "Alpha", "Beta", "Worship", "Echo (Live)", "Alpha"], "remove": ["Beta"]}),
-    )
-    .await;
     assert_eq!(code, StatusCode::OK, "{made}");
+    let text = made.to_string();
+    assert!(
+        !text.contains("A person must open that library") && !text.contains("has not opened"),
+        "no advice that is not true: {text}"
+    );
     let run = agent::approve(&w.app, &cookie, &made).await;
-    assert_eq!(agent::finish(&w.app, &cookie, &run).await["status"], "done");
+    let view = agent::finish(&w.app, &cookie, &run).await;
+    assert_eq!(view["status"], "done", "{view}");
+    assert_eq!(view["steps"][0]["result"]["made_by"], "screen", "{view}");
     assert_eq!(
         names(&w.api.stored(&id)),
-        ["Welcome", "Alpha", "Worship", "Echo (Live)", "Alpha"]
+        [
+            "Welcome",
+            "Beta",
+            "Alpha",
+            "Worship",
+            "Echo (Live)",
+            "Alpha"
+        ]
     );
+    assert!(w.api.puts().is_empty());
     assert_eq!(library_files(&w), files);
     nothing_shown_or_deleted(&w);
 }
 
 #[tokio::test]
-async fn arrange_is_not_done_while_a_song_plays_or_the_screen_is_live_and_when_the_playlist_changes_between_check_and_run(
-) {
+async fn arrange_is_stale_when_the_playlist_changes_between_check_and_run() {
     let w = world(Loading::Immediately).await;
     let (cookie, _) = agent::token(&w.app, &w.rt, "propose").await;
     let id = lineup(&w);
@@ -2609,19 +2959,6 @@ async fn arrange_is_not_done_while_a_song_plays_or_the_screen_is_live_and_when_t
         "Alpha"
     ]);
     let args = json!({"playlist_id": id, "expected": now, "remove": ["Beta"]});
-    // Something is on the screen: refused when checked, nothing written.
-    w.api.set_layers(Layers {
-        slide: true,
-        ..Layers::default()
-    });
-    let (_, bearer) = agent::token(&w.app, &w.rt, "propose").await;
-    let (code, body) = agent::propose(&w.app, &bearer, ARRANGE, args.clone()).await;
-    assert!(
-        code.is_client_error() && body.to_string().contains("showing"),
-        "{body}"
-    );
-    w.api.set_layers(Layers::default());
-    assert!(w.api.puts().is_empty());
     // The world changes between the check and the run (a request that waits for a person, as before "Allow MCP actions").
     let made = agent::waiting(&w.app, &w.rt, &cookie, ARRANGE, args).await;
     w.api.add_by_hand(&id, "Songs", "Beta");
@@ -2829,13 +3166,18 @@ async fn a_custom_arrangement_through_the_add_step_makes_a_new_file_and_never_ed
 }
 
 #[tokio::test]
-async fn a_404_on_the_write_itself_is_reported_as_it_is_with_nothing_changed() {
+async fn a_404_on_the_write_itself_is_reported_as_it_is_with_nothing_changed_when_the_screen_cannot_be_used(
+) {
     let w = world(Loading::Immediately).await;
     let (cookie, bearer) = agent::token(&w.app, &w.rt, "propose").await;
     let id = lineup(&w);
     let files = library_files(&w);
-    // Every check passes, then ProPresenter refuses the write as a whole.
+    // Every check passes, then ProPresenter refuses the write as a whole. StagePilot may not control ProPresenter's screen here.
     w.api.fail_put(Some(ApiError::NotFound));
+    w.host.set_import(
+        false,
+        Some("Allow StagePilot in System Settings > Privacy & Security > Accessibility."),
+    );
     let (code, made) = agent::propose(
         &w.app,
         &bearer,
@@ -2849,7 +3191,7 @@ async fn a_404_on_the_write_itself_is_reported_as_it_is_with_nothing_changed() {
     assert_eq!(view["status"], "failed", "{view}");
     let text = view.to_string();
     assert!(
-        text.contains("refused the new order") && text.contains("Nothing was changed"),
+        text.contains("refused to write the playlist (404") && text.contains("Nothing was changed"),
         "{text}"
     );
     assert_eq!(
@@ -2865,4 +3207,32 @@ async fn a_404_on_the_write_itself_is_reported_as_it_is_with_nothing_changed() {
     );
     assert_eq!(library_files(&w), files);
     nothing_shown_or_deleted(&w);
+}
+
+/// AG-24 item 3: the same 404, with the screen usable: the change is made on ProPresenter's own screen, one proven step at a time.
+#[tokio::test]
+async fn a_404_on_the_write_falls_back_to_the_screen_when_it_can_be_used() {
+    let w = world(Loading::Immediately).await;
+    let (cookie, bearer) = agent::token(&w.app, &w.rt, "propose").await;
+    let id = lineup(&w);
+    w.api.wire_screen();
+    w.api.fail_put(Some(ApiError::NotFound));
+    let (code, made) = agent::propose(
+        &w.app,
+        &bearer,
+        ARRANGE,
+        json!({"playlist_id": id, "expected": ["Welcome", "Alpha", "Beta", "Worship", "Echo (Live)", "Alpha"], "remove": ["Beta"]}),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{made}");
+    let run = agent::approve(&w.app, &cookie, &made).await;
+    let view = agent::finish(&w.app, &cookie, &run).await;
+    assert_eq!(view["status"], "done", "{view}");
+    assert_eq!(view["steps"][0]["result"]["made_by"], "screen", "{view}");
+    assert_eq!(
+        names(&w.api.stored(&id)),
+        ["Welcome", "Alpha", "Worship", "Echo (Live)", "Alpha"]
+    );
+    assert!(w.api.puts().is_empty(), "the write was refused every time");
+    assert_eq!(w.host.row_steps().len(), 1, "one remove, read back");
 }

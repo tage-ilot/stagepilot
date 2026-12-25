@@ -448,7 +448,15 @@ impl AddSongs {
                     _ => false,
                 }
         }) {
-            Some(self.preflight().await)
+            // Only a song typed into ProPresenter's Search needs a clear screen.
+            let typed = songs.iter().any(|s| {
+                !s.already_in_playlist
+                    && matches!(
+                        s.action,
+                        SongAction::ImportThenCopy | SongAction::NeedsFallback
+                    )
+            });
+            Some(self.preflight(typed).await)
         } else {
             None
         };
@@ -464,6 +472,20 @@ impl AddSongs {
                 "ProPresenter has {} playlists named \"{}\" (its API cannot delete a playlist, so leftovers of a test pile up). StagePilot writes to the one you chose, but ProPresenter's screen finds a playlist by its name only: a song added through the screen cannot be moved into place while the name is not unique. Rename or delete the others in ProPresenter first.",
                 world.same_name, world.playlist.name
             ));
+        }
+        // AG-24: ProPresenter's playlist write resets the arrangement a person chose for an entry; the warning names them (it depends on
+        // the entries and their files only, so the plan does not change from one minute to the next).
+        if to_add > 0 {
+            if let Ok(names) =
+                crate::link::playlist_steps::unproven_entries(&*self.host, &*self.api, &items).await
+            {
+                if !names.is_empty() {
+                    warnings.push(format!(
+                        "{} StagePilot sets each of them again on ProPresenter's screen after the write (the mouse only, no key); when the screen cannot be used then, the result names each entry and the arrangement to choose again.",
+                        crate::link::playlist_steps::reset_words(&names)
+                    ));
+                }
+            }
         }
         let playlist = PlaylistPlan {
             id: world.playlist.uuid.clone(),

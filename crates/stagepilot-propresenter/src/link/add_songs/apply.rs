@@ -342,6 +342,15 @@ pub(super) struct Block {
     pub(super) do_this: String,
 }
 
+/// The block for a screen that is live and may not be used (or changed while a job worked): the words say what and what is left alone.
+pub(super) fn live_block(words: String) -> Block {
+    Block {
+        code: "live_on_screen",
+        text: words,
+        do_this: "Wait until nobody is using the computer, or until the screen is clear, then press Continue.".into(),
+    }
+}
+
 impl Block {
     fn of(failed: &Failure) -> Self {
         Self {
@@ -1805,6 +1814,14 @@ impl AddSongs {
             StepState::Done,
             format!("Wrote the playlist with {new_count} new song(s)."),
         );
+        self.repair_arrangements(
+            run,
+            &items,
+            &plan.playlist.id,
+            &plan.playlist.name,
+            &mut report,
+        )
+        .await;
 
         // 7. read it back
         run.say(
@@ -2188,6 +2205,100 @@ impl AddSongs {
             text: failed.text,
             do_this: "Clear what ProPresenter shows, or wait until the song has ended, then press Continue.".into(),
         })
+    }
+
+    /// AG-24: ProPresenter's playlist write resets the arrangement a person chose for the entries that were already there. After a write,
+    /// every entry whose arrangement changed is set again on ProPresenter's screen (mouse only, no key), and what the screen could not do
+    /// is told in the report, entry by entry, with the arrangement to choose again by hand.
+    pub(super) async fn repair_arrangements(
+        &self,
+        run: &Run<'_>,
+        before: &[Value],
+        playlist_id: &str,
+        playlist_name: &str,
+        report: &mut ApplyReport,
+    ) {
+        let (left, steps) = crate::link::playlist_steps::repair_arrangements(
+            &*self.host,
+            &*self.api,
+            playlist_id,
+            playlist_name,
+            before,
+        )
+        .await;
+        if steps > 0 {
+            run.say(
+                None,
+                Step::Playlist,
+                StepState::Note,
+                format!("Set the arrangements ProPresenter's write reset on its own screen ({steps} step(s))."),
+            );
+        }
+        for words in left {
+            run.say(None, Step::Playlist, StepState::Failed, words.clone());
+            report.differences.push(words);
+        }
+    }
+
+    /// AG-24: like `screen_problem`, for a screen job whose steps press no key (Add to by title, a drag): something live is not a
+    /// problem when ProPresenter's layers say it is only what a background video or a slide that stays is, nobody has used the computer
+    /// for 60 seconds and the pointer can be watched. `Ok(None)`: the screen is clear (the arrow keys may be used if the Add to list
+    /// has no titles); `Ok(Some(guard))`: it is live and stays watched by the guard; `Err`: why the screen cannot be used now.
+    pub(super) async fn screen_for_titles(
+        &self,
+    ) -> Result<Option<crate::link::playlist_steps::Guard<'_>>, Block> {
+        if self.host.screen_locked().await == Some(true) {
+            return Err(locked_block());
+        }
+        if let Ok(info) = self.host.info().await {
+            if !info.can_import {
+                let mut block = no_access_block(info.import_blocker.as_deref().unwrap_or_default());
+                if let Some(blocker) = info.import_blocker {
+                    block.text = blocker;
+                }
+                return Err(block);
+            }
+        }
+        match self.screen_is_free().await {
+            Ok(()) => Ok(None),
+            Err(_) => {
+                match crate::link::playlist_steps::Guard::begin(&*self.host, &*self.api).await {
+                    Ok(guard) if guard.live() => Ok(Some(guard)),
+                    Ok(_) => Ok(None),
+                    Err(words) => Err(live_block(words)),
+                }
+            }
+        }
+    }
+
+    /// Right before one key-free screen step: the clear-screen check as before when the job started on a clear screen; with a live
+    /// screen, the guard (the layers and the slide read as at the start, the pointer is where the last step left it).
+    pub(super) async fn step_gate(
+        &self,
+        live: &mut Option<crate::link::playlist_steps::Guard<'_>>,
+    ) -> Result<(), Block> {
+        match live {
+            None => self.screen_gate().await,
+            Some(guard) => {
+                if self.host.screen_locked().await == Some(true) {
+                    return Err(locked_block());
+                }
+                guard.before_step().await.map_err(live_block)
+            }
+        }
+    }
+
+    /// Right after one key-free screen step, before anything is read or decided: `Some(words)` when something reached the outputs (a
+    /// clear screen: anything live now; a live screen: any change against what was live when the job started). Clears nothing.
+    pub(super) async fn step_hazard(
+        &self,
+        live: &mut Option<crate::link::playlist_steps::Guard<'_>>,
+        song: &str,
+    ) -> Option<String> {
+        match live {
+            None => self.output_hazard(song).await,
+            Some(guard) => guard.after_step().await.err(),
+        }
     }
 
     /// What a failed screen step said, as the reason shared by every screen step (locked, no open window, no permission), or `None`

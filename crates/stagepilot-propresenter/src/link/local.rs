@@ -738,6 +738,18 @@ impl ProPresenterHost for LocalHost {
             .await
     }
 
+    async fn row_steps_available(&self) -> Result<(), String> {
+        let (can_control, blocker) = self.screen.access().await;
+        if !can_control {
+            return Err(blocker.unwrap_or_else(|| NOT_A_MAC.to_string()));
+        }
+        // The Companion's screen (the App Store edition) does not know the row steps.
+        if !self.screen.supports_row_steps() {
+            return Err(super::screen::NO_ROW_STEPS.to_string());
+        }
+        Ok(())
+    }
+
     async fn input_idle_seconds(&self) -> Option<u64> {
         self.screen.idle_seconds().await
     }

@@ -117,6 +117,8 @@ struct State {
     keep_arrangements: bool,
     /// Files whose presence in a playlist write makes the whole write answer 404 although `GET /v1/presentation/{uuid}` is fine.
     put_refused: BTreeSet<(String, String)>,
+    /// What changes on the outputs once a screen step has been made (a slide goes live, a layer comes on), when a test says.
+    after_step: Option<(Option<Layers>, Option<usize>)>,
     /// Files ProPresenter answers 403 for (MultiTracks has not authorised them), as (library, file).
     forbidden: BTreeMap<(String, String), u32>,
     /// The next triggers that answer 403 (MultiTracks has not authorised the song yet).
@@ -186,6 +188,7 @@ impl FakeApi {
                 refuse_unauthorised: false,
                 keep_arrangements: false,
                 put_refused: BTreeSet::new(),
+                after_step: None,
             }),
         }
     }
@@ -564,7 +567,7 @@ impl FakeApi {
         let weak = Arc::downgrade(self);
         let rows = weak.clone();
         self.host.on_row_step(move |step| match rows.upgrade() {
-            Some(api) => api.screen_row_step(step),
+            Some(api) => api.screen_step(step),
             None => Err(LinkError::NoAnswer),
         });
         let adds = weak;
@@ -575,6 +578,23 @@ impl FakeApi {
             });
     }
 
+    /// After every screen step the layers become `layers` and the active slide `slide` (what an operator does while a job runs).
+    pub fn change_after_screen_steps(&self, layers: Option<Layers>, slide: Option<usize>) {
+        self.lock().after_step = Some((layers, slide));
+    }
+
+    fn apply_after_step(&self) {
+        let after = self.lock().after_step.clone();
+        if let Some((layers, slide)) = after {
+            if let Some(layers) = layers {
+                self.lock().layers = Ok(layers);
+            }
+            if let Some(slide) = slide {
+                self.click_slide(slide);
+            }
+        }
+    }
+
     fn screen_rows_error() -> LinkError {
         LinkError::Screen {
             step: "check the rows on screen".into(),
@@ -582,7 +602,8 @@ impl FakeApi {
         }
     }
 
-    fn screen_row_step(&self, step: &RowStep) -> Result<Option<String>, LinkError> {
+    /// One row step on this API's playlists, as the screen does it (see [`Self::wire_screen`]).
+    pub fn screen_step(&self, step: &RowStep) -> Result<Option<String>, LinkError> {
         let mut s = self.lock();
         let (row, _) = match step {
             RowStep::Move(m) => (&m.row, ()),
@@ -658,6 +679,8 @@ impl FakeApi {
         for (index, item) in s.playlists[at].items.iter_mut().enumerate() {
             item["id"]["index"] = json!(index);
         }
+        drop(s);
+        self.apply_after_step();
         Ok(None)
     }
 
@@ -700,6 +723,8 @@ impl FakeApi {
         for (index, item) in items.iter_mut().enumerate() {
             item["id"]["index"] = json!(index);
         }
+        drop(s);
+        self.apply_after_step();
         Ok(())
     }
 
