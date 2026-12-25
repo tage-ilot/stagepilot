@@ -1408,7 +1408,7 @@ async fn mcp_session(
         assert_eq!(content["mimeType"], mime);
         let text = content["text"].as_str().unwrap();
         if tool.is_empty() {
-            assert!(text.contains(instructions) && text.contains("instructions v17"));
+            assert!(text.contains(instructions) && text.contains("instructions v18"));
         } else if tool == "get_overview" {
             let data: Value = serde_json::from_str(text).unwrap();
             assert_eq!(

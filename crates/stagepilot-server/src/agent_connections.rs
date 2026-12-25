@@ -130,7 +130,7 @@ pub(crate) const ROUTES: &[(&str, &str, Class, &str)] = &[
     ("POST", "/api/v1/propresenter-follow/try-again", Class::Action, "no AI path: starts following Playback"),
     ("POST", "/api/v1/propresenter-link/add-songs/apply", Class::Action, "no AI path through this route; the checked step add_songs_to_propresenter_playlist (AG-3b) writes the playlist"),
     ("GET", "/api/v1/propresenter-link/add-songs/jobs/{id}", Class::Read, "get_proposal"),
-    ("POST", "/api/v1/propresenter-link/add-songs/preview", Class::Action, "no AI path through this route; propose_setup previews every step"),
+    ("POST", "/api/v1/propresenter-link/add-songs/preview", Class::Action, "no AI path through this route; preview_add_songs_to_propresenter reads the same plan and propose_setup previews every step"),
     ("GET", "/api/v1/propresenter-link/add-songs/songs", Class::Read, "list_propresenter_library_songs"),
     ("POST", "/api/v1/propresenter-link/add-songs/titles", Class::Action, "no AI path through this route; find_propresenter_songs reads the Songs library"),
     ("POST", "/api/v1/propresenter-link/companion", Class::Admin, "no AI path: pairs the Companion helper"),

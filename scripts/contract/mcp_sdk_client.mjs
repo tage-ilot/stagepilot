@@ -48,7 +48,7 @@ try {
   assert.equal(transport.sessionId, undefined);
   await client.ping();
   const { tools } = await client.listTools();
-  assert.equal(tools.length, 40);
+  assert.equal(tools.length, 41);
   const plan = await client.callTool({ name: 'get_service_plan', arguments: {} });
   for (const tool of tools) {
     assert.equal(tool.annotations.readOnlyHint, true);
@@ -57,7 +57,8 @@ try {
       get_playback_library_song: { id: 1 }, get_planning_center_song: { song_id: '1' },
       get_planning_center_song_arrangements: { song_id: '1' },
       get_playback_gap_report: { expected_date: plan.structuredContent.plan.date },
-      get_propresenter_playlist_items: { playlist_id: 'example' } }[tool.name] ?? {};
+      get_propresenter_playlist_items: { playlist_id: 'example' },
+      preview_add_songs_to_propresenter: { playlist_id: 'example', titles: ['Battle Belongs'], place: 'end' } }[tool.name] ?? {};
     const result = await client.callTool({ name: tool.name, arguments: args });
     if (tool.name === 'get_planning_center_song_arrangements') {
       assert.equal(result.isError, false);
@@ -110,7 +111,7 @@ try {
     env: { STAGEPILOT_TOKEN: secret, STAGEPILOT_URL: base.origin },
     stderr: 'pipe',
   }));
-  assert.equal((await stdio.listTools()).tools.length, 40);
+  assert.equal((await stdio.listTools()).tools.length, 41);
   const stdioPlan = await stdio.callTool({ name: 'get_service_plan', arguments: {} });
   assert.deepEqual(stdioPlan.structuredContent.songs[0].title, 'Battle Belongs');
   assert.ok(!JSON.stringify(stdioPlan).includes(secret));

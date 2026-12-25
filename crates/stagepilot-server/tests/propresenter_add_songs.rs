@@ -2838,7 +2838,14 @@ async fn a_404_on_the_write_itself_is_reported_as_it_is_with_nothing_changed() {
     );
     assert_eq!(
         names(&w.api.stored(&id)),
-        ["Welcome", "Alpha", "Beta", "Worship", "Echo (Live)", "Alpha"]
+        [
+            "Welcome",
+            "Alpha",
+            "Beta",
+            "Worship",
+            "Echo (Live)",
+            "Alpha"
+        ]
     );
     assert_eq!(library_files(&w), files);
     nothing_shown_or_deleted(&w);
