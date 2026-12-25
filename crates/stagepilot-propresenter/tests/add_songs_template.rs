@@ -74,6 +74,7 @@ fn user_cues_song() -> WantedSong {
         rental_expired: false,
         as_is: false,
         plan_name: None,
+        custom: None,
         lines_per_slide: None,
         lyric_cue_type_id: Some(-1),
         metadata: Default::default(),

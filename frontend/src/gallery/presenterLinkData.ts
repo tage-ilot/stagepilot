@@ -68,7 +68,7 @@ const WILL_FOLLOW = { works: true, code: "cues", text: "Following by Playback cu
 const NO_LYRIC_CUES = { works: false, code: "no_cues", text: "Not available: Playback has no lyric cues for this song", advice: "In Playback open the song, Lyrics Bus, and choose a ProPresenter 1 Line Template. If Playback only offers \"Request Production Cues\", MultiTracks has not made cues for this song yet." };
 const row = (over: Partial<AddSongsSong> & Pick<AddSongsSong, "ref_id" | "title">): AddSongsSong => ({
   auto_presenter: over.action && over.action !== "copy" && over.action !== "reuse" ? { works: false, code: "not_in_playlist", text: "Not in the ProPresenter playlist", advice: null } : WILL_FOLLOW,
-  position: 1, content_id: null, content_type_id: null, action: "copy", file: `${over.title} (1)`, source: `Songs / ${over.title}.pro`, import_as: null, reason: null, choices: [], offer: null, via: null, chosen_by: null, chosen_file: null, notes: [], metadata: [], mapping: [], guesses: [], sections: 7, key: null, already_in_playlist: false, ...over,
+  position: 1, content_id: null, content_type_id: null, action: "copy", file: `${over.title} (1)`, source: `Songs / ${over.title}.pro`, import_as: null, reason: null, choices: [], offer: null, via: null, chosen_by: null, chosen_file: null, notes: [], groups: [], arrangement: [], arrangement_name: null, metadata: [], mapping: [], guesses: [], sections: 7, key: null, already_in_playlist: false, ...over,
 });
 const planOf = (songs: AddSongsSong[]): AddSongsPlan => {
   const stuck = songs.filter((s) => s.action === "blocked" || s.action === "needs_choice").length;
