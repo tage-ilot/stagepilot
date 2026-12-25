@@ -29,6 +29,7 @@ mod agent_setup;
 mod agent_tools;
 mod agent_uploads;
 mod agent_versevision;
+mod agent_versevision_into;
 mod agent_versevision_media;
 pub mod app;
 mod connection_status;

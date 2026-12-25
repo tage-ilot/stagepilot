@@ -294,6 +294,8 @@ pub async fn world_with(template: bool, playlist_items: bool) -> World {
             .with_file("Verses", "Sermon Points - Grace Alone.pro", b"x"),
     );
     let api = Arc::new(FakeApi::new(host.clone(), Loading::Immediately));
+    api.wire_screen();
+    rt.propresenter_link.set_local_host_for_test(host.clone());
     let existing = entry_uuid("Songs", "Existing.pro");
     let playlist = api.add_playlist(
         "Sunday",
