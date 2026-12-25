@@ -5,7 +5,9 @@
 //!
 //! * `list_propresenter_library_songs {contains?, offset?}`: the file names of ProPresenter's Songs library (names only), so
 //!   the AI can pick the right file. The same list a person's "Pick another ProPresenter song" chooser reads.
-//! * `get_propresenter_playlist_items {playlist_id}`: the names of the items now in one ProPresenter playlist.
+//! * `get_propresenter_playlist_items {playlist_id}`: the names and arrangements of the items now in one ProPresenter playlist.
+//! * `preview_add_songs_to_propresenter {...the add step's arguments}`: what `add_songs_to_propresenter_playlist` would do, song
+//!   by song, with the file's group names, and what needs a person. Writes nothing.
 //! * `get_playback_gap_report {plan_id?, expected_date}`: for one plan, what Playback has that Planning Center or
 //!   ProPresenter lacks or has differently, song by song. It reads what the Song order section and the Auto-Presenter page
 //!   already read; it never reads a lyrics body, a credential or a file's contents.
@@ -33,7 +35,8 @@ use std::{collections::BTreeMap, sync::Arc};
 pub(crate) const LIBRARY_SONGS: &str = "list_propresenter_library_songs";
 pub(crate) const PLAYLIST_ITEMS: &str = "get_propresenter_playlist_items";
 pub(crate) const GAP_REPORT: &str = "get_playback_gap_report";
-pub(crate) const NAMES: [&str; 3] = [LIBRARY_SONGS, PLAYLIST_ITEMS, GAP_REPORT];
+pub(crate) const PREVIEW_ADD: &str = "preview_add_songs_to_propresenter";
+pub(crate) const NAMES: [&str; 4] = [LIBRARY_SONGS, PLAYLIST_ITEMS, GAP_REPORT, PREVIEW_ADD];
 
 /// Names per answer of the library list, items per playlist answer, songs per gap report.
 const SONGS_SHOWN: usize = 100;
@@ -75,7 +78,30 @@ pub(crate) fn specs() -> Vec<ToolSpec> {
         json!({"plan_id": {"type": "string", "minLength": 1, "maxLength": 128}, "expected_date": {"type": "string", "minLength": 10, "maxLength": 10}}),
         json!(["expected_date"]),
     );
-    vec![songs, items, gap]
+    let mut preview = ToolSpec::read(
+        PREVIEW_ADD,
+        "Preview adding songs to a ProPresenter playlist",
+        "Look before you load a service. Takes the SAME arguments as the add_songs_to_propresenter_playlist step (playlist_id; one of titles, setlist_song_ids, content_ids or use_song_order; after_header or place: end; sources?; fallbacks?; arrangements?) and says, song by song, what would happen (reuse a copy, make a copy, import then copy, add as it is, or why not), the ProPresenter file choices, the order the song's arrangement plays, the group names of the song's file (use them for arrangements: {\"<song number or title>\": {name?, groups: [\"Verse 1\", \"Chorus\", ...]}} to play a different order, for example a plan note \"2 verses\"), and what needs a person (a file to pick, a blocked song, a screen that is not ready). Also says whether the add step would be refused right now. Order of work to load a service: 1 this preview, 2 add_songs_to_propresenter_playlist in plan order, 3 arrange_propresenter_playlist if the order needs fixing, 4 get_propresenter_playlist_items to check. Reads ProPresenter's files and playlist only; writes nothing and shows nothing.",
+        |ctx, caller, args| ctx.act(caller, PREVIEW_ADD, args),
+    );
+    preview.input_schema = json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["playlist_id"],
+        "properties": {
+            "playlist_id": {"type": "string", "minLength": 1, "maxLength": 80},
+            "titles": {"type": "array", "minItems": 1, "maxItems": 60, "items": {"type": "string", "maxLength": 120}},
+            "setlist_song_ids": {"type": "array", "minItems": 1, "maxItems": 60, "items": {"type": "integer", "minimum": 1}},
+            "content_ids": {"type": "array", "minItems": 1, "maxItems": 60, "items": {"type": "integer", "minimum": 1}},
+            "use_song_order": {"type": "boolean"},
+            "after_header": {"type": "string", "maxLength": 120},
+            "place": {"type": "string", "enum": ["end"]},
+            "sources": {"type": "object", "additionalProperties": {"type": "string", "maxLength": 240}},
+            "fallbacks": {"type": "object"},
+            "arrangements": {"type": "object", "additionalProperties": {"type": "object", "additionalProperties": false, "required": ["groups"], "properties": {"name": {"type": "string", "maxLength": 60}, "groups": {"type": "array", "minItems": 1, "maxItems": 64, "items": {"type": "string", "maxLength": 120}}}}}
+        }
+    });
+    vec![songs, items, gap, preview]
 }
 
 pub(crate) async fn act(
@@ -89,6 +115,7 @@ pub(crate) async fn act(
         LIBRARY_SONGS => library_songs(rt, args, &mut b).await?,
         PLAYLIST_ITEMS => playlist_items(rt, args, &mut b).await?,
         GAP_REPORT => gap_report(rt, args, &mut b).await?,
+        PREVIEW_ADD => preview_add(rt, args, &mut b).await?,
         _ => return Err(ToolError::NotFound),
     };
     if name == GAP_REPORT {
@@ -102,10 +129,10 @@ pub(crate) async fn act(
     } else {
         fit_rows(
             &mut answer,
-            if name == LIBRARY_SONGS {
-                "files"
-            } else {
-                "items"
+            match name {
+                LIBRARY_SONGS => "files",
+                PREVIEW_ADD => "songs",
+                _ => "items",
             },
             "more_not_shown",
             &mut b,
@@ -259,11 +286,20 @@ async fn playlist_items(
                 Some("presentation") => "song",
                 _ => "other",
             };
-            json!({
+            let mut row = json!({
                 "position": index + 1,
                 "kind": kind,
                 "name": b.text(item["id"]["name"].as_str().unwrap_or("")),
-            })
+            });
+            if kind == "song" {
+                // The arrangement the item plays; null when ProPresenter gives none.
+                row["arrangement"] = item["presentation_info"]["arrangement_name"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|a| !a.is_empty())
+                    .map_or(Value::Null, |a| json!(b.text(a)));
+            }
+            row
         })
         .collect();
     let more = all.len().saturating_sub(rows.len());
@@ -274,6 +310,130 @@ async fn playlist_items(
         "item_count": all.len(),
         "items": rows,
         "more_not_shown": more,
+    }))
+}
+
+// ---- what adding songs would do ------------------------------------------------------------------------------------
+
+/// The plain sentence for what happens to one song.
+fn what_happens(song: &stagepilot_propresenter::link::add_songs::SongPlan) -> String {
+    use stagepilot_propresenter::link::add_songs::SongAction as A;
+    if song.already_in_playlist {
+        return "Already on the playlist; it is left where it is.".into();
+    }
+    match song.action {
+        A::Reuse => "A copy in the Playback library already plays this arrangement; it is used and nothing new is made.".into(),
+        A::Copy => format!(
+            "A new file is made in the Playback library from {} with the arrangement \"{}\"; the source file is not edited.",
+            song.source.as_deref().unwrap_or("the song's file"),
+            song.arrangement_name.as_deref().unwrap_or("Playback")
+        ),
+        A::ImportThenCopy => "ProPresenter does not have the song: it is imported through ProPresenter's own screen, then a copy is made.".into(),
+        A::AsIs => "The existing Songs library file goes into the playlist as it is; nothing is copied or changed.".into(),
+        A::NeedsChoice => "More than one ProPresenter file could be this song; a person must choose (send sources).".into(),
+        A::NeedsFallback => "No usable ProPresenter file for this song; it waits for a way out.".into(),
+        A::Blocked => "Cannot be added.".into(),
+        A::NotASong => "Not a song; nothing is added.".into(),
+    }
+}
+
+async fn preview_add(
+    rt: &Arc<Runtime>,
+    args: Map<String, Value>,
+    b: &mut Bounds,
+) -> Result<Value, ToolError> {
+    use stagepilot_propresenter::link::add_songs::SongAction as A;
+    if !crate::agent_tools::pp_configured(rt) {
+        return Ok(unavailable(NO_PP, b));
+    }
+    let ready = if args.contains_key("use_song_order") {
+        if args.get("use_song_order") != Some(&json!(true))
+            || ["setlist_song_ids", "content_ids", "titles"]
+                .iter()
+                .any(|k| args.contains_key(*k))
+        {
+            return Err(ToolError::Rejected("use_song_order is true and is sent instead of setlist_song_ids, content_ids or titles.".into()));
+        }
+        crate::agent_setup::with_song_order(rt, &args)
+            .await
+            .map_err(|e| ToolError::Rejected(b.text(&e.0)))?
+    } else {
+        args
+    };
+    crate::propresenter_add_songs::validate_agent_add(&ready)
+        .map_err(|e| ToolError::Rejected(b.text(&e.0)))?;
+    let (plan, refused) = match crate::propresenter_add_songs::agent_read_plan(rt, &ready).await {
+        Ok(read) => read,
+        Err(error) => return Ok(unavailable(&error.0, b)),
+    };
+    let mut needs: Vec<Value> = Vec::new();
+    let songs: Vec<Value> = plan
+        .songs
+        .iter()
+        .map(|song| {
+            let action = serde_json::to_value(song.action).unwrap_or(Value::Null);
+            let person = match song.action {
+                A::NeedsChoice => Some(format!(
+                    "Choose one of these files and send it in sources as {{\"{}\": \"<file>\"}}: {}.",
+                    song.ref_id,
+                    song.choices.join("; ")
+                )),
+                A::NeedsFallback | A::Blocked => Some(
+                    song.reason
+                        .clone()
+                        .unwrap_or_else(|| "A person must look at this song in ProPresenter.".into()),
+                ),
+                _ => None,
+            };
+            if let Some(what) = &person {
+                needs.push(json!({"ref_id": b.text(&song.ref_id), "title": b.text(&song.title), "what": b.text(what)}));
+            }
+            json!({
+                "ref_id": b.text(&song.ref_id),
+                "title": b.text(&song.title),
+                "position": song.position,
+                "action": action,
+                "what_happens": b.text(&what_happens(song)),
+                "already_in_playlist": song.already_in_playlist,
+                "file": song.file.as_deref().map(|t| b.text(t)),
+                "source": song.source.as_deref().map(|t| b.text(t)),
+                "file_choices": song.choices.iter().take(10).map(|c| b.text(c)).collect::<Vec<_>>(),
+                "chosen_file": song.chosen_file.as_deref().map(|t| b.text(t)),
+                "key": song.key.as_deref().map(|t| b.text(t)),
+                "arrangement_name": song.arrangement_name.as_deref().map(|t| b.text(t)),
+                "arrangement_order": song.arrangement.iter().take(80).map(|g| b.text(g)).collect::<Vec<_>>(),
+                "group_names": song.groups.iter().take(80).map(|g| b.text(g)).collect::<Vec<_>>(),
+                "guesses": song.guesses.iter().take(10).map(|g| b.text(&g.text)).collect::<Vec<_>>(),
+                "notes": song.notes.iter().take(8).map(|n| b.text(n)).collect::<Vec<_>>(),
+                "reason": song.reason.as_deref().map(|t| b.text(t)),
+                "needs_a_person": person.map(|t| b.text(&t)),
+                "auto_presenter": b.text(&song.auto_presenter.code),
+            })
+        })
+        .collect();
+    let screen_problem = plan
+        .preflight
+        .as_ref()
+        .and_then(|p| p.first_problem())
+        .map(|p| b.text(&p.text));
+    Ok(json!({
+        "available": true,
+        "playlist": {
+            "id": b.text(&plan.playlist.id),
+            "name": b.text(&plan.playlist.name),
+            "place": b.text(&plan.playlist.place),
+            "insert_at": plan.playlist.insert_at,
+            "total_items": plan.playlist.total_items,
+            "blocked": plan.playlist.blocked.as_deref().map(|t| b.text(t)),
+        },
+        "would_add": plan.to_add,
+        "songs": songs,
+        "needs_a_person": needs,
+        "screen_not_ready": screen_problem,
+        "step_would_be_refused": refused.map(|why| b.text(&why)),
+        "warnings": plan.warnings.iter().take(10).map(|w| b.text(w)).collect::<Vec<_>>(),
+        "writes": false,
+        "more_not_shown": 0,
     }))
 }
 

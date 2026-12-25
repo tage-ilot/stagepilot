@@ -556,7 +556,7 @@ impl RuntimeSteps {
 }
 
 /// The add step's arguments with `use_song_order` replaced by the song numbers it means, right now.
-async fn with_song_order(
+pub(crate) async fn with_song_order(
     rt: &Arc<Runtime>,
     args: &Map<String, Value>,
 ) -> Result<Map<String, Value>, StepError> {

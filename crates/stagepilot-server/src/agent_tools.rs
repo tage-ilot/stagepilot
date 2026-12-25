@@ -532,6 +532,7 @@ async fn list_capabilities(rt: &Runtime, b: &mut Bounds) -> Answer {
                     FIND_SONGS,
                     agent_parity::LIBRARY_SONGS,
                     agent_parity::PLAYLIST_ITEMS,
+                    agent_parity::PREVIEW_ADD,
                 ])
                 .proposes(
                     scope,

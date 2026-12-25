@@ -29,9 +29,9 @@ use stagepilot_agent::{
 use stagepilot_core::state::TimerStatus;
 use stagepilot_playback::library::{LibraryPlan, LibrarySong, LibraryState, MatchConfidence};
 use stagepilot_propresenter::link::add_songs::{
-    AddSongs, ApplyRefusal, ApplyReport, Event, Fallback, Guard, Place, Plan, PlanError,
-    PlanRequest, Prepared, Progress, SongAction, Step, StepState, Timing, TitleFound, WantedSong,
-    MAX_SONGS,
+    AddSongs, ApplyRefusal, ApplyReport, CustomArrangement, Event, Fallback, Guard, Place, Plan,
+    PlanError, PlanRequest, Prepared, Progress, SongAction, Step, StepState, Timing, TitleFound,
+    WantedSong, CUSTOM_ARRANGEMENT, MAX_CUSTOM_GROUPS, MAX_SONGS,
 };
 use stagepilot_propresenter::link::api::{ApiError, HttpApi, ProPresenterApi};
 use stagepilot_propresenter::link::status::LinkState;
@@ -75,6 +75,8 @@ struct Stored {
     sources: BTreeMap<String, String>,
     /// The way out the person chose for a song with no usable file, by the song's `ref_id`.
     fallbacks: BTreeMap<String, Fallback>,
+    /// The custom arrangements, by what the request named the song by (see [`apply_arrangements`]).
+    arrangements: BTreeMap<String, CustomArrangement>,
     at: Instant,
 }
 
@@ -624,6 +626,7 @@ struct PreviewBody {
     place: Place,
     sources: BTreeMap<String, String>,
     fallbacks: BTreeMap<String, Fallback>,
+    arrangements: BTreeMap<String, CustomArrangement>,
 }
 
 /// The longest file text a pick may have (`Songs / <name>.pro`).
@@ -673,6 +676,91 @@ fn parse_fallbacks(value: Option<&Value>) -> BTreeMap<String, Fallback> {
         .collect()
 }
 
+/// The custom arrangements of a request: the way the request named the song (its setlist song number, its content number or its
+/// title) to `{groups: [group names in playing order], name?}`. Strict: a wrong shape refuses the request, never half-applies.
+fn parse_arrangements(value: Option<&Value>) -> Result<BTreeMap<String, CustomArrangement>, Json> {
+    let Some(value) = value else {
+        return Ok(BTreeMap::new());
+    };
+    let Value::Object(map) = value else {
+        return Err(invalid(
+            "arrangements is an object: the song's number or title to {groups, name}.",
+        ));
+    };
+    if map.len() > MAX_SONGS {
+        return Err(invalid(&format!(
+            "arrangements can name at most {MAX_SONGS} songs."
+        )));
+    }
+    let mut out = BTreeMap::new();
+    for (key, spec) in map {
+        let key = plain_text(&Value::String(key.clone()), "An arrangements key", 120)?;
+        let Value::Object(spec) = spec else {
+            return Err(invalid("Each arrangement is {groups: [...], name?}."));
+        };
+        if let Some(unknown) = spec
+            .keys()
+            .find(|k| !["groups", "name"].contains(&k.as_str()))
+        {
+            return Err(invalid(&format!(
+                "The arrangement field \"{unknown}\" is not known here."
+            )));
+        }
+        let list = spec
+            .get("groups")
+            .and_then(Value::as_array)
+            .filter(|l| !l.is_empty() && l.len() <= MAX_CUSTOM_GROUPS)
+            .ok_or_else(|| {
+                invalid(&format!(
+                    "groups is a list of 1 to {MAX_CUSTOM_GROUPS} group names of the song's file."
+                ))
+            })?;
+        let groups = list
+            .iter()
+            .map(|g| plain_text(g, "A group name", 120))
+            .collect::<Result<Vec<_>, _>>()?;
+        let name = match spec.get("name") {
+            None | Some(Value::Null) => CUSTOM_ARRANGEMENT.to_string(),
+            Some(name) => plain_text(name, "The arrangement name", 60)?,
+        };
+        if out
+            .insert(key.to_lowercase(), CustomArrangement { name, groups })
+            .is_some()
+        {
+            return Err(invalid("Each song can have one arrangement."));
+        }
+    }
+    Ok(out)
+}
+
+/// Puts each custom arrangement on the song it names. A key that names no song of this request refuses the request.
+fn apply_arrangements(
+    songs: &mut [WantedSong],
+    arrangements: &BTreeMap<String, CustomArrangement>,
+) -> Result<(), Json> {
+    for (key, custom) in arrangements {
+        let song = songs.iter_mut().find(|s| {
+            s.ref_id.to_lowercase() == *key
+                || s.content_id.is_some_and(|id| id.to_string() == *key)
+                || (s.as_is && s.title.trim().to_lowercase() == *key)
+        });
+        match song {
+            Some(song) => song.custom = Some(custom.clone()),
+            None => {
+                return Err(coded(
+                    422,
+                    "unknown_arrangement_song",
+                    &format!(
+                        "arrangements names \"{}\", which is not one of the songs asked for. Name a song by the same number or title you sent in setlist_song_ids, content_ids or titles.",
+                        clean_text(key, 80, false)
+                    ),
+                ))
+            }
+        }
+    }
+    Ok(())
+}
+
 fn parse_preview(body: &Bytes) -> Result<PreviewBody, Json> {
     let map = parse_object(
         body,
@@ -685,6 +773,7 @@ fn parse_preview(body: &Bytes) -> Result<PreviewBody, Json> {
             "place",
             "sources",
             "fallbacks",
+            "arrangements",
         ],
     )?;
     let selection = match (
@@ -728,6 +817,7 @@ fn parse_preview(body: &Bytes) -> Result<PreviewBody, Json> {
         place,
         sources: parse_sources(map.get("sources")),
         fallbacks: parse_fallbacks(map.get("fallbacks")),
+        arrangements: parse_arrangements(map.get("arrangements"))?,
     })
 }
 
@@ -762,6 +852,7 @@ pub(crate) fn wanted(
             .is_some_and(|t| t.with_timezone(&chrono::Utc) <= now),
         as_is: false,
         plan_name: plan_name.map(str::to_string),
+        custom: None,
         // The import leaves ProPresenter's 1 line per slide; the Lyrics Bus choice below says whether StagePilot could set the template.
         lines_per_slide: None,
         lyric_cue_type_id: song.lyric_cue_type_id,
@@ -885,6 +976,7 @@ fn title_songs(titles: &[String]) -> Vec<WantedSong> {
             rental_expired: false,
             as_is: true,
             plan_name: None,
+            custom: None,
             lines_per_slide: None,
             lyric_cue_type_id: None,
             metadata: CopyMetadata::default(),
@@ -922,13 +1014,20 @@ pub(crate) async fn library_plan(rt: &Rt) -> Result<LibraryPlan, Json> {
 }
 
 /// The songs a selection names: from Playback's plan, or (by title) with no Playback data at all.
-async fn songs_for(rt: &Rt, selection: &Selection) -> Result<Vec<WantedSong>, Json> {
+async fn songs_for(
+    rt: &Rt,
+    selection: &Selection,
+    arrangements: &BTreeMap<String, CustomArrangement>,
+) -> Result<Vec<WantedSong>, Json> {
     if let Selection::Titles(titles) = selection {
-        return Ok(title_songs(titles));
+        let mut songs = title_songs(titles);
+        apply_arrangements(&mut songs, arrangements)?;
+        return Ok(songs);
     }
     let plan = library_plan(rt).await?;
     let mut songs = pick_songs(&plan, selection)?;
     with_planning_center(rt, &plan, &mut songs).await;
+    apply_arrangements(&mut songs, arrangements)?;
     Ok(songs)
 }
 
@@ -1238,7 +1337,7 @@ async fn preview(State(rt): State<Rt>, body: Bytes) -> Json {
 
 async fn preview_for(rt: &Rt, asked: PreviewBody, templates: bool) -> Result<(Plan, Stored), Json> {
     let engine = engine(rt, templates).await?;
-    let songs = songs_for(rt, &asked.selection).await?;
+    let songs = songs_for(rt, &asked.selection, &asked.arrangements).await?;
     let request = PlanRequest {
         songs,
         playlist_id: asked.playlist_id.clone(),
@@ -1258,6 +1357,7 @@ async fn preview_for(rt: &Rt, asked: PreviewBody, templates: bool) -> Result<(Pl
             place: asked.place,
             sources: asked.sources,
             fallbacks: asked.fallbacks,
+            arrangements: asked.arrangements,
             at: Instant::now(),
         },
     ))
@@ -1438,7 +1538,7 @@ async fn prepare(
         return Err(coded(409, "song_playing", PLAYING_WORDS));
     }
     let engine = engine(rt, templates).await?;
-    let songs = songs_for(rt, &stored.selection).await?;
+    let songs = songs_for(rt, &stored.selection, &stored.arrangements).await?;
     let request = PlanRequest {
         songs,
         playlist_id: stored.playlist_id.clone(),
@@ -1500,6 +1600,7 @@ fn agent_plan_digest(plan: &Plan) -> String {
         "action": s.action, "already": s.already_in_playlist, "file": s.file,
         "source": s.source_file, "template": s.template_file, "import_as": s.import_as,
         "via": s.via, "key": s.key, "mapping": s.mapping, "metadata": s.metadata,
+        "arrangement": [json!(s.arrangement_name), json!(s.arrangement)],
     })).collect();
     // No plan_id, preflight timing, external version or advice in the content identity.
     sha(&json!({"playlist": plan.playlist, "songs": songs}).to_string())
@@ -1579,6 +1680,22 @@ async fn agent_preview_for(
 /// The most lines of one list (`changes`, `warnings`) the approver is shown (`stagepilot-agent`'s own limit is 60).
 const AGENT_LIST_MAX: usize = 58;
 
+/// What `preview_add_songs_to_propresenter` shows: the plan the step would act on, and why the step would be refused right now (if
+/// it would). Writes nothing in ProPresenter and nothing in StagePilot's settings.
+pub(crate) async fn agent_read_plan(
+    rt: &Rt,
+    args: &Map<String, Value>,
+) -> Result<(Plan, Option<String>), StepError> {
+    let (plan, _) = preview_for(rt, agent_request(args)?, false)
+        .await
+        .map_err(agent_error)?;
+    let refused = check_agent_plan(rt, &plan)
+        .await
+        .err()
+        .map(|why| agent_error(why).0);
+    Ok((plan, refused))
+}
+
 pub(crate) async fn agent_add_preview(
     rt: &Rt,
     args: &Map<String, Value>,
@@ -1597,6 +1714,14 @@ pub(crate) async fn agent_add_preview(
             } else {
                 match song.action {
                     SongAction::Reuse => "reuse the existing Playback copy",
+                    SongAction::Copy
+                        if song
+                            .arrangement_name
+                            .as_deref()
+                            .is_some_and(|n| n != "Playback") =>
+                    {
+                        "make a new Playback copy with the custom arrangement"
+                    }
                     SongAction::Copy => "make a Playback copy",
                     SongAction::ImportThenCopy => "import the song, then make a Playback copy",
                     SongAction::AsIs => "add the existing Songs library file as it is",
@@ -1604,7 +1729,20 @@ pub(crate) async fn agent_add_preview(
                     _ => "cannot add this song",
                 }
             };
-            format!("{}: {action}.", clean_text(&song.title, 120, false))
+            let order = if song.already_in_playlist || song.arrangement.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " Arrangement \"{}\": {}.",
+                    clean_text(
+                        song.arrangement_name.as_deref().unwrap_or_default(),
+                        60,
+                        false
+                    ),
+                    clean_text(&song.arrangement.join(", "), 300, false)
+                )
+            };
+            format!("{}: {action}.{order}", clean_text(&song.title, 120, false))
         })
         .collect();
     // What each copy will carry besides its sections and key, and where each value comes from: one line each, the fields left
