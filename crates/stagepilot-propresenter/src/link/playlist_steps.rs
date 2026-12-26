@@ -15,7 +15,7 @@
 //!   the one its `.pro` file has selected; a file that cannot be read is not proven).
 
 use super::api::{plain_id, ApiError, Layers, ProPresenterApi};
-use super::{LinkError, ProPresenterHost, RowSide, ScreenAdd, ScreenMove, ScreenRow};
+use super::{LinkError, OwnInput, ProPresenterHost, RowSide, ScreenAdd, ScreenMove, ScreenRow};
 use crate::pro_file::Song;
 use serde_json::Value;
 use std::time::Duration;
@@ -289,6 +289,16 @@ fn changed_words(was: &Live, now: &Live) -> String {
     )
 }
 
+/// Whether a person used the keyboard or the mouse within [`MIN_IDLE_SECONDS`], `idle` seconds ago as the system says. StagePilot's own
+/// steps count there too: when nothing was used since the last one ended, it was StagePilot. (The system tells whole seconds.)
+fn person_was_here(idle: u64, own: Option<OwnInput>) -> bool {
+    idle < MIN_IDLE_SECONDS && own.is_none_or(|own| idle + 1 < own.at.elapsed().as_secs())
+}
+
+fn near(a: (i64, i64), b: (i64, i64)) -> bool {
+    (a.0 - b.0).abs() <= POINTER_SLACK && (a.1 - b.1).abs() <= POINTER_SLACK
+}
+
 /// Whether the screen may be used, and a watch over it while it is.
 pub struct Guard<'a> {
     host: &'a dyn ProPresenterHost,
@@ -315,6 +325,11 @@ impl<'a> Guard<'a> {
         let live = !baseline.layers.on_screen().is_empty();
         let mut pointer = None;
         if live {
+            pointer = host.pointer_position().await;
+            // Only a pointer that is where StagePilot's last step left it lets that step explain the system's answer.
+            let own = host
+                .own_input()
+                .filter(|own| pointer.is_some_and(|now| near(now, own.pointer)));
             match host.input_idle_seconds().await {
                 None => {
                     return Err(format!(
@@ -322,7 +337,7 @@ impl<'a> Guard<'a> {
                         baseline.showing()
                     ))
                 }
-                Some(idle) if idle < MIN_IDLE_SECONDS => {
+                Some(idle) if person_was_here(idle, own) => {
                     return Err(format!(
                         "ProPresenter is showing {} and someone used this computer {idle} seconds ago. StagePilot clicks on a live screen only when nobody has for {MIN_IDLE_SECONDS} seconds. Try again in a minute, or when the screen is clear.",
                         baseline.showing()
@@ -330,7 +345,6 @@ impl<'a> Guard<'a> {
                 }
                 Some(_) => {}
             }
-            pointer = host.pointer_position().await;
             if pointer.is_none() {
                 return Err(format!(
                     "ProPresenter is showing {} and StagePilot cannot read where the mouse pointer is, so it cannot tell whether someone moves it. It does not click.",
@@ -368,11 +382,15 @@ impl<'a> Guard<'a> {
         if self.live {
             let now = self.host.pointer_position().await;
             match (self.pointer, now) {
-                (Some(was), Some(is))
-                    if (was.0 - is.0).abs() <= POINTER_SLACK
-                        && (was.1 - is.1).abs() <= POINTER_SLACK => {}
+                (Some(was), Some(is)) if near(was, is) => {}
                 _ => {
                     return Err("The mouse pointer is not where StagePilot's last step left it, so someone is using the computer. StagePilot stopped; nothing more was changed.".into())
+                }
+            }
+            // The keyboard, or a click that left the pointer where it was.
+            if let Some(idle) = self.host.input_idle_seconds().await {
+                if person_was_here(idle, self.host.own_input()) {
+                    return Err(format!("Someone used this computer {idle} seconds ago, while StagePilot worked on a live screen. StagePilot stopped; nothing more was changed."));
                 }
             }
         }
@@ -384,7 +402,12 @@ impl<'a> Guard<'a> {
         self.same_screen().await?;
         if self.live {
             self.pointer = self.host.pointer_position().await;
-            if self.pointer.is_none() {
+            if let Some(pointer) = self.pointer {
+                self.host.note_own_input(OwnInput {
+                    at: std::time::Instant::now(),
+                    pointer,
+                });
+            } else {
                 return Err("StagePilot could not read where the mouse pointer is after a step, so it stopped.".into());
             }
         }
@@ -601,7 +624,14 @@ impl<'a> Steps<'a> {
         let answer = self.host.playlist_row_move_by_screen(&request).await;
         self.steps += 1;
         let cause = match &answer {
-            Err(error) if super::screen::is_fit_error(error) => return Err(DragFailure::Fit),
+            Err(error) if super::screen::is_fit_error(error) => {
+                // Nothing was dragged, but the look for the rows scrolled the list and left the pointer there: StagePilot's own step.
+                self.guard
+                    .after_step()
+                    .await
+                    .map_err(|w| DragFailure::Stopped(Stopped(w)))?;
+                return Err(DragFailure::Fit);
+            }
             Err(error) => Some(error.words()),
             Ok(Some(why)) => Some(why.clone()),
             Ok(None) => None,

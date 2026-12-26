@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- **StagePilot no longer mistakes its own clicks for a person at the computer.** With a video on screen, a second change right after the first was refused for a minute, and a song added on ProPresenter's screen could stay without its arrangement. It now also notices a key pressed by a person between its steps, not only a moved mouse.
 - **Songs can be added after the sermon notes.** ProPresenter refuses every playlist write while the playlist holds a presentation that was just made, such as a new notes deck. StagePilot blamed the new song ("not authorised by MultiTracks") and left it out. It now adds the songs on ProPresenter's own screen, and only says a song is the cause when ProPresenter takes the playlist without it.
 
 ## [2.48.3-rc.2] - 2026-12-25

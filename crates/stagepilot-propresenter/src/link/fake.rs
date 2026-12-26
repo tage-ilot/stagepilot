@@ -39,6 +39,7 @@ struct State {
     /// (the last one stays).
     idle: Option<u64>,
     pointers: std::collections::VecDeque<Option<(i64, i64)>>,
+    own_input: Option<super::OwnInput>,
     /// Every add by title: the request and whether keys were allowed. When the Add to list has no readable titles
     /// (`no_titles`), only an add with keys allowed works.
     title_adds: Vec<(ScreenAdd, bool)>,
@@ -108,6 +109,7 @@ impl FakeHost {
             can_import: true,
             idle: Some(3600),
             pointers: vec![Some((200, 200))].into(),
+            own_input: None,
             import_bytes: b"imported".to_vec(),
             select_tries: true,
             select_detail: None,
@@ -374,6 +376,13 @@ impl FakeHost {
 
     fn begin(&self, call: String) -> Result<std::sync::MutexGuard<'_, State>, LinkError> {
         let mut s = self.lock();
+        // As on a Mac: a step on the screen counts as use of the computer.
+        let on_screen = ["select_", "playlist_", "row_"]
+            .iter()
+            .any(|step| call.starts_with(step));
+        if on_screen && s.idle.is_some() {
+            s.idle = Some(0);
+        }
         s.calls.push(call);
         match s.fail_next.take() {
             Some(error) => Err(error),
@@ -695,6 +704,14 @@ impl ProPresenterHost for FakeHost {
 
     async fn input_idle_seconds(&self) -> Option<u64> {
         self.lock().idle
+    }
+
+    fn own_input(&self) -> Option<super::OwnInput> {
+        self.lock().own_input
+    }
+
+    fn note_own_input(&self, step: super::OwnInput) {
+        self.lock().own_input = Some(step);
     }
 
     async fn pointer_position(&self) -> Option<(i64, i64)> {

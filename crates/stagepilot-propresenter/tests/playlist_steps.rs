@@ -10,7 +10,7 @@ use stagepilot_propresenter::link::playlist_steps::{
     describe, entries, lost_arrangements, moved, place_of, plan_moves, put_loses_nothing, Entry,
     Guard, Settle, Steps,
 };
-use stagepilot_propresenter::link::{LinkError, RowSide};
+use stagepilot_propresenter::link::{LinkError, OwnInput, ProPresenterHost as _, RowSide};
 use stagepilot_propresenter::pro_file::synthetic::SyntheticSong;
 use std::sync::Arc;
 use std::time::Duration;
@@ -262,6 +262,10 @@ async fn a_delete_with_an_unknown_result_is_read_back_and_never_repeated() {
     );
     assert_eq!(w.host.row_steps().len(), 1);
     assert_eq!(now(&w).await, cur);
+    // That job is over, and a step that went wrong explains nothing: the next one waits until the computer was left alone.
+    assert!(steps.remove_entry(&cur, 1).await.is_err());
+    assert_eq!(w.host.row_steps().len(), 1);
+    w.host.set_idle(Some(3600));
     // The press timed out but the row IS gone: the read-back says so and the job goes on.
     let api = w.api.clone();
     w.host.on_row_step(move |step| {
@@ -485,4 +489,48 @@ async fn an_add_sees_a_moved_pointer_before_it_clicks_the_library() {
         .calls()
         .iter()
         .any(|c| c.starts_with("select_library")));
+}
+
+/// The rig, 2026-12-25: the undo right after an arrange was refused because "someone used this computer 12 seconds ago". It was
+/// StagePilot's own last click.
+#[tokio::test]
+async fn a_second_job_right_after_the_first_does_not_take_stagepilots_own_click_for_a_person() {
+    let w = world();
+    let mut first = steps(&w).await.unwrap();
+    let cur = now(&w).await;
+    first.move_entry(&cur, 4, 0).await.unwrap();
+    // The system counts StagePilot's own click.
+    w.host.set_idle(Some(0));
+    let mut second = steps(&w).await.expect("nobody was here");
+    let cur = now(&w).await;
+    second.move_entry(&cur, 0, 4).await.unwrap();
+    // The pointer is somewhere else: somebody moved it.
+    w.host.set_pointer(vec![Some((700, 700))]);
+    let refused = steps(&w).await.err().expect("refused");
+    assert!(refused.contains("someone used this computer"), "{refused}");
+}
+
+/// A key pressed after StagePilot's last step is a person's, although the pointer did not move: seen before the next step and by the
+/// next job.
+#[tokio::test]
+async fn a_key_pressed_after_the_last_step_is_a_persons() {
+    let w = world();
+    let mut job = steps(&w).await.unwrap();
+    let cur = now(&w).await;
+    let cur = job.move_entry(&cur, 4, 0).await.unwrap();
+    let pointer = w.host.pointer_position().await.unwrap();
+    let long_ago = std::time::Instant::now() - std::time::Duration::from_secs(20);
+    w.host.note_own_input(OwnInput {
+        at: long_ago,
+        pointer,
+    });
+    w.host.set_idle(Some(5));
+    let stopped = job.move_entry(&cur, 0, 4).await.expect_err("stopped");
+    assert!(stopped.0.contains("5 seconds ago"), "{stopped}");
+    assert_eq!(words(&now(&w).await), words(&cur));
+    let refused = steps(&w).await.err().expect("refused");
+    assert!(refused.contains("5 seconds ago"), "{refused}");
+    // Nothing since that step: it was StagePilot's.
+    w.host.set_idle(Some(20));
+    assert!(steps(&w).await.is_ok());
 }

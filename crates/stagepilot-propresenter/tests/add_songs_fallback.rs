@@ -1194,6 +1194,44 @@ async fn when_the_write_without_the_unopened_copies_is_refused_too_every_new_son
     );
 }
 
+/// With a video live and a song whose file has no arrangement chosen: the add on the screen is followed by a second screen job, which sets
+/// the arrangement. The system counts the add's own clicks as use of the computer; the second job must not take them for a person.
+#[tokio::test]
+async fn a_song_added_on_a_live_screen_also_gets_its_arrangement_there() {
+    let host = Arc::into_inner(sunday_host())
+        .unwrap()
+        .with_file("Songs", "Old Song.pro", &bare("Old Song"))
+        .with_file(
+            "Verses",
+            "Sermon deck.pro",
+            &song_with("Sermon deck", None, 0xE5000000, &SECTIONS),
+        );
+    let rig = rig_from(Arc::new(host));
+    rig.api.keep_chosen_arrangements(true);
+    rig.api.wire_screen();
+    assert!(rig
+        .api
+        .add_with_arrangement(&rig.playlist, "Verses", "Sermon deck", ""));
+    rig.api.refuse_put_for("Verses", "Sermon deck");
+    rig.api.set_layers(Layers {
+        media: true,
+        video_input: true,
+        ..Layers::default()
+    });
+    let mut song = wanted("1", "Old Song", 1, 1, &[]);
+    song.as_is = true;
+    song.content_id = None;
+    song.key = None;
+    let report = apply(&rig, &request(&rig, vec![song])).await;
+    assert_eq!(report.outcome, ApplyOutcome::Done, "{report:#?}");
+    assert!(report.differences.is_empty(), "{:?}", report.differences);
+    assert_eq!(arrangement_of(&rig, "Old Song").as_deref(), Some("Full"));
+    assert_eq!(
+        playlist_names(&rig),
+        ["Worship", "Old Song", "Message", "Sermon deck"]
+    );
+}
+
 /// Without a usable screen nothing changes, and the words name no song as the cause.
 #[tokio::test]
 async fn a_refusal_nobody_can_explain_blames_no_new_song() {
