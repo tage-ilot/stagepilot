@@ -39,6 +39,7 @@ pub mod embedded;
 pub mod helper_install;
 pub mod helper_links;
 pub mod helper_update;
+pub mod host_check;
 pub mod launch;
 mod mcp_route;
 mod oauth_routes;

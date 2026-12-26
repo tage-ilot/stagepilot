@@ -52,6 +52,8 @@ tracing = "0.1.41"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
 uuid = { version = "1.18.1", features = ["v4", "serde"] }
 hex = "0.4"
+# This computer's own name, for the check of the name in the address (already in the build through stagepilot-remote).
+hostname = "0.4"
 httpdate = "1"
 md-5 = "0.10"
 percent-encoding = "2"
