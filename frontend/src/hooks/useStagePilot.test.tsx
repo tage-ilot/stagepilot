@@ -598,7 +598,7 @@ describe("useStagePilot", () => {
       }),
     );
 
-    expect(mockedUpdateSettings).toHaveBeenCalledWith(updated.settings);
+    expect(mockedUpdateSettings).toHaveBeenCalledWith(updated.settings, settings.settings);
     // No PIN change was made, so the dashboard-access endpoint (which signs every dashboard out) is not called (owner 2026-10-14).
     expect(mockedUpdateDashboardAccess).not.toHaveBeenCalled();
     expect(mockedRememberServerPort).toHaveBeenCalledWith(9001);
@@ -643,7 +643,7 @@ describe("useStagePilot", () => {
 
     await act(async () => result.current.saveMidiSettings(midiSettings));
 
-    expect(mockedUpdateSettings).toHaveBeenCalledWith(updated.settings);
+    expect(mockedUpdateSettings).toHaveBeenCalledWith(updated.settings, settings.settings);
     expect(result.current.settings).toEqual(updated);
     expect(result.current.settingsMessage).toMatch(/saved and applied/i);
   });
@@ -708,7 +708,7 @@ describe("useStagePilot", () => {
 
     await act(async () => result.current.saveProPresenter(input));
 
-    expect(mockedUpdateSettings).toHaveBeenCalledWith(updated.settings);
+    expect(mockedUpdateSettings).toHaveBeenCalledWith(updated.settings, settings.settings);
     expect(mockedUpdateProPresenterSettings).toHaveBeenCalledWith(input);
     expect(result.current.settings).toEqual(updated);
   });

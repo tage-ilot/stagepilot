@@ -34,11 +34,13 @@ use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 use stagepilot_core::bus::EventBus;
 use stagepilot_core::config::{
-    MidiSource, OrderSource, PlaybackApiSettings, SetlistId as CfgSetlistId,
+    LightsSettings, MidiSource, OrderSource, PlaybackApiSettings, SetlistId as CfgSetlistId,
 };
 use stagepilot_core::events::{new_event, EventPayload, EventType, Integration};
 use stagepilot_core::plugin::Plugin;
-use stagepilot_core::settings::{PersistentSettings, SettingsService};
+use stagepilot_core::settings::{
+    with_changes, PersistentSettings, SettingsFileError, SettingsService,
+};
 use stagepilot_core::state::{
     ConnectionStatus, PluginHealth, PluginStatus, ServicePlan, TimerStatus,
 };
@@ -222,6 +224,18 @@ pub enum PlaybackError {
     Invalid(String),
     /// The settings file could not be written.
     Save(String),
+}
+
+impl From<SettingsFileError> for PlaybackError {
+    fn from(error: SettingsFileError) -> Self {
+        Self::Save(error.to_string())
+    }
+}
+
+/// The measured lengths belong to a setlist that is gone.
+fn forget_lengths(config: &mut PlaybackApiSettings) {
+    config.song_lengths = vec![];
+    config.lengths_measured_at = None;
 }
 
 impl std::fmt::Display for PlaybackError {
@@ -1023,12 +1037,13 @@ impl PlaybackPlugin {
         {
             return false;
         }
-        let mut config = lock(&self.inner.shared).config.clone();
-        config.scan_plan_key = Some(current);
-        if self.inner.save_playback(config.clone()).is_err() {
+        if self
+            .inner
+            .note(|config| config.scan_plan_key = Some(current.clone()))
+            .is_err()
+        {
             return false;
         }
-        lock(&self.inner.shared).config = config;
         // One reload, one follow: a later change of the order is somebody else's.
         *lock(&self.inner.follow_reload) = None;
         true
@@ -1048,21 +1063,16 @@ impl PlaybackPlugin {
         let Some(key) = self.applied_key(plan_id) else {
             return Ok(());
         };
-        let mut config = lock(&self.inner.shared).config.clone();
-        config.lengths_applied_key = Some(key);
-        self.inner.save_playback(config.clone())?;
-        lock(&self.inner.shared).config = config;
-        Ok(())
+        self.inner
+            .note(|config| config.lengths_applied_key = Some(key.clone()))
     }
 
     /// Remember (persistently) which Planning Center category the length update targets.
     /// The Playback status and the scan key use it straight away (Python `choose_length_category`).
     pub fn set_update_service_type(&self, service_type_id: &str) -> Result<(), PlaybackError> {
-        let mut config = lock(&self.inner.shared).config.clone();
-        config.planning_center_update_service_type_id = Some(service_type_id.to_string());
-        self.inner.save_playback(config.clone())?;
-        lock(&self.inner.shared).config = config;
-        Ok(())
+        self.inner.note(|config| {
+            config.planning_center_update_service_type_id = Some(service_type_id.to_string());
+        })
     }
 
     pub fn lengths_applied(&self) -> bool {
@@ -1077,10 +1087,20 @@ impl PlaybackPlugin {
 
     /// Save settings the operator edited and apply them (Python `save_settings`).
     pub async fn save_settings(&self, settings: PersistentSettings) -> Result<(), PlaybackError> {
+        let base = self.inner.settings.general_snapshot();
+        self.change_settings(base, settings).await
+    }
+
+    /// [`Self::save_settings`] for settings made from `base` a moment ago: only what they changed is saved, so a save that
+    /// landed in between is kept.
+    pub async fn change_settings(
+        &self,
+        mut base: PersistentSettings,
+        mut settings: PersistentSettings,
+    ) -> Result<(), PlaybackError> {
         let _life = self.inner.lifecycle.lock().await;
         self.inner.check_idle()?;
-        let current = self.inner.settings.snapshot();
-        let saved = &current.playback_api;
+        let old = &base.playback_api;
         let new = &settings.playback_api;
         if (
             &new.song_order,
@@ -1091,37 +1111,43 @@ impl PlaybackPlugin {
             new.lengths_measured_at,
             new.discovery_duration_seconds,
         ) != (
-            &saved.song_order,
-            saved.captured_version,
-            saved.captured_at,
-            &saved.setlist_id,
-            &saved.song_lengths,
-            saved.lengths_measured_at,
-            saved.discovery_duration_seconds,
+            &old.song_order,
+            old.captured_version,
+            old.captured_at,
+            &old.setlist_id,
+            &old.song_lengths,
+            old.lengths_measured_at,
+            old.discovery_duration_seconds,
         ) {
             return Err(PlaybackError::Invalid(
                 "Song order can only be changed by Discover Song Order.".into(),
             ));
         }
-        let mut settings = settings;
-        settings.planning_center_length_undo = current.planning_center_length_undo.clone();
         // Lighting is written by its own routes and by captures, never by the general settings
         // page. A page opened before a capture still holds the old copy, so keep what is saved.
-        settings.lights = current.lights.clone();
-        settings.playback_api.planning_center_update_service_type_id =
-            saved.planning_center_update_service_type_id.clone();
-        settings.playback_api.scan_plan_key = saved.scan_plan_key.clone();
-        settings.playback_api.order_source = saved.order_source;
-        // The person's pairs are kept by the Library Link's look, never by the general settings page.
-        settings.playback_api.paired_song_ids = saved.paired_song_ids.clone();
-        settings.playback_api.lengths_applied_key = saved.lengths_applied_key.clone();
-        options_of(&settings.playback_api, true)
-            .validate()
-            .map_err(invalid)?;
-        self.inner
-            .settings
-            .save(settings)
-            .map_err(|e| PlaybackError::Save(e.to_string()))?;
+        base.lights = LightsSettings::default();
+        settings.lights = LightsSettings::default();
+        self.inner.settings.update(|saved| {
+            let lights = std::mem::take(&mut saved.lights);
+            let mut next = with_changes(&base, &settings, saved);
+            next.lights = lights;
+            next.planning_center_length_undo =
+                std::mem::take(&mut saved.planning_center_length_undo);
+            let (next_playback, saved_playback) = (&mut next.playback_api, &saved.playback_api);
+            next_playback.planning_center_update_service_type_id = saved_playback
+                .planning_center_update_service_type_id
+                .clone();
+            next_playback.scan_plan_key = saved_playback.scan_plan_key.clone();
+            next_playback.order_source = saved_playback.order_source;
+            // The person's pairs are kept by the Library Link's look, never by the general settings page.
+            next_playback.paired_song_ids = saved_playback.paired_song_ids.clone();
+            next_playback.lengths_applied_key = saved_playback.lengths_applied_key.clone();
+            options_of(next_playback, true)
+                .validate()
+                .map_err(invalid)?;
+            *saved = next;
+            Ok::<(), PlaybackError>(())
+        })?;
         self.inner.reconfigure_locked(self.inner.effective()).await
     }
 
@@ -1173,7 +1199,7 @@ impl PlaybackPlugin {
         // Skips change which plan song each measured length belongs to, so a previous Planning
         // Center write no longer describes this arrangement.
         updated.lengths_applied_key = None;
-        self.inner.save_playback(updated.clone())?;
+        self.inner.save_playback(&current.playback_api, &updated)?;
         let mut s = lock(&self.inner.shared);
         s.config = updated;
         s.mapper
@@ -1188,7 +1214,8 @@ impl PlaybackPlugin {
     pub async fn save_pairs(&self, paired: BTreeMap<String, i64>) -> Result<bool, PlaybackError> {
         let _life = self.inner.lifecycle.lock().await;
         self.inner.check_idle()?;
-        let mut updated = lock(&self.inner.shared).config.clone();
+        let before = lock(&self.inner.shared).config.clone();
+        let mut updated = before.clone();
         if updated.paired_song_ids == paired {
             return Ok(false);
         }
@@ -1200,7 +1227,7 @@ impl PlaybackPlugin {
             return Err(PlaybackError::Invalid("Invalid paired songs.".into()));
         }
         updated.lengths_applied_key = None;
-        self.inner.save_playback(updated.clone())?;
+        self.inner.save_playback(&before, &updated)?;
         let mut s = lock(&self.inner.shared);
         s.config = updated.clone();
         s.mapper.set_pairs(&updated.paired_song_ids);
@@ -1245,7 +1272,8 @@ impl PlaybackPlugin {
                 "There was no saved order before, so there is nothing to put back.".into(),
             ));
         }
-        let mut config = lock(&inner.shared).config.clone();
+        let before = lock(&inner.shared).config.clone();
+        let mut config = before.clone();
         config.scan_plan_key = saved.scan_plan_key.clone();
         config.song_order = saved.song_order.clone();
         config.captured_version = Some(version);
@@ -1260,7 +1288,7 @@ impl PlaybackPlugin {
         config
             .skipped_song_ids
             .retain(|id| saved.song_order.contains(id));
-        inner.save_playback(config.clone())?;
+        inner.save_playback(&before, &config)?;
         let mut s = lock(&inner.shared);
         s.config = config.clone();
         s.discovery_total = saved.song_order.len();
@@ -1546,13 +1574,22 @@ impl Inner {
         Ok(())
     }
 
-    /// Persist `playback_api` on top of the saved settings (every Python `_service.save` site).
-    fn save_playback(&self, playback: PlaybackApiSettings) -> Result<(), PlaybackError> {
-        let mut saved = self.settings.snapshot();
-        saved.playback_api = playback;
+    /// Persist what `config` changed of `before` on top of the saved `playback_api` (every Python `_service.save` site).
+    fn save_playback(
+        &self,
+        before: &PlaybackApiSettings,
+        config: &PlaybackApiSettings,
+    ) -> Result<(), PlaybackError> {
         self.settings
-            .save(saved)
-            .map_err(|e| PlaybackError::Save(e.to_string()))
+            .change(|s| s.playback_api = with_changes(before, config, &s.playback_api))?;
+        Ok(())
+    }
+
+    /// Remember one thing in the saved settings and in the running ones; everything else stays as it is in each.
+    fn note(&self, change: impl Fn(&mut PlaybackApiSettings)) -> Result<(), PlaybackError> {
+        self.settings.change(|s| change(&mut s.playback_api))?;
+        change(&mut lock(&self.shared).config);
+        Ok(())
     }
 
     fn scan_key(&self, plan: Option<&ServicePlan>) -> Option<String> {
@@ -1787,7 +1824,7 @@ impl Inner {
 
     /// Called from the client for every published status (Python `_observe`).
     fn observe(&self, generation: u64, status: &PlaybackStatus, events: &[PlaybackEvent]) {
-        let mut stale_lengths: Option<PlaybackApiSettings> = None;
+        let mut stale_lengths = false;
         let wake = {
             let mut s = lock(&self.shared);
             if !s.active || generation != s.generation {
@@ -1844,11 +1881,8 @@ impl Inner {
                 && !s.config.song_lengths.is_empty()
                 && status.connected
             {
-                let mut config = s.config.clone();
-                config.song_lengths = vec![];
-                config.lengths_measured_at = None;
-                s.config = config.clone();
-                stale_lengths = Some(config);
+                forget_lengths(&mut s.config);
+                stale_lengths = true;
             }
             let at = Utc::now();
             for o in &observations {
@@ -1872,8 +1906,11 @@ impl Inner {
             }
             true
         };
-        if let Some(config) = stale_lengths {
-            if let Err(error) = self.save_playback(config) {
+        if stale_lengths {
+            if let Err(error) = self
+                .settings
+                .change(|s| forget_lengths(&mut s.playback_api))
+            {
                 tracing::warn!(%error, "playback_clear_stale_lengths_failed");
             }
         }
@@ -2358,13 +2395,11 @@ impl Inner {
     /// Select Playback, turn it on, and remember the address (one save). The caller holds the
     /// lifecycle lock.
     async fn adopt(self: &Arc<Self>, host: &str) -> Result<(), PlaybackError> {
-        let mut saved = self.settings.snapshot();
-        saved.playback_api.enabled = true;
-        saved.playback_api.host = Some(host.to_string());
-        saved.integration_modes.midi_source = MidiSource::PlaybackApi;
-        self.settings
-            .save(saved)
-            .map_err(|e| PlaybackError::Save(e.to_string()))?;
+        self.settings.change(|saved| {
+            saved.playback_api.enabled = true;
+            saved.playback_api.host = Some(host.to_string());
+            saved.integration_modes.midi_source = MidiSource::PlaybackApi;
+        })?;
         self.reconfigure_locked(self.effective()).await
     }
 
@@ -2464,7 +2499,8 @@ impl Inner {
         let status = self.status();
         let plan = self.store.snapshot().plan;
         let key = self.scan_key(plan.as_ref());
-        let mut config = lock(&self.shared).config.clone();
+        let before = lock(&self.shared).config.clone();
+        let mut config = before.clone();
         config.scan_plan_key = key;
         config.song_order = captured.order.clone();
         config.captured_version = Some(captured.version);
@@ -2484,7 +2520,7 @@ impl Inner {
         if config.skipped_song_ids.len() != kept {
             config.lengths_applied_key = None;
         }
-        self.save_playback(config.clone())
+        self.save_playback(&before, &config)
             .map_err(|e| e.to_string())?;
         let mut s = lock(&self.shared);
         s.config = config.clone();

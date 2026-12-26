@@ -1000,9 +1000,11 @@ lights** first.
 
 **Release lights** (button in the Lightkey strip, `POST /api/v1/lights/lightkey/release`)
 sends the double `overrides/clear` to every fixture held right now **and** every
-fixture any saved look can override, then empties the held set. The held set lives
-in memory only, so after a crash or restart Lightkey may still hold overrides that
-StagePilot has forgotten; naming every known fixture is what clears them. The
+fixture any saved look can override, then empties the held set. The names of the held
+fixtures are also kept in `lightkey-held-fixtures.json` next to `settings.json` (written
+when the set changes, not per cue; a normal quit removes it). A start that finds the file
+after a crash releases exactly those fixtures, once, as soon as the helper says that
+Lightkey runs; fixtures a new song or the operator has by then are left alone. The
 button is disabled only when nothing is held and no saved look names a fixture.
 Fixtures already yielded to the operator are not cleared. **While a song is
 playing the release is momentary**: the running timeline picks a fixture up again at

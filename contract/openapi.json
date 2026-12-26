@@ -10445,7 +10445,18 @@
      "content": {
       "application/json": {
        "schema": {
-        "$ref": "#/components/schemas/PersistentSettings-Input"
+        "allOf": [
+         {
+          "$ref": "#/components/schemas/PersistentSettings-Input"
+         }
+        ],
+        "properties": {
+         "loaded": {
+          "description": "Optional: the settings the page had loaded before the change. Only what differs from them is saved, so newer changes made elsewhere stay.",
+          "title": "Loaded",
+          "type": "object"
+         }
+        }
        }
       }
      },

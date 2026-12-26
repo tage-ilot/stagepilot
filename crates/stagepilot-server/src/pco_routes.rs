@@ -346,9 +346,9 @@ async fn apply_credentials(rt: &Rt) -> Result<(), Response> {
 async fn update_connection_method(rt: &Rt, method: ConnectionMethod) -> Result<(), String> {
     let settings = rt.settings_service.clone();
     blocking(move || {
-        let mut snapshot = settings.snapshot();
-        snapshot.planning_center.connection_method = method;
-        settings.save(snapshot).map_err(|e| e.0)
+        settings
+            .change(|s| s.planning_center.connection_method = method)
+            .map_err(|e| e.0)
     })
     .await
     .map_err(|e| e.message)?

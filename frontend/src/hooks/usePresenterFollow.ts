@@ -100,7 +100,7 @@ export function usePresenterFollow(
             allow_template_change: change.allow_template_change ?? follow.allow_template_change ?? false,
           },
         },
-      });
+      }, now.settings);
       onSettings(next);
       saving.current = false;
       await read(generation.current);

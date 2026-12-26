@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 use stagepilot_core::auth::verify_dashboard_pin;
 use stagepilot_core::config::MidiSource;
 use stagepilot_core::events::ActionName;
-use stagepilot_core::settings::PersistentSettings;
+use stagepilot_core::settings::{keep_changes, PersistentSettings};
 use stagepilot_core::state::{ApplicationState, ApplicationStatus, ConnectionStatus, PluginStatus};
 use stagepilot_core::state::{ServiceLoadStatus, TimerStatus};
 use stagepilot_playback::plugin::PlaybackError;
@@ -442,9 +442,27 @@ fn restart_relevant(settings: &PersistentSettings) -> Value {
 async fn put_settings(State(rt): State<Rt>, body: Bytes) -> Json {
     let _serialised = rt.reconcile.lock().await;
     let parsed: Option<Value> = serde_json::from_slice(&body).ok();
-    let Some(value @ Value::Object(_)) = parsed.clone() else {
+    let Some(Value::Object(mut sent)) = parsed.clone() else {
         return unprocessable(validation::invalid_body(&body, parsed.as_ref()));
     };
+    let base = rt.settings_service.general_snapshot();
+    // `loaded` is the settings the page was showing when the person changed something. A page that was opened a while ago then
+    // changes only what the person changed; what another screen, the AI or StagePilot itself saved since then stays. Without it
+    // (older pages) everything is taken as sent.
+    let loaded = sent.remove("loaded").filter(Value::is_object);
+    let mut value = Value::Object(sent);
+    if let Some(mut loaded) = loaded {
+        // Lighting is never saved here; a copy of it would only be compared for nothing.
+        for settings in [&mut loaded, &mut value] {
+            if let Value::Object(map) = settings {
+                map.remove("lights");
+            }
+        }
+        let mut now = to_value(&base);
+        keep_changes(&loaded, &value, &mut now);
+        value = now;
+    }
+    let parsed = Some(value.clone());
     let requested = match PersistentSettings::from_value(value) {
         Ok((settings, _migration)) => settings,
         Err(errors) => {
@@ -475,26 +493,31 @@ async fn put_settings(State(rt): State<Rt>, body: Bytes) -> Json {
         .and_then(|v| v.get("propresenter"))
         .and_then(|p| p.get("presenter_follow"))
         .is_some();
-    apply_settings(&rt, requested, sent_link, sent_follow, Source::Dashboard).await
+    apply_settings(
+        &rt,
+        base,
+        requested,
+        sent_link,
+        sent_follow,
+        Source::Dashboard,
+    )
+    .await
 }
 
 /// Everything `PUT /api/v1/settings` does once the body is parsed: the caller holds `rt.reconcile`. Shared with the
-/// approved Auto-Presenter step, which changes only that one setting through exactly this path.
+/// approved Auto-Presenter step, which changes only that one setting through exactly this path. `base` is what `requested` was made
+/// from (`general_snapshot`): only the difference is saved.
 pub(crate) async fn apply_settings(
     rt: &Rt,
+    base: PersistentSettings,
     requested: PersistentSettings,
     sent_link: bool,
     sent_follow: bool,
     source: Source,
 ) -> Json {
-    let before = rt
-        .settings_service
-        .snapshot()
-        .propresenter
-        .presenter_follow
-        .enabled;
+    let before = base.propresenter.presenter_follow.enabled;
     let enabled = requested.propresenter.presenter_follow.enabled;
-    let answer = apply_settings_now(rt, requested, sent_link, sent_follow).await;
+    let answer = apply_settings_now(rt, base, requested, sent_link, sent_follow).await;
     // A person switching Auto-Presenter on or off is noticed; an approved request doing it is not.
     if source == Source::Dashboard && sent_follow && answer.0.is_success() && enabled != before {
         crate::agent_habits::manual_auto_presenter(rt, enabled);
@@ -504,23 +527,23 @@ pub(crate) async fn apply_settings(
 
 async fn apply_settings_now(
     rt: &Rt,
+    base: PersistentSettings,
     mut requested: PersistentSettings,
     sent_link: bool,
     sent_follow: bool,
 ) -> Json {
     let _serialised = rt.pco.lock.lock().await;
     if !sent_link {
-        requested.propresenter.link = rt.settings_service.snapshot().propresenter.link;
+        requested.propresenter.link = base.propresenter.link.clone();
     }
     if !sent_follow {
-        requested.propresenter.presenter_follow =
-            rt.settings_service.snapshot().propresenter.presenter_follow;
+        requested.propresenter.presenter_follow = base.propresenter.presenter_follow.clone();
     }
     // The Playback library connection is changed by its own route only (`PUT /api/v1/playback-library/settings`),
     // so a save of anything else, even from an older window, never switches it on or off.
-    requested.playback_library = rt.settings_service.snapshot().playback_library;
+    requested.playback_library = base.playback_library.clone();
     // The automatic helper update is switched in the settings file only (`helper_auto_update`, docs/configuration.md): no window changes it.
-    requested.helper_auto_update = rt.settings_service.snapshot().helper_auto_update;
+    requested.helper_auto_update = base.helper_auto_update;
     let previous = rt.settings_service.effective_runtime_settings();
     let previous_effective = rt.settings_service.effective_snapshot();
     let timer_running = rt.store.snapshot().timer.status == TimerStatus::Running;
@@ -565,9 +588,7 @@ async fn apply_settings_now(
             "Wait for Discover Song Order before changing settings.",
         );
     }
-    let saved = rt
-        .settings_service
-        .with_persistent(|p| p.playback_api.clone());
+    let saved = &base.playback_api;
     if requested.playback_api.song_order != saved.song_order
         || requested.playback_api.captured_version != saved.captured_version
         || requested.playback_api.captured_at != saved.captured_at
@@ -579,7 +600,7 @@ async fn apply_settings_now(
         );
     }
     // Python hands the new settings to the Playback plugin, which saves and reconfigures.
-    if let Err(error) = rt.playback.save_settings(requested.clone()).await {
+    if let Err(error) = rt.playback.change_settings(base, requested).await {
         return match error {
             PlaybackError::Conflict(m) => http_error(409, &m),
             PlaybackError::Invalid(m) => http_error(400, &m),

@@ -270,6 +270,56 @@ async fn settings_round_trip_survives_a_get_and_rejects_bad_bodies() {
 }
 
 #[tokio::test]
+async fn an_old_settings_page_changes_only_what_the_person_changed_on_it() {
+    let (router, rt) = app(false).await;
+    let page = |body: Value| {
+        let router = router.clone();
+        async move {
+            let (code, _, body) = call(&router, "PUT", "/api/v1/settings", Some(body), &[]).await;
+            assert_eq!(code, StatusCode::OK, "{body}");
+            body["settings"].clone()
+        }
+    };
+    let (_, _, opened) = call(&router, "GET", "/api/v1/settings", None, &[]).await;
+    let old = opened["settings"].clone();
+    // Meanwhile another device changes the log level and the MIDI note, and turns Auto-Presenter on.
+    let mut other = old.clone();
+    other["log_level"] = json!("DEBUG");
+    other["midi"]["note"] = json!(99);
+    other["propresenter"]["presenter_follow"] = json!({"enabled": true, "offset_ms": 40});
+    other["loaded"] = old.clone();
+    page(other).await;
+    // The person at the old page changes the time zone and the MIDI channel.
+    let mut mine = old.clone();
+    mine["timezone"] = json!("Europe/Berlin");
+    mine["midi"]["channel"] = json!(7);
+    mine["loaded"] = old.clone();
+    let saved = page(mine.clone()).await;
+    assert_eq!(saved["timezone"], "Europe/Berlin");
+    assert_eq!(saved["midi"]["channel"], 7);
+    assert_eq!(saved["log_level"], "DEBUG");
+    assert_eq!(saved["midi"]["note"], 99);
+    assert_eq!(
+        saved["propresenter"]["presenter_follow"],
+        json!({"enabled": true, "offset_ms": 40})
+    );
+    assert_eq!(rt.settings_service.snapshot().midi.note, 99);
+
+    // The value both changed is the later wish.
+    let mut both = old.clone();
+    both["log_level"] = json!("ERROR");
+    both["loaded"] = old.clone();
+    assert_eq!(page(both).await["log_level"], "ERROR");
+
+    // A page that does not say what it loaded saves everything as it sends it, as before.
+    let mut older = mine;
+    older.as_object_mut().unwrap().remove("loaded");
+    let saved = page(older).await;
+    assert_eq!(saved["log_level"], old["log_level"]);
+    assert_eq!(saved["midi"]["note"], old["midi"]["note"]);
+}
+
+#[tokio::test]
 async fn a_service_source_change_is_refused_while_the_timer_runs() {
     let (router, _rt) = app(false).await;
     call(&router, "POST", "/api/v1/actions/start_next", None, &[]).await;

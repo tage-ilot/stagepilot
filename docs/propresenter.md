@@ -843,18 +843,20 @@ say), in the status below.
   measured Playback's clock against the wall clock at rate 1.0001 with a residual of 7 ms, so there is no drift to correct. Seeks and
   section loops are therefore followed by themselves, unlike the countdown timer, which ignores loops.
 - **Pause, stop and the end of the song** trigger nothing: the slide stays. On resume the wanted slide is shown if it is another one.
-- **The right song must be on screen.** If another presentation is active before a slide is triggered, the playlist item is shown again,
+- **The right song must be on screen.** If another presentation is active when a hold ends, the playlist item is shown again,
   at most once every 2 seconds. ProPresenter answers the item trigger first and switches about 100 ms later, so after the trigger the
   active presentation is asked every 50 ms for up to 0.6 s before the trigger counts as failed; an item that turns up on screen after
   that is never triggered again (it would restart its first slide and background).
 - **A click in ProPresenter holds the song.** After every trigger StagePilot remembers the slide it expects and reads ProPresenter's current
-  slide about four times a second (`GET /v1/presentation/slide_index`). When it is another slide or another presentation more than 0.6
-  seconds after StagePilot's own trigger, a person clicked: the status says "Paused: someone changed the slide in ProPresenter" and nothing
+  slide about four times a second (`GET /v1/presentation/slide_index`), and once more right before it changes a slide. When it is another
+  slide or another presentation more than 0.6 seconds after ProPresenter answered StagePilot's own trigger, a person clicked: the status says "Paused: someone changed the slide in ProPresenter" and nothing
   more is triggered for that song until its schedule moves into another section (a seek or loop that stays in the same section does not end
   it), when the song's slide for that moment is shown again. A new song, or turning the switch off and on, also ends it.
 - **Failures.** A trigger that fails is tried again no sooner than a second later. The first failure and then one a minute are written to the
   log. After five failed triggers in a row following is paused ("Paused: ProPresenter did not take 5 slide changes in a row ...") until the
-  next song or the **Try again** button (`POST /api/v1/propresenter-follow/try-again`). It never retries in a tight loop. When the failed
+  next song, a new start of the same song or the **Try again** button (`POST /api/v1/propresenter-follow/try-again`). It never retries
+  in a tight loop. A trigger that got `403` is asked again 3 seconds later, only while the switch is on and it is still the same start of
+  the same song and the same cue. Once the switch is off nothing more is shown, also when ProPresenter was slow to answer. When the failed
   trigger is the song's item and every try answered `403`, the pause names the song instead: "Paused: ProPresenter would not show Oh My
   Soul. In ProPresenter click the song once in the playlist, or restart ProPresenter, then press Try again." (status code `not_shown`).
 - **Flips are logged.** When the presentation on screen after the item trigger is not the song's (it never became the song's within the

@@ -556,13 +556,13 @@ describe("updateSettings", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    await updateSettings({
-      timezone: "America/Chicago",
-      lights: { cue_maps: { "song-1": {} }, cue_revisions: { "song-1": 3 } },
-    } as unknown as Parameters<typeof updateSettings>[0]);
+    type Settings = Parameters<typeof updateSettings>[0];
+    const lights = { cue_maps: { "song-1": {} }, cue_revisions: { "song-1": 3 } };
+    const loaded = { timezone: "America/Los_Angeles", lights } as unknown as Settings;
+    await updateSettings({ ...loaded, timezone: "America/Chicago" }, loaded);
 
     const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
-    expect(body).toEqual({ timezone: "America/Chicago" });
-    expect("lights" in body).toBe(false);
+    // With what the page had loaded, so StagePilot saves only the difference.
+    expect(body).toEqual({ timezone: "America/Chicago", loaded: { timezone: "America/Los_Angeles" } });
   });
 });
