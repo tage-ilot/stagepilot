@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [2.48.3-rc.3] - 2026-12-26
+
 ### Fixed
 
 - **StagePilot no longer mistakes its own clicks for a person at the computer.** With a video on screen, a second change right after the first was refused for a minute, and a song added on ProPresenter's screen could stay without its arrangement. It now also notices a key pressed by a person between its steps, not only a moved mouse.
