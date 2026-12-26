@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [2.48.3-rc.1] - 2026-12-25
+
 ### Fixed
 
 - **Moving, removing or restoring a playlist entry no longer resets the arrangement you chose for it** (`Full`, `2 verses`, `Playback`). ProPresenter's own playlist write turns every chosen arrangement back into the one in the song file, and refuses most Playback copies altogether. StagePilot now writes the playlist only when it has proved that loses nothing, and otherwise changes it on ProPresenter's own screen with the mouse (a drag, Delete, the Arrangement menu, Add to by its title), one step at a time, reading the playlist back after each step.
