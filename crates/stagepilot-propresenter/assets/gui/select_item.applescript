@@ -12,6 +12,9 @@
 -- The click itself is made by click.swift (a real mouse event; AppleScript's own `click at` did not land on ProPresenter's lists).
 -- Prints SELECTED|x|y (the one row was clicked once, at that point) or ERR|<step>|<reason> (nothing was selected).
 
+-- The folder of the small screen programs (find_rows.swift and the mouse programs).
+property programFolder : ""
+
 -- At most 40 characters, on one line, safe to print: control characters become ? and | becomes /.
 on shortText(v)
 	set t to v as text
@@ -94,11 +97,44 @@ on nameMatches(shown, wanted)
 	return false
 end nameMatches
 
+-- The places in `els` that are worth a look, told by find_rows.swift, which reads the whole window in about 3 s (System Events needs about
+-- 0.1 s per element: 150 s and more with a library of 272 songs open). `what` is "rows" (the elements whose text is or starts with one of
+-- the names in `wanted`) or "menu" (the first open menu). It only says WHERE to look: the caller reads each of those elements again and
+-- compares it exactly. When the program cannot run, or counts another number of elements than `els` has, every place is worth a look.
+on placesToLook(els, what, wanted)
+	set oldDelims to AppleScript's text item delimiters
+	try
+		set theCommand to "/usr/bin/xcrun swift " & quoted form of ((my programFolder) & "find_rows.swift") & " " & what
+		repeat with nm in wanted
+			set theCommand to theCommand & " " & quoted form of ((contents of nm) as text)
+		end repeat
+		set answer to do shell script theCommand
+		set AppleScript's text item delimiters to "|"
+		set parts to text items of answer
+		set AppleScript's text item delimiters to oldDelims
+		if ((item 1 of parts) as integer) is (count of els) then
+			set places to {}
+			repeat with n from 2 to (count of parts)
+				set end of places to (item n of parts) as integer
+			end repeat
+			return places
+		end if
+	end try
+	set AppleScript's text item delimiters to oldDelims
+	set places to {}
+	repeat with n from 1 to (count of els)
+		set end of places to n
+	end repeat
+	return places
+end placesToLook
+
 -- Every row element of the main window whose text is exactly `wanted`: a list of {index into els, x, y, width, height}.
 on rowsNamed(els, wanted)
 	set found to {}
+	set places to my placesToLook(els, "rows", {wanted})
 	tell application "System Events"
-		repeat with idx from 1 to (count of els)
+		repeat with placeNo from 1 to (count of places)
+			set idx to item placeNo of places
 			try
 				set e to item idx of els
 				set r to role of e
@@ -165,8 +201,8 @@ end pointInside
 -- Mouse wheel clicks (about 22 points each; a negative number moves the rows up) that bring a point `delta` below the list's middle to it.
 on wheelClicks(delta)
 	set n to (delta / 22) as integer
-	if n > 12 then set n to 12
-	if n < -12 then set n to -12
+	if n > 30 then set n to 30
+	if n < -30 then set n to -30
 	if n is 0 then
 		if delta >= 0 then
 			set n to 1
@@ -178,20 +214,21 @@ on wheelClicks(delta)
 end wheelClicks
 
 -- Scrolls the list `lf` with the mouse wheel (scroll.swift) until the rows at `idxTop` and `idxBottom` of `els` (the same row for one
--- row) lie fully inside it, reading their places again after every turn. At most 10 turns. true when they are inside, else false.
+-- row) lie fully inside it, reading their places again after every turn. At most 20 turns of 30 lines (about 13000 points: 600
+-- rows; ten turns of 12 lines ended after 120 rows, so the last songs of a library of 272 could not be reached). true when they are inside, else false.
 on bringIntoView(els, idxTop, idxBottom, lf, scriptDir, procName)
 	set margin to 3
 	set listTop to item 2 of lf
 	set listHeight to item 4 of lf
 	if listHeight < 60 then return false
-	repeat with attempt from 0 to 10
+	repeat with attempt from 0 to 20
 		set tf to my frameOf(item idxTop of els)
 		set bf to my frameOf(item idxBottom of els)
 		set spanTop to item 2 of tf
 		set spanBottom to (item 2 of bf) + (item 4 of bf)
 		if (spanBottom - spanTop) > (listHeight - 2 * margin) then return false
 		if spanTop >= (listTop + margin) and spanBottom <= (listTop + listHeight - margin) then return true
-		if attempt is 10 then return false
+		if attempt is 20 then return false
 		set delta to ((spanTop + spanBottom) div 2) - (listTop + (listHeight div 2))
 		set wheelBy to my wheelClicks(delta)
 		set wx to (item 1 of lf) + ((item 3 of lf) div 2)
@@ -265,6 +302,7 @@ on run argv
 		set playlistName to item 1 of argv
 		set itemName to item 2 of argv
 		set scriptDir to item 3 of argv
+		set my programFolder to scriptDir
 		if itemName is "" or playlistName is "" then error "The song or the playlist has no name."
 
 		set stepName to "find ProPresenter"

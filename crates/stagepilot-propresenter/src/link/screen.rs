@@ -35,6 +35,8 @@ pub const POINTER_SWIFT: &str = include_str!("../../assets/gui/pointer.swift");
 pub const DRAG_SWIFT: &str = include_str!("../../assets/gui/drag.swift");
 pub const RCLICK_SWIFT: &str = include_str!("../../assets/gui/rclick.swift");
 pub const SCROLL_SWIFT: &str = include_str!("../../assets/gui/scroll.swift");
+/// Tells the scripts where in the window the rows and the open menu are (reads only).
+pub const FIND_ROWS_SWIFT: &str = include_str!("../../assets/gui/find_rows.swift");
 pub const SELECT_ITEM: &str = include_str!("../../assets/gui/select_item.applescript");
 
 /// Why a song cannot be imported on a computer that is not a Mac.
@@ -331,6 +333,7 @@ impl MacScreen {
         self.script("rclick.swift", RCLICK_SWIFT)
             .and_then(|_| self.script("click.swift", CLICK_SWIFT))
             .and_then(|_| self.script("scroll.swift", SCROLL_SWIFT))
+            .and_then(|_| self.script("find_rows.swift", FIND_ROWS_SWIFT))
             .map_err(|_| LinkError::Io("The screen programs could not be prepared.".into()))?;
         let folder = format!("{}/", self.dir.display());
         let args = playlist_add_args_way(request, &folder, move_only, way);
@@ -419,6 +422,7 @@ impl MacScreen {
         self.script("rclick.swift", RCLICK_SWIFT)
             .and_then(|_| self.script("click.swift", CLICK_SWIFT))
             .and_then(|_| self.script("scroll.swift", SCROLL_SWIFT))
+            .and_then(|_| self.script("find_rows.swift", FIND_ROWS_SWIFT))
             .map_err(|_| LinkError::Io("The screen programs could not be prepared.".into()))?;
         let folder = format!("{}/", self.dir.display());
         let mut full: Vec<&str> = Vec::with_capacity(9);
@@ -704,6 +708,7 @@ impl Screen for MacScreen {
         // The script makes its click through click.swift and scrolls lists through scroll.swift, which sit beside it.
         self.script("click.swift", CLICK_SWIFT)
             .and_then(|_| self.script("scroll.swift", SCROLL_SWIFT))
+            .and_then(|_| self.script("find_rows.swift", FIND_ROWS_SWIFT))
             .map_err(|_| LinkError::Io("The screen programs could not be prepared.".into()))?;
         let folder = format!("{}/", self.dir.display());
         let args = select_item_args(request, &folder);
@@ -1421,8 +1426,8 @@ mod tests {
         ] {
             assert!(!code.contains(banned), "{banned}");
         }
-        // The only programs it runs are the click and the mouse wheel, with the numbers it read off the screen.
-        assert_eq!(script.matches("do shell script").count(), 2);
+        // The only programs it runs are the click and the mouse wheel, with the numbers it read off the screen, and find_rows (reads only).
+        assert_eq!(script.matches("do shell script").count(), 3);
         assert!(script.contains("quoted form of (scriptDir & \"click.swift\")"));
         assert!(script.contains("quoted form of (scriptDir & \"scroll.swift\")"));
         // The row is clicked in one step of its own, after the check that ProPresenter is in front, and that is the last thing it does.
@@ -1702,16 +1707,16 @@ mod tests {
         }
         assert!(IMPORT_SONG.contains("not exactly one"));
         assert!(IMPORT_SONG.contains("button \"Cancel\" of dlg"));
-        // Values come in as arguments only; no shell is built. The playlist script runs only the two bundled click programs, with
-        // numbers it read off the screen, and nothing else.
+        // Values come in as arguments only; no shell is built. The playlist script runs only the bundled mouse programs, with
+        // numbers it read off the screen, and find_rows.swift, whose names are quoted (placesToLook).
         for text in [IMPORT_SONG, SELECT_LIBRARY, CHECK_ACCESS] {
             assert!(!text.contains("do shell script"));
         }
-        assert_eq!(LOCAL_PLAYLIST_ADD.matches("do shell script").count(), 3);
+        assert_eq!(LOCAL_PLAYLIST_ADD.matches("do shell script").count(), 4);
         assert!(LOCAL_PLAYLIST_ADD.contains("quoted form of (scriptDir & \"rclick.swift\")"));
         assert!(LOCAL_PLAYLIST_ADD.contains("quoted form of (scriptDir & \"click.swift\")"));
         assert!(LOCAL_PLAYLIST_ADD.contains("quoted form of (scriptDir & \"scroll.swift\")"));
-        assert_eq!(SELECT_ITEM.matches("do shell script").count(), 2);
+        assert_eq!(SELECT_ITEM.matches("do shell script").count(), 3);
     }
 
     /// The iMac run (macOS 15.7.9, ProPresenter 19.0.1, 2026-11-29): each thing that stopped the Search import there stays fixed.
@@ -2130,10 +2135,10 @@ mod tests {
         // The scroll is the wheel (a real event), bounded, and re-reads the row's place after every turn.
         let body =
             &code[code.find("on bringIntoView").unwrap()..code.find("end bringIntoView").unwrap()];
-        assert!(body.contains("repeat with attempt from 0 to 10"));
+        assert!(body.contains("repeat with attempt from 0 to 20"));
         assert!(body.contains("scroll.swift"));
         assert!(body.contains("my frameOf(item idxTop of els)"));
-        assert!(body.contains("if attempt is 10 then return false"));
+        assert!(body.contains("if attempt is 20 then return false"));
         assert!(body.trim_end().ends_with("return false"));
         // The list is the scroll area that holds the row (found by walking up from it), never guessed from a position.
         let list_of =
@@ -2327,7 +2332,7 @@ mod tests {
         );
         assert!(CHECK_ACCESS.contains("-25211") && CHECK_ACCESS.contains("-1743"));
         // The click and the drag programs refuse to run when macOS does not trust the app, and say so with their own exit code.
-        for program in [CLICK_SWIFT, DRAG_SWIFT, SCROLL_SWIFT] {
+        for program in [CLICK_SWIFT, DRAG_SWIFT, SCROLL_SWIFT, FIND_ROWS_SWIFT] {
             assert!(program.contains("AXIsProcessTrusted()"));
             assert!(program.contains(&format!("exit({NOT_TRUSTED_EXIT})")));
         }
@@ -2626,6 +2631,7 @@ mod tests {
             ("pointer.swift", POINTER_SWIFT),
             ("rclick.swift", RCLICK_SWIFT),
             ("scroll.swift", SCROLL_SWIFT),
+            ("find_rows.swift", FIND_ROWS_SWIFT),
         ] {
             let source = dir.path().join(name);
             std::fs::write(&source, text).unwrap();
@@ -2718,6 +2724,58 @@ mod tests {
         assert!(count.contains("(role of e) is \"AXMenu\""));
     }
 
+    /// Rig, 2026-12-25: with the library of 272 songs open one look at the window took more than 150 s, so putting a song back gave up
+    /// after 240 s. find_rows.swift reads the window in about 3 s and says where to look; what it says is never trusted: the count must
+    /// be the script's own, each element is read and compared again, and without an answer every element is looked at as before.
+    #[test]
+    fn the_scripts_are_told_where_to_look_and_still_check_every_row_themselves() {
+        for (name, text) in [
+            ("playlist_add", LOCAL_PLAYLIST_ADD),
+            ("playlist_row", PLAYLIST_ROW),
+            ("select_item", SELECT_ITEM),
+        ] {
+            let code = code_of(text);
+            let look = handler(&code, "placesToLook(", "placesToLook");
+            assert!(look.contains("quoted form of ((my programFolder) & \"find_rows.swift\")"));
+            assert!(
+                look.contains("quoted form of ((contents of nm) as text)"),
+                "{name}"
+            );
+            assert!(look.contains("((item 1 of parts) as integer) is (count of els)"));
+            assert!(look.trim_end().ends_with("return places"), "{name}");
+            assert!(look.contains("repeat with n from 1 to (count of els)"));
+            assert_eq!(
+                code.matches("repeat with idx from 1 to").count(),
+                0,
+                "{name}"
+            );
+            assert!(code.contains("set my programFolder to scriptDir"), "{name}");
+        }
+        for text in [LOCAL_PLAYLIST_ADD, PLAYLIST_ROW] {
+            let code = code_of(text);
+            let rows = handler(&code, "rowsNamedMany(", "rowsNamedMany");
+            assert!(rows.contains("my placesToLook(els, \"rows\", wanted)"));
+            assert!(rows.contains("if my nameMatches(shown, item k of wanted) then"));
+            let menu = handler(&code, "findMenu(", "findMenu");
+            assert!(menu.contains("my placesToLook(menuEls, \"menu\", {})"));
+            assert!(menu.contains("if (role of e) is \"AXMenu\" then"));
+        }
+        let code = code_of(SELECT_ITEM);
+        let rows = handler(&code, "rowsNamed(", "rowsNamed");
+        assert!(rows.contains("if my nameMatches(my textOf(e), wanted) then"));
+        // The program only reads.
+        let swift = code_of_swift(FIND_ROWS_SWIFT);
+        for banned in [
+            "CGEvent",
+            "AXUIElementPerformAction",
+            "AXUIElementSetAttributeValue",
+            "Process(",
+            "activate(",
+        ] {
+            assert!(!swift.contains(banned), "{banned}");
+        }
+    }
+
     /// AG-24, fact 11 and 12: a playlist row is moved, removed or given an arrangement with the mouse and AXPress only. No key is ever
     /// sent for it, not even an Escape to close a menu (something may be live), the menu entry is
     /// chosen by its identifier or by its title inside a named submenu, and the rows on screen must be the playlist's rows in order.
@@ -2785,8 +2843,9 @@ mod tests {
         assert!(run.contains("FIT:"));
         // The script stops itself before StagePilot's limit.
         assert!(PLAYLIST_ROW.contains(&format!("property slowAfter : {PLAYLIST_ADD_SELF_STOP_S}")));
-        // Mouse programs only, with numbers read off the screen: click, rclick and scroll (drag.swift is run by StagePilot).
-        assert_eq!(PLAYLIST_ROW.matches("do shell script").count(), 3);
+        // Mouse programs only, with numbers read off the screen: click, rclick and scroll (drag.swift is run by StagePilot), and the
+        // program that only reads (placesToLook).
+        assert_eq!(PLAYLIST_ROW.matches("do shell script").count(), 4);
         for program in ["rclick.swift", "click.swift", "scroll.swift"] {
             assert!(PLAYLIST_ROW.contains(&format!("quoted form of (scriptDir & \"{program}\")")));
         }
