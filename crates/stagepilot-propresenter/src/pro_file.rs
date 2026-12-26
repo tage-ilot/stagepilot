@@ -803,7 +803,19 @@ impl Song {
                 .iter()
                 .map(|m| normalise(m.group_name.as_deref().unwrap_or_default()))
                 .collect(),
-            None => sections.iter().map(|s| section_key(s)).collect(),
+            None => {
+                // A copy that reuses a similar group (Chorus 2 -> Chorus) is the same copy next time: compare with the groups the
+                // names resolve to when every one of them does.
+                let resolved = resolve(self, sections);
+                if resolved.iter().all(Mapped::is_mapped) {
+                    resolved
+                        .iter()
+                        .map(|m| normalise(m.group_name.as_deref().unwrap_or_default()))
+                        .collect()
+                } else {
+                    sections.iter().map(|s| section_key(s)).collect()
+                }
+            }
         };
         if have != want || want.is_empty() {
             return false;
@@ -865,6 +877,9 @@ pub enum How {
     /// Count Off, and the file has no blank group (a song ProPresenter's own MultiTracks import made): the copy gets a new blank
     /// group with one blank slide at its start, so that Count Off is slide 0 as Playback's lyric cues assume.
     AddedCountOff,
+    /// AG-24 item 3b rule 3: no group has that name, but the file is the right song and a group of a similar name does (`Chorus 2`
+    /// -> `Chorus`, see [`similar_groups`]). Only used where there would be `Missing`; the person checks the words in the preview.
+    Similar,
     /// No group has that name.
     Missing,
 }
@@ -958,9 +973,180 @@ impl Mapped {
     pub fn is_mapped(&self) -> bool {
         matches!(
             self.how,
-            How::Full | How::Only | How::Identical | How::Guessed | How::AddedCountOff
+            How::Full
+                | How::Only
+                | How::Identical
+                | How::Guessed
+                | How::AddedCountOff
+                | How::Similar
         )
     }
+
+    /// The plain sentence for a group that is used in place of the one the section names (`None` for every other match).
+    pub fn similar_words(&self) -> Option<String> {
+        if self.how != How::Similar {
+            return None;
+        }
+        let group = self.group_name.as_deref().unwrap_or_default();
+        let lyrics = {
+            let word = parts(&self.section).0;
+            ["verse", "bridge", "tag", "outro", "ending"]
+                .iter()
+                .any(|w| word.starts_with(w))
+        };
+        Some(format!(
+            "{} is not in this song's file: {} is used instead.{}",
+            self.section,
+            group,
+            if lyrics { " Check the words." } else { "" }
+        ))
+    }
+
+    /// Whether a group of another name was used for this section, so the file is only partly the song as Playback names it.
+    pub fn is_similar(&self) -> bool {
+        self.how == How::Similar
+    }
+}
+
+/// The same mapping with every [`How::Similar`] given back as [`How::Missing`]: for a file nobody has confirmed is the right song.
+pub fn without_similar(mut mapping: Vec<Mapped>) -> Vec<Mapped> {
+    for m in &mut mapping {
+        if m.how == How::Similar {
+            m.how = How::Missing;
+            m.group_uuid = None;
+            m.group_name = None;
+        }
+    }
+    mapping
+}
+
+/// `chorus2b` -> (`chorus`, Some(2), `b`): a normalised name as its word, its number and what follows the number.
+fn parts(normalised: &str) -> (String, Option<u32>, String) {
+    let n = normalise(normalised);
+    let word: String = n.chars().take_while(char::is_ascii_alphabetic).collect();
+    let rest = &n[word.len()..];
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    let suffix = rest[digits.len()..].to_string();
+    (word, digits.parse().ok(), suffix)
+}
+
+/// Names that mean the same (rule d of the order). The first list is wordless sections, the others carry words.
+const SAME_MEANING: [(&[&str], bool); 4] = [
+    (&["prechorus", "pre", "lift"], false),
+    (&["chorus", "refrain"], false),
+    (&["outro", "ending", "tag"], false),
+    (
+        &[
+            "intro",
+            "interlude",
+            "instrumental",
+            "turnaround",
+            "break",
+            "solo",
+        ],
+        true,
+    ),
+];
+
+/// The groups (by index) of `song` that stand in for a section no group is named after, in the fixed order of AG-24 rule 3, or an
+/// empty list when none is similar. The first rule that has a hit decides; the answer depends on the names only.
+///   a. same word, same number, another suffix (`Verse 1a` -> `Verse 1`);
+///   b. same word without a number (`Chorus 2` -> `Chorus`), and the reverse (`Chorus` -> `Chorus 1`: the lowest number);
+///   c. same word, the nearest lower number, else the nearest higher one (`Chorus 3` -> `Chorus 2`);
+///   d. the short fixed list of names that mean the same ([`SAME_MEANING`]); a wordless section never takes a group with lyrics.
+/// No text matching beyond that.
+pub fn similar_groups(song: &Song, section: &str) -> Vec<usize> {
+    let (word, number, suffix) = parts(section);
+    if word.is_empty() {
+        return Vec::new();
+    }
+    let groups: Vec<(usize, String, Option<u32>, String)> = song
+        .groups
+        .iter()
+        .enumerate()
+        .map(|(j, g)| {
+            let (w, n, x) = parts(&g.name);
+            (j, w, n, x)
+        })
+        .collect();
+    let same_word: Vec<&(usize, String, Option<u32>, String)> =
+        groups.iter().filter(|g| g.1 == word).collect();
+    let ids = |list: Vec<&(usize, String, Option<u32>, String)>| -> Vec<usize> {
+        list.iter().map(|g| g.0).collect()
+    };
+    // a
+    if let Some(n) = number {
+        let hit: Vec<_> = same_word
+            .iter()
+            .copied()
+            .filter(|g| g.2 == Some(n) && g.3 != suffix)
+            .collect();
+        if !hit.is_empty() {
+            return ids(hit);
+        }
+        // b: without the number
+        let hit: Vec<_> = same_word
+            .iter()
+            .copied()
+            .filter(|g| g.2.is_none())
+            .collect();
+        if !hit.is_empty() {
+            return ids(hit);
+        }
+        // c: the nearest lower number, else the nearest higher
+        let numbered: Vec<_> = same_word
+            .iter()
+            .copied()
+            .filter(|g| g.2.is_some())
+            .collect();
+        let lower = numbered.iter().filter_map(|g| g.2).filter(|&m| m < n).max();
+        let pick = lower.or_else(|| numbered.iter().filter_map(|g| g.2).filter(|&m| m > n).min());
+        if let Some(pick) = pick {
+            return ids(numbered.into_iter().filter(|g| g.2 == Some(pick)).collect());
+        }
+    } else {
+        // b, the reverse: the lowest number
+        let numbered: Vec<_> = same_word
+            .iter()
+            .copied()
+            .filter(|g| g.2.is_some())
+            .collect();
+        if let Some(lowest) = numbered.iter().filter_map(|g| g.2).min() {
+            return ids(numbered
+                .into_iter()
+                .filter(|g| g.2 == Some(lowest))
+                .collect());
+        }
+    }
+    // d
+    let Some((list, wordless)) = SAME_MEANING
+        .iter()
+        .find(|(list, _)| list.contains(&word.as_str()))
+    else {
+        return Vec::new();
+    };
+    for name in list.iter().filter(|name| **name != word) {
+        let found: Vec<_> = groups
+            .iter()
+            .filter(|g| g.1 == *name)
+            .filter(|g| {
+                // A wordless section never takes a group with lyrics.
+                !*wordless || !song.groups[g.0].cue_has_text.iter().any(|t| *t)
+            })
+            .collect();
+        if found.is_empty() {
+            continue;
+        }
+        let want = number;
+        let exact: Vec<_> = found.iter().copied().filter(|g| g.2 == want).collect();
+        if !exact.is_empty() {
+            return ids(exact);
+        }
+        let lowest = found.iter().filter_map(|g| g.2).min();
+        let first: Vec<_> = found.iter().copied().filter(|g| g.2 == lowest).collect();
+        return ids(first);
+    }
+    Vec::new()
 }
 
 /// The section names that could not be mapped (without repeats).
@@ -1078,7 +1264,24 @@ pub fn resolve(song: &Song, sections: &[String]) -> Vec<Mapped> {
         chosen[i] = Some(match candidates.as_slice() {
             // A file with no blank group: only the FIRST section may be Count Off, and the copy then makes the blank group.
             [] if blank && i == 0 => (usize::MAX, How::AddedCountOff),
-            [] => (usize::MAX, How::Missing),
+            [] if blank => (usize::MAX, How::Missing),
+            [] => {
+                let similar = similar_groups(song, &sections[i]);
+                match similar.as_slice() {
+                    [] => (usize::MAX, How::Missing),
+                    [only] => (*only, How::Similar),
+                    many => (
+                        guess_group(
+                            &full,
+                            many,
+                            turn,
+                            uses.get(name.as_str()).copied().unwrap_or(1),
+                        )
+                        .0,
+                        How::Similar,
+                    ),
+                }
+            }
             [only] => (*only, How::Only),
             many => {
                 let first_sig = &song.groups[many[0]].signature;

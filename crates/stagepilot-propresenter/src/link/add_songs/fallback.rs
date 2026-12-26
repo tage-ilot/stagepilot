@@ -227,7 +227,7 @@ impl AddSongs {
 
     /// What a screen step needs: the screen unlocked, StagePilot allowed to control ProPresenter, ProPresenter's Search reachable.
     /// Reads and asks only; nothing is typed or clicked. A check that cannot be made from here is `Unknown` and never blocks.
-    pub(crate) async fn preflight(&self) -> Preflight {
+    pub(crate) async fn preflight(&self, typed: bool) -> Preflight {
         let mut checks: Vec<PreflightCheck> = Vec::new();
         // 1. the screen
         let locked = self.host.screen_locked().await;
@@ -299,6 +299,18 @@ impl AddSongs {
                             "search_reachable",
                             CheckState::Ready,
                             "ProPresenter answers and shows nothing on screen, so its Search can be opened.",
+                            None,
+                        )
+                    } else if !typed {
+                        // AG-24: no song of this change is typed into ProPresenter's Search, so what is live is no reason by itself: the
+                        // screen steps left (Add to by its titles, a drag) press no key. The job checks again before every step.
+                        PreflightCheck::new(
+                            "search_reachable",
+                            CheckState::Ready,
+                            format!(
+                                "ProPresenter is showing something on screen ({}). No song of this change is typed into ProPresenter's Search, so the screen steps press no key and may run while it is shown, when nobody has used this computer for 60 seconds.",
+                                showing.join(", ")
+                            ),
                             None,
                         )
                     } else {

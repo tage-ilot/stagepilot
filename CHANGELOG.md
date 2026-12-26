@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **Moving, removing or restoring a playlist entry no longer resets the arrangement you chose for it** (`Full`, `2 verses`, `Playback`). ProPresenter's own playlist write turns every chosen arrangement back into the one in the song file, and refuses most Playback copies altogether. StagePilot now writes the playlist only when it has proved that loses nothing, and otherwise changes it on ProPresenter's own screen with the mouse (a drag, Delete, the Arrangement menu, Add to by its title), one step at a time, reading the playlist back after each step.
+- **Adding songs keeps the arrangements of the songs that were already there.** After the write StagePilot sets them again on ProPresenter's screen; when it cannot, the result names each song and the arrangement to choose.
+- **A sermon notes deck, verses or sermon points really land in the playlist you named**, under the header you named. When ProPresenter gives no id for the new presentation or refuses the playlist write, StagePilot adds it on ProPresenter's screen and moves it into place. The advice to open the library once is only the last resort, with the reason the screen could not be used.
+
+### Changed
+
+- **A song StagePilot adds gets a Playback arrangement built from its tracks data, also when asked for by title**, and a song of the playlist that is still its own Songs file is switched to its Playback copy in the same place (the copy is added and checked first, then the original is taken out). Only when the tracks data cannot be had does it go in from Songs with `Full`; the preview and the result say which songs and why. A row with an arrangement you chose is left alone.
+- **A section with no group of that name reuses the most similar group of the song** (`Chorus 2` for `Chorus`, `Verse 1a` for `Verse 1`) when the file is the right song, and says so; a verse or bridge also says "Check the words". Nothing similar still stops and asks.
+- **Moving, removing and adding on the screen may run with a background video or a slide live**, when nobody has used the computer for 60 seconds, no song plays, the screen is not locked and nothing on the outputs changes while it works. Anything that types or presses keys still needs a clear screen.
+- **Your AI can put sermon notes, verses and points into a presentation that already exists** (`into`: append, or replace VerseVision's earlier slides), through VerseVision's own swap, with its backup and undo. It is refused while that presentation is on screen.
+- **Your AI is told every step and its arguments**, including `import_media_to_propresenter`, how files are uploaded first, the notes format and `into`.
+
 ## [2.48.2] - 2026-12-24
 
 ### Changed

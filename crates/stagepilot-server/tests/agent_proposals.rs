@@ -1590,7 +1590,7 @@ async fn mcp_instructions_version_six_say_what_on_and_off_mean_and_no_approval_s
     let guide = call("resources/read", json!({"uri": "stagepilot://guide"})).await;
     let guide = guide["contents"][0]["text"].as_str().unwrap();
     assert!(
-        guide.starts_with("# StagePilot Agent Access (instructions v18)"),
+        guide.starts_with("# StagePilot Agent Access (instructions v19)"),
         "{guide}"
     );
     for name in ["prepare_this_sunday", "run_sunday_routine"] {
@@ -2024,4 +2024,33 @@ async fn a_timing_edit_after_preview_makes_the_offset_step_stale() {
         -50
     );
     env.stop().await;
+}
+
+/// AG-24 item 5: `propose_setup` tells the AI every step it accepts and that step's arguments, so an AI never has to guess a step it is
+/// not told about (`import_media_to_propresenter` was missing for a long time).
+#[tokio::test]
+async fn propose_setups_description_names_every_step_it_accepts_with_its_arguments() {
+    let description = stagepilot_server::propose_description_for_test();
+    for step in stagepilot_server::setup_steps_for_test().iter().copied() {
+        assert!(
+            description.contains(step),
+            "propose_setup's description does not name the step {step}"
+        );
+    }
+    // The arguments of the step that was missing, and `into` for all three import steps.
+    for word in [
+        "import_media_to_propresenter {uploads?",
+        "upload_id, place?",
+        "notes_upload_id?",
+        "upload_media_chunk",
+        "playlist_id?, header?, into?",
+        "mode: \"append\" | \"replace\"",
+    ] {
+        assert!(description.contains(word), "missing: {word}");
+    }
+    assert_eq!(
+        description.matches("header?, into?").count(),
+        3,
+        "into is named for all three import steps"
+    );
 }

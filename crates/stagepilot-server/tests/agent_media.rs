@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use stagepilot_agent::throttle::CALLS_PER_MINUTE;
 use stagepilot_core::state::TimerStatus;
 use stagepilot_propresenter::link::api::Layers;
+use stagepilot_propresenter::link::api::ProPresenterApi as _;
 use stagepilot_server::UploadLimits;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -615,8 +616,10 @@ async fn the_playlist_gets_the_media_presentation_at_the_end_of_the_named_sectio
 
 // ---- the guards of an import --------------------------------------------------------------------------------------
 
+/// AG-24 item 2: something live on the screen is no reason to refuse a step that only writes files into the library (no key is pressed,
+/// nothing is cleared); a running timer or a playing song still is.
 #[tokio::test]
-async fn nothing_is_imported_while_the_timer_runs_or_the_screen_shows_something_and_the_files_stay_for_a_retry(
+async fn nothing_is_imported_while_the_timer_runs_and_a_live_screen_is_no_reason_and_the_files_stay_for_a_retry(
 ) {
     let w = world().await;
     let a = up(&w, "a.png", png(10, 10, "1")).await;
@@ -628,20 +631,6 @@ async fn nothing_is_imported_while_the_timer_runs_or_the_screen_shows_something_
         "{refused}"
     );
     w.rt.store.mutate(|s| s.timer.status = TimerStatus::Idle);
-    w.api.set_layers(Layers {
-        slide: true,
-        ..Layers::default()
-    });
-    let (code, refused) = w.step(MEDIA, ids(&[&a])).await;
-    assert_eq!(code, 422, "{refused}");
-    assert!(
-        refused["detail"]
-            .as_str()
-            .unwrap()
-            .contains("showing slides"),
-        "{refused}"
-    );
-    w.api.set_layers(Layers::default());
     assert!(
         asset_files(&w).is_empty() && w.files() == ["Sample.pro"],
         "refused ones wrote nothing"
@@ -651,35 +640,24 @@ async fn nothing_is_imported_while_the_timer_runs_or_the_screen_shows_something_
         2,
         "a request that was refused before it was made keeps the file for the retry"
     );
-    // The timer started or the screen went live between asking and running: the step is stopped, nothing is copied.
-    for what in ["timer", "screen"] {
-        let a = up(&w, "a.png", png(10, 10, "1")).await;
-        let made = agent::waiting(&w.app, &w.rt, &w.cookie, MEDIA, ids(&[&a])).await;
-        match what {
-            "timer" => {
-                w.rt.store.mutate(|s| s.timer.status = TimerStatus::Running);
-            }
-            _ => w.api.set_layers(Layers {
-                media: true,
-                ..Layers::default()
-            }),
-        }
-        let id = agent::approve(&w.app, &w.cookie, &made).await;
-        let view = agent::finish(&w.app, &w.cookie, &id).await;
-        assert_eq!(view["steps"][0]["status"], "stale", "{what}: {view}");
-        assert!(asset_files(&w).is_empty(), "{what}: copies were made");
-        w.rt.store.mutate(|s| s.timer.status = TimerStatus::Idle);
-        w.api.set_layers(Layers::default());
-        assert!(
-            !staged_files(&w).iter().any(|f| f.starts_with(&a)),
-            "{what}: the request ended, so its files are let go"
-        );
-        assert_eq!(
-            staged_files(&w).len(),
-            2,
-            "{what}: only the first, unused file is left"
-        );
-    }
+    // The timer started between asking and running: the step is stopped, nothing is copied.
+    let made = agent::waiting(&w.app, &w.rt, &w.cookie, MEDIA, ids(&[&a])).await;
+    w.rt.store.mutate(|s| s.timer.status = TimerStatus::Running);
+    let id = agent::approve(&w.app, &w.cookie, &made).await;
+    let view = agent::finish(&w.app, &w.cookie, &id).await;
+    assert_eq!(view["steps"][0]["status"], "stale", "{view}");
+    assert!(asset_files(&w).is_empty(), "copies were made");
+    w.rt.store.mutate(|s| s.timer.status = TimerStatus::Idle);
+    // A slide live now is asked and run: nothing is cleared.
+    let live = Layers {
+        slide: true,
+        ..Layers::default()
+    };
+    w.api.set_layers(live);
+    let b = up(&w, "b.png", png(10, 10, "2")).await;
+    let (code, made) = w.step(MEDIA, ids(&[&b])).await;
+    assert_eq!(code, 200, "{made}");
+    assert_eq!(w.api.layers().await.unwrap(), live, "nothing was cleared");
 }
 
 #[tokio::test]
@@ -842,7 +820,7 @@ async fn bad_requests_are_refused_with_a_plain_reason_before_anything_is_written
         ),
         (
             json!({"uploads": [{"upload_id": a}], "append_to_presentation": "Sunday"}),
-            "not available to an AI",
+            "give into",
         ),
         (
             json!({"uploads": [{"upload_id": a}], "volume": 11}),

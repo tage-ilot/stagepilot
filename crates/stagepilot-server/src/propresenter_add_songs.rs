@@ -989,6 +989,84 @@ fn title_songs(titles: &[String]) -> Vec<WantedSong> {
         .collect()
 }
 
+/// A title as compared with another: letters and digits only, lower case.
+fn title_key(text: &str) -> String {
+    text.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Gives each title-only song the tracks data of the ONE song of Playback's setlist (else of Playback's library) that has the title.
+/// Several songs with the title: the request is refused with the choices (StagePilot does not guess); none: the song stays a title.
+fn with_tracks_data(
+    plan: &LibraryPlan,
+    titles: &[String],
+    mut songs: Vec<WantedSong>,
+) -> Result<Vec<WantedSong>, Json> {
+    let now = chrono::Utc::now();
+    for (at, title) in titles.iter().enumerate() {
+        let key = title_key(title);
+        if key.is_empty() {
+            continue;
+        }
+        let in_setlist: Vec<(&LibrarySong, Option<&str>)> = plan
+            .songs
+            .iter()
+            .filter_map(|s| {
+                let named =
+                    (s.confidence == Some(MatchConfidence::ByHand)).then_some(s.title.as_str());
+                Some((s.library.as_ref()?, named))
+            })
+            .filter(|(s, _)| title_key(&s.title) == key)
+            .collect();
+        let found = if in_setlist.is_empty() {
+            plan.playback_only
+                .iter()
+                .filter(|s| title_key(&s.title) == key)
+                .map(|s| (s, None))
+                .collect()
+        } else {
+            in_setlist
+        };
+        match found.as_slice() {
+            [] => {}
+            [(song, named)] => {
+                let mut wanted = wanted(song, *named, now);
+                let old = songs[at].clone();
+                wanted.ref_id = old.ref_id;
+                wanted.position = old.position;
+                wanted.title = old.title;
+                wanted.plan_name = None;
+                songs[at] = wanted;
+            }
+            several => {
+                let names: Vec<String> = several
+                    .iter()
+                    .map(|(s, _)| {
+                        format!(
+                            "{} (setlist number {})",
+                            clean_text(&s.title, 80, false),
+                            s.setlist_song_id
+                                .map_or("none".to_string(), |i| i.to_string())
+                        )
+                    })
+                    .collect();
+                return Err(coded(
+                    422,
+                    "ambiguous_title",
+                    &format!(
+                        "More than one song of Playback is called \"{}\": {}. StagePilot does not guess. Ask for the song by its setlist number (setlist_song_ids) or its content id (content_ids).",
+                        clean_text(title, 80, false),
+                        names.join("; ")
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(songs)
+}
+
 /// The Playback plan as the window gets it.
 pub(crate) async fn library_plan(rt: &Rt) -> Result<LibraryPlan, Json> {
     if let Some(plan) = rt
@@ -1026,6 +1104,12 @@ async fn songs_for(
 ) -> Result<Vec<WantedSong>, Json> {
     if let Selection::Titles(titles) = selection {
         let mut songs = title_songs(titles);
+        // AG-24 item 3b: a title is first looked up in Playback's setlist, then in the rest of Playback's library; exactly one match
+        // gives that song's tracks data, so it gets a Playback arrangement like a song asked for by its number. With no data (Playback
+        // is off, or it does not know the title) the song goes in from Songs with `Full`.
+        if let Ok(plan) = library_plan(rt).await {
+            songs = with_tracks_data(&plan, titles, songs)?;
+        }
         apply_arrangements(&mut songs, arrangements)?;
         return Ok(songs);
     }
@@ -1642,17 +1726,28 @@ async fn check_agent_plan(rt: &Rt, plan: &Plan) -> Result<(), Json> {
     if song_is_playing(rt) {
         return Err(coded(409, "song_playing", PLAYING_WORDS));
     }
-    // An AI proposal does not operate on an active screen. Keep the existing per-screen
-    // write guards in the add engine too: layers can change while the job runs.
+    // AG-24: an AI proposal may run while something is live (a background video, a slide that stays) when the plan needs no key: the
+    // screen steps that add a copy ProPresenter's API refuses are made by title (no key) under the live guard, which needs nobody
+    // using the computer for 60 seconds and refuses on its own when that is not so. Only a song that has to be imported through
+    // ProPresenter's Search (it types a number there) needs a clear screen, and the refusal names those songs.
     let api = rt.propresenter_add_songs.api_for(rt);
+    let typed: Vec<String> = plan
+        .songs
+        .iter()
+        .filter(|s| s.action == SongAction::ImportThenCopy && !s.already_in_playlist)
+        .map(|s| format!("\"{}\"", clean_text(&s.title, 80, false)))
+        .collect();
     match api.layers().await {
-        Ok(layers) if !layers.on_screen().is_empty() => {
+        Ok(layers) if !layers.on_screen().is_empty() && !typed.is_empty() => {
             return Err(coded(
                 409,
                 "live_on_screen",
                 &format!(
-                    "ProPresenter is showing {}. Wait until the screen is clear.",
-                    layers.on_screen().join(", ")
+                    "ProPresenter is showing {}. {} must be imported through ProPresenter's Search, which types on the screen, so the screen must be clear for {}. Wait until the screen is clear, or leave {} out of this request.",
+                    layers.on_screen().join(", "),
+                    typed.join(", "),
+                    if typed.len() == 1 { "it" } else { "them" },
+                    if typed.len() == 1 { "it" } else { "them" },
                 ),
             ))
         }
@@ -1667,6 +1762,43 @@ async fn check_agent_plan(rt: &Rt, plan: &Plan) -> Result<(), Json> {
     }
     if let Some(problem) = plan.preflight.as_ref().and_then(|p| p.first_problem()) {
         return Err(coded(409, "screen_not_ready", &problem.text));
+    }
+    // AG-24: ProPresenter's playlist write resets the arrangement a person chose for the entries already in the playlist (unless their
+    // files select the same one). StagePilot sets them again on ProPresenter's screen after the write; an AI request whose arrangements
+    // could not be set again is refused HERE, before anything is written, and says which entries and why the screen cannot be used.
+    if plan.to_add > 0 {
+        if let (Some((_, host)), Ok(value)) = (
+            rt.propresenter_link.connect().await,
+            playlist_value(rt, &plan.playlist.id).await,
+        ) {
+            let items = value["items"].as_array().cloned().unwrap_or_default();
+            if let Ok(names) = stagepilot_propresenter::link::playlist_steps::unproven_entries(
+                &*host, &*api, &items,
+            )
+            .await
+            {
+                if !names.is_empty() {
+                    let usable = match host.row_steps_available().await {
+                        Err(why) => Err(why),
+                        Ok(()) => stagepilot_propresenter::link::playlist_steps::Guard::begin(
+                            &*host, &*api,
+                        )
+                        .await
+                        .map(|_| ()),
+                    };
+                    if let Err(why) = usable {
+                        return Err(coded(
+                            409,
+                            "arrangements_would_reset",
+                            &format!(
+                                "{} StagePilot would set them again on ProPresenter's screen after the write, and cannot: {why} Nothing was changed.",
+                                stagepilot_propresenter::link::playlist_steps::reset_words(&names)
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
     }
     Ok(())
 }

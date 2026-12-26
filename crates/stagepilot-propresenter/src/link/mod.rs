@@ -29,6 +29,7 @@ pub mod local;
 #[cfg(test)]
 pub(crate) mod log_capture;
 pub mod paths;
+pub mod playlist_steps;
 pub mod protobuf;
 pub mod screen;
 pub mod status;
@@ -136,6 +137,72 @@ pub struct ScreenSelect {
     pub playlist: String,
     /// The item's row, as ProPresenter lists it in the playlist (the file's name without `.pro`).
     pub item: String,
+}
+
+/// One row of a playlist, addressed the way a person finds it: by the playlist, its place (from 0) AND its name. The names of every row
+/// of the playlist, in order, as the API lists them, come with it: the screen script reads the rows of the playlist panel and does
+/// nothing unless they are exactly these names in this order (a name that repeats is told apart by its place).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenRow {
+    pub playlist: String,
+    pub position: u32,
+    pub name: String,
+    pub rows: Vec<String>,
+}
+
+/// Which side of the other row a moved row goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RowSide {
+    Before,
+    After,
+}
+
+/// Move `row` before or after the row at `target` (its place from 0 and its name).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenMove {
+    pub row: ScreenRow,
+    pub target: u32,
+    pub target_name: String,
+    pub side: RowSide,
+}
+
+/// The most rows of one playlist the row steps work with.
+pub const MAX_SCREEN_ROWS: usize = 300;
+
+impl ScreenRow {
+    /// Refuses a request the screen could not carry out safely: names that cannot be passed to the script, a place outside the list, or
+    /// a name that is not the one at its place.
+    pub fn check(&self) -> Result<(), LinkError> {
+        paths::screen_name(&self.playlist)?;
+        paths::screen_name(&self.name)?;
+        if self.rows.is_empty() || self.rows.len() > MAX_SCREEN_ROWS {
+            return Err(LinkError::BadPath(
+                "The playlist has no rows or too many for a screen step.".into(),
+            ));
+        }
+        for row in &self.rows {
+            paths::screen_name(row)?;
+        }
+        match self.rows.get(self.position as usize) {
+            Some(at) if *at == self.name => Ok(()),
+            _ => Err(LinkError::BadPath(
+                "The row's place and name are not the same row of the playlist.".into(),
+            )),
+        }
+    }
+}
+
+impl ScreenMove {
+    pub fn check(&self) -> Result<(), LinkError> {
+        self.row.check()?;
+        match self.row.rows.get(self.target as usize) {
+            Some(at) if *at == self.target_name && self.target != self.row.position => Ok(()),
+            _ => Err(LinkError::BadPath(
+                "The row to move to is not another row of the playlist.".into(),
+            )),
+        }
+    }
 }
 
 /// What `select_library` did.
@@ -351,6 +418,64 @@ pub trait ProPresenterHost: Send + Sync {
         Err(LinkError::CannotImport(
             "This ProPresenter computer cannot select a playlist row on screen from here.".into(),
         ))
+    }
+
+    /// [`Self::playlist_add_by_screen`] that chooses Add to by the TITLES of its list (no key, so it may run while something is live).
+    /// The arrow keys are only the fallback for a list with no readable titles and only when `keys_allowed` (the caller saw a clear
+    /// screen). A host that does not know the difference adds the old way when keys are allowed and refuses otherwise.
+    async fn playlist_add_by_screen_titles(
+        &self,
+        request: &ScreenAdd,
+        keys_allowed: bool,
+    ) -> Result<Option<String>, LinkError> {
+        if keys_allowed {
+            self.playlist_add_by_screen(request).await
+        } else {
+            Err(LinkError::CannotImport(
+                "This ProPresenter computer cannot add a song to a playlist on screen without a key from here.".into(),
+            ))
+        }
+    }
+
+    /// Moves ONE playlist row before or after another with the mouse (a drag; no key). `Ok(Some(why))`: the pointer let go somewhere
+    /// other than the place asked for. Only the playlist read back says where the row is. Local macOS host only; the others refuse.
+    async fn playlist_row_move_by_screen(
+        &self,
+        _request: &ScreenMove,
+    ) -> Result<Option<String>, LinkError> {
+        Err(LinkError::CannotImport(screen::NO_ROW_STEPS.into()))
+    }
+
+    /// Removes ONE playlist row through its right-click menu (AXPress on the delete entry; no key). `Ok` only says the entry was
+    /// pressed. Never repeat it without reading the playlist back.
+    async fn playlist_row_remove_by_screen(&self, _request: &ScreenRow) -> Result<(), LinkError> {
+        Err(LinkError::CannotImport(screen::NO_ROW_STEPS.into()))
+    }
+
+    /// Chooses the arrangement of ONE playlist row through the Arrangement list of its right-click menu (by title; no key).
+    async fn playlist_row_arrangement_by_screen(
+        &self,
+        _request: &ScreenRow,
+        _arrangement: &str,
+    ) -> Result<(), LinkError> {
+        Err(LinkError::CannotImport(screen::NO_ROW_STEPS.into()))
+    }
+
+    /// `Ok` when this host can move, remove and set the arrangement of playlist rows on screen right now (a Mac with StagePilot allowed
+    /// to control ProPresenter); `Err` says why not, in plain words. Asked BEFORE a job changes anything.
+    async fn row_steps_available(&self) -> Result<(), String> {
+        Err(screen::NO_ROW_STEPS.to_string())
+    }
+
+    /// Seconds since the person at this computer last used the keyboard or the mouse; `None` when this host cannot tell (never guessed:
+    /// the caller counts an unknown time as "in use").
+    async fn input_idle_seconds(&self) -> Option<u64> {
+        None
+    }
+
+    /// Where the mouse pointer is on this computer's screen; `None` when this host cannot tell.
+    async fn pointer_position(&self) -> Option<(i64, i64)> {
+        None
     }
 
     /// Best effort: select the library's row on screen so ProPresenter loads the files added there.

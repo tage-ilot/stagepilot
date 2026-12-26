@@ -368,6 +368,7 @@ async fn in_memory() -> Left {
     );
     rt.propresenter_link.set_local_host_for_test(host.clone());
     let api = Arc::new(FakeApi::new(host.clone(), Loading::AfterSelect));
+    api.wire_screen();
     let playlist = api.add_playlist(
         "Sunday",
         None,
@@ -500,6 +501,9 @@ async fn python(helper: bool) -> Option<Left> {
     })
 }
 
+/// AG-24 item 3b: the Songs row of Alpha is switched to its Playback copy in the same place, on ProPresenter's screen. The in-memory computer
+/// has a screen that changes its playlist; the computers that are driven through Python fakes have none, so there the original stays and the
+/// result says so (`done_with_differences`), which is what a computer whose screen cannot be used must do.
 fn expected() -> Left {
     let named = |n: &str| n.to_string();
     Left {
@@ -507,9 +511,8 @@ fn expected() -> Left {
         actions: vec!["copy Alpha (1)".into(), "copy Beta (1)".into()],
         playlist: vec![
             (named("Welcome"), named("header"), named("")),
-            (named("Alpha"), named("presentation"), named("Full")),
-            (named("Worship"), named("header"), named("")),
             (named("Alpha (1)"), named("presentation"), named("Playback")),
+            (named("Worship"), named("header"), named("")),
             (named("Beta (1)"), named("presentation"), named("Playback")),
             (named("Message"), named("header"), named("")),
         ],
@@ -539,13 +542,39 @@ async fn the_in_memory_computer_adds_the_songs() {
     assert_eq!(in_memory().await, expected());
 }
 
+/// What a computer with no usable screen gives: the same songs and copies, the original left where it was, and the reason said.
+fn expected_without_a_screen() -> Left {
+    let mut left = expected();
+    left.outcome = "done_with_differences".into();
+    left.playlist = vec![
+        ("Welcome".into(), "header".into(), "".into()),
+        ("Alpha".into(), "presentation".into(), "Full".into()),
+        ("Worship".into(), "header".into(), "".into()),
+        ("Alpha (1)".into(), "presentation".into(), "Playback".into()),
+        ("Beta (1)".into(), "presentation".into(), "Playback".into()),
+        ("Message".into(), "header".into(), "".into()),
+    ];
+    left
+}
+
+fn same_but_for_the_screen(mut left: Left) -> Left {
+    assert_eq!(left.differences.len(), 1, "{:?}", left.differences);
+    assert!(
+        left.differences[0].contains("still in the playlist next to \"Alpha (1)\""),
+        "{:?}",
+        left.differences
+    );
+    left.differences.clear();
+    left
+}
+
 #[tokio::test]
 async fn the_computer_that_is_this_one_adds_the_songs_with_the_real_local_host() {
     let Some(left) = python(false).await else {
         eprintln!("skipped: no python3 on this computer");
         return;
     };
-    assert_eq!(left, expected());
+    assert_eq!(same_but_for_the_screen(left), expected_without_a_screen());
 }
 
 #[tokio::test]
@@ -554,7 +583,7 @@ async fn another_computer_with_the_helper_adds_the_same_songs_the_same_way() {
         eprintln!("skipped: no python3 on this computer");
         return;
     };
-    assert_eq!(left, expected());
+    assert_eq!(same_but_for_the_screen(left), expected_without_a_screen());
 }
 
 #[tokio::test]

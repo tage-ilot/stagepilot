@@ -120,10 +120,13 @@ impl AddSongs {
         if !info.os.eq_ignore_ascii_case("macOS") {
             return Err(Unavailable(None, None));
         }
-        // The lock is asked first: a locked screen is the reason whatever else is also not so.
-        if let Some(block) = self.screen_problem().await {
-            return Err(Unavailable(Some(block.words()), Some(block)));
-        }
+        // The lock is asked first: a locked screen is the reason whatever else is also not so. AG-24: something live is no reason
+        // by itself: the steps press no key (Add to by title, a drag), so with a live screen they run under the live guard (nobody has
+        // used the computer for 60 seconds, the layers and the slide do not change). Only the arrow-key fallback needs a clear screen.
+        let mut watch = match self.screen_for_titles().await {
+            Ok(live) => live,
+            Err(block) => return Err(Unavailable(Some(block.words()), Some(block))),
+        };
         if !info.can_import {
             let block = super::screen_reason::no_access_block(
                 info.import_blocker.as_deref().unwrap_or_default(),
@@ -237,6 +240,14 @@ impl AddSongs {
                     opened.len()
                 ),
             );
+            self.repair_arrangements(
+                run,
+                job.items,
+                &job.plan.playlist.id,
+                &job.plan.playlist.name,
+                report,
+            )
+            .await;
         }
         // The names in the playlist before the song being placed, in plan order: what its row is dragged to follow.
         let mut placed: Vec<String> = job.items[..job.at.min(job.items.len())]
@@ -275,7 +286,7 @@ impl AddSongs {
                 continue;
             }
             // Asked again before every song: the screen can lock in the middle of a long job (the display sleeps).
-            if let Err(block) = self.screen_gate().await {
+            if let Err(block) = self.step_gate(&mut watch).await {
                 if block.is_screen() {
                     run.say(
                         Some(ref_id),
@@ -325,7 +336,14 @@ impl AddSongs {
                 }
                 _ => {}
             }
-            if let Some(words) = self.output_hazard(&name).await {
+            // A clear screen: anything live now was put there by the library selection. A live screen is the guard's to watch (its step
+            // gate was asked just now).
+            let early = if watch.is_none() {
+                self.output_hazard(&name).await
+            } else {
+                None
+            };
+            if let Some(words) = early {
                 run.say(
                     Some(ref_id),
                     Step::Playlist,
@@ -362,9 +380,13 @@ impl AddSongs {
                 libraries: u32::try_from(libraries.len()).unwrap_or(u32::MAX),
                 after,
             };
-            let added = self.host.playlist_add_by_screen(&asked).await;
+            // By the titles of the Add to list, with no key; the arrow keys only with a clear screen.
+            let added = self
+                .host
+                .playlist_add_by_screen_titles(&asked, watch.is_none())
+                .await;
             // Right after the step, before anything is read or decided: did something reach the outputs?
-            let live = self.output_hazard(&name).await;
+            let live = self.step_hazard(&mut watch, &name).await;
             // The script's own refusal (no menu, the row not on screen, ...): it pressed nothing, and the playlist says whether the
             // song is in anyway.
             let mut script_said: Option<LinkError> = None;
@@ -580,6 +602,22 @@ impl AddSongs {
                 .await;
         }
 
+        // The new songs read the arrangement the plan gave them (AG-24 item 3b); set on the screen when they do not.
+        if hazard.is_none() {
+            let wanted: Vec<(String, String)> = kept
+                .iter()
+                .map(|(_, item, arrangement)| (item_name(item), arrangement.clone()))
+                .collect();
+            self.settle_arrangements(
+                run,
+                &job.plan.playlist.id,
+                &job.plan.playlist.name,
+                &wanted,
+                report,
+            )
+            .await;
+        }
+
         // 4. read it back and say what differs
         run.say(
             None,
@@ -634,7 +672,11 @@ impl AddSongs {
             else {
                 continue;
             };
-            if hazard.is_some() || guard.check().is_err() || self.screen_is_free().await.is_err() {
+            let free = match watch.as_mut() {
+                None => self.screen_is_free().await.is_ok(),
+                Some(watching) => watching.before_step().await.is_ok(),
+            };
+            if hazard.is_some() || guard.check().is_err() || !free {
                 continue;
             }
             run.say(
@@ -653,7 +695,7 @@ impl AddSongs {
                 after: Some(above),
             };
             let moved = self.host.playlist_move_by_screen(&again).await;
-            if let Some(words) = self.output_hazard(&name).await {
+            if let Some(words) = self.step_hazard(&mut watch, &name).await {
                 run.say(
                     Some(ref_id),
                     Step::Playlist,

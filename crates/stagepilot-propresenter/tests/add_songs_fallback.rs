@@ -8,6 +8,7 @@ use stagepilot_propresenter::link::add_songs::{
     LOCKED_WORDS, NO_WINDOW_WORDS,
 };
 use stagepilot_propresenter::link::api::fake::{entry_uuid, FakeApi, Loading};
+use stagepilot_propresenter::link::api::ProPresenterApi as _;
 use stagepilot_propresenter::link::api::{ApiError, Layers};
 use stagepilot_propresenter::link::fake::FakeHost;
 use stagepilot_propresenter::link::{LinkError, ProPresenterHost};
@@ -1269,11 +1270,15 @@ async fn a_refused_playlist_step_names_unopened_copies_and_the_unchanged_screen_
                 false,
                 Some("Allow StagePilot in System Settings > Privacy & Security > Accessibility."),
             ),
-            _ => rig.api.set_layers(Layers {
-                slide: true,
-                media: true,
-                ..Layers::default()
-            }),
+            _ => {
+                // Something is live and somebody used the computer 10 seconds ago: no screen step (AG-24: with nobody there it runs).
+                rig.host.set_idle(Some(10));
+                rig.api.set_layers(Layers {
+                    slide: true,
+                    media: true,
+                    ..Layers::default()
+                });
+            }
         }
         let req = request(&rig, vec![sunday_songs().remove(1)]);
         let (report, events) = apply_with_log(&rig, &req).await;
@@ -1284,6 +1289,184 @@ async fn a_refused_playlist_step_names_unopened_copies_and_the_unchanged_screen_
         assert!(rig.host.screen_adds().is_empty());
         assert_eq!(playlist_names(&rig), ["Worship", "Message"]);
     }
+}
+
+/// AG-24 item 2: the add by title presses no key, so it runs with a background video live when nobody has used the computer for 60
+/// seconds; the video is never cleared, no arrow key is allowed, and the layers read the same afterwards.
+#[tokio::test]
+async fn an_unopened_copy_is_added_by_title_with_a_background_video_live_and_the_computer_left_alone(
+) {
+    let rig = unopened_rig();
+    screen_does_it(&rig);
+    let video = Layers {
+        media: true,
+        video_input: true,
+        ..Layers::default()
+    };
+    rig.api.set_layers(video);
+    rig.host.set_idle(Some(3600));
+    let report = apply(&rig, &request(&rig, vec![sunday_songs().remove(1)])).await;
+    assert_eq!(report.outcome, ApplyOutcome::Done, "{report:#?}");
+    assert_eq!(
+        playlist_names(&rig),
+        ["Worship", "Goodness of God (1)", "Message"]
+    );
+    // Every add was asked without the arrow keys.
+    let asked = rig.host.title_adds();
+    assert!(!asked.is_empty());
+    assert!(asked.iter().all(|(_, keys)| !keys), "{asked:?}");
+    assert_eq!(rig.api.layers().await.unwrap(), video);
+}
+
+#[tokio::test]
+async fn with_a_clear_screen_the_add_may_use_the_arrow_keys_as_the_fallback_and_with_a_live_one_it_may_not(
+) {
+    // Clear: the keys are allowed (the fallback for an Add to list without titles).
+    let rig = unopened_rig();
+    screen_does_it(&rig);
+    rig.host.set_idle(Some(0));
+    let report = apply(&rig, &request(&rig, vec![sunday_songs().remove(1)])).await;
+    assert_eq!(report.outcome, ApplyOutcome::Done, "{report:#?}");
+    assert!(rig.host.title_adds().iter().all(|(_, keys)| *keys));
+    // Live, and the Add to list has no readable titles: nothing is added and the words say a clear screen is needed.
+    let rig = unopened_rig();
+    screen_does_it(&rig);
+    rig.api.set_layers(Layers {
+        media: true,
+        ..Layers::default()
+    });
+    rig.host.set_add_to_without_titles(true);
+    let report = apply(&rig, &request(&rig, vec![sunday_songs().remove(1)])).await;
+    assert_ne!(report.outcome, ApplyOutcome::Done, "{report:#?}");
+    assert!(report.message.contains("arrow keys"), "{}", report.message);
+    assert_eq!(playlist_names(&rig), ["Worship", "Message"]);
+}
+
+#[tokio::test]
+async fn a_layer_that_changes_while_a_live_add_runs_stops_the_job_and_clears_nothing() {
+    let rig = unopened_rig();
+    let (api, playlist) = (rig.api.clone(), rig.playlist.clone());
+    rig.host.on_screen_add(move |ask| {
+        api.add_with_arrangement(&playlist, &ask.library, &ask.item, "Playback");
+        // A slide goes live while the screen step runs.
+        api.set_layers(Layers {
+            media: true,
+            slide: true,
+            ..Layers::default()
+        });
+        Ok(())
+    });
+    rig.api.set_layers(Layers {
+        media: true,
+        ..Layers::default()
+    });
+    let report = apply(&rig, &request(&rig, vec![sunday_songs().remove(1)])).await;
+    let said = format!("{} {:?}", report.message, report.songs);
+    assert!(said.contains("cleared nothing"), "{said}");
+    // Nothing was cleared: the video and the slide are as they were put.
+    let layers = rig.api.layers().await.unwrap();
+    assert!(layers.media && layers.slide);
+}
+
+/// A Songs file that selects no arrangement (ProPresenter 19.0.1 turns a `Full` a person chose for it into blank on a playlist write).
+fn bare(title: &str) -> Vec<u8> {
+    SyntheticSong::new(title)
+        .seed(5)
+        .group("Intro", &["words"])
+        .group("Chorus", &["words"])
+        .arrangement("Full", &[0, 1, 1])
+        .build()
+}
+
+fn arrangement_of(rig: &Rig, name: &str) -> Option<String> {
+    rig.api
+        .stored(&rig.playlist)
+        .iter()
+        .find(|i| i["id"]["name"].as_str() == Some(name))
+        .and_then(|i| i["presentation_info"]["arrangement_name"].as_str())
+        .map(str::to_string)
+}
+
+fn rig_with_an_entry_a_write_would_reset() -> Rig {
+    let host = Arc::new(
+        FakeHost::new()
+            .with_file("Songs", "Old Song.pro", &bare("Old Song"))
+            .with_file(
+                "Songs",
+                "Goodness of God.pro",
+                &song_with("Goodness of God", Some(11_699), 0xB2000000, &SECTIONS),
+            ),
+    );
+    let rig = rig_from(host);
+    rig.api.keep_chosen_arrangements(true);
+    rig.api.wire_screen();
+    // A person chose Full for Old Song in the playlist (its file selects none).
+    assert!(rig
+        .api
+        .add_with_arrangement(&rig.playlist, "Songs", "Old Song", "Full"));
+    rig
+}
+
+/// FAILS on v2.48.2: the write turned the Full of the entry that was already there into a blank arrangement and nobody set it again.
+#[tokio::test]
+async fn adding_songs_sets_again_the_arrangement_the_write_reset_on_the_entries_already_there_even_with_a_video_live(
+) {
+    let rig = rig_with_an_entry_a_write_would_reset();
+    let video = Layers {
+        media: true,
+        video_input: true,
+        ..Layers::default()
+    };
+    rig.api.set_layers(video);
+    let req = request(&rig, vec![sunday_songs().remove(1)]);
+    let plan = rig.engine.preview(&req).await.unwrap();
+    assert!(
+        plan.warnings
+            .iter()
+            .any(|w| w.contains("\"Old Song\"") && w.contains("sets each of them again")),
+        "the window warns first: {:?}",
+        plan.warnings
+    );
+    let report = rig
+        .engine
+        .apply(&req, &plan.plan_id, &[], &Quiet, &Log::default())
+        .await
+        .unwrap();
+    assert_eq!(report.outcome, ApplyOutcome::Done, "{report:#?}");
+    assert!(report.differences.is_empty(), "{:?}", report.differences);
+    assert_eq!(arrangement_of(&rig, "Old Song").as_deref(), Some("Full"));
+    assert!(playlist_names(&rig).contains(&"Goodness of God (1)".to_string()));
+    // Set again on the screen, with the video untouched.
+    assert!(rig.host.row_steps().iter().any(|s| matches!(
+        s,
+        stagepilot_propresenter::link::fake::RowStep::Arrange(row, arrangement)
+            if row.name == "Old Song" && arrangement == "Full"
+    )));
+    assert_eq!(rig.api.layers().await.unwrap(), video);
+}
+
+/// The screen cannot be used (the computer is in use): the add still ran, and the result names each entry and the arrangement to
+/// choose again.
+#[tokio::test]
+async fn when_the_screen_cannot_set_it_again_the_result_names_each_entry_and_the_arrangement_to_choose(
+) {
+    let rig = rig_with_an_entry_a_write_would_reset();
+    rig.api.set_layers(Layers {
+        media: true,
+        ..Layers::default()
+    });
+    rig.host.set_idle(Some(5));
+    let report = apply(&rig, &request(&rig, vec![sunday_songs().remove(1)])).await;
+    assert_ne!(report.outcome, ApplyOutcome::Done, "{report:#?}");
+    let said = report.differences.join(" ");
+    assert!(
+        said.contains("\"Old Song\"")
+            && said.contains("Choose \"Full\" again")
+            && said.contains("5 seconds ago"),
+        "{said}"
+    );
+    assert_eq!(arrangement_of(&rig, "Old Song").as_deref(), Some(""));
+    assert!(rig.host.row_steps().is_empty());
 }
 
 #[tokio::test]

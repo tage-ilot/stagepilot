@@ -14,8 +14,8 @@ use super::protobuf::multitracks_id_of_file;
 use super::screen::{CompanionScreen, MacScreen, Screen, NOT_A_MAC};
 use super::{
     HostInfo, ImportRequest, IndexEntry, LibraryFile, LinkError, ProPresenterHost, ScreenAdd,
-    ScreenSelect, SelectOutcome, IMPORT_WAIT_SECONDS, MAX_FILE_BYTES, PLAYBACK_LIBRARY,
-    SONGS_LIBRARY,
+    ScreenMove, ScreenRow, ScreenSelect, SelectOutcome, IMPORT_WAIT_SECONDS, MAX_FILE_BYTES,
+    PLAYBACK_LIBRARY, SONGS_LIBRARY,
 };
 use async_trait::async_trait;
 use sha2::{Digest, Sha256};
@@ -404,6 +404,19 @@ pub struct LocalHost {
 }
 
 impl LocalHost {
+    /// The one screen job at a time (the same lock as an import), after the screen was found usable: `Err` says why not.
+    async fn screen_job(&self) -> Result<tokio::sync::MutexGuard<'_, ()>, LinkError> {
+        let (can_control, blocker) = self.screen.access().await;
+        if !can_control {
+            return Err(LinkError::CannotImport(
+                blocker.unwrap_or_else(|| NOT_A_MAC.to_string()),
+            ));
+        }
+        self.one_import.try_lock().map_err(|_| {
+            LinkError::Busy("Another job is using ProPresenter's screen right now.".into())
+        })
+    }
+
     /// The default folder or the saved one, and this computer's own screen.
     pub fn new(data_folder: Option<&str>) -> Self {
         Self::for_settings(data_folder, None)
@@ -680,6 +693,69 @@ impl ProPresenterHost for LocalHost {
             ));
         };
         self.screen.playlist_move(request).await
+    }
+
+    async fn playlist_add_by_screen_titles(
+        &self,
+        request: &ScreenAdd,
+        keys_allowed: bool,
+    ) -> Result<Option<String>, LinkError> {
+        library_name(&request.library)?;
+        screen_name(&request.item)?;
+        screen_name(&request.playlist)?;
+        if let Some(after) = &request.after {
+            screen_name(after)?;
+        }
+        let _one_at_a_time = self.screen_job().await?;
+        self.screen.playlist_add_titles(request, keys_allowed).await
+    }
+
+    async fn playlist_row_move_by_screen(
+        &self,
+        request: &ScreenMove,
+    ) -> Result<Option<String>, LinkError> {
+        request.check()?;
+        let _one_at_a_time = self.screen_job().await?;
+        self.screen.playlist_row_move(request).await
+    }
+
+    async fn playlist_row_remove_by_screen(&self, request: &ScreenRow) -> Result<(), LinkError> {
+        request.check()?;
+        let _one_at_a_time = self.screen_job().await?;
+        self.screen.playlist_row_remove(request).await
+    }
+
+    async fn playlist_row_arrangement_by_screen(
+        &self,
+        request: &ScreenRow,
+        arrangement: &str,
+    ) -> Result<(), LinkError> {
+        request.check()?;
+        screen_name(arrangement)?;
+        let _one_at_a_time = self.screen_job().await?;
+        self.screen
+            .playlist_row_arrangement(request, arrangement)
+            .await
+    }
+
+    async fn row_steps_available(&self) -> Result<(), String> {
+        let (can_control, blocker) = self.screen.access().await;
+        if !can_control {
+            return Err(blocker.unwrap_or_else(|| NOT_A_MAC.to_string()));
+        }
+        // The Companion's screen (the App Store edition) does not know the row steps.
+        if !self.screen.supports_row_steps() {
+            return Err(super::screen::NO_ROW_STEPS.to_string());
+        }
+        Ok(())
+    }
+
+    async fn input_idle_seconds(&self) -> Option<u64> {
+        self.screen.idle_seconds().await
+    }
+
+    async fn pointer_position(&self) -> Option<(i64, i64)> {
+        self.screen.pointer().await
     }
 
     async fn select_item_by_screen(&self, request: &ScreenSelect) -> Result<(), LinkError> {

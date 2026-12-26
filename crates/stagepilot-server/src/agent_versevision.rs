@@ -13,6 +13,7 @@
 use crate::{
     agent_setup::id_ok,
     agent_tools::{pp_configured, Answer, Bounds, NO_PP},
+    agent_versevision_into::{self as into_mod, IntoSpec, Swap},
     propresenter_add_songs::{song_is_playing, AgentGate, PLAYING_WORDS},
     versevision_addon::{
         create_private_dir, dirs_under, load_config, transport_factory, Installation,
@@ -21,6 +22,7 @@ use crate::{
 };
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
+use sha2::Digest;
 use stagepilot_agent::{
     engine::{Job, JobPoll, StepError, StepOutcome},
     proposals::{canonical, clean_text, sha, Preview},
@@ -46,6 +48,7 @@ use versevision_pp::{
     clock::{Clock, SystemClock},
     dirs::Dirs,
     history::HistoryStore,
+    pipeline::Target,
     pipeline::{plan_for_transport, source_fingerprint, Ctx, Planned, SharedUuids},
     run::{apply_reviewed, report_value, ReviewedImport},
     transport::Transport,
@@ -455,6 +458,7 @@ struct VerseArgs {
     translation: Option<String>,
     playlist_id: Option<String>,
     header: Option<String>,
+    into: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -464,6 +468,7 @@ struct PointArgs {
     points: Vec<String>,
     playlist_id: Option<String>,
     header: Option<String>,
+    into: Option<Value>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -481,6 +486,8 @@ struct Request {
     title: String,
     points: Vec<String>,
     playlist: Option<(String, Option<String>)>,
+    /// AG-24 item 4: put the slides into a presentation that exists, instead of making new ones.
+    into: Option<IntoSpec>,
 }
 
 pub(crate) fn playlist_of(
@@ -530,6 +537,7 @@ fn parse(tool: &str, args: &Map<String, Value>) -> Result<Request, StepError> {
                 title: String::new(),
                 points: vec![],
                 playlist: playlist_of(a.playlist_id, a.header)?,
+                into: into_mod::parse_into(a.into)?,
             })
         }
         IMPORT_POINTS => {
@@ -554,6 +562,7 @@ fn parse(tool: &str, args: &Map<String, Value>) -> Result<Request, StepError> {
                 title,
                 points,
                 playlist: playlist_of(a.playlist_id, a.header)?,
+                into: into_mod::parse_into(a.into)?,
             })
         }
         _ => err("That is not a VerseVision step."),
@@ -585,6 +594,9 @@ pub(crate) fn prepare(
             out.insert("header".into(), json!(h));
         }
     }
+    if let Some(spec) = &request.into {
+        into_mod::store(spec, &mut out);
+    }
     Ok(out)
 }
 
@@ -610,6 +622,8 @@ struct PlannedItem {
     slides: Vec<(String, String, String, String)>,
     notices: Vec<String>,
     existing: Existing,
+    /// AG-24 item 4: the presentation the slides go into (`into`), as VerseVision's plan found it.
+    target: Option<Target>,
 }
 
 fn kind_word(kind: SlideKind) -> &'static str {
@@ -639,14 +653,27 @@ fn plan_one(
                 })
                 .ok_or_else(|| StepError(NO_TRANSLATION.into()))?;
             let version = version.to_ascii_uppercase();
-            (
-                safe_presentation_name(
-                    &format!("{} ({version})", label.replace(':', ".")),
-                    "Verses",
+            match &request.into {
+                // One presentation gets all the passages, one after the other.
+                Some(into) => (
+                    into.presentation.clone(),
+                    request
+                        .references
+                        .iter()
+                        .map(|r| format!("{r} {version}"))
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                    work.config.clone(),
                 ),
-                format!("{label} {version}"),
-                work.config.clone(),
-            )
+                None => (
+                    safe_presentation_name(
+                        &format!("{} ({version})", label.replace(':', ".")),
+                        "Verses",
+                    ),
+                    format!("{label} {version}"),
+                    work.config.clone(),
+                ),
+            }
         }
         Kind::Points => {
             let mut text = request.title.to_uppercase();
@@ -668,17 +695,20 @@ fn plan_one(
                     StepError("VerseVision's settings could not be used for the points.".into())
                 })?;
             (
-                safe_presentation_name(
-                    &format!("Sermon Points - {}", request.title),
-                    "Sermon Points",
-                ),
+                match &request.into {
+                    Some(into) => into.presentation.clone(),
+                    None => safe_presentation_name(
+                        &format!("Sermon Points - {}", request.title),
+                        "Sermon Points",
+                    ),
+                },
                 text,
                 config,
             )
         }
     };
     let mut ctx = work.ctx();
-    let (planned, _) = handle
+    let (planned, found) = handle
         .block_on(plan_for_transport(
             &mut ctx,
             &source,
@@ -686,8 +716,8 @@ fn plan_one(
             &*work.transport,
             None,
             None,
-            None,
-            None,
+            request.into.as_ref().map(|i| i.presentation.as_str()),
+            request.into.as_ref().and_then(|i| i.library.as_deref()),
             false,
             Some(&work.bible),
         ))
@@ -765,6 +795,7 @@ fn plan_one(
         slides,
         notices,
         existing: Existing::No,
+        target: found,
     })
 }
 
@@ -805,6 +836,8 @@ struct Planning {
     library: String,
     items: Vec<PlannedItem>,
     pp_running: bool,
+    /// AG-24 item 4: the presentation the slides go into, as it is now.
+    swap: Option<Swap>,
 }
 
 fn plan_all(work: &Work, handle: &Handle, request: &Request) -> Result<Planning, StepError> {
@@ -814,7 +847,14 @@ fn plan_all(work: &Work, handle: &Handle, request: &Request) -> Result<Planning,
     if !work.library_present() {
         return err(NO_LIBRARY);
     }
+    // `into` first: the presentation must exist exactly once, before anything is planned against it.
+    let swap = match &request.into {
+        Some(spec) => Some(into_mod::resolve(work, spec)?),
+        None => None,
+    };
     let labels: Vec<String> = match request.kind {
+        // Into one presentation, all the passages are one piece of work.
+        Kind::Verses if request.into.is_some() => vec![request.references.join(", ")],
         Kind::Verses => request.references.clone(),
         Kind::Points => vec![request.title.clone()],
     };
@@ -832,11 +872,22 @@ fn plan_all(work: &Work, handle: &Handle, request: &Request) -> Result<Planning,
         }
         items.push(item);
     }
-    find_existing(work, &mut items)?;
+    match &swap {
+        Some(swap) => {
+            if items[0].target.as_ref().map(|t| t.uuid.as_str()) != Some(swap.target.uuid.as_str())
+            {
+                return err("VerseVision found another presentation than the one named. Nothing was changed.");
+            }
+        }
+        None => find_existing(work, &mut items)?,
+    }
     Ok(Planning {
-        library: work.library(),
+        library: swap
+            .as_ref()
+            .map_or_else(|| work.library(), |s| s.library.clone()),
         pp_running: work.transport.is_running(),
         items,
+        swap,
     })
 }
 
@@ -996,13 +1047,22 @@ fn backup_playlist(
     Ok(file)
 }
 
-/// Adds the presentations to the playlist the way adding songs does: one write of the whole list, then read back.
+/// Adds the presentations to the playlist so that they REALLY end up in it, in the place the request named (AG-24 item 4).
+///
+/// The ones ProPresenter lists with an id and has opened are written with one write of the whole list (as adding songs does); after it
+/// every arrangement a person had chosen for the entries already there is set again on ProPresenter's screen (the write resets them).
+/// The others (no id, not opened, or a write ProPresenter refuses with 404) are added with ProPresenter's own Add to on its screen (the
+/// mouse only, no key) and dragged into place, each step read back. Only when neither can be used is a presentation left out, and the
+/// result says why the screen could not be used.
 pub(crate) async fn add_to_playlist(
     rt: &Arc<Runtime>,
     plan: &PlaylistPlan,
     library: &str,
     names: &[String],
 ) -> Value {
+    use stagepilot_propresenter::link::playlist_steps::{
+        repair_arrangements, Guard as ScreenGuard, Steps,
+    };
     let api = rt.propresenter_add_songs.api_for(rt);
     let failed = |message: String| json!({"playlist": plan.name, "added": [], "message": message, "ok": false});
     let (now, before) = match plan_playlist(rt, &plan.id, plan.header.as_deref(), names).await {
@@ -1013,59 +1073,148 @@ pub(crate) async fn add_to_playlist(
         return failed(CHANGED.into());
     }
     let mut new_items: Vec<Value> = Vec::new();
-    let mut not_added: Vec<Value> = Vec::new();
+    let mut by_screen: Vec<String> = Vec::new();
     for name in &now.to_add {
-        let Some(uuid) = listed_uuid(rt, library, name).await else {
-            not_added.push(json!({"presentation": name, "reason": "ProPresenter has not listed it yet. Open ProPresenter's library once, then ask again."}));
-            continue;
-        };
-        match api.presentation_opened(&uuid).await {
-            Ok(true) => new_items.push(json!({
-                "id": {"uuid": uuid, "name": name, "index": 0},
-                "type": "presentation", "is_hidden": false, "is_pco": false,
-                "presentation_info": {"presentation_uuid": uuid, "arrangement_name": ""}
-            })),
-            _ => not_added.push(json!({"presentation": name, "reason": "ProPresenter lists it but has not opened it yet. Open it once in ProPresenter, then ask again."})),
+        let uuid = listed_uuid(rt, library, name).await;
+        match uuid {
+            Some(uuid) if matches!(api.presentation_opened(&uuid).await, Ok(true)) => {
+                new_items.push(json!({
+                    "id": {"uuid": uuid, "name": name, "index": 0},
+                    "type": "presentation", "is_hidden": false, "is_pco": false,
+                    "presentation_info": {"presentation_uuid": uuid, "arrangement_name": ""}
+                }));
+            }
+            // No id, or not opened: the API cannot take it; ProPresenter's own screen can.
+            _ => by_screen.push(name.clone()),
         }
     }
     let already: Vec<&String> = names.iter().filter(|n| !now.to_add.contains(n)).collect();
-    if new_items.is_empty() {
+    if new_items.is_empty() && by_screen.is_empty() {
         return json!({
-            "playlist": plan.name, "added": [], "already_there": already, "not_added": not_added,
-            "ok": not_added.is_empty(),
-            "message": if not_added.is_empty() { "Already in the playlist; nothing changed." } else { "Nothing could be added to the playlist yet." },
+            "playlist": plan.name, "added": [], "already_there": already, "not_added": [],
+            "ok": true, "message": "Already in the playlist; nothing changed.",
         });
     }
     let backup = match backup_playlist(rt, &now, &before) {
         Ok(file) => file,
         Err(StepError(why)) => return failed(why),
     };
-    let mut list: Vec<Value> = before[..now.at.min(before.len())].to_vec();
-    list.extend(new_items.iter().cloned());
-    list.extend(before[now.at.min(before.len())..].iter().cloned());
-    for (index, item) in list.iter_mut().enumerate() {
-        item["id"]["index"] = json!(index);
+    let mut added: Vec<String> = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
+    let mut screen_steps = 0u32;
+    if !new_items.is_empty() {
+        let mut list: Vec<Value> = before[..now.at.min(before.len())].to_vec();
+        list.extend(new_items.iter().cloned());
+        list.extend(before[now.at.min(before.len())..].iter().cloned());
+        for (index, item) in list.iter_mut().enumerate() {
+            item["id"]["index"] = json!(index);
+        }
+        match api.put_playlist(&plan.id, &list).await {
+            Ok(()) => {
+                added.extend(new_items.iter().map(|i| item_name(i).to_string()));
+                // The write resets the arrangement a person chose for the entries that were there: set them again on the screen.
+                if let Some((_, host)) = rt.propresenter_link.connect().await {
+                    let (left, steps) =
+                        repair_arrangements(&*host, &*api, &plan.id, &plan.name, &before).await;
+                    screen_steps += steps;
+                    notes.extend(left);
+                }
+            }
+            // ProPresenter refused the whole write: nothing was written; all of them go through the screen.
+            Err(stagepilot_propresenter::link::api::ApiError::NotFound) => {
+                by_screen.extend(new_items.iter().map(|i| item_name(i).to_string()));
+            }
+            Err(error) => {
+                return failed(format!(
+                    "ProPresenter refused the playlist change ({}). The playlist was left as it was; a copy is kept as {backup}.",
+                    clean_text(&error.words(), 120, false)
+                ))
+            }
+        }
     }
-    if let Err(error) = api.put_playlist(&plan.id, &list).await {
-        return failed(format!(
-            "ProPresenter refused the playlist change ({}). The playlist was left as it was; a copy is kept as {backup}.",
-            clean_text(&error.words(), 120, false)
-        ));
+    let mut not_added: Vec<Value> = Vec::new();
+    if !by_screen.is_empty() {
+        let why_not = |why: &str| {
+            format!(
+                "ProPresenter's API did not take it and StagePilot could not add it on ProPresenter's screen: {why} As the last resort, add it by hand: right-click it in ProPresenter's library '{library}' > Add to > the playlist."
+            )
+        };
+        match rt.propresenter_link.connect().await {
+            None => by_screen.iter().for_each(|n| {
+                not_added.push(json!({"presentation": n, "reason": why_not("the ProPresenter Link is not set up.")}));
+            }),
+            Some((_, host)) => match host.row_steps_available().await {
+                Err(why) => by_screen
+                    .iter()
+                    .for_each(|n| not_added.push(json!({"presentation": n, "reason": why_not(&why)}))),
+                Ok(()) => match ScreenGuard::begin(&*host, &*api).await {
+                    Err(why) => by_screen
+                        .iter()
+                        .for_each(|n| not_added.push(json!({"presentation": n, "reason": why_not(&why)}))),
+                    Ok(guard) => {
+                        let mut steps = Steps::new(&*host, &*api, guard, &plan.id, &plan.name);
+                        if let Ok(places) = api.playlists().await {
+                            if let Some(at) = places.iter().position(|p| p.uuid == plan.id) {
+                                steps.playlist_place = Some((
+                                    u32::try_from(at).unwrap_or(0),
+                                    u32::try_from(places.len()).unwrap_or(1),
+                                ));
+                            }
+                        }
+                        let libraries = u32::try_from(
+                            api.libraries().await.map(|l| l.len()).unwrap_or(0),
+                        )
+                        .unwrap_or(0);
+                        let mut stopped: Option<String> = None;
+                        for name in &by_screen {
+                            if let Some(why) = &stopped {
+                                not_added.push(json!({"presentation": name, "reason": why_not(why)}));
+                                continue;
+                            }
+                            let step = async {
+                                let cur = steps.read().await.map_err(|s| s.0)?;
+                                let landed = steps
+                                    .add_entry(&cur, library, name, libraries)
+                                    .await
+                                    .map_err(|s| s.0)?;
+                                // Put in its place: the end of the section (or of the playlist), after the ones already placed.
+                                let to = (now.at + added.len()).min(landed.len() - 1);
+                                let from = landed.len() - 1;
+                                if from != to {
+                                    steps.move_entry(&landed, from, to).await.map_err(|s| s.0)?;
+                                }
+                                Ok::<(), String>(())
+                            }
+                            .await;
+                            match step {
+                                Ok(()) => added.push(name.clone()),
+                                Err(why) => {
+                                    not_added.push(json!({"presentation": name, "reason": why_not(&why)}));
+                                    stopped = Some(why);
+                                }
+                            }
+                        }
+                        screen_steps += steps.steps;
+                    }
+                },
+            },
+        }
     }
-    let added: Vec<String> = new_items.iter().map(|i| item_name(i).to_string()).collect();
+    rt.propresenter_add_songs.forget_playlists();
     let verified = match api.playlist(&plan.id).await {
         Ok(read) => {
-            let names: Vec<String> = read["items"]
+            let found: Vec<String> = read["items"]
                 .as_array()
                 .map(|a| a.iter().map(|i| item_name(i).to_string()).collect())
                 .unwrap_or_default();
-            added.iter().all(|a| names.contains(a)) && names.len() == before.len() + added.len()
+            added.iter().all(|a| found.contains(a)) && found.len() == before.len() + added.len()
         }
         Err(_) => false,
     };
     json!({
         "playlist": plan.name, "added": added, "already_there": already, "not_added": not_added,
-        "backup": backup, "ok": verified && not_added.is_empty(),
+        "backup": backup, "screen_steps": screen_steps, "arrangements_not_kept": notes,
+        "ok": verified && not_added.is_empty() && notes.is_empty(),
         "message": if verified { "Added to the playlist." } else { "ProPresenter took the change but the playlist does not read back as expected. Check it in ProPresenter." },
     })
 }
@@ -1082,11 +1231,9 @@ pub(crate) async fn guard(rt: &Arc<Runtime>, pp_running: bool) -> Result<(), Ste
     if song_is_playing(rt) {
         return err(PLAYING_WORDS);
     }
+    // AG-24: what is live on the screen is no reason by itself: the files are written without the screen, and the playlist steps that use
+    // ProPresenter's screen press no key and run under their own guard (nobody using the computer, nothing changing on the outputs).
     match rt.propresenter_add_songs.api_for(rt).layers().await {
-        Ok(layers) if !layers.on_screen().is_empty() => err(format!(
-            "ProPresenter is showing {}. Wait until the screen is clear.",
-            layers.on_screen().join(", ")
-        )),
         Ok(_) => Ok(()),
         // ProPresenter is not open: nothing can be on its screen.
         Err(_) if !pp_running => Ok(()),
@@ -1133,6 +1280,7 @@ fn digest_of(planning: &Planning, request: &Request, playlist: Option<&PlaylistP
     sha(&canonical(&json!({
         "v": 1, "kind": format!("{:?}", request.kind), "library": planning.library, "items": items,
         "playlist": playlist.map(|p| json!({"id": p.id, "name": p.name, "header": p.header, "at": p.at, "hash": p.hash, "add": p.to_add})),
+        "swap": planning.swap.as_ref().map(|s| json!({"mode": s.spec.mode(), "uuid": s.target.uuid, "sha256": s.sha256, "slides": s.slides, "generated": s.generated})),
     })))
 }
 
@@ -1148,6 +1296,11 @@ async fn prepare_all(
     })
     .await??;
     guard(rt, planning.pp_running).await?;
+    if let Some(swap) = &planning.swap {
+        if let Some(words) = into_mod::on_screen(rt, swap).await {
+            return err(words);
+        }
+    }
     let names: Vec<String> = planning.items.iter().map(|i| i.name.clone()).collect();
     let playlist = match &request.playlist {
         Some((id, header)) => Some(plan_playlist(rt, id, header.as_deref(), &names).await?),
@@ -1162,6 +1315,21 @@ async fn prepare_all(
                 "No change needed: \"{}\" is already in the library from an earlier import of the same text.",
                 item.name
             )),
+            Existing::No if planning.swap.is_some() => {
+                writes += 1;
+                if let Some(swap) = &planning.swap {
+                    changes.extend(into_mod::preview_lines(swap, item.slides.len()));
+                }
+                for (n, slide) in item.slides.iter().enumerate() {
+                    for (i, part) in chunks(&slide.1).into_iter().enumerate() {
+                        changes.push(if i == 0 {
+                            format!("Slide {} ({}): {part}", n + 1, slide.0)
+                        } else {
+                            format!("   {part}")
+                        });
+                    }
+                }
+            }
             Existing::No => {
                 writes += 1;
                 match request.kind {
@@ -1241,7 +1409,25 @@ async fn prepare_all(
         Some((p, _)) => format!(" and add them to playlist '{}'", p.name),
         None => String::new(),
     };
-    let summary = if nothing {
+    if let Some(swap) = &planning.swap {
+        warnings.push(format!(
+            "VerseVision keeps a backup of \"{}\" before it changes it, and the playlists that hold it keep pointing at it; the arrangement a person chose for it in a playlist is set again on ProPresenter's screen when the write of the playlists reset it.",
+            clean_text(&swap.target.name, 80, false)
+        ));
+    }
+    let summary = if let Some(swap) = &planning.swap {
+        format!(
+            "{} {what} {} the presentation \"{}\" in ProPresenter's library '{}'{into_playlist}.",
+            if swap.spec.replace {
+                "Replace the verse and point slides with"
+            } else {
+                "Add"
+            },
+            if swap.spec.replace { "in" } else { "to" },
+            clean_text(&swap.target.name, 80, false),
+            planning.library
+        )
+    } else if nothing {
         format!(
             "No change needed: {what} are already in ProPresenter's library '{}'.",
             planning.library
@@ -1333,6 +1519,18 @@ async fn run(rt: &Arc<Runtime>, id: &str, prepared: Prepared, gate: AgentGate) -
     } = prepared;
     let library = planning.library.clone();
     let names: Vec<String> = planning.items.iter().map(|i| i.name.clone()).collect();
+    // AG-24 item 4: the playlists that hold the presentation now, so the arrangements a person chose can be set again after the swap.
+    let holders = match &planning.swap {
+        Some(swap) => {
+            if let Some(words) = into_mod::on_screen(rt, swap).await {
+                return JobState::Failed(
+                    json!({"message": format!("{words} Nothing was changed."), "undo": UNDO}),
+                );
+            }
+            into_mod::holders(rt, swap).await
+        }
+        None => Vec::new(),
+    };
     let agent = rt.clone();
     let job = id.to_string();
     let gate_for_files = gate.clone();
@@ -1363,14 +1561,29 @@ async fn run(rt: &Arc<Runtime>, id: &str, prepared: Prepared, gate: AgentGate) -
                 watching.versevision_agent.progress(&label, message);
             }));
             let source_name = format!("AI import: {}", clean_text(&item.label, 60, false));
+            // `into`: VerseVision's own swap, on the presentation that was checked (its file must still be the one the preview saw).
+            let swap = planning.swap.as_ref().zip(item.target.as_ref());
+            if let Some((swap, _)) = swap {
+                let still = std::fs::read(&swap.target.path)
+                    .map(|bytes| hex::encode(sha2::Sha256::digest(bytes)) == swap.sha256)
+                    .unwrap_or(false);
+                if !still {
+                    rows.push(json!({"presentation": item.name, "status": "not done"}));
+                    stopped = Some(
+                        "The presentation was changed after the check, so it was left as it is. Check it and ask again."
+                            .to_string(),
+                    );
+                    continue;
+                }
+            }
             let review = ReviewedImport {
                 text: &item.source,
                 source_name: &source_name,
-                mode: "new",
+                mode: swap.map_or("new", |(s, _)| s.spec.mode()),
                 title: &item.name,
                 library: Some(&planning.library),
                 plan: &item.planned,
-                target: None,
+                target: swap.map(|(_, t)| t),
                 report: &item.report,
                 run_id: None,
                 graphics: None,
@@ -1386,9 +1599,16 @@ async fn run(rt: &Arc<Runtime>, id: &str, prepared: Prepared, gate: AgentGate) -
             );
             match (outcome.applied, outcome.error) {
                 (Some(done), None) => rows.push(json!({
-                    "presentation": done.presentation_name, "status": "created",
+                    "presentation": done.presentation_name,
+                    "status": match swap.map(|(s, _)| s.spec.mode()) {
+                        Some("replace") => "replaced",
+                        Some(_) => "appended",
+                        None => "created",
+                    },
                     "file": format!("{}/{}.pro", planning.library, done.presentation_name),
                     "slides": done.slide_count, "import_id": done.import_id, "verified": done.verified,
+                    "backup": done.backup_path.as_deref().and_then(|p| std::path::Path::new(p).file_name()).map(|n| n.to_string_lossy().to_string()),
+                    "removed_slides": done.removed_slides,
                 })),
                 (_, error) => {
                     let why = error.map_or_else(
@@ -1417,6 +1637,14 @@ async fn run(rt: &Arc<Runtime>, id: &str, prepared: Prepared, gate: AgentGate) -
     }
     let mut result = json!({"imports": rows, "undo": UNDO});
     let mut ok = true;
+    if !holders.is_empty() {
+        let (left, steps) = into_mod::repair(rt, &holders).await;
+        result["arrangements_set_again_on_screen"] = json!(steps);
+        if !left.is_empty() {
+            ok = false;
+            result["arrangements_not_kept"] = json!(left);
+        }
+    }
     if let Err(why) = gate.check() {
         return JobState::Failed(json!({
             "message": format!("{why} The presentations written so far stay in the library; the playlist was not changed."),
@@ -1429,10 +1657,18 @@ async fn run(rt: &Arc<Runtime>, id: &str, prepared: Prepared, gate: AgentGate) -
         ok = outcome["ok"] == true;
         result["playlist"] = outcome;
     }
-    let created = result["imports"]
-        .as_array()
-        .map_or(0, |r| r.iter().filter(|i| i["status"] == "created").count());
-    result["message"] = json!(if ok {
+    let created = result["imports"].as_array().map_or(0, |r| {
+        r.iter()
+            .filter(|i| {
+                ["created", "appended", "replaced"]
+                    .iter()
+                    .any(|s| i["status"] == *s)
+            })
+            .count()
+    });
+    result["message"] = json!(if ok && holders_changed(&result) {
+        format!("Changed {created} existing presentation(s) in ProPresenter's library with VerseVision's swap; a backup was kept and a person can undo it in VerseVision's history. Nothing was shown on a screen.")
+    } else if ok {
         format!("Put {created} new presentation(s) into ProPresenter's library. Nothing was shown on a screen.")
     } else {
         format!("Put {created} new presentation(s) into ProPresenter's library, but the playlist was not changed as asked. See playlist.")
@@ -1442,6 +1678,13 @@ async fn run(rt: &Arc<Runtime>, id: &str, prepared: Prepared, gate: AgentGate) -
     } else {
         JobState::Failed(result)
     }
+}
+
+fn holders_changed(result: &Value) -> bool {
+    result["imports"].as_array().is_some_and(|r| {
+        r.iter()
+            .any(|i| i["status"] == "appended" || i["status"] == "replaced")
+    })
 }
 
 // ---- the two read tools -------------------------------------------------------------------------------------

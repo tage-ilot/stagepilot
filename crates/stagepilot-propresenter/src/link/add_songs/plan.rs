@@ -384,7 +384,11 @@ impl AddSongs {
             return Err(PlanError::TooMany);
         }
         let mut world = self.world(&request.playlist_id).await?;
-        if request.songs.iter().any(|w| w.as_is) {
+        if request
+            .songs
+            .iter()
+            .any(|w| w.as_is || (w.custom.is_none() && w.sections.is_empty()))
+        {
             world.songs = self
                 .library_entries(SONGS_LIBRARY)
                 .await
@@ -448,7 +452,15 @@ impl AddSongs {
                     _ => false,
                 }
         }) {
-            Some(self.preflight().await)
+            // Only a song typed into ProPresenter's Search needs a clear screen.
+            let typed = songs.iter().any(|s| {
+                !s.already_in_playlist
+                    && matches!(
+                        s.action,
+                        SongAction::ImportThenCopy | SongAction::NeedsFallback
+                    )
+            });
+            Some(self.preflight(typed).await)
         } else {
             None
         };
@@ -464,6 +476,20 @@ impl AddSongs {
                 "ProPresenter has {} playlists named \"{}\" (its API cannot delete a playlist, so leftovers of a test pile up). StagePilot writes to the one you chose, but ProPresenter's screen finds a playlist by its name only: a song added through the screen cannot be moved into place while the name is not unique. Rename or delete the others in ProPresenter first.",
                 world.same_name, world.playlist.name
             ));
+        }
+        // AG-24: ProPresenter's playlist write resets the arrangement a person chose for an entry; the warning names them (it depends on
+        // the entries and their files only, so the plan does not change from one minute to the next).
+        if to_add > 0 {
+            if let Ok(names) =
+                crate::link::playlist_steps::unproven_entries(&*self.host, &*self.api, &items).await
+            {
+                if !names.is_empty() {
+                    warnings.push(format!(
+                        "{} StagePilot sets each of them again on ProPresenter's screen after the write (the mouse only, no key); when the screen cannot be used then, the result names each entry and the arrangement to choose again.",
+                        crate::link::playlist_steps::reset_words(&names)
+                    ));
+                }
+            }
         }
         let playlist = PlaylistPlan {
             id: world.playlist.uuid.clone(),
@@ -513,7 +539,47 @@ impl AddSongs {
             .await;
         // BUILD-21C: a song that is not available only for lack of cues may be one StagePilot can fix before it is added.
         self.offer_template_fix(&mut plan, wanted);
+        self.note_original(&mut plan, world);
         plan
+    }
+
+    /// AG-24 item 3b: a song that is asked for with its Playback copy and whose own `Songs` row is in the playlist already: the row is
+    /// switched to the copy in the same place (the copy is added, checked, and only then the original taken out), unless a person chose
+    /// an arrangement for it (`2 verses`): then it is left alone and the copy is not added.
+    fn note_original(&self, plan: &mut SongPlan, world: &World) {
+        use crate::link::playlist_steps::{entries, original_of, Original};
+        if !matches!(
+            plan.action,
+            SongAction::Copy | SongAction::Reuse | SongAction::ImportThenCopy
+        ) {
+            return;
+        }
+        let Some(copy) = plan.file.clone() else {
+            return;
+        };
+        let rows = entries(&items_of(&world.playlist_json));
+        match original_of(&rows, &copy) {
+            Original::None => {}
+            Original::Unchosen { name, .. } => {
+                if plan.already_in_playlist {
+                    // The copy is there already: nothing is added and nothing is taken out (a second row of the original is a
+                    // person's own placing and may be wanted twice).
+                    plan.notes.push(format!(
+                        "\"{copy}\" is in the playlist already, and so is the Songs original \"{name}\": both are left as they are."
+                    ));
+                    return;
+                }
+                plan.notes.push(format!(
+                    "The song's own row \"{name}\" is already in the playlist. It is switched to \"{copy}\" in the same place: the copy is added and checked first, then the original is taken out. Nothing is left twice."
+                ));
+            }
+            Original::Chosen { name, arrangement } => {
+                plan.already_in_playlist = true;
+                plan.notes.push(format!(
+                    "Left alone: \"{name}\" is in the playlist with the arrangement \"{arrangement}\", which a person chose. Nothing is added or switched for this song."
+                ));
+            }
+        }
     }
 
     async fn plan_song_as_is(
@@ -567,7 +633,12 @@ impl AddSongs {
             let fresh = plan.clone();
             let found = Self::plan_as_is(plan, wanted, world, in_playlist, pick);
             if wanted.custom.is_none() {
-                return self.describe_as_is(found).await;
+                return self
+                    .describe_as_is(
+                        found,
+                        "StagePilot has no tracks data for this title (it is not in Playback's setlist or library, or Playback is not connected)",
+                    )
+                    .await;
             }
             // A custom arrangement is never "as it is": the one Songs file with this title is copied, with the groups in the order asked.
             let Some(file) = found
@@ -613,9 +684,20 @@ impl AddSongs {
             );
         }
         if wanted.custom.is_none() && wanted.sections.is_empty() {
+            // AG-24 item 3b rule 2: no tracks data to design the arrangement from: the song's own file is added with its `Full`.
+            let fresh = plan.clone();
+            let found = Self::plan_as_is(plan, wanted, world, in_playlist, pick);
+            if found.action == SongAction::AsIs {
+                return self
+                    .describe_as_is(found, "Playback has no sections for this song")
+                    .await;
+            }
             return stuck(
-                plan,
-                "Playback gave no arrangement (no sections) for this song, so there is nothing to copy.".into(),
+                fresh,
+                format!(
+                    "Playback gave no arrangement (no sections) for this song, so there is nothing to copy, and the song's own file could not be used instead: {}",
+                    found.reason.unwrap_or_default()
+                ),
             );
         }
         match wanted.click_lead_in() {
@@ -811,6 +893,16 @@ impl AddSongs {
             if let Some((song, bytes)) = self.song_with_bytes(&entry.library, &entry.file).await {
                 let (mapping, from_cues) =
                     resolve_for(&song, &wanted.copy_sections(), wanted.copy_cues());
+                // AG-24 item 3b rule 3: a group of a similar name stands in for a missing one only when the file IS the right song (it
+                // has Playback's MultiTracks number, or a person picked it). A custom arrangement's group names stay exact.
+                let right = wanted.content_id.is_some()
+                    && entry.multitracks_id == wanted.content_id
+                    || pick.is_some_and(|p| *p == file_label(&entry.library, &entry.file));
+                let mapping = if right && wanted.custom.is_none() {
+                    mapping
+                } else {
+                    crate::pro_file::without_similar(mapping)
+                };
                 let full = song.arrangements.iter().any(|a| a.name == "Full");
                 read.push(Candidate {
                     groups: group_names(&song),
@@ -837,7 +929,14 @@ impl AddSongs {
             &read[0]
         } else {
             let labels: Vec<String> = read.iter().map(label).collect();
-            let good: Vec<&Candidate> = read.iter().filter(|c| c.full && mapped(c)).collect();
+            let mut good: Vec<&Candidate> = read.iter().filter(|c| c.full && mapped(c)).collect();
+            // Files where every name matches exactly are preferred over files that need a similar group.
+            if good
+                .iter()
+                .any(|c| !c.mapping.iter().any(Mapped::is_similar))
+            {
+                good.retain(|c| !c.mapping.iter().any(Mapped::is_similar));
+            }
             if let Some(i) = picked_index(pick, &labels) {
                 // The person's pick is used as it is: a file that cannot make the arrangement says why below.
                 settled = Some(ChosenBy::Pick);
@@ -1012,7 +1111,7 @@ pub(super) fn describe_song(plan: &mut SongPlan, song: &Song) {
 
 impl AddSongs {
     /// A song that goes in as it is: its file's groups and the arrangement the file has selected (read only).
-    async fn describe_as_is(&self, mut plan: SongPlan) -> SongPlan {
+    async fn describe_as_is(&self, mut plan: SongPlan, reason: &str) -> SongPlan {
         if plan.action == SongAction::AsIs {
             if let Some(file) = plan
                 .source
@@ -1021,6 +1120,26 @@ impl AddSongs {
             {
                 if let Some(song) = self.song_of(SONGS_LIBRARY, file).await {
                     describe_song(&mut plan, &song);
+                    // AG-24 item 3b rule 2: `Full`, because the tracks data to design a Playback arrangement from cannot be had. The
+                    // song's own file is never edited: the arrangement is chosen on the playlist row.
+                    if song.arrangements.iter().any(|a| a.name == "Full") {
+                        plan.arrangement_name = Some("Full".into());
+                        if let Some(full) = song.arrangements.iter().find(|a| a.name == "Full") {
+                            plan.arrangement = song
+                                .arrangement_group_names(full)
+                                .iter()
+                                .map(|n| shown_name(n))
+                                .collect();
+                        }
+                        plan.notes.push(format!(
+                            "Gets the arrangement Full, because {reason}. Asking again once the tracks data is there switches it to a Playback arrangement. The song's own file is not edited."
+                        ));
+                    } else {
+                        plan.notes.push(format!(
+                            "{reason}, so there is no Playback arrangement to design, but the file has no Full arrangement either: it keeps the one it has selected ({}).",
+                            plan.arrangement_name.clone().unwrap_or_else(|| "Master".into())
+                        ));
+                    }
                 }
             }
         }
@@ -1108,6 +1227,7 @@ pub(crate) fn how_word(how: How) -> &'static str {
         How::Identical => "identical",
         How::Guessed => "guessed",
         How::AddedCountOff => "added",
+        How::Similar => "similar",
         How::Missing => "missing",
     }
 }
@@ -1138,6 +1258,7 @@ fn confidence_line(m: &Mapped) -> Option<String> {
             "\"{}\": the song has no blank Count Off group, so the copy gets one (one blank slide) at its start.",
             m.section
         )),
+        How::Similar => m.similar_words(),
         How::Missing => Some(format!("\"{}\": no group has that name.", m.section)),
     }
 }

@@ -8,6 +8,7 @@ use stagepilot_core::state::TimerStatus;
 use stagepilot_propresenter::link::api::fake::{FakeApi, Loading};
 use stagepilot_propresenter::link::api::ApiError;
 use stagepilot_propresenter::link::api::Layers;
+use stagepilot_propresenter::link::api::ProPresenterApi as _;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
@@ -266,21 +267,15 @@ async fn nothing_is_made_while_the_timer_runs_a_song_plays_or_the_screen_shows_s
     );
     w.rt.store.mutate(|s| s.timer.status = TimerStatus::Idle);
 
+    // AG-24 item 2: something live on the screen is no reason by itself: a step that only writes files needs no clear screen.
     w.api.set_layers(Layers {
         slide: true,
         ..Layers::default()
     });
-    let (code, refused) = w
+    let (code, made) = w
         .step(POINTS, json!({"title": "Grace", "points": ["One"]}))
         .await;
-    assert_eq!(code, 422, "{refused}");
-    assert!(
-        refused["detail"]
-            .as_str()
-            .unwrap()
-            .contains("showing slides"),
-        "{refused}"
-    );
+    assert_eq!(code, 200, "{made}");
     w.api.set_layers(Layers::default());
 
     // ProPresenter open and its screen unreadable: it cannot be told apart from live, so nothing is made.
@@ -311,25 +306,22 @@ async fn nothing_is_made_while_the_timer_runs_a_song_plays_or_the_screen_shows_s
     );
 }
 
+/// AG-24 item 2: files written into the library need no clear screen, so a layer going live between the check and the run does not stop it
+/// (nothing is cleared either).
 #[tokio::test]
-async fn the_screen_going_live_before_it_runs_stops_the_step() {
+async fn the_screen_going_live_before_it_runs_does_not_stop_a_step_that_only_writes_files() {
     let w = world().await;
     let made = agent::waiting(&w.app, &w.rt, &w.cookie, VERSES, john()).await;
-    w.api.set_layers(Layers {
+    let live = Layers {
         media: true,
         ..Layers::default()
-    });
+    };
+    w.api.set_layers(live);
     let id = agent::approve(&w.app, &w.cookie, &made).await;
     let view = agent::finish(&w.app, &w.cookie, &id).await;
-    assert_eq!(view["steps"][0]["status"], "stale", "{view}");
-    assert!(
-        view["steps"][0]["result"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("showing media"),
-        "{view}"
-    );
-    assert_eq!(w.files(), ["Sample.pro"]);
+    assert_eq!(view["status"], "done", "{view}");
+    assert!(w.files().contains(&format!("{NAME}.pro")));
+    assert_eq!(w.api.layers().await.unwrap(), live, "nothing was cleared");
 }
 
 #[tokio::test]
@@ -511,35 +503,44 @@ async fn a_playlist_that_changes_while_the_files_are_being_written_is_not_overwr
     );
 }
 
+/// AG-24 item 4: ProPresenter refuses the playlist write (404); the new presentation is added on ProPresenter's own screen and put in place.
 #[tokio::test]
-async fn a_refused_playlist_write_is_reported_and_the_files_stay_for_a_person_to_undo() {
+async fn a_refused_playlist_write_falls_back_to_the_screen_and_the_deck_still_lands_in_the_playlist(
+) {
     let w = world().await;
     w.api.fail_put(Some(ApiError::NotFound));
     let (_, view) = w
         .run(
             VERSES,
-            json!({"references": ["John 3:16-18"], "playlist_id": w.playlist}),
+            json!({"references": ["John 3:16-18"], "playlist_id": w.playlist, "header": "Worship"}),
         )
         .await;
-    assert_eq!(view["status"], "failed", "{view}");
+    assert_eq!(view["status"], "done", "{view}");
     let result = &view["steps"][0]["result"];
+    assert_eq!(result["playlist"]["added"], json!([NAME]), "{result}");
     assert!(
-        result["playlist"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("refused the playlist change"),
+        result["playlist"]["screen_steps"].as_u64().unwrap() >= 1,
         "{result}"
     );
+    assert_eq!(
+        names(&w),
+        ["Welcome", "Worship", "Existing", NAME, "Message"]
+    );
+    assert!(w.api.puts().is_empty(), "the write was refused every time");
     assert_eq!(result["imports"][0]["status"], "created");
-    assert!(w.files().contains(&format!("{NAME}.pro")));
 }
 
+/// ... and when the screen cannot be used either, the deck stays in the library, the reason is said, and the hand way is the last resort.
 #[tokio::test]
-async fn a_presentation_that_propresenter_has_not_opened_yet_is_not_put_into_the_playlist() {
+async fn when_neither_the_write_nor_the_screen_can_be_used_the_result_says_why_and_the_hand_way_is_last(
+) {
     let w = world().await;
+    w.api.fail_put(Some(ApiError::NotFound));
+    w.host.set_import(
+        false,
+        Some("Allow StagePilot in System Settings > Privacy & Security > Accessibility."),
+    );
     let before = w.api.stored(&w.playlist);
-    // ProPresenter lists the new file but has not opened it: a playlist that held it would be refused as a whole.
-    w.api.unopen("Verses", "John 3.16-18 (NIV)");
     let (_, view) = w
         .run(
             VERSES,
@@ -548,17 +549,220 @@ async fn a_presentation_that_propresenter_has_not_opened_yet_is_not_put_into_the
         .await;
     assert_eq!(view["status"], "failed", "{view}");
     let result = &view["steps"][0]["result"];
+    let reason = result["playlist"]["not_added"][0]["reason"]
+        .as_str()
+        .unwrap();
     assert!(
-        result["playlist"]["not_added"][0]["reason"]
-            .as_str()
-            .unwrap()
-            .contains("has not opened it yet"),
-        "{result}"
+        reason.contains("could not add it on ProPresenter's screen")
+            && reason.contains("Accessibility"),
+        "{reason}"
     );
-    assert!(w.api.puts().is_empty(), "the playlist was written");
+    assert!(reason.find("Accessibility").unwrap() < reason.find("last resort").unwrap());
     assert_eq!(w.api.stored(&w.playlist), before);
     assert_eq!(result["imports"][0]["status"], "created");
     assert!(w.files().contains(&format!("{NAME}.pro")));
+}
+
+fn names(w: &World) -> Vec<String> {
+    w.api
+        .stored(&w.playlist)
+        .iter()
+        .map(|i| i["id"]["name"].as_str().unwrap_or_default().to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_presentation_that_propresenter_has_not_opened_yet_is_added_on_the_screen_into_its_section(
+) {
+    let w = world().await;
+    // ProPresenter lists the new file but has not opened it: the API cannot take it; its screen can.
+    w.api.unopen("Verses", "John 3.16-18 (NIV)");
+    let (_, view) = w
+        .run(
+            VERSES,
+            json!({"references": ["John 3:16-18"], "playlist_id": w.playlist, "header": "Worship"}),
+        )
+        .await;
+    assert_eq!(view["status"], "done", "{view}");
+    let result = &view["steps"][0]["result"];
+    assert_eq!(result["playlist"]["added"], json!([NAME]), "{result}");
+    assert!(
+        !result.to_string().contains("Open it once in ProPresenter"),
+        "no advice that is not true: {result}"
+    );
+    assert_eq!(
+        names(&w),
+        ["Welcome", "Worship", "Existing", NAME, "Message"]
+    );
+    assert!(w.api.puts().is_empty());
+}
+
+// ---- AG-24 item 4: into a presentation that exists ---------------------------------------------------------------------------
+
+const DECK: &str = "Sermon Points - Grace Alone";
+
+async fn with_deck() -> World {
+    let w = world().await;
+    let (_, first) = w
+        .run(
+            POINTS,
+            json!({"title": "Grace Alone", "points": ["Saved by grace", "Not by works"]}),
+        )
+        .await;
+    assert_eq!(first["status"], "done", "{first}");
+    w
+}
+
+/// The swap itself needs a running ProPresenter (VerseVision's own rule: it keeps playlists and the library in memory); the fake world has
+/// none, so what is proven here is that `into` is planned against the real target file, previewed with its counts, and handed to
+/// VerseVision's swap (which refuses with its own words) with the file left exactly as it was. The swap with a running ProPresenter is
+/// proven on the Mac rig.
+#[tokio::test]
+async fn sermon_points_into_a_chosen_presentation_are_planned_previewed_and_handed_to_versevisions_swap(
+) {
+    let w = with_deck().await;
+    let before = digest(&w.library().join(format!("{DECK}.pro")));
+    let (made, view) = w
+        .run(
+            POINTS,
+            json!({"title": "Grace Alone", "points": ["Sent to serve"], "into": {"mode": "append", "presentation": DECK}}),
+        )
+        .await;
+    let preview = made["steps"][0].to_string();
+    assert!(
+        preview.contains("has 3 slide(s) now")
+            && preview.contains("Append: add 2 new slide(s) after the 3 it has; none is taken out"),
+        "{preview}"
+    );
+    assert!(
+        preview.contains("Add the sermon points to the presentation"),
+        "{preview}"
+    );
+    // VerseVision's swap ran (not a new presentation) and refused because no ProPresenter is open: nothing changed.
+    assert_eq!(view["status"], "failed", "{view}");
+    assert!(
+        view.to_string().contains("ProPresenter must be open"),
+        "{view}"
+    );
+    assert_eq!(digest(&w.library().join(format!("{DECK}.pro"))), before);
+    assert_eq!(
+        w.files()
+            .iter()
+            .filter(|f| f.starts_with("Sermon Points"))
+            .count(),
+        1,
+        "no second presentation"
+    );
+}
+
+#[tokio::test]
+async fn replace_is_previewed_with_how_many_earlier_slides_go_and_how_many_others_stay() {
+    let w = with_deck().await;
+    let (code, made) = w
+        .step(
+            POINTS,
+            json!({"title": "Grace Alone", "points": ["Only one now"], "into": {"mode": "replace", "presentation": DECK}}),
+        )
+        .await;
+    assert_eq!(code, 200, "{made}");
+    let preview = made["steps"][0].to_string();
+    assert!(
+        preview.contains("Replace: take out 3 verse and sermon-point slide(s) VerseVision made earlier, keep the other 0 slide(s), add 2 new slide(s)"),
+        "{preview}"
+    );
+}
+
+#[tokio::test]
+async fn into_refuses_a_presentation_on_screen_an_unknown_name_and_a_file_edited_in_between() {
+    let w = with_deck().await;
+    let ask = |into: Value| json!({"title": "Grace Alone", "points": ["More"], "into": into});
+    // unknown
+    let (code, body) = w
+        .step(
+            POINTS,
+            ask(json!({"mode": "append", "presentation": "Nothing Like It"})),
+        )
+        .await;
+    assert!(
+        code >= 400 && body.to_string().contains("no presentation named"),
+        "{body}"
+    );
+    // bad mode, unknown field
+    for bad in [
+        json!({"mode": "swap", "presentation": DECK}),
+        json!({"mode": "append", "presentation": DECK, "x": 1}),
+    ] {
+        let (code, _) = w.step(POINTS, ask(bad)).await;
+        assert!(code >= 400);
+    }
+    // on screen now
+    assert!(w.api.set_active_file("Verses", DECK));
+    let (code, body) = w
+        .step(POINTS, ask(json!({"mode": "append", "presentation": DECK})))
+        .await;
+    assert!(
+        code >= 400 && body.to_string().contains("is on ProPresenter's screen now"),
+        "{body}"
+    );
+    // what is on screen cannot be read: it may be this presentation, so it is not changed
+    w.api.clear_active();
+    w.api.set_active_unreadable(true);
+    let (code, body) = w
+        .step(POINTS, ask(json!({"mode": "append", "presentation": DECK})))
+        .await;
+    assert!(
+        code >= 400
+            && body
+                .to_string()
+                .contains("could not tell what is on ProPresenter's screen"),
+        "{body}"
+    );
+    w.api.set_active_unreadable(false);
+    // edited between the check and the run
+    let (code, made) = w
+        .step(POINTS, ask(json!({"mode": "append", "presentation": DECK})))
+        .await;
+    assert_eq!(code, 200, "{made}");
+    let path = w.library().join(format!("{DECK}.pro"));
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes.push(0);
+    std::fs::write(&path, bytes).unwrap();
+    let id = agent::approve(&w.app, &w.cookie, &made).await;
+    let view = agent::finish(&w.app, &w.cookie, &id).await;
+    assert_ne!(view["status"], "done", "{view}");
+}
+
+#[tokio::test]
+async fn into_with_a_playlist_names_the_playlist_step_only_when_the_playlist_does_not_have_it_yet()
+{
+    let w = with_deck().await;
+    let ask = || json!({"title": "Grace Alone", "points": ["Sent"], "playlist_id": w.playlist, "header": "Worship", "into": {"mode": "append", "presentation": DECK}});
+    let (code, made) = w.step(POINTS, ask()).await;
+    assert_eq!(code, 200, "{made}");
+    assert!(
+        made["steps"][0]["changes"]
+            .to_string()
+            .contains("to playlist 'Sunday'"),
+        "{made}"
+    );
+    // The playlist already has it: the preview says no change is needed for the playlist.
+    let uuid =
+        stagepilot_propresenter::link::api::fake::entry_uuid("Verses", &format!("{DECK}.pro"));
+    let mut items = w.api.stored(&w.playlist);
+    items.insert(
+        2,
+        stagepilot_propresenter::link::api::fake::FakeApi::presentation_item(&uuid, DECK, "", 10.0),
+    );
+    use stagepilot_propresenter::link::api::ProPresenterApi as _;
+    w.api.put_playlist(&w.playlist, &items).await.unwrap();
+    let (code, made) = w.step(POINTS, ask()).await;
+    assert_eq!(code, 200, "{made}");
+    assert!(
+        made["steps"][0]["changes"]
+            .to_string()
+            .contains("already has them"),
+        "{made}"
+    );
 }
 
 // ---- not set up, and input checks ------------------------------------------------------------------------------

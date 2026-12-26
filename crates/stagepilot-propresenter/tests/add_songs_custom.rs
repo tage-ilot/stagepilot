@@ -148,6 +148,7 @@ fn rig(loading: Loading) -> Rig {
 
 fn rig_from(host: Arc<FakeHost>, loading: Loading) -> Rig {
     let api = Arc::new(FakeApi::new(host.clone(), loading));
+    api.wire_screen();
     let alpha_uuid = stagepilot_propresenter::link::api::fake::entry_uuid("Songs", "Alpha.pro");
     let playlist = api.add_playlist(
         "Sunday",
@@ -228,7 +229,7 @@ async fn a_custom_arrangement_is_built_into_a_new_file_and_the_song_file_is_unto
         .apply(&req, &plan.plan_id, &[], &Quiet, &Log::default())
         .await
         .unwrap();
-    assert_eq!(report.outcome, ApplyOutcome::Done);
+    assert_eq!(report.outcome, ApplyOutcome::Done, "{report:#?}");
     let files = rig.host.files_of("Playback");
     assert_eq!(files.len(), 1, "one new file");
     let copy = Song::read(&files[0].1).unwrap();
@@ -243,8 +244,14 @@ async fn a_custom_arrangement_is_built_into_a_new_file_and_the_song_file_is_unto
         "the song's own arrangements are kept"
     );
     assert_eq!(songs_snapshot(&rig), before, "no file of Songs changed");
-    let last = rig.api.stored(&rig.playlist).last().unwrap().clone();
-    assert_eq!(last["presentation_info"]["arrangement_name"], "Short");
+    // (AG-24 item 3b: the copy took the place of the Songs row of Alpha.)
+    let copy_item = rig
+        .api
+        .stored(&rig.playlist)
+        .into_iter()
+        .find(|i| i["id"]["name"] == "Alpha (1)")
+        .unwrap();
+    assert_eq!(copy_item["presentation_info"]["arrangement_name"], "Short");
     // Asked again, the copy that already plays it is used: nothing new is made.
     let again = rig.engine.preview(&req).await.unwrap();
     assert_eq!(again.songs[0].action, SongAction::Reuse);

@@ -29,6 +29,7 @@ mod agent_setup;
 mod agent_tools;
 mod agent_uploads;
 mod agent_versevision;
+mod agent_versevision_into;
 mod agent_versevision_media;
 pub mod app;
 mod connection_status;
@@ -73,7 +74,9 @@ pub mod versevision_addon;
 #[doc(hidden)]
 pub use agent_connections::{classified_connection_routes_for_test, connection_copies_for_test};
 pub use agent_lights::classified_routes_for_test;
-pub use agent_proposals::waiting_request_for_test;
+pub use agent_proposals::{
+    propose_description_for_test, setup_steps_for_test, waiting_request_for_test,
+};
 pub use app::{build_app, default_web_root, AppOptions};
 pub use outputs::OutputBackends;
 pub use remote_feature::RemoteFeature;

@@ -25,8 +25,14 @@
 -- reads the playlist back, this script cannot count its items), DRAG|x1|y1|x2|y2 (drag the song's row from the first point to the
 -- second), ERR|slow|<where it was> (240 s were not enough: the caller reads the playlist back to see whether the song went in) or
 -- ERR|<step>|<reason> (the song was not added, or it could not be told; nothing was triggered).
--- The Add to entries have no names on ProPresenter 19.0.1: when they have none, the entry at the playlist's place is used, and only
--- when the menu has exactly as many entries as there are playlists. Any other count stops here with nothing added.
+-- BUILD-AG24 (ProPresenter 19.0.1, measured): the Add to submenu's entries DO have titles (LIBRARY, every library, PLAYLIST, every playlist) and
+-- AXPress on the playlist's title adds the song with its arrangement, with no key. A 10th argument chooses the way: `titles` (the default of
+-- StagePilot: AXPress on the entry named Add to, then on the title after PLAYLIST that is the playlist's name; a library may have the same
+-- name, so only a title after PLAYLIST counts; no key is pressed, so it may run while something is live) or `keys` (the arrow-key way of
+-- BUILD-22D, only for a submenu with no readable titles and only while the screen is clear: the caller decides). `titles` answers
+-- ERR|choose Add to and the playlist|NO_TITLES... when the submenu has no readable titles, with the menu closed again.
+-- The keys' way: the entry at the playlist's place is used, and only when the menu has exactly as many entries as there are playlists.
+-- Any other count stops here with nothing added.
 
 -- The script gives up after this many seconds (StagePilot waits 300 s for it, so the answer still arrives and a menu can be closed).
 property slowAfter : 240
@@ -35,6 +41,8 @@ property startedAt : missing value
 property reached : "starting"
 -- The first AXMenu element found by findMenu: where the open context menu was (see menuIsOpen).
 property knownMenu : missing value
+-- false in the by-title way (something may be live): then no key is sent, not even the Escape that closes a menu.
+property keysAllowed : true
 
 -- At most 40 characters, on one line, safe to print: control characters become ? and | becomes /.
 on shortText(v)
@@ -187,6 +195,7 @@ end menuIsOpen
 
 -- THE ONLY PLACE A KEY IS SENT. ProPresenter must be the front app and a context menu must be open right now, else an error and no key.
 on pressMenuKey(procName, theCode)
+	if (my keysAllowed) is not true then error "Keys are not allowed in this run, so no key was pressed."
 	my assertFront(procName)
 	if not (my menuIsOpen(procName)) then error "ProPresenter's right-click menu is not open, so no key was pressed."
 	tell application "System Events" to key code theCode
@@ -202,6 +211,111 @@ on closeMenus(procName)
 		end try
 	end repeat
 end closeMenus
+
+-- Closes the context menu that is still open: AXCancel on the menu itself, then (only while it still is open, and only when keys are allowed) Escape through pressMenuKey.
+on closeOpenMenu(procName)
+	try
+		if my rememberedMenuIsOpen() then
+			set theMenu to my knownMenu
+			tell application "System Events" to perform action "AXCancel" of theMenu
+			delay 0.4
+		end if
+	end try
+	try
+		if (my keysAllowed) and (my rememberedMenuIsOpen()) then my closeMenus(procName)
+	end try
+end closeOpenMenu
+
+-- One entry of a menu: {identifier, title, enabled}. A missing identifier or title is "".
+on readEntry(theMenu, i)
+	set ident to ""
+	set t to ""
+	set en to true
+	tell application "System Events"
+		try
+			set ident to (value of attribute "AXIdentifier" of (item i of (UI elements of theMenu))) as text
+		end try
+		try
+			set t to (title of (item i of (UI elements of theMenu))) as text
+		end try
+		try
+			set en to (enabled of (item i of (UI elements of theMenu)))
+		end try
+	end tell
+	if ident is "missing value" then set ident to ""
+	if t is "missing value" then set t to ""
+	return {ident, t, (en is not false)}
+end readEntry
+
+-- How many entries the menu has.
+on entryCount(theMenu)
+	tell application "System Events" to return (count of (UI elements of theMenu))
+end entryCount
+
+-- The place of the ONE enabled entry whose identifier is `wantedIdent` (when it is not empty) or whose title is `wantedTitle` (when it is
+-- not empty), searched from place `fromAt` on (a heading is found with needEnabled false). An error that says what was there when it is not there, is there twice or is disabled.
+on findEntry(theMenu, wantedIdent, wantedTitle, fromAt, what, needEnabled)
+	set hits to {}
+	set n to my entryCount(theMenu)
+	repeat with i from fromAt to n
+		set info to my readEntry(theMenu, i)
+		set isIt to false
+		if wantedIdent is not "" and (my sameText((item 1 of info), wantedIdent)) then set isIt to true
+		if wantedTitle is not "" and (my sameText((item 2 of info), wantedTitle)) then set isIt to true
+		if isIt then set end of hits to i
+	end repeat
+	if (count of hits) is 0 then error "The menu has no entry " & what & " (it has: " & (my entryTitles(theMenu)) & "), so nothing was pressed."
+	if (count of hits) is not 1 then error "The menu has " & what & " " & (count of hits) & " times, so the right one cannot be told and nothing was pressed."
+	set theInfo to my readEntry(theMenu, (item 1 of hits))
+	if needEnabled and (item 3 of theInfo) is not true then error "The menu entry " & what & " is disabled, so nothing was pressed."
+	return item 1 of hits
+end findEntry
+
+-- The titles of the entries of a menu, for a sentence.
+on entryTitles(theMenu)
+	set out to ""
+	set n to my entryCount(theMenu)
+	repeat with i from 1 to n
+		set info to my readEntry(theMenu, i)
+		set t to item 2 of info
+		if t is "" then set t to (item 1 of info)
+		if t is not "" then set out to out & " / " & t
+	end repeat
+	return my shortText(out)
+end entryTitles
+
+-- AXPress on one entry of a menu.
+on pressEntry(theMenu, i)
+	tell application "System Events" to perform action "AXPress" of (item i of (UI elements of theMenu))
+end pressEntry
+
+-- The submenu of the entry at place i (opened by pressing the entry): its menu element.
+on submenuOf(theMenu, i)
+	tell application "System Events" to return (menu 1 of (item i of (UI elements of theMenu)))
+end submenuOf
+
+-- Chooses Add to > the playlist by TITLE, with no key: AXPress on the menu's entry titled Add to, then on the submenu's entry whose title is
+-- the playlist's, searched only AFTER the entry titled PLAYLIST (a library may have the same name). Answers "pressed", or "no titles" when
+-- no entry of the submenu has a readable title (nothing was pressed in it). Any other trouble (not there, disabled, there twice) is an error.
+on addToByTitle(theMenu, playlistName)
+	set addAt to my findEntry(theMenu, "", "Add to", 1, "Add to", true)
+	my checkTime()
+	my pressEntry(theMenu, addAt)
+	delay 0.8
+	set subMenu to my submenuOf(theMenu, addAt)
+	set n to my entryCount(subMenu)
+	set readable to 0
+	repeat with i from 1 to n
+		set info to my readEntry(subMenu, i)
+		if (item 2 of info) is not "" then set readable to readable + 1
+	end repeat
+	if readable is 0 then return "no titles"
+	set headAt to my findEntry(subMenu, "", "PLAYLIST", 1, "PLAYLIST in the Add to list", false)
+	set pickAt to my findEntry(subMenu, "", playlistName, headAt + 1, "\"" & my shortText(playlistName) & "\" after PLAYLIST in the Add to list", true)
+	my checkTime()
+	my pressEntry(subMenu, pickAt)
+	return "pressed"
+end addToByTitle
 
 -- The titles of a menu's entries, joined, for a sentence that says what was there.
 on titlesOf(theMenu)
@@ -361,8 +475,9 @@ on run argv
 	set my startedAt to (current date)
 	set my reached to "starting"
 	set my knownMenu to missing value
+	set my keysAllowed to true
 	try
-		if (count of argv) is not 8 and (count of argv) is not 9 then error "The script needs the library, the song, the playlist, its place, how many playlists there are, the item to go after, the folder of the screen programs and how many libraries there are (and \"move\" to only move a song that is already in the playlist)."
+		if (count of argv) is not 8 and (count of argv) is not 9 and (count of argv) is not 10 then error "The script needs the library, the song, the playlist, its place, how many playlists there are, the item to go after, the folder of the screen programs and how many libraries there are (and \"move\" or \"add\", and \"titles\" or \"keys\")."
 		set libraryName to item 1 of argv
 		set itemName to item 2 of argv
 		set playlistName to item 3 of argv
@@ -373,7 +488,17 @@ on run argv
 		set libraryCount to (item 8 of argv) as integer
 		-- A ninth argument "move": the song is already in the playlist (a first try could not move it): nothing is added again, the
 		-- playlist is selected again and only the place of the song's row is worked out.
-		set moveOnly to ((count of argv) is 9 and (item 9 of argv) is "move")
+		set moveOnly to ((count of argv) > 8 and (item 9 of argv) is "move")
+		-- A tenth argument says how Add to is chosen: by title (no key) or with the arrow keys (the old way, the default without it).
+		set useKeys to true
+		if (count of argv) is 10 then
+			if (item 10 of argv) is "titles" then
+				set useKeys to false
+				set my keysAllowed to false
+			else if (item 10 of argv) is not "keys" then
+				error "The way to choose Add to is titles or keys."
+			end if
+		end if
 		if itemName is "" or playlistName is "" then error "The song or the playlist has no name."
 		if playlistIndex < 0 or playlistCount < 1 or playlistIndex >= playlistCount then error "The playlist's place is not valid."
 
@@ -433,32 +558,42 @@ on run argv
 			if not (my menuIsOpen(procName)) then error "The row's right-click menu did not open, so no key was pressed and nothing was triggered."
 
 			set stepName to "choose Add to and the playlist"
-			-- Add to is the first entry; its list holds the libraries (the one shown now is greyed out and skipped by the arrow keys),
-			-- then the playlists in ProPresenter's order. First enabled entry + (other libraries) + (the playlist's place).
-			-- Every key is checked against the open menu by pressMenuKey, Return included: the check asks the remembered menu element
-			-- only (about 0.1 s), so a key still never goes anywhere without a menu that is open at that moment.
-			set my reached to "choosing Add to in the row's menu (menu level 1)"
-			my pressMenuKey(procName, 125)
-			delay 0.4
-			set my reached to "opening the Add to list (menu level 2)"
-			my pressMenuKey(procName, 124)
-			delay 0.7
-			set downsWanted to (libraryCount - 1) + playlistIndex
-			set downsPressed to 0
-			repeat ((libraryCount - 1) + playlistIndex) times
-				my checkTime()
-				set my reached to "pressing Down in the Add to list (menu level 2), key " & (downsPressed + 1) & " of " & downsWanted
+			if useKeys then
+				-- Add to is the first entry; its list holds the libraries (the one shown now is greyed out and skipped by the arrow keys),
+				-- then the playlists in ProPresenter's order. First enabled entry + (other libraries) + (the playlist's place).
+				-- Every key is checked against the open menu by pressMenuKey, Return included: the check asks the remembered menu element
+				-- only (about 0.1 s), so a key still never goes anywhere without a menu that is open at that moment.
+				set my reached to "choosing Add to in the row's menu (menu level 1)"
 				my pressMenuKey(procName, 125)
-				set downsPressed to downsPressed + 1
-				delay 0.25
-			end repeat
-			-- Once more right before Return: the time, then the menu itself (pressMenuKey), so a late answer never presses it blind.
-			my checkTime()
-			set my reached to "waiting to press Return on the playlist's entry (menu level 2; Return was not pressed)"
-			my pressMenuKey(procName, 36)
-			set menuMayBeOpen to false
-			set my reached to "waiting after Return (the song may be in the playlist)"
-			delay 1.2
+				delay 0.4
+				set my reached to "opening the Add to list (menu level 2)"
+				my pressMenuKey(procName, 124)
+				delay 0.7
+				set downsWanted to (libraryCount - 1) + playlistIndex
+				set downsPressed to 0
+				repeat ((libraryCount - 1) + playlistIndex) times
+					my checkTime()
+					set my reached to "pressing Down in the Add to list (menu level 2), key " & (downsPressed + 1) & " of " & downsWanted
+					my pressMenuKey(procName, 125)
+					set downsPressed to downsPressed + 1
+					delay 0.25
+				end repeat
+				-- Once more right before Return: the time, then the menu itself (pressMenuKey), so a late answer never presses it blind.
+				my checkTime()
+				set my reached to "waiting to press Return on the playlist's entry (menu level 2; Return was not pressed)"
+				my pressMenuKey(procName, 36)
+				set menuMayBeOpen to false
+				set my reached to "waiting after Return (the song may be in the playlist)"
+				delay 1.2
+			else
+				-- No key: the entries are chosen by their titles (AXPress), while ProPresenter may have something live.
+				set my reached to "choosing Add to and the playlist by their titles (no key)"
+				set pressed to my addToByTitle(my knownMenu, playlistName)
+				if pressed is not "pressed" then error "NO_TITLES: the Add to list has no readable titles, so nothing was added and no key was pressed."
+				set menuMayBeOpen to false
+				set my reached to "waiting after the playlist's entry (the song may be in the playlist)"
+				delay 1.2
+			end if
 		end if
 
 		-- The song is in the playlist only when its row is in the playlist panel. Before that, nothing below can say the song was
@@ -567,7 +702,7 @@ on run argv
 		end try
 	on error msg
 		try
-			if menuMayBeOpen then my closeMenus(procName)
+			if menuMayBeOpen then my closeOpenMenu(procName)
 		end try
 		-- Out of time (checkTime): the menu is closed above, and the answer says where the run was, so the caller can say it too.
 		if msg starts with "SLOW|" then return "ERR|slow|" & (text 6 thru -1 of msg)

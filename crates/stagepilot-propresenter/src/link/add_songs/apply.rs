@@ -342,6 +342,15 @@ pub(super) struct Block {
     pub(super) do_this: String,
 }
 
+/// The block for a screen that is live and may not be used (or changed while a job worked): the words say what and what is left alone.
+pub(super) fn live_block(words: String) -> Block {
+    Block {
+        code: "live_on_screen",
+        text: words,
+        do_this: "Wait until nobody is using the computer, or until the screen is clear, then press Continue.".into(),
+    }
+}
+
 impl Block {
     fn of(failed: &Failure) -> Self {
         Self {
@@ -847,6 +856,151 @@ impl AddSongs {
         guard: &dyn Guard,
         run: &Run<'_>,
     ) -> Result<ApplyReport, std::convert::Infallible> {
+        let Ok(mut report) = self.run_add(prepared, guard, run).await;
+        self.switch_originals(prepared, run, &mut report).await;
+        Ok(report)
+    }
+
+    /// AG-24 item 3b: the `Songs` row of a song that was added as its Playback copy goes out, the copy taking its place (the copy is in
+    /// the playlist and read back before the original is taken out). With the screen unusable the original stays and the result says
+    /// so: nothing is ever left out of the playlist.
+    async fn switch_originals(&self, prepared: &Prepared, run: &Run<'_>, report: &mut ApplyReport) {
+        use crate::link::playlist_steps::{entries, original_of, switch_original, Original};
+        if !matches!(
+            report.outcome,
+            ApplyOutcome::Done | ApplyOutcome::DoneWithDifferences
+        ) {
+            return;
+        }
+        let plan = &prepared.plan;
+        let candidates: Vec<(&SongPlan, String)> = plan
+            .songs
+            .iter()
+            .filter(|s| {
+                !prepared.skip.contains(&s.ref_id)
+                    && matches!(
+                        s.action,
+                        SongAction::Copy | SongAction::Reuse | SongAction::ImportThenCopy
+                    )
+            })
+            .filter(|s| {
+                report
+                    .songs
+                    .iter()
+                    .any(|r| r.ref_id == s.ref_id && r.status == SongStatus::Added)
+            })
+            .filter_map(|s| s.file.clone().map(|f| (s, f)))
+            .collect();
+        if candidates.is_empty() {
+            return;
+        }
+        let Ok(value) = self.api.playlist(&plan.playlist.id).await else {
+            return;
+        };
+        let rows = entries(value["items"].as_array().map_or(&[][..], Vec::as_slice));
+        let mut said: Vec<String> = Vec::new();
+        for (song, copy) in candidates {
+            let Original::Unchosen { name, .. } = original_of(&rows, &copy) else {
+                continue;
+            };
+            let arrangement = song
+                .arrangement_name
+                .clone()
+                .unwrap_or_else(|| PLAYBACK_ARRANGEMENT.to_string());
+            run.say(
+                Some(&song.ref_id),
+                Step::Playlist,
+                StepState::Running,
+                format!("Taking the Songs original \"{name}\" out, the copy \"{copy}\" takes its place."),
+            );
+            match switch_original(
+                &*self.host,
+                &*self.api,
+                &plan.playlist.id,
+                &plan.playlist.name,
+                &name,
+                &copy,
+                &arrangement,
+            )
+            .await
+            {
+                Ok(_) => {
+                    report.playlist_changed = true;
+                    said.push(format!(
+                        "\"{name}\" was switched to \"{copy}\" in the same place."
+                    ));
+                    run.say(
+                        Some(&song.ref_id),
+                        Step::Playlist,
+                        StepState::Done,
+                        format!("\"{name}\" is switched to \"{copy}\"."),
+                    );
+                    if let Some(result) = report.songs.iter_mut().find(|r| r.ref_id == song.ref_id)
+                    {
+                        result
+                            .text
+                            .push_str(&format!(" Switched from the Songs original \"{name}\"."));
+                    }
+                }
+                Err(why) => {
+                    let words = format!(
+                        "\"{name}\" (the Songs original) is still in the playlist next to \"{copy}\": {why} Take \"{name}\" out by hand when you want only the copy."
+                    );
+                    run.say(
+                        Some(&song.ref_id),
+                        Step::Playlist,
+                        StepState::Failed,
+                        words.clone(),
+                    );
+                    report.differences.push(words);
+                    if report.outcome == ApplyOutcome::Done {
+                        report.outcome = ApplyOutcome::DoneWithDifferences;
+                    }
+                }
+            }
+        }
+        if !said.is_empty() {
+            report.message = format!("{} {}", report.message, said.join(" "));
+        }
+    }
+
+    /// AG-24 item 3b: makes the new entries read the arrangement the plan gave them (`Playback`; `Full` when there was no tracks data).
+    pub(super) async fn settle_arrangements(
+        &self,
+        run: &Run<'_>,
+        playlist_id: &str,
+        playlist_name: &str,
+        wanted: &[(String, String)],
+        report: &mut ApplyReport,
+    ) {
+        let (left, steps) = crate::link::playlist_steps::settle_arrangements(
+            &*self.host,
+            &*self.api,
+            playlist_id,
+            playlist_name,
+            wanted,
+        )
+        .await;
+        if steps > 0 {
+            run.say(
+                None,
+                Step::Playlist,
+                StepState::Note,
+                format!("Set the arrangement of the new songs on ProPresenter's own screen ({steps} step(s))."),
+            );
+        }
+        for words in left {
+            run.say(None, Step::Playlist, StepState::Failed, words.clone());
+            report.differences.push(words);
+        }
+    }
+
+    async fn run_add(
+        &self,
+        prepared: &Prepared,
+        guard: &dyn Guard,
+        run: &Run<'_>,
+    ) -> Result<ApplyReport, std::convert::Infallible> {
         let (plan, request, skip) = (&prepared.plan, &prepared.request, &prepared.skip[..]);
         let active: Vec<&SongPlan> = plan
             .songs
@@ -1217,8 +1371,13 @@ impl AddSongs {
                             "Using \"{stem}\" as it is in the Songs library. Nothing is copied."
                         ),
                     );
-                    arrangements
-                        .insert(song.ref_id.clone(), self.selected_arrangement(&stem).await);
+                    // AG-24 item 3b: `Full` when the tracks data could not be had (the plan says so), else the file's own selection.
+                    let arrangement = match song.arrangement_name.clone().filter(|a| !a.is_empty())
+                    {
+                        Some(name) => name,
+                        None => self.selected_arrangement(&stem).await,
+                    };
+                    arrangements.insert(song.ref_id.clone(), arrangement);
                     Ok((stem, Vec::new(), song.auto_presenter.clone()))
                 }
                 (Some(wanted), SongAction::Copy | SongAction::ImportThenCopy) => {
@@ -1805,6 +1964,34 @@ impl AddSongs {
             StepState::Done,
             format!("Wrote the playlist with {new_count} new song(s)."),
         );
+        self.repair_arrangements(
+            run,
+            &items,
+            &plan.playlist.id,
+            &plan.playlist.name,
+            &mut report,
+        )
+        .await;
+        let wanted_arrangements: Vec<(String, String)> = added
+            .iter()
+            .map(|i| {
+                (
+                    item_name(i),
+                    i["presentation_info"]["arrangement_name"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string(),
+                )
+            })
+            .collect();
+        self.settle_arrangements(
+            run,
+            &plan.playlist.id,
+            &plan.playlist.name,
+            &wanted_arrangements,
+            &mut report,
+        )
+        .await;
 
         // 7. read it back
         run.say(
@@ -2188,6 +2375,100 @@ impl AddSongs {
             text: failed.text,
             do_this: "Clear what ProPresenter shows, or wait until the song has ended, then press Continue.".into(),
         })
+    }
+
+    /// AG-24: ProPresenter's playlist write resets the arrangement a person chose for the entries that were already there. After a write,
+    /// every entry whose arrangement changed is set again on ProPresenter's screen (mouse only, no key), and what the screen could not do
+    /// is told in the report, entry by entry, with the arrangement to choose again by hand.
+    pub(super) async fn repair_arrangements(
+        &self,
+        run: &Run<'_>,
+        before: &[Value],
+        playlist_id: &str,
+        playlist_name: &str,
+        report: &mut ApplyReport,
+    ) {
+        let (left, steps) = crate::link::playlist_steps::repair_arrangements(
+            &*self.host,
+            &*self.api,
+            playlist_id,
+            playlist_name,
+            before,
+        )
+        .await;
+        if steps > 0 {
+            run.say(
+                None,
+                Step::Playlist,
+                StepState::Note,
+                format!("Set the arrangements ProPresenter's write reset on its own screen ({steps} step(s))."),
+            );
+        }
+        for words in left {
+            run.say(None, Step::Playlist, StepState::Failed, words.clone());
+            report.differences.push(words);
+        }
+    }
+
+    /// AG-24: like `screen_problem`, for a screen job whose steps press no key (Add to by title, a drag): something live is not a
+    /// problem when ProPresenter's layers say it is only what a background video or a slide that stays is, nobody has used the computer
+    /// for 60 seconds and the pointer can be watched. `Ok(None)`: the screen is clear (the arrow keys may be used if the Add to list
+    /// has no titles); `Ok(Some(guard))`: it is live and stays watched by the guard; `Err`: why the screen cannot be used now.
+    pub(super) async fn screen_for_titles(
+        &self,
+    ) -> Result<Option<crate::link::playlist_steps::Guard<'_>>, Block> {
+        if self.host.screen_locked().await == Some(true) {
+            return Err(locked_block());
+        }
+        if let Ok(info) = self.host.info().await {
+            if !info.can_import {
+                let mut block = no_access_block(info.import_blocker.as_deref().unwrap_or_default());
+                if let Some(blocker) = info.import_blocker {
+                    block.text = blocker;
+                }
+                return Err(block);
+            }
+        }
+        match self.screen_is_free().await {
+            Ok(()) => Ok(None),
+            Err(_) => {
+                match crate::link::playlist_steps::Guard::begin(&*self.host, &*self.api).await {
+                    Ok(guard) if guard.live() => Ok(Some(guard)),
+                    Ok(_) => Ok(None),
+                    Err(words) => Err(live_block(words)),
+                }
+            }
+        }
+    }
+
+    /// Right before one key-free screen step: the clear-screen check as before when the job started on a clear screen; with a live
+    /// screen, the guard (the layers and the slide read as at the start, the pointer is where the last step left it).
+    pub(super) async fn step_gate(
+        &self,
+        live: &mut Option<crate::link::playlist_steps::Guard<'_>>,
+    ) -> Result<(), Block> {
+        match live {
+            None => self.screen_gate().await,
+            Some(guard) => {
+                if self.host.screen_locked().await == Some(true) {
+                    return Err(locked_block());
+                }
+                guard.before_step().await.map_err(live_block)
+            }
+        }
+    }
+
+    /// Right after one key-free screen step, before anything is read or decided: `Some(words)` when something reached the outputs (a
+    /// clear screen: anything live now; a live screen: any change against what was live when the job started). Clears nothing.
+    pub(super) async fn step_hazard(
+        &self,
+        live: &mut Option<crate::link::playlist_steps::Guard<'_>>,
+        song: &str,
+    ) -> Option<String> {
+        match live {
+            None => self.output_hazard(song).await,
+            Some(guard) => guard.after_step().await.err(),
+        }
     }
 
     /// What a failed screen step said, as the reason shared by every screen step (locked, no open window, no permission), or `None`
