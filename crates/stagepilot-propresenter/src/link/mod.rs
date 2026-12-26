@@ -336,6 +336,13 @@ impl std::fmt::Display for LinkError {
 
 impl std::error::Error for LinkError {}
 
+/// When StagePilot's own last screen step ended, and where it left the mouse pointer.
+#[derive(Debug, Clone, Copy)]
+pub struct OwnInput {
+    pub at: std::time::Instant,
+    pub pointer: (i64, i64),
+}
+
 /// The files and the screen of the ProPresenter computer. Object safe: StagePilot holds a `dyn ProPresenterHost`.
 #[async_trait]
 pub trait ProPresenterHost: Send + Sync {
@@ -472,6 +479,15 @@ pub trait ProPresenterHost: Send + Sync {
     async fn input_idle_seconds(&self) -> Option<u64> {
         None
     }
+
+    /// The last screen step StagePilot itself made on this computer with something live, if any: the operating system counts StagePilot's
+    /// own clicks as use of the computer.
+    fn own_input(&self) -> Option<OwnInput> {
+        None
+    }
+
+    /// Remembers it.
+    fn note_own_input(&self, _step: OwnInput) {}
 
     /// Where the mouse pointer is on this computer's screen; `None` when this host cannot tell.
     async fn pointer_position(&self) -> Option<(i64, i64)> {

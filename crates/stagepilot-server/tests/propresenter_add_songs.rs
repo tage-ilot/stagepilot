@@ -880,6 +880,7 @@ async fn a_library_that_will_not_load_asks_to_be_opened_and_try_again_works() {
 async fn a_refused_playlist_write_is_a_result_with_the_backup_kept() {
     let w = world(Loading::Immediately).await;
     w.api.fail_put(Some(ApiError::NotFound));
+    w.host.set_os("Windows"); // on a Mac the song goes in through ProPresenter's screen instead
     let (_, plan) = call(&w.app, "POST", PREVIEW, Some(ask(&w, &[11], worship()))).await;
     let (_, started) = call(
         &w.app,
@@ -1914,6 +1915,7 @@ async fn agent_get_proposal_shows_job_progress_and_the_actual_final_refusal() {
         ..Timing::quick()
     });
     w.api.fail_put(Some(ApiError::NotFound));
+    w.host.set_os("Windows"); // on a Mac the song goes in through ProPresenter's screen instead
     let before = w.api.stored(&w.playlist);
     let (cookie, bearer) = agent::token(&w.app, &w.rt, "propose").await;
     let (code, made) = agent::propose(&w.app, &bearer, AGENT_ADD, ask(&w, &[11], worship())).await;
@@ -2583,6 +2585,66 @@ async fn screen_world() -> (World, Arc<FakeHost>, Arc<FakeApi>, String) {
 
 const SCREEN_NOW: [&str; 5] = ["Welcome", "Alpha", "Beta", "Worship", "Echo (1)"];
 
+/// The rig, 2026-12-25 (2.48.3-rc.2): an entry that is already there makes ProPresenter refuse every write, and ProPresenter answers
+/// 403 for the new song. The song goes in on the screen, in its section, with a video live, and every arrangement stays.
+#[tokio::test]
+async fn an_ai_adds_a_song_to_a_playlist_propresenter_refuses_to_write() {
+    let (w, host, api, _) = screen_world().await;
+    let item = |library: &str, name: &str, arrangement: &str| {
+        let uuid = entry_uuid(library, &format!("{name}.pro"));
+        FakeApi::presentation_item(&uuid, name, arrangement, 10.0)
+    };
+    let list = vec![
+        FakeApi::header_item("Worship", 0.2),
+        item("Songs", "Alpha", "Full"),
+        FakeApi::header_item("Sermon", 0.1),
+        item("Playback", "Echo (1)", "Playback"),
+    ];
+    let id = api.add_playlist("Evening", None, list);
+    api.forbid_presentation("Playback", "Beta (1)");
+    let video = api.layers().await.unwrap();
+    let (cookie, bearer) = agent::token(&w.app, &w.rt, "propose").await;
+    let (code, made) = agent::propose(
+        &w.app,
+        &bearer,
+        AGENT_ADD,
+        json!({"playlist_id": id, "titles": ["Beta"], "after_header": "Worship"}),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{made}");
+    let run = agent::approve(&w.app, &cookie, &made).await;
+    let view = agent::finish(&w.app, &cookie, &run).await;
+    assert_eq!(view["status"], "done", "{view}");
+    assert!(
+        !view
+            .to_string()
+            .contains("not authorised by MultiTracks yet"),
+        "{view}"
+    );
+    let now: Vec<(String, String)> = api
+        .stored(&id)
+        .iter()
+        .map(|i| {
+            let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+            (
+                text(&i["id"]["name"]),
+                text(&i["presentation_info"]["arrangement_name"]),
+            )
+        })
+        .collect();
+    let want = [
+        ("Worship", ""),
+        ("Alpha", "Full"),
+        ("Beta (1)", "Playback"),
+        ("Sermon", ""),
+        ("Echo (1)", "Playback"),
+    ];
+    assert_eq!(now, want.map(|(a, b)| (a.to_string(), b.to_string())));
+    assert!(api.puts().is_empty());
+    assert_eq!(host.screen_adds().len(), 1);
+    assert_eq!(api.layers().await.unwrap(), video);
+}
+
 /// FAILS on v2.48.2: the old arrange wrote the whole list (which turned every `Full` into a blank arrangement), refused the playlist
 /// because of the Playback copy, and told a person to open the library once.
 #[tokio::test]
@@ -2834,8 +2896,17 @@ async fn a_layer_that_changes_while_a_screen_arrange_runs_stops_it_and_restore_g
     // The playlist is half way; the entries are all still there with their arrangements, and the restore puts the earlier list back.
     assert_eq!(api.stored(&id).len(), 5);
     api.change_after_screen_steps(None, None);
-    let (code, restore) =
-        agent::propose(&w.app, &bearer, RESTORE_LIST, json!({"proposal_id": run})).await;
+    // Somebody put a slide up a moment ago: not before the computer was left alone for a minute.
+    let ask = json!({"proposal_id": run});
+    let (code, early) = agent::propose(&w.app, &bearer, RESTORE_LIST, ask.clone()).await;
+    assert!(code.is_client_error(), "{early}");
+    assert!(
+        early.to_string().contains("someone used this computer"),
+        "{early}"
+    );
+    assert_eq!(host.row_steps().len(), 1, "nothing was touched");
+    host.set_idle(Some(3600));
+    let (code, restore) = agent::propose(&w.app, &bearer, RESTORE_LIST, ask).await;
     assert_eq!(code, StatusCode::OK, "{restore}");
     let back = agent::approve(&w.app, &cookie, &restore).await;
     assert_eq!(
