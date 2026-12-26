@@ -2896,8 +2896,17 @@ async fn a_layer_that_changes_while_a_screen_arrange_runs_stops_it_and_restore_g
     // The playlist is half way; the entries are all still there with their arrangements, and the restore puts the earlier list back.
     assert_eq!(api.stored(&id).len(), 5);
     api.change_after_screen_steps(None, None);
-    let (code, restore) =
-        agent::propose(&w.app, &bearer, RESTORE_LIST, json!({"proposal_id": run})).await;
+    // Somebody put a slide up a moment ago: not before the computer was left alone for a minute.
+    let ask = json!({"proposal_id": run});
+    let (code, early) = agent::propose(&w.app, &bearer, RESTORE_LIST, ask.clone()).await;
+    assert!(code.is_client_error(), "{early}");
+    assert!(
+        early.to_string().contains("someone used this computer"),
+        "{early}"
+    );
+    assert_eq!(host.row_steps().len(), 1, "nothing was touched");
+    host.set_idle(Some(3600));
+    let (code, restore) = agent::propose(&w.app, &bearer, RESTORE_LIST, ask).await;
     assert_eq!(code, StatusCode::OK, "{restore}");
     let back = agent::approve(&w.app, &cookie, &restore).await;
     assert_eq!(
