@@ -715,6 +715,8 @@ export interface SettingsResponse {
   settings_degraded?: boolean;
   /** Short, value-free reason for `settings_degraded` ("not valid JSON", "schema_version 3 is newer than 2"). */
   settings_degraded_reason?: string | null;
+  /** True while the dashboard PIN is the factory one (network access cannot be switched on then). */
+  pin_is_default?: boolean;
   restart_required: boolean;
 }
 

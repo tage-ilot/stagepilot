@@ -622,17 +622,53 @@ describe("Connection Access switch (owner 2026-10-14)", () => {
     });
   });
 
+  describe("the factory PIN", () => {
+    const factory = (lan: boolean, over: object = {}) => ({settings: {...saved, lan_access: lan}, pin_is_default: true, ...over}) as unknown as SettingsResponse;
+
+    it.each(["Local network", "Internet"])("%s asks for a new PIN first and switches nothing on", async (name) => {
+      const onSave = vi.fn();
+      const view = renderPanel({settings: factory(false), onSave});
+      expect(screen.queryByLabelText("Access PIN")).not.toBeInTheDocument();
+      fireEvent.click(await screen.findByRole("radio", {name}));
+      expect(screen.getByRole("alert")).toHaveTextContent("Choose a new PIN first");
+      expect(screen.getByRole("radio", {name: "Host"})).toBeChecked();
+      expect(onSave).not.toHaveBeenCalled();
+      expect(api.setRemoteEnabled).not.toHaveBeenCalled();
+
+      fireEvent.change(screen.getByLabelText("Access PIN"), {target: {value: "864213"}});
+      fireEvent.click(screen.getByRole("button", {name: "Save PIN"}));
+      expect(onSave.mock.calls).toEqual([[expect.objectContaining({lan_access: false, web_dashboard_pin: "864213"})]]);
+
+      // Saved: the request for a PIN is gone and the choice works.
+      view.rerender(<BackendSetupPanel state={state} health={null} live={false} onClose={vi.fn()} error={null} message={null} pending={false} settings={factory(false, {pin_is_default: false})} onSave={onSave} />);
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole("radio", {name: "Local network"}));
+      expect(onSave).toHaveBeenLastCalledWith(expect.objectContaining({lan_access: true}));
+    });
+
+    it("network access that is already on stays on, with a line that asks for a new PIN until there is one", () => {
+      const onSave = vi.fn();
+      renderPanel({settings: factory(true), onSave});
+      expect(screen.getByRole("radio", {name: "Local network"})).toBeChecked();
+      expect(document.querySelector("[data-access-pin-factory]")).toHaveTextContent("The factory PIN is still in use, and other devices can connect. Choose a new PIN.");
+      expect(onSave).not.toHaveBeenCalled();
+      cleanup();
+      renderPanel({settings: factory(true, {pin_is_default: false})});
+      expect(document.querySelector("[data-access-pin-factory]")).not.toBeInTheDocument();
+    });
+  });
+
   describe("Save PIN", () => {
     it("replaces the PIN on its own, keeps the PIN requirement on, and clears the field once saved", () => {
       const onSave = vi.fn();
       const props = {settings: {settings: {...saved, lan_access: true}} as unknown as SettingsResponse, onSave};
       const view = renderPanel(props);
       const pin = screen.getByLabelText("Access PIN");
-      fireEvent.change(pin, {target: {value: "4321"}});
+      fireEvent.change(pin, {target: {value: "864213"}});
       expect(onSave).not.toHaveBeenCalled(); // typing never saves
       fireEvent.click(screen.getByRole("button", {name: "Save PIN"}));
       expect(onSave).toHaveBeenCalledTimes(1);
-      expect(onSave.mock.calls[0]?.[0]).toMatchObject({lan_access: true, web_dashboard_pin_enabled: true, web_dashboard_pin: "4321"});
+      expect(onSave.mock.calls[0]?.[0]).toMatchObject({lan_access: true, web_dashboard_pin_enabled: true, web_dashboard_pin: "864213"});
       view.rerender(<BackendSetupPanel state={state} health={null} live={false} onClose={vi.fn()} error={null} message={null} pending {...props} />);
       view.rerender(<BackendSetupPanel state={state} health={null} live={false} onClose={vi.fn()} error={null} message={null} pending={false} {...props} />);
       expect(screen.getByLabelText("Access PIN")).toHaveValue("");
@@ -642,17 +678,20 @@ describe("Connection Access switch (owner 2026-10-14)", () => {
       const onSave = vi.fn();
       renderPanel({settings: {settings: {...saved, lan_access: true}} as unknown as SettingsResponse, onSave});
       const pin = screen.getByLabelText("Access PIN");
-      fireEvent.change(pin, {target: {value: "9999"}});
+      fireEvent.change(pin, {target: {value: "482193"}});
       fireEvent.keyDown(pin, {key: "Enter"});
-      expect(onSave).toHaveBeenCalledWith(expect.objectContaining({web_dashboard_pin: "9999"}));
+      expect(onSave).toHaveBeenCalledWith(expect.objectContaining({web_dashboard_pin: "482193"}));
     });
 
-    it("a PIN shorter than 4 characters cannot be saved", () => {
+    it.each([
+      ["86421", "Enter a PIN of at least 6 characters."],
+      ["123456", "Choose a PIN that is harder to guess, not one like 000000 or 123456."],
+    ])("the new PIN %s cannot be saved", (value, problem) => {
       const onSave = vi.fn();
       renderPanel({settings: {settings: {...saved, lan_access: true}} as unknown as SettingsResponse, onSave});
-      fireEvent.change(screen.getByLabelText("Access PIN"), {target: {value: "12"}});
+      fireEvent.change(screen.getByLabelText("Access PIN"), {target: {value}});
       expect(screen.getByRole("button", {name: "Save PIN"})).toBeDisabled();
-      expect(screen.getByText("Enter a PIN of at least 4 characters.")).toBeInTheDocument();
+      expect(screen.getByText(problem)).toBeInTheDocument();
       fireEvent.keyDown(screen.getByLabelText("Access PIN"), {key: "Enter"});
       expect(onSave).not.toHaveBeenCalled();
     });
