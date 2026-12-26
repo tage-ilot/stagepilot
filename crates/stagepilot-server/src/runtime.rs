@@ -91,6 +91,9 @@ pub struct Runtime {
     helper_update_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
+/// Playback plays a song only when it said so this recently (it does about once a second).
+const PLAYING_VIEW_MAX_AGE_S: f64 = 10.0;
+
 /// How often a keychain that has not answered is asked again.
 pub const KEYCHAIN_RETRY_SECONDS: u64 = 30;
 
@@ -376,6 +379,13 @@ impl Runtime {
             };
         let memory_only = options.memory_tokens;
         let pco = PcoRuntime::new(settings_service.clone(), options);
+        let source = playback.clone();
+        pco.set_playing_probe(Arc::new(move || {
+            // Only a recent view counts: a connection that went silent says nothing.
+            source
+                .moment()
+                .is_some_and(|m| m.playing && m.age_s <= PLAYING_VIEW_MAX_AGE_S)
+        }));
         if settings.integration_modes.service_source == ServiceSource::Demo {
             let demo = Arc::new(
                 DemoPlugin::with_simulation(

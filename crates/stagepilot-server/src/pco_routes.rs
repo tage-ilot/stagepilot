@@ -881,7 +881,7 @@ async fn change_selection_now(rt: &Rt, wanted: Option<String>) -> Json {
     }
     let today = picker.today();
     let previous = picker.pin();
-    let previous_active = previous.clone().filter(|p| !p.is_expired(today));
+    let previous_active = picker.held_pin();
 
     // What the pin becomes: a plan to pin, or nothing (Back to upcoming).
     let mut pin_target = None;

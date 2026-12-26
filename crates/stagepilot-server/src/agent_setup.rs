@@ -381,8 +381,7 @@ impl RuntimeSteps {
             return err(NO_PCO);
         };
         crate::pco_order::ensure_quiet(rt).map_err(StepError)?;
-        let today = picker.today();
-        let pinned = picker.pin().filter(|p| !p.is_expired(today));
+        let pinned = picker.held_pin();
         let loaded = self.loaded_plan();
         let upcoming = if pinned.is_some() || loaded.is_none() {
             let list = picker

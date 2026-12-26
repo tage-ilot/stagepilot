@@ -7,7 +7,7 @@ use crate::errors::PcoError;
 use crate::models::PcoSettings;
 use crate::oauth::{ControlPlaneClient, OAuthService, OAuthTokenStore};
 use crate::plan_cache::{FilePlanCacheStore, MemoryPlanCacheStore, PlanCacheStore};
-use crate::plugin::{PcoPlugin, TodayProvider};
+use crate::plugin::{PcoPlugin, PlayingProbe, TodayProvider};
 use crate::setup::{current_settings, SetupService};
 use stagepilot_core::bus::EventBus;
 use stagepilot_core::credential_guard::GuardedCredentialStore;
@@ -51,6 +51,7 @@ pub struct PcoRuntime {
     pub pins: Arc<PinKeeper>,
     pub today: Option<TodayProvider>,
     pub settings: Arc<SettingsService>,
+    playing: Mutex<Option<PlayingProbe>>,
     /// Serialises connection-changing routes with the live source switch (`reconcile_lock`).
     pub lock: tokio::sync::Mutex<()>,
     plugin: Mutex<Option<PcoPlugin>>,
@@ -121,6 +122,7 @@ impl PcoRuntime {
             pins,
             today: options.today,
             settings,
+            playing: Mutex::new(None),
             lock: tokio::sync::Mutex::new(()),
             plugin: Mutex::new(None),
         })
@@ -143,7 +145,18 @@ impl PcoRuntime {
             Some(self.cache.clone()),
         )?;
         plugin.set_pin_keeper(self.pins.clone());
+        plugin.set_playing_probe(
+            self.playing
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone(),
+        );
         Ok(plugin)
+    }
+
+    /// Where the plugins built from now on read whether Playback is playing.
+    pub fn set_playing_probe(&self, probe: PlayingProbe) {
+        *self.playing.lock().unwrap_or_else(|p| p.into_inner()) = Some(probe);
     }
 
     /// The running plugin, if the Services source is Planning Center and it started.
