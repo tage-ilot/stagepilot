@@ -146,7 +146,7 @@ async fn a_pin_can_be_replaced_and_protection_disabled_and_the_hash_is_never_ret
         &router,
         "POST",
         "/api/v1/dashboard-auth/settings",
-        Some(json!({"enabled": true, "pin": "8642"})),
+        Some(json!({"enabled": true, "pin": "864213"})),
         &[("cookie", &jar)],
     )
     .await;
@@ -175,7 +175,7 @@ async fn a_pin_can_be_replaced_and_protection_disabled_and_the_hash_is_never_ret
         &router,
         "POST",
         "/api/v1/dashboard-auth/login",
-        Some(json!({"pin": "8642"})),
+        Some(json!({"pin": "864213"})),
         &[],
     )
     .await;
@@ -212,7 +212,7 @@ async fn pin_validation_errors_match_fastapi() {
         &router,
         "POST",
         "/api/v1/dashboard-auth/settings",
-        Some(json!({"pin": "8642"})),
+        Some(json!({"pin": "864213"})),
         &[],
     )
     .await;
@@ -383,7 +383,7 @@ async fn a_pin_hash_written_to_disk_is_the_python_format_and_survives_a_restart(
         &router,
         "POST",
         "/api/v1/dashboard-auth/settings",
-        Some(json!({"enabled": true, "pin": "8642"})),
+        Some(json!({"enabled": true, "pin": "864213"})),
         &[("cookie", &jar)],
     )
     .await;
@@ -398,7 +398,7 @@ async fn a_pin_hash_written_to_disk_is_the_python_format_and_survives_a_restart(
         &second,
         "POST",
         "/api/v1/dashboard-auth/login",
-        Some(json!({"pin": "8642"})),
+        Some(json!({"pin": "864213"})),
         &[],
     )
     .await;

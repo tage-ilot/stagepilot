@@ -37,6 +37,8 @@ const OWN_MUTATIONS: [&str; 2] = [
 ];
 /// Bound auth payloads before JSON parsing / Argon2 allocation.
 const MAX_AUTH_BODY: usize = 16_384;
+/// A login needs no session, so a body that trickles in must not keep its connection slot for long.
+const AUTH_BODY_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_CONNECTIONS: usize = 32;
 
 pub struct RemoteIngress {
@@ -299,8 +301,9 @@ async fn authorise(
     request.extensions_mut().insert(context(token, session));
     if path.starts_with(AUTH_PREFIX) && mutation {
         let (parts, body) = request.into_parts();
-        let bytes = axum::body::to_bytes(body, MAX_AUTH_BODY)
+        let bytes = timeout(AUTH_BODY_TIMEOUT, axum::body::to_bytes(body, MAX_AUTH_BODY))
             .await
+            .map_err(|_| denial(408, "Request timed out."))?
             .map_err(|_| denial(413, "Remote authentication payload is too large."))?;
         return Ok(Request::from_parts(parts, Body::from(bytes)));
     }

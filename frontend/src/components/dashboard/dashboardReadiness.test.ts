@@ -508,6 +508,28 @@ describe("dashboard integration truthfulness", () => {
     });
   });
 
+  describe("The factory PIN with network access on", () => {
+    const fresh = settings({ service_source: "demo", midi_source: "simulated", timer_output: "simulated" });
+    const build = (lan: boolean, pinIsDefault: boolean | undefined, stateOnly = false) => {
+      const patched: SettingsResponse = { ...fresh, pin_is_default: pinIsDefault, settings: { ...fresh.settings, lan_access: lan } };
+      const views = buildConnectionCardViews({ state: state(), settings: patched, midi: emptyMidi, propresenter: null, lights: null });
+      return buildReadinessChecks({ state: state(), settings: patched, propresenter: null, live: true, views, stateOnly });
+    };
+    const row = (checks: ReturnType<typeof build>) => checks.find((check) => check.id === "factory-pin");
+
+    it("is one optional warning that asks for a new PIN and never blocks Ready", () => {
+      const checks = build(true, true);
+      expect(row(checks)).toMatchObject({ label: "Choose a new dashboard PIN", required: false, severity: "warning", status: "error", passed: false });
+      expect(row(checks)!.detail).toContain("the PIN is still the factory one");
+      expect(readinessErrorCauses(checks)).toEqual([]);
+      expect(readinessPassed(checks)).toBe(readinessPassed(build(true, false)));
+    });
+
+    it("is not listed without network access, with a PIN somebody chose, from an older backend, or for Viewers", () => {
+      for (const checks of [build(false, true), build(true, false), build(true, undefined), build(true, true, true)]) expect(row(checks)).toBeUndefined();
+    });
+  });
+
   describe("Scan Playback again (F-S1)", () => {
     const production = settings({ service_source: "planning_center", midi_source: "playback_api", timer_output: "propresenter" });
     const SERVICE = Date.parse("2026-11-15T17:00:00Z"); // 09:00 in Los Angeles

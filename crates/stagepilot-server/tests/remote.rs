@@ -850,6 +850,59 @@ async fn login_throttle_answers_429_with_retry_after() {
     assert_eq!(blocked.1.get(header::CACHE_CONTROL).unwrap(), "no-store");
 }
 
+/// The connector passes the real caller's address. It counts only on the remote listener, from this computer itself, and once.
+#[tokio::test]
+async fn a_stranger_who_runs_out_of_attempts_does_not_lock_out_anybody_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = edge_harness(dir.path());
+    let email = "operator@example.test";
+    e.h.access.store.bootstrap(email, PASSWORD).unwrap();
+    let from = |address: &str| ("cf-connecting-ip", address.to_string());
+    let login = |password: &str, extra: Vec<(&'static str, String)>| {
+        let body = json!({"email": email, "password": password});
+        let router = e.router.clone();
+        async move {
+            let headers = ingress_headers(&extra);
+            edge(
+                &router,
+                "POST",
+                "/api/v1/remote-auth/login",
+                Some(body),
+                &headers,
+            )
+            .await
+            .0
+        }
+    };
+    for _ in 0..5 {
+        let miss = login("wrong password!", vec![from("203.0.113.9")]).await;
+        assert_eq!(miss, StatusCode::UNAUTHORIZED);
+    }
+    let again = login(PASSWORD, vec![from("203.0.113.9")]).await;
+    assert_eq!(again, StatusCode::TOO_MANY_REQUESTS, "this caller waits");
+    let operator = login(PASSWORD, vec![from("198.51.100.4")]).await;
+    assert_eq!(
+        operator,
+        StatusCode::OK,
+        "the Operator signs in from elsewhere"
+    );
+    // Asked at the main listener the header means nothing: remote sign-in does not exist there, and nothing is counted.
+    let body = json!({"email": email, "password": "wrong password!"});
+    for _ in 0..8 {
+        let local = send(
+            &e.h.local,
+            "POST",
+            "/api/v1/remote-auth/login",
+            Some(body.clone()),
+            &[("cf-connecting-ip", "198.51.100.4")],
+        )
+        .await;
+        assert_eq!(local.0, StatusCode::FORBIDDEN);
+    }
+    let operator = login(PASSWORD, vec![from("198.51.100.4")]).await;
+    assert_eq!(operator, StatusCode::OK);
+}
+
 #[tokio::test]
 async fn ingress_denies_lan_pin_and_unauthenticated_state() {
     let dir = tempfile::tempdir().unwrap();
@@ -1216,11 +1269,11 @@ async fn static_404_405_redirects_and_traversal() {
         assert_eq!(body, json!({"detail": "Method Not Allowed"}));
     }
     // A directory with an index redirects to the slash form.
-    let redirect = send(&h.local, "GET", "/sub", None, &[("host", "dash.local")]).await;
+    let redirect = send(&h.local, "GET", "/sub", None, &[("host", "dash")]).await;
     assert_eq!(redirect.0, StatusCode::TEMPORARY_REDIRECT);
     assert_eq!(
         redirect.1.get(header::LOCATION).unwrap(),
-        "http://dash.local/sub/"
+        "http://dash/sub/"
     );
     assert_eq!(
         send(&h.local, "GET", "/sub/", None, &[]).await.2,

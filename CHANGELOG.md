@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Security
+
+- **StagePilot answers only to its own names.** The dashboard opens by this computer's IP address, its name, its `.local` name and `localhost`; under any other name it refuses. If you gave the computer a name in your own DNS or reach it over a VPN, list that name in `STAGEPILOT_ALLOWED_HOSTS` (see the configuration guide).
+- **Other devices are let in only behind a PIN you chose.** Local network and Internet ask for a new PIN while the factory PIN is in use. A new PIN has at least 6 characters and is not one like 123456 or 000000. Nothing changes for a PIN you already have, and network access that is on stays on; with the factory PIN the status at the top then says **Choose a new dashboard PIN** until you do.
+- **Somebody guessing passwords can no longer lock everybody out of Remote Access.** Wrong passwords are counted for each caller and each account, a right one is not counted, and a sign-in that is sent too slowly is ended.
+- **A new AI app can always be added.** When the list of AI apps is full, the oldest one that nobody ever approved makes room.
+- **Libraries with known security fixes are updated**, and a weekly check now looks for new ones.
+
 ## [2.48.3-rc.2] - 2026-12-25
 
 ### Fixed

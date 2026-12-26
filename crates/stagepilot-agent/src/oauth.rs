@@ -359,8 +359,32 @@ pub struct Client {
     pub redirect_uris: Vec<String>,
 }
 
+/// Forget the oldest app that nobody ever approved, so a full table always has room for the app a person is adding now. An app
+/// that was approved once, and one whose question is waiting for a person right now, are never taken. False when there is none.
+fn drop_oldest_unapproved(tx: &Connection, now: i64) -> rusqlite::Result<bool> {
+    let oldest: Option<i64> = tx
+        .query_row(
+            "SELECT pk FROM oauth_clients WHERE used_at IS NULL
+               AND pk NOT IN (SELECT client_pk FROM oauth_requests WHERE decided=0 AND expires_at>?1)
+               AND pk NOT IN (SELECT client_pk FROM oauth_grants)
+               AND pk NOT IN (SELECT client_pk FROM oauth_codes)
+             ORDER BY created_at, pk LIMIT 1",
+            [now],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(pk) = oldest else {
+        return Ok(false);
+    };
+    // Its answered or lapsed questions go too: a later app can get the same row number.
+    tx.execute("DELETE FROM oauth_requests WHERE client_pk=?1", [pk])?;
+    tx.execute("DELETE FROM oauth_clients WHERE pk=?1", [pk])?;
+    Ok(true)
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum RegisterError {
+    /// Every place is held by an app that was approved or is being approved.
     Full,
     Store,
 }
@@ -506,8 +530,8 @@ impl Store {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         purge_clients(&tx, now)?;
         let count: i64 = tx.query_row("SELECT COUNT(*) FROM oauth_clients", [], |r| r.get(0))?;
-        if count >= MAX_CLIENTS {
-            // A full table never evicts a client that has a grant; the purge above is kept.
+        if count >= MAX_CLIENTS && !drop_oldest_unapproved(&tx, now)? {
+            // The purge above is kept.
             tx.commit()?;
             return Err(RegisterError::Full);
         }
@@ -1254,21 +1278,96 @@ mod tests {
         let db = store();
         let (granted, c) = code(&db, 1000);
         db.oauth_exchange(&exchange(&granted, &c), 1001).unwrap();
-        for _ in 0..(MAX_CLIENTS - 1) {
+        for _ in 0..(MAX_CLIENTS + 5) {
             db.oauth_register("n", &[REDIRECT.to_string()], 1002)
                 .unwrap();
         }
-        assert_eq!(
-            db.oauth_register("n", &[REDIRECT.to_string()], 1003)
-                .unwrap_err(),
-            RegisterError::Full
-        );
+        assert_eq!(db.oauth_summary(1003).unwrap().clients, MAX_CLIENTS);
         // Unused ones older than a day go; the one with a live grant stays.
         let later = 1002 + UNUSED_CLIENT_SECONDS + 1;
         db.oauth_register("fresh", &[REDIRECT.to_string()], later)
             .unwrap();
         assert!(db.oauth_client(&granted.client_id).unwrap().is_some());
         assert_eq!(db.oauth_summary(later).unwrap().clients, 2);
+    }
+
+    fn ask(db: &Store, c: &Client, now: i64) -> String {
+        db.oauth_start(
+            c.pk,
+            REDIRECT,
+            &s256(VERIFIER),
+            None,
+            Scope::Read,
+            None,
+            "https://x.test",
+            now,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_full_table_gives_the_place_of_the_oldest_app_nobody_approved() {
+        let db = store();
+        let known = |c: &Client| db.oauth_client(&c.client_id).unwrap().is_some();
+        // The four oldest: one connected, one approved whose connection ended, one that is being approved, one refused.
+        let (connected, first) = code(&db, 1000);
+        db.oauth_exchange(&exchange(&connected, &first), 1000)
+            .unwrap();
+        let (ended, second) = code(&db, 1001);
+        db.oauth_exchange(&exchange(&ended, &second), 1001).unwrap();
+        let grant: i64 = db
+            .db()
+            .query_row(
+                "SELECT id FROM oauth_grants WHERE client_pk=?1",
+                [ended.pk],
+                |r| r.get(0),
+            )
+            .unwrap();
+        revoke_grant(&db.db(), grant, 1002).unwrap();
+        let waiting = client(&db, 1002);
+        let question = ask(&db, &waiting, 1002);
+        let refused = client(&db, 1003);
+        let no = ask(&db, &refused, 1003);
+        db.oauth_decide(&no, false, None, "user-1", 1003).unwrap();
+        let unused: Vec<Client> = (4..MAX_CLIENTS).map(|n| client(&db, 1000 + n)).collect();
+
+        client(&db, 1100);
+        assert!(!known(&refused), "the oldest one nobody approved");
+        client(&db, 1101);
+        assert!(!known(&unused[0]) && known(&unused[1]), "then the next");
+        for n in 0..(2 * MAX_CLIENTS) {
+            client(&db, 1102 + n);
+        }
+        assert!(known(&connected) && known(&ended) && known(&waiting));
+        assert_eq!(db.oauth_summary(1300).unwrap().clients, MAX_CLIENTS);
+        // The person who was reading the question can still say yes.
+        assert!(db
+            .oauth_decide(&question, true, None, "user-1", 1300)
+            .is_ok());
+        assert!(
+            db.oauth_request(&no, 1300).unwrap().is_none(),
+            "nothing of a forgotten app is left"
+        );
+    }
+
+    #[test]
+    fn a_table_of_approved_apps_stays_as_it_is_and_the_next_app_is_told_to_wait() {
+        let db = store();
+        let approved: Vec<Client> = (0..MAX_CLIENTS)
+            .map(|n| {
+                let (c, _) = code(&db, 1000 + n * (CODE_SECONDS + 1));
+                c
+            })
+            .collect();
+        let now = 1000 + MAX_CLIENTS * (CODE_SECONDS + 1);
+        assert_eq!(
+            db.oauth_register("n", &[REDIRECT.to_string()], now)
+                .unwrap_err(),
+            RegisterError::Full
+        );
+        for c in &approved {
+            assert!(db.oauth_client(&c.client_id).unwrap().is_some());
+        }
     }
 
     #[test]

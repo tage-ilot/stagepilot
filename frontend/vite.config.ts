@@ -25,6 +25,6 @@ export default defineConfig({
     port: 5173,
     strictPort: true,
     ...(extraHosts.length ? { allowedHosts: extraHosts } : {}),
-    ...(apiProxy ? { proxy: { "/api": apiProxy, "/ws": { target: apiProxy, ws: true } } } : {}),
+    ...(apiProxy ? { proxy: { "/api": apiProxy, "/ws": { target: apiProxy, ws: true, changeOrigin: true } } } : {}),
   },
 });

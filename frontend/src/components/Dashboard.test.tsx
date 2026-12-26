@@ -1692,6 +1692,16 @@ describe("Dashboard widget layout", () => {
       expect(row).toHaveAttribute("title", "The lighting data for Ever Be was damaged and set aside; record it again.");
     });
 
+    it("network access with the factory PIN: the pill asks for a new PIN, with no dismiss button, until there is one", () => {
+      const open = (pin_is_default: boolean) => readyBase({ ...productionSettings, pin_is_default, settings: { ...productionSettings.settings, lan_access: true } });
+      const { rerender } = renderDashboard(loadedServiceState, open(true));
+      expect(screen.getByRole("button", { name: /^Choose a new dashboard PIN$/ })).toBe(screen.getByTestId("header-chip"));
+      expect(rowFor("Choose a new dashboard PIN")).toHaveAttribute("title", expect.stringContaining("the PIN is still the factory one"));
+      expect(screen.queryByRole("button", { name: /Got it|Dismiss/ })).not.toBeInTheDocument();
+      rerender(dashboardElement(loadedServiceState, open(false)));
+      expect(screen.getByRole("button", { name: /^Ready$/ })).toBeInTheDocument();
+    });
+
     it("both: the settings error leads and both rows are listed", () => {
       renderDashboard(loadedServiceState, readyBase({ ...damaged(["k1", "Ever Be"]), settings_degraded: true, settings_degraded_reason: "not valid JSON" }));
       expect(screen.getByTestId("header-chip")).toHaveTextContent("Error: Saved settings could not be read");

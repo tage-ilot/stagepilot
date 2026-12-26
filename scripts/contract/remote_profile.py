@@ -200,15 +200,15 @@ REMOTE_SCENARIOS: list[Step] = [
     ingress("ingress revoke all sessions", "POST", f"{AUTH}/revoke-sessions", cookie="op2",
             headers=csrf("op2_csrf")),
     ingress("ingress revoked session is gone", "GET", f"{AUTH}/session", cookie="op2"),
-    # ---- the login throttle: five misses per account, then 429 -------------------------------------
+    # ---- the login throttle: five misses from one caller, then 429 -----------------------------------
     *[
         ingress(f"ingress throttle miss {n}", "POST", f"{AUTH}/login",
                 json={"email": "throttle@example.test", "password": f"wrong password {n}"},
-                headers=INGRESS_HEADERS)
+                headers={**INGRESS_HEADERS, "CF-Connecting-IP": "203.0.113.7"})
         for n in range(1, 6)
     ],
     ingress("ingress throttled", "POST", f"{AUTH}/login",
-            json={"email": "throttle@example.test", "password": "wrong password 6"}, headers=INGRESS_HEADERS),
+            json={"email": "throttle@example.test", "password": "wrong password 6"}, headers={**INGRESS_HEADERS, "CF-Connecting-IP": "203.0.113.7"}),
 ]
 
 # The Remote manager here is scripted (`remote_app.ContractManager`); the control plane is the mock.

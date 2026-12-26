@@ -23,7 +23,9 @@ use axum::routing::{get, patch, post};
 use axum::Router;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
+use stagepilot_agent::throttle::Address;
 use stagepilot_core::auth::{csrf_token, digest, RemoteAuthError, RemoteRole, SESSION_SECONDS};
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::SystemTime;
 use uuid::Uuid;
@@ -276,8 +278,23 @@ fn with_cookie(mut response: Response, cookie: &str) -> Response {
     response
 }
 
+/// Who is signing in, as the tunnel's connector reports it. Read only for a request the remote ingress admitted, and believed
+/// only from this computer itself, where the connector runs. `None` (no address, or more than one) is counted as one caller.
+fn caller_of(request: &Request) -> Option<IpAddr> {
+    let mut sent = request.headers().get_all("cf-connecting-ip").iter();
+    let (Some(address), None) = (sent.next(), sent.next()) else {
+        return None;
+    };
+    let peer = crate::app::peer_of(request).map(|peer| peer.ip());
+    match Address::from_request(peer, address.to_str().ok()) {
+        Address::Forwarded(ip) => Some(ip),
+        Address::Peer(_) | Address::Unknown => None,
+    }
+}
+
 async fn login(request: Request) -> Response {
     let context = context(&request);
+    let caller = caller_of(&request);
     let raw = match body_of(request).await {
         Ok(raw) => raw,
         Err(response) => return response,
@@ -291,7 +308,9 @@ async fn login(request: Request) -> Response {
     let previous = context.token.clone();
     let result = context
         .access
-        .call(move |store| store.login(&body.email, &body.password, previous.as_deref()))
+        .call(move |store| {
+            store.login_from(caller, &body.email, &body.password, previous.as_deref())
+        })
         .await;
     match result {
         Ok(token) => with_cookie(

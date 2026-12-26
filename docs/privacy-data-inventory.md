@@ -252,7 +252,7 @@ or images. The only upload of logs is flow 6, by button.
 | --- | --- | --- |
 | Settings (hosts, ports, song order, light settings, learned order, cached plan) | `settings.json` in StagePilot's folder (`~/Library/Application Support/StagePilot` direct; the app's container in `mas`) | Never holds passwords or tokens |
 | Planning Center tokens, helper keys, control-plane credential | OS keychain (Keychain on macOS, Credential Manager on Windows) | `settings.rs` lines 31-37, `native_credentials.rs` |
-| Remote Access sign-in records | `identity.sqlite3` in the settings folder | Local (the dashboard PIN is stored as a salted PBKDF2 hash, `docs/security.md`) |
+| Remote Access sign-in records | `identity.sqlite3` in the settings folder | Local; while wrong passwords are counted also a hash of the caller's network address, dropped at the first sign-in after five minutes (the dashboard PIN is stored as a salted PBKDF2 hash, `docs/security.md`) |
 | City text, enrolment metadata | `location.json`, enrolment files | Flows 1-2 |
 | Logs | `stagepilot-backend.log` + two older copies, 5 MB each (`lib.rs` line 47) | Local; sent only by flow 6 |
 | VerseVision files, own Bible keys | `versevision/` folder, keys owner-only | Local |

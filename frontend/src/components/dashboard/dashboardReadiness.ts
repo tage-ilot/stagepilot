@@ -85,6 +85,25 @@ export function settingsDegradedCheck(settings: SettingsResponse | null | undefi
   };
 }
 
+/**
+ * Other devices can connect and the dashboard PIN is still the factory one: an optional warning that stays until a new PIN is saved.
+ * It never blocks Ready; the PIN and network access go on working.
+ */
+export const FACTORY_PIN_LABEL = "Choose a new dashboard PIN";
+
+export function factoryPinCheck(settings: SettingsResponse | null | undefined): ReadinessCheck | null {
+  if (!settings?.pin_is_default || !settings.settings.lan_access) return null;
+  return {
+    id: "factory-pin",
+    label: FACTORY_PIN_LABEL,
+    passed: false,
+    required: false,
+    severity: "warning",
+    status: "error",
+    detail: "Other devices on this network can connect, and the PIN is still the factory one. Choose a new PIN in StagePilot configuration, Connection Access.",
+  };
+}
+
 /** A set-aside song is solved once it has lighting data again: a recording, or cues someone entered. */
 const hasLightingAgain = (map: SongLightingCueMap | undefined) =>
   Boolean(map && (map.capture || map.cues?.length || map.osc_cues?.length || map.effects?.length));
@@ -429,6 +448,8 @@ export function buildReadinessChecks({
     run: planRun,
   });
   if (scanReminder) checks.push(scanReminder);
+  const factoryPin = factoryPinCheck(settings);
+  if (factoryPin) checks.push(factoryPin);
   // Listed only when it is a problem. Not required: an offline tunnel must not stop a service from starting.
   if (remoteOffline) checks.push({
     id: "remote-access",

@@ -41,6 +41,7 @@ registration still take effect after the backend restarts.
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `STAGEPILOT_HOST` | `127.0.0.1` | API bind address. Keep loopback-only by default. |
+| `STAGEPILOT_ALLOWED_HOSTS` | unset | Extra names the dashboard may be opened by, separated by commas (`stage.example.org,100.64.0.10`). Only needed for a name in your own DNS, a VPN address or a public address used inside your network; see "Opening the dashboard by name" below. |
 | `STAGEPILOT_PORT` | `8765` | Local server port, from 1 through 65535. |
 | `STAGEPILOT_LOG_LEVEL` | `INFO` | Structured-log threshold. |
 | `STAGEPILOT_SERVICE_SOURCE` | `demo` | `demo` or `planning_center`. |
@@ -379,11 +380,23 @@ StagePilot to all network interfaces after StagePilot restarts. Other
 devices can then open `http://<stagepilot-computer-ip>:<server-port>`.
 
 Browser dashboard PIN protection is enabled by default with the initial PIN
-`1234`. Replace that PIN in **StagePilot** before enabling LAN access.
+`1234`. LAN access can be switched on only after that PIN was replaced in
+**StagePilot**; a new PIN has at least 6 characters and is not a plain run or one
+repeated character. A PIN that was set earlier goes on working.
 The PIN gate appears before the browser loading screen and protects both API
 and WebSocket access. The desktop application bypasses this browser-only gate.
 The saved PIN is stored as a salted password hash, not as readable text.
 Disabling **Require a PIN for web dashboards** removes the gate.
+
+### Opening the dashboard by name
+
+The dashboard opens by this computer's IP address, its name (`http://stage-mac:8765`), its `.local` name
+(`http://stage-mac.local:8765`) and, on this computer, `localhost`. Under any other name it answers `403` with "StagePilot
+does not answer to this name." If you gave the computer a name in your own DNS, reach it over a VPN, or put a reverse proxy
+in front of it, list the exact names in `STAGEPILOT_ALLOWED_HOSTS` (no `http://`, no wildcard, the port does not matter) and restart
+StagePilot. For the desktop app the variable must be in the environment it starts with: `setx
+STAGEPILOT_ALLOWED_HOSTS stage.example.org` on Windows, `launchctl setenv STAGEPILOT_ALLOWED_HOSTS stage.example.org` on
+a Mac (until the next restart of the Mac).
 
 LAN mode does not provide TLS, so PIN protection is an access barrier for a
 trusted private network rather than permission to expose StagePilot to the

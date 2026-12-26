@@ -17,7 +17,7 @@ use axum::Extension;
 use axum::Router;
 use chrono::Utc;
 use serde_json::{json, Value};
-use stagepilot_core::auth::verify_dashboard_pin;
+use stagepilot_core::auth::{pin_is_factory, verify_dashboard_pin};
 use stagepilot_core::config::MidiSource;
 use stagepilot_core::events::ActionName;
 use stagepilot_core::settings::PersistentSettings;
@@ -165,6 +165,11 @@ pub fn build_app(runtime: Rt, options: AppOptions) -> Router {
         .layer(cors())
         .layer(middleware::from_fn(
             crate::agent_routes::reject_misplaced_bearer,
+        ))
+        // Before every handler: the request must be for a name that is really this computer's.
+        .layer(middleware::from_fn_with_state(
+            crate::host_check::HostCheck::from_env(),
+            crate::host_check::guard,
         ))
         .layer(middleware::from_fn(crate::security::security_headers))
         .layer(middleware::from_fn(crate::security::log_server_errors))
@@ -387,10 +392,9 @@ pub(crate) fn settings_response(rt: &Runtime, persisted: bool, restart_required:
         rt.settings_service.effective_snapshot()
     };
     let degraded = rt.settings_service.degraded();
-    // True while the dashboard PIN is the factory default (no PIN has ever been set), so the UI
-    // can prompt for a new one.
-    let pin_is_default =
-        settings.web_dashboard_pin_enabled && settings.web_dashboard_pin_hash.is_none();
+    // True while the dashboard PIN is the factory default, so the UI can prompt for a new one.
+    let pin_is_default = settings.web_dashboard_pin_enabled
+        && pin_is_factory(settings.web_dashboard_pin_hash.as_deref());
     json!({
         "settings": settings,
         // How many saves this copy holds at least; the live state carries the backend's number.
@@ -524,6 +528,13 @@ async fn apply_settings_now(
     let previous = rt.settings_service.effective_runtime_settings();
     let previous_effective = rt.settings_service.effective_snapshot();
     let timer_running = rt.store.snapshot().timer.status == TimerStatus::Running;
+    if let Some(problem) = validation::network_access_problem(
+        &requested,
+        previous_effective.lan_access,
+        previous_effective.web_dashboard_pin_hash.as_deref(),
+    ) {
+        return http_error(409, problem);
+    }
 
     if requested.integration_modes.service_source != previous.integration_modes.service_source {
         if let Some(pin) = rt.settings_service.service_source_pin() {

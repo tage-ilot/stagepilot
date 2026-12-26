@@ -7,8 +7,10 @@ completed a production security review.
 ## Current defaults
 
 - The server binds to `127.0.0.1:8765` unless LAN dashboard access is explicitly enabled.
-- Browser dashboard access requires a PIN by default; replace the initial
-  `1234` PIN before enabling LAN access.
+- Browser dashboard access requires a PIN by default. LAN access cannot be switched
+  on while the PIN is still the factory one (`1234`).
+- The server answers only to names that are this computer's own (see "The name in the
+  address").
 - Demo mode is enabled and needs no external credentials.
 - Local environment and configuration files are ignored by Git.
 - The Tauri window receives only `core:default`; shell execution and broad file
@@ -22,6 +24,36 @@ completed a production security review.
 
 Loopback binding reduces exposure but is not authentication. Another process
 running as the same user may still be able to call a local service.
+
+## The name in the address
+
+Every request to the main listener is checked before any handler, WebSockets included: the name it was sent to (the
+`Host` header) must be one that cannot come from public DNS. Anything else gets a short `403` in plain text. Accepted, with
+any port:
+
+- loopback: `localhost`, names ending in `.localhost` (the desktop window's own host among them), `127.0.0.0/8`, `::1`;
+- private and link-local addresses (`10/8`, `172.16/12`, `192.168/16`, `169.254/16`, `fc00::/7`, `fe80::/10`);
+- names without a dot (`stage-mac`);
+- this computer's own host name, and its first part (on a Mac also the Bonjour name) with `.local`. A changed name is found
+  within half a minute; and
+- the exact names and addresses in `STAGEPILOT_ALLOWED_HOSTS` (`configuration.md`), for a name in your own DNS, a VPN
+  address such as `100.64.0.10`, or a public address used inside your network.
+
+More than one `Host`, or a second name in the request line, is refused. A request with no `Host` at all names nothing and is
+passed on: browsers always send one. The check comes in addition to the PIN, the Origin check and the bearer of an AI
+app, and replaces none of them. The remote listener is separate: it listens on loopback for the tunnel only and has its own rules
+(below).
+
+## The dashboard PIN
+
+- A new PIN has at least 6 characters and is not the factory one, one repeated character or a plain run (`123456`,
+  `987654`).
+- LAN access cannot be switched **on** while the PIN is the factory one, whether or not a PIN is asked for at that moment
+  (`409` with the reason; the settings page asks for a new PIN first).
+- Nothing changes by an update: a shorter or factory PIN that is in use goes on working, and LAN access that is on stays on.
+  While it is on with the factory PIN, the header status and its list say **Choose a new dashboard PIN** until there is one.
+- Five wrong PINs from one address lock that address for 30 seconds, then longer; 30 from anywhere in ten minutes lock
+  everybody for five minutes. The desktop window is never locked.
 
 ## Credential rules
 
@@ -51,6 +83,15 @@ Protection can be disabled explicitly.
 LAN mode still has no TLS, so every device on that network must be treated as
 trusted and the PIN must not be reused for another account or service. Do not
 enable it on public Wi-Fi or expose its port to the internet.
+
+**Remote sign-in** (email and password, only on the remote listener) counts wrong passwords for five minutes: 5 from one caller,
+20 for one account from all callers together, 600 in all. A right password is not counted, and a caller that is out of attempts uses up nobody
+else's. The caller is the address Cloudflare's connector reports, believed only from this computer itself, where the
+connector runs; an IPv6 /64 is one caller, and requests without a single valid address share one place. It is a fairness key, never a
+credential, and is kept only as a hash. The table cannot grow beyond the 600 counted attempts. What remains: the
+limit for one account also holds its owner while it is used up, for at most five minutes. Other accounts, open sessions, the
+local network and the desktop window are not affected. The body of a sign-in must arrive within
+5 seconds, so slow requests give their connection place back.
 
 Web AI apps (claude.ai, ChatGPT) are the one exception, off by default and only through Remote Access: see `agent-api.md`, "Connect Claude on the web or ChatGPT". It opens a short, exact list of paths (OAuth 2.1 with PKCE S256, `/mcp`) to the internet without a login, each with its own body cap and rate limit, and lets a signed-in remote Operator (never a Viewer) cut off an AI and decide a request that waits from the phone. Everything else is as described here.
 

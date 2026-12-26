@@ -1493,21 +1493,24 @@ async fn registration_is_throttled_and_the_table_is_bounded_and_purged() {
     assert_eq!(eleventh.status, 429, "10 per minute");
     assert_eq!(eleventh.json()["error"], "temporarily_unavailable");
     assert_eq!(eleventh.header("retry-after"), "60");
-    // The table: fifty, then a 503; old unused ones are purged first; one with a grant is never evicted.
+    // The table: fifty; then the oldest app nobody approved gives way; one with a grant is never evicted.
     let env = Env::on().await;
     let granted = env.connect("read").await;
     let t = now();
-    for _ in 0..49 {
-        env.db
-            .oauth_register("filler", &[LOOPBACK_APP.to_string()], t)
-            .unwrap();
-    }
-    assert_eq!(env.register(&[LOOPBACK_APP]).await.status, 503, "the 51st");
-    for _ in 0..49 {
-        // (the fillers were just made: not purged yet)
-    }
-    let aged = env.db.oauth_register("old", &[LOOPBACK_APP.to_string()], t);
-    assert!(aged.is_err(), "full");
+    let fillers: Vec<String> = (0..49)
+        .map(|_| {
+            env.db
+                .oauth_register("filler", &[LOOPBACK_APP.to_string()], t)
+                .unwrap()
+                .client_id
+        })
+        .collect();
+    let added = env.register(&[LOOPBACK_APP]).await;
+    assert_eq!(added.status, 201, "the 51st: {}", added.text);
+    let known = |id: &str| env.db.oauth_client(id).unwrap().is_some();
+    assert!(!known(&fillers[0]) && known(&fillers[1]) && known(&fillers[48]));
+    assert!(known(added.json()["client_id"].as_str().unwrap()));
+    assert_eq!(env.db.oauth_summary(t).unwrap().clients, 50);
     // Make room by age: fillers created more than a day ago are never-used and go.
     let env2 = Env::on().await;
     let granted2 = env2.connect("read").await;
