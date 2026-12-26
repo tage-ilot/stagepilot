@@ -15,6 +15,7 @@ pub mod lightkey_discovery;
 pub mod lightkey_effects;
 pub mod lightkey_fit;
 pub mod lightkey_fixtures;
+pub mod lightkey_held;
 pub mod lightkey_helper_assets;
 pub mod lightkey_link;
 pub mod lightkey_looks;

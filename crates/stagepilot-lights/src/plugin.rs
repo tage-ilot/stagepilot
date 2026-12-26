@@ -4,6 +4,7 @@ use crate::lightkey_discovery::{
     apply_change, Applied, Change, Discovery, DiscoveryHost, DiscoveryOptions, HostInputs, Reach,
 };
 use crate::lightkey_fixtures::{clear_address, fixture_of, FixtureCommand};
+use crate::lightkey_held::HeldFile;
 use crate::lightkey_link::{FixtureEvent, LightkeyLink, LinkOptions, MIN_SEND_GAP};
 use crate::lightkey_operator::OperatorTracker;
 use crate::lightkey_replay::{
@@ -40,6 +41,9 @@ const REPLAY_LOAD_FRESH: Duration = Duration::from_secs(3);
 /// Pause before a failed timeline send is tried once more.
 const SEND_RETRY_DELAY: Duration = Duration::from_millis(100);
 const RELEASE_ROUND_GAP: Duration = Duration::from_millis(150);
+/// The names of the held fixtures are written this long after they changed, so a song that takes a hundred fixtures at its start is
+/// one write.
+const HELD_SAVE_DELAY: Duration = Duration::from_millis(50);
 
 /// A fixture the operator took over goes back to the replay after this many seconds without a
 /// further operator change on it. Each new operator change restarts the count.
@@ -76,6 +80,8 @@ pub struct LightsOptions {
     pub lightkey: LinkOptions,
     /// The search for the Lighting computer. Off unless the server turns it on.
     pub discovery: DiscoveryOptions,
+    /// Where the names of the held fixtures are kept for the start after a crash (see `lightkey_held`); `None` keeps nothing.
+    pub held_file: Option<std::path::PathBuf>,
 }
 
 impl LightsOptions {
@@ -87,6 +93,7 @@ impl LightsOptions {
             test_cue_hold: TEST_CUE_HOLD,
             lightkey: LinkOptions::default(),
             discovery: DiscoveryOptions::default(),
+            held_file: None,
         }
     }
 }
@@ -119,6 +126,7 @@ struct State {
     pending_song: Option<Song>,
     timeline: Option<JoinHandle<()>>,
     connection_task: Option<JoinHandle<()>>,
+    held_writer: Option<JoinHandle<()>>,
     stopping: bool,
     status: PluginStatus,
     connection_status: ConnectionStatus,
@@ -131,6 +139,11 @@ struct State {
     /// Fixtures the timeline holds with overrides. Kept across pause, stop and song end; emptied
     /// only by a release. A set of names so per-fixture state can grow from it.
     held_fixtures: BTreeSet<String>,
+    /// Fixtures whose release is being sent right now.
+    releasing: BTreeSet<String>,
+    /// Fixtures StagePilot held that nobody could release: a run that crashed left them, or the output was closed. They are
+    /// released once Lightkey is reachable.
+    left_over: BTreeSet<String>,
     /// Echo matching and the fixtures the operator has taken over.
     operator: OperatorTracker,
     /// Quiet-time watchers, one per yielded fixture.
@@ -215,6 +228,11 @@ struct Inner {
     lightkey: std::sync::OnceLock<LightkeyLink>,
     /// The search for the Lighting computer; it runs only while the link is down.
     discovery: Discovery,
+    held_file: Option<Arc<HeldFile>>,
+    /// What the held file says now; locked while it is written.
+    held_saved: tokio::sync::Mutex<BTreeSet<String>>,
+    /// Wakes the task that writes the held file.
+    held_changed: tokio::sync::Notify,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -297,6 +315,7 @@ impl LightsPlugin {
                 pending_song: None,
                 timeline: None,
                 connection_task: None,
+                held_writer: None,
                 stopping: false,
                 status: PluginStatus::Stopped,
                 connection_status: ConnectionStatus::Disconnected,
@@ -307,6 +326,8 @@ impl LightsPlugin {
                 last_osc_cue: None,
                 last_cue_at: None,
                 held_fixtures: BTreeSet::new(),
+                releasing: BTreeSet::new(),
+                left_over: BTreeSet::new(),
                 operator: OperatorTracker::new(),
                 watchers: HashMap::new(),
                 playback: None,
@@ -322,6 +343,9 @@ impl LightsPlugin {
             next_send: Mutex::new(None),
             lightkey: std::sync::OnceLock::new(),
             discovery: Discovery::new(options.discovery),
+            held_file: options.held_file.map(|path| Arc::new(HeldFile::new(path))),
+            held_saved: tokio::sync::Mutex::new(BTreeSet::new()),
+            held_changed: tokio::sync::Notify::new(),
         });
         let weak = Arc::downgrade(&inner);
         let tap_weak = weak.clone();
@@ -455,6 +479,7 @@ impl LightsPlugin {
             let mut st = lock(&self.inner.state);
             let targets = Self::releasable(&st);
             st.held_fixtures.extend(targets.iter().cloned());
+            st.left_over.clear();
             targets.len()
         };
         if targets == 0 {
@@ -474,6 +499,7 @@ impl LightsPlugin {
     /// ones the operator has taken (their change stays).
     fn releasable(st: &State) -> BTreeSet<String> {
         let mut all = st.held_fixtures.clone();
+        all.extend(st.left_over.iter().cloned());
         for map in st.settings.cue_maps.values() {
             for cue in &map.osc_cues {
                 for message in cue.outgoing() {
@@ -624,6 +650,17 @@ impl Inner {
         sub!(EventType::TimerFailed, on_timer_stopped);
         self.st().subscriptions.extend(subs);
         self.st().status = PluginStatus::Running;
+        if let Some(file) = &self.held_file {
+            // What a run that did not end normally still held.
+            let found = file.load();
+            if !found.is_empty() {
+                tracing::info!(fixtures = found.len(), "lightkey_held_fixtures_found");
+            }
+            self.held_saved.lock().await.extend(found.iter().cloned());
+            self.st().left_over.extend(found);
+            let writer = tokio::spawn(self.clone().keep_held_file());
+            self.st().held_writer = Some(writer);
+        }
         if let Some(link) = self.lightkey.get() {
             link.start().await;
         }
@@ -655,8 +692,21 @@ impl Inner {
             let _ = task.await;
         }
         self.cancel_timeline().await;
-        // Shutdown gives the held fixtures back while the output is still open.
+        // Shutdown gives the held fixtures back while the output is still open, also those a release in progress would leave
+        // half done.
+        {
+            let mut st = self.st();
+            let unfinished = std::mem::take(&mut st.releasing);
+            st.held_fixtures.extend(unfinished);
+        }
+        self.release_left_over().await;
         self.release_all().await;
+        let writer = self.st().held_writer.take();
+        if let Some(writer) = writer {
+            writer.abort();
+            let _ = writer.await;
+        }
+        self.save_held().await;
         self.discovery.stop();
         if let Some(link) = self.lightkey.get() {
             link.stop().await;
@@ -1659,8 +1709,14 @@ impl Inner {
         let verdict = {
             let mut guard = self.st();
             let st = &mut *guard;
-            st.operator
-                .observe(&mut st.held_fixtures, commands, keyframe, now)
+            let held = st.held_fixtures.len();
+            let verdict = st
+                .operator
+                .observe(&mut st.held_fixtures, commands, keyframe, now);
+            if st.held_fixtures.len() != held {
+                self.held_changed.notify_one();
+            }
+            verdict
         };
         for fixture in verdict.newly_yielded.iter().chain(&verdict.restarted) {
             self.ensure_watcher(fixture);
@@ -1825,15 +1881,26 @@ impl Inner {
         let released: Vec<String> = {
             let mut st = self.st();
             let release: Vec<String> = st.held_fixtures.difference(keep).cloned().collect();
+            let can_send = Self::osc_open(&st);
             for name in &release {
                 st.held_fixtures.remove(name);
                 st.operator.forget_sent(name);
+                if can_send {
+                    st.releasing.insert(name.clone());
+                } else {
+                    // Nothing can be sent now, so Lightkey still holds it.
+                    st.left_over.insert(name.clone());
+                }
+            }
+            if release.is_empty() {
+                return;
+            }
+            self.held_changed.notify_one();
+            if !can_send {
+                return;
             }
             release
         };
-        if released.is_empty() {
-            return;
-        }
         for round in 0..2 {
             for name in &released {
                 self.pace().await;
@@ -1844,6 +1911,106 @@ impl Inner {
             if round == 0 {
                 tokio::time::sleep(RELEASE_ROUND_GAP).await;
             }
+        }
+        let mut st = self.st();
+        for name in &released {
+            st.releasing.remove(name);
+        }
+        self.held_changed.notify_one();
+    }
+
+    /// The OSC output fixtures are held through is open.
+    fn osc_open(st: &State) -> bool {
+        st.settings.method == LightingMethod::Osc
+            && st.osc_output.as_ref().is_some_and(|o| !o.closed())
+    }
+
+    /// The double clear for the fixtures nobody could release before, once Lightkey is reachable: the output is open and the
+    /// helper on its computer says that Lightkey runs (OSC itself never answers, so a clear sent too early would be lost). A
+    /// fixture the replay or the operator has by now is left alone. What cannot be sent is tried again later.
+    async fn release_left_over(&self) {
+        // (Asked before the state is locked: the link reads the settings from it.)
+        if self.st().left_over.is_empty() || !self.capture_connected() {
+            return;
+        }
+        let names: Vec<String> = {
+            let mut st = self.st();
+            if !Self::osc_open(&st) {
+                return;
+            }
+            let names = std::mem::take(&mut st.left_over);
+            st.releasing.extend(names.iter().cloned());
+            names.into_iter().collect()
+        };
+        let mut unsent = false;
+        'rounds: for round in 0..2 {
+            for name in &names {
+                self.pace().await;
+                let ours = {
+                    let st = self.st();
+                    !st.held_fixtures.contains(name) && !st.operator.is_yielded(name)
+                };
+                if ours
+                    && self
+                        .send_command_osc(clear_address(name), Vec::new())
+                        .await
+                        .is_err()
+                {
+                    unsent = true;
+                    break 'rounds;
+                }
+            }
+            if round == 0 {
+                tokio::time::sleep(RELEASE_ROUND_GAP).await;
+            }
+        }
+        {
+            let mut st = self.st();
+            for name in &names {
+                st.releasing.remove(name);
+            }
+            if unsent {
+                st.left_over.extend(names);
+            } else {
+                tracing::info!(fixtures = names.len(), "lightkey_held_fixtures_released");
+            }
+        }
+        self.held_changed.notify_one();
+    }
+
+    // ---- the names of the held fixtures, for the start after a crash ------------------------------
+
+    /// Writes the held file a moment after the set changed (never per cue). Runs until the plugin stops.
+    async fn keep_held_file(self: Arc<Self>) {
+        loop {
+            self.held_changed.notified().await;
+            tokio::time::sleep(HELD_SAVE_DELAY).await;
+            self.save_held().await;
+        }
+    }
+
+    async fn save_held(&self) {
+        let Some(file) = self.held_file.clone() else {
+            return;
+        };
+        let mut saved = self.held_saved.lock().await;
+        let names: BTreeSet<String> = {
+            let st = self.st();
+            st.held_fixtures
+                .iter()
+                .chain(&st.releasing)
+                .chain(&st.left_over)
+                .cloned()
+                .collect()
+        };
+        if *saved == names {
+            return;
+        }
+        let write = names.clone();
+        match tokio::task::spawn_blocking(move || file.save(&write)).await {
+            Ok(Ok(())) => *saved = names,
+            Ok(Err(error)) => tracing::warn!(%error, "lightkey_held_fixtures_not_saved"),
+            Err(_) => {}
         }
     }
 
@@ -1931,14 +2098,18 @@ impl Inner {
                 };
             let mut st = self.st();
             if property == "clear" {
-                st.held_fixtures.remove(name);
+                if st.held_fixtures.remove(name) {
+                    self.held_changed.notify_one();
+                }
             } else if st.operator.is_yielded(name) {
                 return false; // the operator has this fixture
             } else {
                 if let Some(value) = baseline {
                     st.operator.seed_observed(&message.address, value);
                 }
-                st.held_fixtures.insert(name.to_string());
+                if st.held_fixtures.insert(name.to_string()) {
+                    self.held_changed.notify_one();
+                }
                 st.operator
                     .note_send(&message.address, &message.args, Instant::now());
             }
@@ -2280,6 +2451,7 @@ impl Inner {
                 () = self.stop.notified() => return,
                 () = tokio::time::sleep(self.monitor_interval) => {}
             }
+            self.release_left_over().await;
             let (enabled, method, configured) = {
                 let st = self.st();
                 (
