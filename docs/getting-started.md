@@ -40,7 +40,7 @@ The title-bar **X** hides the dashboard while StagePilot keeps running. Restore 
 
 ## Browser dashboard
 
-While StagePilot is running, the dashboard is also at [http://127.0.0.1:8765](http://127.0.0.1:8765) (or the port saved in **Backend**). To open it from another computer on a trusted network, set **Connection Access** to **Local network** in **Backend**, then replace the initial PIN (`1234`) under **Access PIN**. Restart StagePilot if it asks, then open `http://<this computer's IP>:8765`. **Internet** turns on Remote access. A PIN is always required from other devices; don't use Local network on public Wi-Fi.
+While StagePilot is running, the dashboard is also at [http://127.0.0.1:8765](http://127.0.0.1:8765) (or the port saved in **Backend**). To open it from another computer on a trusted network, set **Connection Access** to **Local network** in **Backend**. The first time it asks you to replace the initial PIN (`1234`) under **Access PIN** with one of at least 6 characters; then choose **Local network** again. Restart StagePilot if it asks, then open `http://<this computer's IP>:8765`. **Internet** turns on Remote access. A PIN is always required from other devices; don't use Local network on public Wi-Fi.
 
 ## Each week
 
