@@ -9,11 +9,15 @@
 //!   song's `Playback` copy, and then the wanted slide is triggered at once (a song started in the middle works the same).
 //! * Paused, stopped or ended: nothing is triggered, the screen keeps its slide.
 //! * After every trigger the expected slide is remembered. ProPresenter's current slide is read about four times a second;
-//!   when it is not the expected one, more than 0.6 s after the last trigger, a person clicked: the song is held until its
-//!   schedule moves into another section.
-//! * A trigger that fails is not tried again for a second; five in a row pause following until the next song or a manual
-//!   `Try again`. The first failure and then one a minute are logged.
-//! * With the switch off nothing at all is sent to ProPresenter.
+//!   when it is not the expected one, more than 0.6 s after the last trigger was answered, a person clicked: the song is held
+//!   until its schedule moves into another section. It is also read right before a slide is changed, so a click of a moment ago
+//!   is not overruled by the next cue.
+//! * A trigger that fails is not tried again for a second; five in a row pause following until the next song, a new start of
+//!   the same song or a manual `Try again`. The first failure and then one a minute are logged.
+//! * A 403 (MultiTracks has not authorised the song yet) is asked again in a LATER step, never by waiting inside one: every try
+//!   goes through the same checks as the first (the switch, the song and its start, the cue, a person's click).
+//! * With the switch off nothing at all is sent to ProPresenter, also when it is turned off while a step waits for an answer
+//!   ([`Follower::step_while`]).
 //! * The position is never waited for: it is the anchor Playback last gave (a heartbeat, or the earlier transport and seek
 //!   event, see `stagepilot_playback::anchor`) moved on by the time since, so a slide is triggered at its cue within one 100 ms
 //!   step. A song that STARTS from the top (`PlaybackNow::starts` moved) shows its playlist item again, at once.
@@ -22,9 +26,7 @@
 
 use super::binding::playlist_items;
 use super::prepare::Prepared;
-use crate::link::api::{
-    retry_while_unauthorised, ActivePresentation, ApiError, ProPresenterApi, SlidePosition,
-};
+use crate::link::api::{ActivePresentation, ApiError, ProPresenterApi, SlidePosition};
 use serde::Serialize;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -61,7 +63,8 @@ pub struct Timing {
     pub poll_s: f64,
     /// ... and this often while a trigger waits to be seen (so `seen_ms` is not quantised to `poll_s`).
     pub fast_poll_s: f64,
-    /// A slide that differs from the expected one counts as a click only this long after StagePilot's own trigger.
+    /// A slide that differs from the expected one counts as a click only this long after ProPresenter answered StagePilot's own
+    /// trigger.
     pub grace_s: f64,
     /// The playlist item is triggered again at most this often (the wrong presentation is on screen).
     pub refire_s: f64,
@@ -313,6 +316,16 @@ struct Hold {
     section: usize,
 }
 
+/// A trigger that got 403 and is asked again later.
+#[derive(Debug, Clone, Copy)]
+struct Authorising {
+    /// The slide, or `None` for the song's playlist item.
+    slide: Option<usize>,
+    /// The tries so far.
+    tries: u32,
+    again_at: f64,
+}
+
 struct Run {
     key: String,
     /// (playlist id, presentation uuid) the run was started for.
@@ -322,7 +335,11 @@ struct Run {
     last_item_at: Option<f64>,
     /// The slide StagePilot believes is on screen; `None` when that is not known (nothing shown yet, or a click was seen).
     last_fired: Option<usize>,
+    /// When ProPresenter answered the last trigger it took.
     last_fire_at: f64,
+    /// A slide trigger that got no answer: ProPresenter may have shown the slide all the same.
+    unanswered: Option<usize>,
+    authorising: Option<Authorising>,
     last_poll_at: f64,
     hold: Option<Hold>,
     failures: u32,
@@ -352,6 +369,8 @@ impl Run {
             last_item_at: None,
             last_fired: None,
             last_fire_at: f64::NEG_INFINITY,
+            unanswered: None,
+            authorising: None,
             last_poll_at: f64::NEG_INFINITY,
             hold: None,
             failures: 0,
@@ -370,6 +389,35 @@ impl Run {
     fn succeeded(&mut self) {
         self.failures = 0;
         self.last_error = None;
+    }
+
+    /// Forgets the failures and the pause they made; the next trigger may leave at once.
+    fn forget_failures(&mut self) {
+        self.succeeded();
+        self.paused = false;
+        self.retry_at = f64::NEG_INFINITY;
+        self.authorising = None;
+    }
+
+    /// Whether this trigger (`None`: the item) got 403 and its next try is not due yet.
+    fn waits_for_authorisation(&self, slide: Option<usize>, now: f64) -> bool {
+        self.authorising
+            .is_some_and(|a| a.slide == slide && now < a.again_at)
+    }
+
+    /// The trigger got 403 at `now`. `true` when it is to be asked again later, `false` when that was the last try.
+    fn ask_again(&mut self, slide: Option<usize>, now: f64, timing: &Timing) -> bool {
+        let tries = 1 + self
+            .authorising
+            .filter(|a| a.slide == slide)
+            .map_or(0, |a| a.tries);
+        let again = tries < timing.authorise_tries.max(1);
+        self.authorising = again.then(|| Authorising {
+            slide,
+            tries,
+            again_at: now + timing.authorise_wait_s.clamp(0.0, 10.0),
+        });
+        again
     }
 
     fn failed(&mut self, now: f64, timing: &Timing, why: &str) {
@@ -396,6 +444,9 @@ enum FireError {
     Wrong,
     /// The item trigger still answered 403 after every try: the song's title.
     NotShown(String),
+    /// Nothing was shown and nothing failed: the trigger is asked again in a later step, or the switch, the song or its start
+    /// changed while ProPresenter was being asked.
+    NotNow,
 }
 
 impl FireError {
@@ -405,6 +456,7 @@ impl FireError {
             Self::NotInPlaylist => "The song is not in the ProPresenter playlist any more.".into(),
             Self::Wrong => "ProPresenter did not show the song's presentation.".into(),
             Self::NotShown(title) => not_shown_words(title),
+            Self::NotNow => String::new(),
         }
     }
 }
@@ -424,6 +476,7 @@ async fn fire_item(
     prepared: &Prepared,
     clock: &Clock,
     timing: &Timing,
+    still: Still<'_>,
 ) -> Result<(f64, f64), FireError> {
     let binding = &prepared.binding;
     let playlist = api.playlist(&binding.playlist_id).await?;
@@ -431,20 +484,12 @@ async fn fire_item(
         .into_iter()
         .find(|i| i.presentation_uuid == binding.presentation_uuid)
         .ok_or(FireError::NotInPlaylist)?;
-    let sent = clock();
-    let triggered = retry_while_unauthorised(
-        timing.authorise_tries,
-        std::time::Duration::from_secs_f64(timing.authorise_wait_s.clamp(0.0, 10.0)),
-        |_| {},
-        || api.trigger_playlist_item(&binding.playlist_id, item.index),
-    )
-    .await;
-    match triggered {
-        Ok(()) => {}
-        // Still 403 after every try: the song is named, so the status can say which one and what to do.
-        Err(ApiError::Status(403)) => return Err(FireError::NotShown(prepared.title.clone())),
-        Err(other) => return Err(other.into()),
+    if !still() {
+        return Err(FireError::NotNow);
     }
+    let sent = clock();
+    api.trigger_playlist_item(&binding.playlist_id, item.index)
+        .await?;
     let answer = clock() - sent;
     let began = std::time::Instant::now();
     // What was on screen at each poll, when it changed: the trail that explains a flip.
@@ -526,6 +571,10 @@ fn log_wrong_presentation(
         "presenter_follow_presentation_not_the_one_asked"
     );
 }
+
+/// Whether what a step was started for still holds: the switch is on and it is the same start of the same song. Asked right before
+/// anything is shown, because the answers before it may have taken seconds.
+pub type Still<'a> = &'a (dyn Fn() -> bool + Send + Sync);
 
 /// Seconds on a steady clock; measures how long ProPresenter takes (the engine's own `now` is the caller's).
 pub type Clock = Arc<dyn Fn() -> f64 + Send + Sync>;
@@ -796,13 +845,29 @@ impl Follower {
 
     /// One look. Never fails: what went wrong is counted and shown in the status.
     pub async fn step(&mut self, api: &dyn ProPresenterApi, input: &Input<'_>) {
-        let status = self.drive(api, input).await;
+        self.step_while(api, input, &|| true).await;
+    }
+
+    /// [`Self::step`] for a caller whose switch and song can change while ProPresenter is being asked: nothing is shown once
+    /// `still` says no.
+    pub async fn step_while(
+        &mut self,
+        api: &dyn ProPresenterApi,
+        input: &Input<'_>,
+        still: Still<'_>,
+    ) {
+        let status = self.drive(api, input, still).await;
         self.publish_recent();
         self.publish_not_shown();
         self.handle.set(status);
     }
 
-    async fn drive(&mut self, api: &dyn ProPresenterApi, input: &Input<'_>) -> FollowStatus {
+    async fn drive(
+        &mut self,
+        api: &dyn ProPresenterApi,
+        input: &Input<'_>,
+        still: Still<'_>,
+    ) -> FollowStatus {
         let now = input.now;
         let tick_clock = (self.rec.clock)();
         let timing = self.timing;
@@ -854,22 +919,20 @@ impl Follower {
             return FollowStatus::bare(FollowState::Idle, "Nothing to follow");
         };
         if retry {
-            run.failures = 0;
-            run.paused = false;
-            run.last_error = None;
-            run.retry_at = f64::NEG_INFINITY;
+            run.forget_failures();
         }
-        // The song started from the top again (a start Playback announced, not a resume): its item is shown again, at once.
-        if playback.starts != run.seen_starts {
+        // The song started from the top again (a start Playback announced, not a resume): its item is shown again, at once, also
+        // when failures had paused following. A start seen while nothing plays (another song played in between, this one is only
+        // loaded) counts when the song plays.
+        if playback.playing && playback.starts != run.seen_starts {
             run.seen_starts = playback.starts;
-            if playback.playing {
-                run.started = false;
-                run.last_fired = None;
-                run.last_item_at = None;
-                run.retry_at = f64::NEG_INFINITY;
-                run.hold = None;
-                run.signal_at = None;
-            }
+            run.started = false;
+            run.last_fired = None;
+            run.unanswered = None;
+            run.last_item_at = None;
+            run.hold = None;
+            run.signal_at = None;
+            run.forget_failures();
         }
         if playback.playing && !run.started && run.signal_at.is_none() {
             run.signal_at = Some(now - playback.age_s.max(0.0));
@@ -885,6 +948,8 @@ impl Follower {
         };
 
         self.rec.expire(now);
+        // The presentation this step saw on screen, when it asked.
+        let mut on_screen = None;
         if !run.paused {
             // A person's click: read where ProPresenter is, about four times a second (more often while a trigger waits to be
             // seen, so the time it took is not rounded to the poll).
@@ -893,7 +958,16 @@ impl Follower {
             } else {
                 timing.poll_s
             };
-            if run.started && run.hold.is_none() && now - run.last_poll_at >= every - 1e-9 {
+            // ... and right before a slide is changed: a click since the last look is the person's choice, the cue does not take
+            // the screen back.
+            let about_to_change = playback.playing
+                && now >= run.retry_at
+                && run.last_fired.is_some_and(|slide| slide != wanted)
+                && !run.waits_for_authorisation(Some(wanted), now);
+            if run.started
+                && run.hold.is_none()
+                && (about_to_change || now - run.last_poll_at >= every - 1e-9)
+            {
                 run.last_poll_at = now;
                 match api.slide_position().await {
                     Ok(position) => {
@@ -921,16 +995,22 @@ impl Follower {
                         }
                         run.seen_presentation =
                             position.as_ref().map(|p| p.presentation_uuid.clone());
+                        on_screen.clone_from(&run.seen_presentation);
+                        let slide = position
+                            .as_ref()
+                            .filter(|p| p.presentation_uuid == prepared.binding.presentation_uuid)
+                            .map(|p| p.index);
+                        // A trigger whose answer never came was taken after all: the slide is ours, not a person's.
+                        if slide.is_some() && slide == run.unanswered {
+                            run.last_fired = run.unanswered.take();
+                        }
                         if let (Some(expected), true) =
                             (run.last_fired, now - run.last_fire_at >= timing.grace_s)
                         {
-                            let same = position.as_ref().is_some_and(|p| {
-                                p.presentation_uuid == prepared.binding.presentation_uuid
-                                    && p.index == expected
-                            });
-                            if !same {
+                            if slide != Some(expected) {
                                 run.hold = Some(Hold { section });
                                 run.last_fired = None;
+                                run.unanswered = None;
                             }
                         }
                     }
@@ -964,8 +1044,10 @@ impl Follower {
                     &song.title,
                     prepared,
                     &want,
+                    on_screen,
                     (now, tick_clock),
                     &timing,
+                    still,
                 )
                 .await;
             }
@@ -974,6 +1056,7 @@ impl Follower {
     }
 
     /// Shows the song's item and records the trigger.
+    #[allow(clippy::too_many_arguments)]
     async fn show_item(
         api: &dyn ProPresenterApi,
         run: &mut Run,
@@ -982,6 +1065,7 @@ impl Follower {
         prepared: &Prepared,
         (now, tick_clock): (f64, f64),
         timing: &Timing,
+        still: Still<'_>,
     ) -> Result<(), FireError> {
         let presentation = prepared.binding.presentation_uuid.as_str();
         let file = prepared.binding.file.as_str();
@@ -999,7 +1083,23 @@ impl Follower {
             }
         }
         let began = (rec.clock)();
-        let result = fire_item(api, prepared, &rec.clock, timing).await;
+        let mut result = fire_item(api, prepared, &rec.clock, timing, still).await;
+        if matches!(result, Err(FireError::Api(ApiError::Status(403)))) {
+            let answered = now + ((rec.clock)() - tick_clock);
+            result = Err(if run.ask_again(None, answered, timing) {
+                FireError::NotNow
+            } else {
+                // Still 403 after every try: the song is named, so the status can say which one and what to do.
+                FireError::NotShown(prepared.title.clone())
+            });
+        } else {
+            run.authorising = None;
+        }
+        if matches!(result, Err(FireError::NotNow)) {
+            // The next step may ask at once (or when the 403's wait is over).
+            run.last_item_at = None;
+            return Err(FireError::NotNow);
+        }
         run.item_unsure = matches!(result, Err(FireError::Wrong));
         run.not_shown = match &result {
             Err(FireError::NotShown(title)) => Some(title.clone()),
@@ -1055,37 +1155,47 @@ impl Follower {
         title: &str,
         prepared: &Prepared,
         want: &Want,
+        on_screen: Option<String>,
         times: (f64, f64),
         timing: &Timing,
+        still: Still<'_>,
     ) {
         let (now, tick_clock) = times;
-        let mut checked = false;
+        let clock = rec.clock.clone();
+        // The engine's time now that ProPresenter has answered: a slow answer must not use up the grace time.
+        let answered = || now + (clock() - tick_clock);
+        if run.waits_for_authorisation(None, now) {
+            return;
+        }
+        let mut on_screen = on_screen;
         if !run.started {
             if run.last_item_at.is_some_and(|t| now - t < timing.refire_s) {
                 return;
             }
             run.last_item_at = Some(now);
-            match Self::show_item(api, run, rec, title, prepared, times, timing).await {
+            match Self::show_item(api, run, rec, title, prepared, times, timing, still).await {
                 Ok(()) => {
                     run.started = true;
                     run.last_fired = Some(0);
-                    run.last_fire_at = now;
+                    run.last_fire_at = answered();
                     run.succeeded();
-                    checked = true;
+                    on_screen = Some(prepared.binding.presentation_uuid.clone());
                 }
+                Err(FireError::NotNow) => return,
                 Err(error) => {
-                    run.failed(now, timing, &error.words());
+                    run.failed(answered(), timing, &error.words());
                     return;
                 }
             }
         }
-        if run.last_fired == Some(want.slide) {
+        if run.last_fired == Some(want.slide) || run.waits_for_authorisation(Some(want.slide), now)
+        {
             return;
         }
-        // The song's presentation must be the one on screen before a slide is triggered (it was just checked when the
-        // item was shown a moment ago).
-        let active = if checked {
-            Ok(Some(prepared.binding.presentation_uuid.clone()))
+        // The song's presentation must be the one on screen before a slide is triggered (this step may have seen it a moment
+        // ago).
+        let active = if on_screen.is_some() {
+            Ok(on_screen)
         } else {
             api.active_presentation().await
         };
@@ -1099,13 +1209,14 @@ impl Follower {
                     return;
                 }
                 run.last_item_at = Some(now);
-                match Self::show_item(api, run, rec, title, prepared, times, timing).await {
+                match Self::show_item(api, run, rec, title, prepared, times, timing, still).await {
                     Ok(()) => {
                         run.last_fired = Some(0);
-                        run.last_fire_at = now;
+                        run.last_fire_at = answered();
                     }
+                    Err(FireError::NotNow) => return,
                     Err(error) => {
-                        run.failed(now, timing, &error.words());
+                        run.failed(answered(), timing, &error.words());
                         return;
                     }
                 }
@@ -1115,19 +1226,23 @@ impl Follower {
                 }
             }
             Err(error) => {
-                run.failed(now, timing, &error.words());
+                run.failed(answered(), timing, &error.words());
                 return;
             }
         }
+        if !still() {
+            return;
+        }
         let before = (rec.clock)();
-        let result = retry_while_unauthorised(
-            timing.authorise_tries,
-            std::time::Duration::from_secs_f64(timing.authorise_wait_s.clamp(0.0, 10.0)),
-            |_| {},
-            || api.trigger_slide(want.slide),
-        )
-        .await;
+        let result = api.trigger_slide(want.slide).await;
         let answer_s = (rec.clock)() - before;
+        if matches!(result, Err(ApiError::Status(403)))
+            && run.ask_again(Some(want.slide), answered(), timing)
+        {
+            return;
+        }
+        run.authorising = None;
+        run.unanswered = matches!(result, Err(ApiError::NoAnswer(_))).then_some(want.slide);
         let late_s = want.cue_s.map(|cue| want.at - cue + (before - tick_clock));
         let why = match late_s {
             Some(late) if late <= CATCH_UP_S => TriggerWhy::Cue,
@@ -1152,10 +1267,10 @@ impl Follower {
         match result {
             Ok(()) => {
                 run.last_fired = Some(want.slide);
-                run.last_fire_at = now;
+                run.last_fire_at = answered();
                 run.succeeded();
             }
-            Err(error) => run.failed(now, timing, &error.words()),
+            Err(error) => run.failed(answered(), timing, &error.words()),
         }
     }
 

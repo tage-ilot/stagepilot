@@ -264,9 +264,8 @@ impl FollowService {
 
     /// One step of the follower.
     async fn tick(&self, rt: &Runtime) {
-        let config = self.config(rt);
-        let follow = config.settings.presenter_follow.clone();
         let mut follower = self.follower.lock().await;
+        let follow = self.config(rt).settings.presenter_follow.clone();
         if !follow.enabled {
             follower.switch_off();
             return;
@@ -282,7 +281,15 @@ impl FollowService {
             playback: playing.as_ref().map(|(_, now)| *now),
             song,
         };
-        follower.step(api.as_ref(), &input).await;
+        // ProPresenter may take seconds to answer: the switch, the song and its start are looked at again right before anything
+        // is shown.
+        let start = |now: Option<(i64, PlaybackNow)>| now.map(|(id, now)| (id, now.starts));
+        let began_for = start(playing);
+        let still = || {
+            self.config(rt).settings.presenter_follow.enabled
+                && start(self.playback_now(rt)) == began_for
+        };
+        follower.step_while(api.as_ref(), &input, &still).await;
     }
 
     /// One step of the follower, called by a test.

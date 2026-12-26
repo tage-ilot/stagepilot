@@ -549,21 +549,18 @@ async fn another_song_opened_in_propresenter_is_a_click_too() {
 async fn a_wrong_presentation_is_shown_again_at_most_once_every_two_seconds() {
     let rig = rig();
     let all = songs(&rig, true).await;
-    // The click reading is off here so the test sees only the check before a slide is triggered.
-    let timing = Timing {
-        poll_s: 1.0e9,
-        ..Timing::default()
-    };
-    let mut follower = Follower::new(timing);
-    let mut clock = Clock::start(61.0);
-    advance(&mut follower, &rig.api, &all[0], &mut clock, 0.2, true, 0).await;
-    assert_eq!(log(&rig.api), strings(&["item:0", "slide:15"]));
-    // Someone opens another song, and ProPresenter ignores the item triggers from now on.
+    let mut follower = Follower::new(Timing::default());
+    let mut clock = Clock::start(24.0);
+    advance(&mut follower, &rig.api, &all[0], &mut clock, 1.0, true, 0).await;
+    // Someone opens another song: held until the next section (its first cue is at 27.48 s) ...
     assert!(rig.api.open_presentation("Second Song"));
+    advance(&mut follower, &rig.api, &all[0], &mut clock, 2.0, true, 0).await;
+    assert_eq!(follower.handle().status().state, FollowState::Held);
+    // ... where the song's item is shown again, but ProPresenter ignores the item triggers from now on.
     rig.api.ignore_item_triggers(true);
     rig.api.clear_calls();
-    // The wanted slide changes at 62.25 s, 63.2 s, 64.57 s and 68.62 s. For six seconds the item is shown again no more than
-    // once per two seconds (at 2.1 s, 4.1 s and 6.1 s of this run), and no slide is triggered into the wrong song.
+    // For six seconds (5.6 s of them in the new section) the item is asked for no more than once per two seconds, and no slide
+    // is triggered into the wrong song.
     advance(&mut follower, &rig.api, &all[0], &mut clock, 6.0, true, 0).await;
     let items = rig.api.item_triggers();
     assert!((2..=3).contains(&items), "{:?}", log(&rig.api));
@@ -2003,4 +2000,293 @@ fn a_change_of_presentation_that_stagepilot_did_not_make_is_logged_once_with_bot
     assert_eq!(field(line, "slide"), "0");
     let since: u64 = field(line, "since_our_trigger_ms").parse().unwrap();
     assert!((1..10_000).contains(&since), "{since}");
+}
+
+// ---- nothing disturbs a live service ---------------------------------------------------------------------------------------
+
+/// Plays from `position` in 100 ms steps with this start count; gives back the time and position reached.
+async fn play(
+    follower: &mut Follower,
+    api: &FakeApi,
+    song: &SongView,
+    (mut now, mut position): (f64, f64),
+    secs: f64,
+    starts: u64,
+) -> (f64, f64) {
+    for _ in 0..(secs * 10.0).round() as usize {
+        now += 0.1;
+        position += 0.1;
+        look(follower, api, song, now, at(position, true, starts)).await;
+    }
+    (now, position)
+}
+
+/// Following `song` is paused because ProPresenter did not answer for a while; it is back now.
+async fn paused_by_failures(follower: &mut Follower, rig: &Rig, song: &SongView) -> f64 {
+    let (now, position) = play(follower, &rig.api, song, (0.0, 0.0), 4.0, 1).await;
+    rig.api.set_down(true);
+    let (now, _) = play(follower, &rig.api, song, (now, position), 14.0, 1).await;
+    assert_eq!(follower.handle().status().state, FollowState::Paused);
+    rig.api.set_down(false);
+    rig.api.clear_calls();
+    now
+}
+
+#[tokio::test]
+async fn a_new_start_of_the_same_song_ends_a_failure_pause() {
+    let rig = rig();
+    let all = songs(&rig, true).await;
+    let mut follower = Follower::new(Timing::default());
+    let now = paused_by_failures(&mut follower, &rig, &all[0]).await;
+    // Stopped, then started again from the top.
+    look(
+        &mut follower,
+        &rig.api,
+        &all[0],
+        now + 1.0,
+        at(0.0, false, 1),
+    )
+    .await;
+    assert_eq!(follower.handle().status().state, FollowState::Paused);
+    play(&mut follower, &rig.api, &all[0], (now + 1.0, 0.0), 9.0, 2).await;
+    assert_eq!(log(&rig.api), strings(&["item:0", "slide:1", "slide:2"]));
+    assert_eq!(follower.handle().status().state, FollowState::Following);
+    // The count is new as well: four failures do not pause.
+    rig.api.fail_triggers(Some(ApiError::Status(500)));
+    play(&mut follower, &rig.api, &all[0], (now + 10.0, 9.0), 6.0, 2).await;
+    assert_eq!(follower.handle().status().state, FollowState::Following);
+}
+
+#[tokio::test]
+async fn a_failure_pause_also_ends_after_a_song_outside_the_plan_played_in_between() {
+    let rig = rig();
+    let all = songs(&rig, true).await;
+    let mut follower = Follower::new(Timing::default());
+    let now = paused_by_failures(&mut follower, &rig, &all[0]).await;
+    // A song that is not in the plan is started and plays.
+    let outside = Input {
+        now: now + 1.0,
+        enabled: true,
+        offset_ms: 0,
+        playback: Some(at(3.0, true, 2)),
+        song: None,
+    };
+    follower.step(&*rig.api, &outside).await;
+    assert_eq!(follower.handle().status().state, FollowState::Idle);
+    // Back to the plan song: loaded first, and then played (its own start may already be counted while it is loaded).
+    look(
+        &mut follower,
+        &rig.api,
+        &all[0],
+        now + 2.0,
+        at(0.0, false, 3),
+    )
+    .await;
+    assert!(log(&rig.api).is_empty());
+    play(&mut follower, &rig.api, &all[0], (now + 2.0, 0.0), 4.0, 3).await;
+    assert_eq!(log(&rig.api), strings(&["item:0", "slide:1"]));
+    assert_eq!(follower.handle().status().state, FollowState::Following);
+}
+
+#[tokio::test]
+async fn pausing_and_resuming_is_no_new_start_so_a_failure_pause_stays() {
+    let rig = rig();
+    let all = songs(&rig, true).await;
+    let mut follower = Follower::new(Timing::default());
+    let now = paused_by_failures(&mut follower, &rig, &all[0]).await;
+    look(
+        &mut follower,
+        &rig.api,
+        &all[0],
+        now + 1.0,
+        at(18.0, false, 1),
+    )
+    .await;
+    play(&mut follower, &rig.api, &all[0], (now + 1.0, 18.0), 3.0, 1).await;
+    assert!(log(&rig.api).is_empty());
+    assert_eq!(follower.handle().status().state, FollowState::Paused);
+}
+
+#[tokio::test]
+async fn a_cue_right_after_a_click_does_not_take_the_screen_back() {
+    // The verse's cues are at 11.12, 15.13 and 19.33 s. The poll looked a moment ago, then the person acts, then the cue comes:
+    // no poll in between has seen the click.
+    for other_song in [true, false] {
+        let rig = rig();
+        let all = songs(&rig, true).await;
+        let mut follower = Follower::new(Timing::default());
+        look(&mut follower, &rig.api, &all[0], 10.0, at(13.0, true, 1)).await;
+        look(&mut follower, &rig.api, &all[0], 15.8, at(14.8, true, 1)).await;
+        assert_eq!(log(&rig.api), strings(&["item:0", "slide:3"]));
+        if other_song {
+            assert!(rig.api.open_presentation("Second Song"));
+        } else {
+            rig.api.click_slide(9);
+        }
+        let shown = rig.api.on_screen();
+        look(&mut follower, &rig.api, &all[0], 15.95, at(15.15, true, 1)).await;
+        assert_eq!(log(&rig.api).len(), 2, "{:?}", log(&rig.api));
+        assert_eq!(rig.api.on_screen(), shown);
+        let status = follower.handle().status();
+        assert_eq!(status.state, FollowState::Held);
+        assert_eq!(status.hold_reason.as_deref(), Some(HOLD_REASON));
+        // As after any other click: the next section takes over again.
+        play(&mut follower, &rig.api, &all[0], (15.95, 15.15), 13.0, 1).await;
+        assert_eq!(follower.handle().status().state, FollowState::Following);
+        assert_eq!(rig.api.active_file().as_deref(), Some("Oh My Soul"));
+        assert_eq!(rig.api.raw_on_screen(), Some(7));
+    }
+}
+
+#[tokio::test]
+async fn a_new_song_is_shown_over_whatever_the_song_before_left_on_screen() {
+    let rig = rig();
+    let all = songs(&rig, true).await;
+    let mut follower = Follower::new(Timing::default());
+    let (now, _) = play(&mut follower, &rig.api, &all[0], (0.0, 0.0), 9.0, 1).await;
+    // The first song's last slide is still up when the second starts in the middle: item, then the slide wanted.
+    rig.api.clear_calls();
+    look(
+        &mut follower,
+        &rig.api,
+        &all[1],
+        now + 5.0,
+        at(9.0, true, 2),
+    )
+    .await;
+    assert_eq!(log(&rig.api), strings(&["item:1", "slide:2"]));
+    assert_eq!(follower.handle().status().state, FollowState::Following);
+}
+
+#[tokio::test]
+async fn a_slow_answer_is_not_mistaken_for_a_click() {
+    let rig = rig();
+    let all = songs(&rig, true).await;
+    let mut follower = Follower::new(Timing::default());
+    let began = std::time::Instant::now();
+    let now = || began.elapsed().as_secs_f64();
+    look(&mut follower, &rig.api, &all[0], now(), at(9.0, true, 1)).await;
+    assert_eq!(log(&rig.api), strings(&["item:0", "slide:2"]));
+    // The answer to the next cue takes 0.7 s (longer than the grace time), and the slide comes up 0.2 s after the answer.
+    tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+    look(&mut follower, &rig.api, &all[0], now(), at(9.5, true, 1)).await;
+    rig.api.set_delay(std::time::Duration::from_millis(700));
+    rig.api
+        .switch_slides_after(std::time::Duration::from_millis(200));
+    look(&mut follower, &rig.api, &all[0], now(), at(11.2, true, 1)).await;
+    rig.api.set_delay(std::time::Duration::ZERO);
+    assert_eq!(log(&rig.api).last().map(String::as_str), Some("slide:3"));
+    look(&mut follower, &rig.api, &all[0], now(), at(12.6, true, 1)).await;
+    assert_eq!(follower.handle().status().state, FollowState::Following);
+    // Once the slide is up and the grace time is over, a click still counts.
+    tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+    look(&mut follower, &rig.api, &all[0], now(), at(13.3, true, 1)).await;
+    assert_eq!(follower.handle().status().state, FollowState::Following);
+    rig.api.click_slide(9);
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    look(&mut follower, &rig.api, &all[0], now(), at(13.6, true, 1)).await;
+    assert_eq!(follower.handle().status().state, FollowState::Held);
+}
+
+#[tokio::test]
+async fn a_slide_that_came_up_without_an_answer_is_not_mistaken_for_a_click() {
+    let rig = rig();
+    let all = songs(&rig, true).await;
+    let mut follower = Follower::new(Timing::default());
+    let at_nine = play(&mut follower, &rig.api, &all[0], (0.0, 0.0), 9.0, 1).await;
+    rig.api.lose_slide_answers(true);
+    let (now, position) = play(&mut follower, &rig.api, &all[0], at_nine, 2.3, 1).await;
+    rig.api.lose_slide_answers(false);
+    assert_eq!(rig.api.slides_triggered(), [1, 2, 3]);
+    play(&mut follower, &rig.api, &all[0], (now, position), 2.0, 1).await;
+    assert_eq!(follower.handle().status().state, FollowState::Following);
+    assert_eq!(rig.api.slides_triggered(), [1, 2, 3], "it is up already");
+}
+
+#[tokio::test]
+async fn a_403_is_asked_again_in_a_later_step_and_only_for_the_same_start_and_cue() {
+    let rig = rig();
+    let all = songs(&rig, true).await;
+    let mut follower = Follower::new(Timing::default()); // 3 s between the tries
+    rig.api.forbid_triggers(1);
+    // One try per step, the step does not wait the 3 s.
+    let began = std::time::Instant::now();
+    let (now, position) = play(&mut follower, &rig.api, &all[0], (0.0, 0.0), 2.5, 1).await;
+    assert!(began.elapsed() < std::time::Duration::from_secs(2));
+    assert_eq!(log(&rig.api), strings(&["item:0"]));
+    assert_eq!(follower.handle().status().state, FollowState::Following);
+    let (now, position) = play(&mut follower, &rig.api, &all[0], (now, position), 1.0, 1).await;
+    assert_eq!(log(&rig.api), strings(&["item:0", "item:0"]));
+
+    // A slide's 403: the next cue (8.17 s) comes before the second try (3.53 s + 3 s is before it, so seek), only it is asked.
+    rig.api.clear_calls();
+    rig.api.forbid_triggers(1);
+    look(
+        &mut follower,
+        &rig.api,
+        &all[0],
+        now + 0.1,
+        at(4.0, true, 1),
+    )
+    .await;
+    look(
+        &mut follower,
+        &rig.api,
+        &all[0],
+        now + 0.2,
+        at(8.3, true, 1),
+    )
+    .await;
+    play(&mut follower, &rig.api, &all[0], (now + 0.2, 8.3), 2.5, 1).await;
+    assert_eq!(log(&rig.api), strings(&["slide:1", "slide:2"]));
+    assert!(position < 4.0);
+
+    // A new start asks at once, with tries of its own.
+    rig.api.clear_calls();
+    rig.api.forbid_triggers(1);
+    look(
+        &mut follower,
+        &rig.api,
+        &all[0],
+        now + 10.0,
+        at(0.0, true, 2),
+    )
+    .await;
+    look(
+        &mut follower,
+        &rig.api,
+        &all[0],
+        now + 10.1,
+        at(0.0, true, 3),
+    )
+    .await;
+    assert_eq!(log(&rig.api), strings(&["item:0", "item:0"]));
+    assert_eq!(rig.api.active_file().as_deref(), Some("Oh My Soul"));
+}
+
+#[tokio::test]
+async fn nothing_is_shown_once_the_caller_says_the_step_is_out_of_date() {
+    let rig = rig();
+    let all = songs(&rig, true).await;
+    let mut follower = Follower::new(Timing::default());
+    let input = |now: f64, position: f64| Input {
+        now,
+        enabled: true,
+        offset_ms: 0,
+        playback: Some(at(position, true, 1)),
+        song: Some(&all[0]),
+    };
+    follower
+        .step_while(&*rig.api, &input(0.0, 0.0), &|| false)
+        .await;
+    assert!(log(&rig.api).is_empty(), "no item");
+    // It is no failure, and the next step may show it at once.
+    follower
+        .step_while(&*rig.api, &input(0.1, 0.1), &|| true)
+        .await;
+    assert_eq!(log(&rig.api), strings(&["item:0"]));
+    follower
+        .step_while(&*rig.api, &input(4.0, 4.0), &|| false)
+        .await;
+    assert_eq!(log(&rig.api), strings(&["item:0"]), "no slide");
 }
