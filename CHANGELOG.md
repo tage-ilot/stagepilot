@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [2.48.3-rc.2] - 2026-12-25
+
 ### Fixed
 
 - **Adding or putting back a song works with a large ProPresenter library.** With a few hundred songs in the library StagePilot needed more than four minutes to find the song on ProPresenter's screen and gave up, and it could not scroll to songs near the end of the list. It now finds any song in seconds. Moving a playlist entry and choosing its arrangement on the screen are about three times as fast.
