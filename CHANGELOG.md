@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **Lyrics come back when you start the same song again.** When ProPresenter was away for a few seconds, Auto-Presenter stopped following and stayed stopped for the whole song, even after you started the song again. A new start now always follows again.
+- **Auto-Presenter leaves the screen alone when you open something else.** A lyric that was due a moment after your click could bring the song back on screen. Your choice now stays until the next section of the song.
+- **A slow ProPresenter is no longer taken for a click**, which stopped the lyrics until the next section. And after you turn Auto-Presenter off, nothing more appears on screen, also when ProPresenter was still busy with the last request.
+- **Midnight no longer takes your service away.** A service you picked by hand stays loaded while a song plays or the timer runs, and for 90 minutes after the last song. The next day opens on the upcoming service as before.
+- **Start next pressed on two devices starts one song.** The second press used to skip a song. It now only says that the song has already started.
+- **Lights no longer stay stuck after a crash.** When StagePilot or its computer stopped in the middle of a song, the lights it was controlling stayed held in Lightkey. StagePilot now lets go of exactly those lights at the next start.
+- **Settings changed on two devices are both kept.** A page that was opened a while ago no longer undoes what was changed somewhere else, and two saves at the same moment no longer lose one of them.
+- **The log stays readable when the Playback computer is off.** It now has one line when the connection fails, one when the reason really changes, a reminder every 10 minutes and one line when it is back. StagePilot still tries again every second.
+
 ## [2.48.3-rc.2] - 2026-12-25
 
 ### Fixed
