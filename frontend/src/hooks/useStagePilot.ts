@@ -516,7 +516,10 @@ export function useStagePilot() {
       setPendingAction(action);
       setActionMessage(null);
       try {
-        const response = await performAction(action);
+        const response = await performAction(
+          action,
+          action === "start_next" ? stateRef.current?.up_next_song?.id : undefined,
+        );
         applyState(response.state);
         setActionMessage(response.message);
         if (!response.accepted) setError(response.message);

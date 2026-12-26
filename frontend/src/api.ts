@@ -321,8 +321,11 @@ export const updateDashboardAccess = (enabled: boolean, pin?: string) =>
 
 export const getHealth = () => requestJson<HealthResponse>("/api/v1/health");
 export const getState = () => requestJson<ApplicationState>("/api/v1/state");
-export const performAction = (action: ActionName) =>
-  requestJson<ActionResponse>(`/api/v1/actions/${action}`, { method: "POST" });
+/** `songId`: the song Start next means (the Up next song on screen), so a second press for a song that has started changes nothing. */
+export const performAction = (action: ActionName, songId?: string) =>
+  requestJson<ActionResponse>(`/api/v1/actions/${action}`, songId === undefined ? { method: "POST" } : {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ song_id: songId }),
+  });
 export const selectPlanningCenterPlan = (planId: string) =>
   requestJson<PlanSelectionResponse>("/api/v1/planning-center/plans/select", {
     method: "POST",

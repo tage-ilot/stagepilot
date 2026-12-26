@@ -289,6 +289,38 @@ async fn a_service_source_change_is_refused_while_the_timer_runs() {
 }
 
 #[tokio::test]
+async fn start_next_for_a_song_that_has_started_changes_nothing_and_callers_that_name_none_work_as_before(
+) {
+    let (router, rt) = app(false).await;
+    let press = |body: Option<Value>| {
+        let router = router.clone();
+        async move { call(&router, "POST", "/api/v1/actions/start_next", body, &[]).await }
+    };
+    let first = rt.store.snapshot().up_next_song.unwrap();
+    let named = json!({"song_id": first.id});
+    // The same song from two devices.
+    let (_, _, one) = press(Some(named.clone())).await;
+    let (code, _, two) = press(Some(named)).await;
+    assert_eq!((code, &two["accepted"]), (StatusCode::OK, &json!(true)));
+    assert_eq!(one["state"]["playing_song"], two["state"]["playing_song"]);
+    assert_eq!(one["state"]["timer"], two["state"]["timer"]);
+    assert_eq!(two["state"]["playing_song"]["id"], json!(first.id));
+    assert_eq!(
+        two["message"],
+        json!(format!("\"{}\" has already started.", first.title))
+    );
+    // No body, an empty object and a body that is no JSON object name no song: the next song starts, each time.
+    let mut playing = first.id;
+    for body in [None, Some(json!({})), Some(json!("x"))] {
+        let next = rt.store.snapshot().up_next_song.unwrap().id;
+        assert_ne!(next, playing);
+        let (_, _, started) = press(body).await;
+        assert_eq!(started["state"]["playing_song"]["id"], json!(next));
+        playing = next;
+    }
+}
+
+#[tokio::test]
 async fn actions_move_through_the_demo_plan_and_unknown_actions_are_422() {
     let (router, _rt) = app(false).await;
     let (_, _, started) = call(&router, "POST", "/api/v1/actions/start_next", None, &[]).await;

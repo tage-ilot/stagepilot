@@ -516,6 +516,10 @@ describe("remote access API", () => {
       credentials: "include", headers: { Accept: "application/json", "X-CSRF-Token": "csrf-test-only",
         "Idempotency-Key": expect.stringMatching(/^[a-f0-9-]{36}$/) },
     }));
+    await performAction("start_next", "song-1");
+    expect(fetchMock).toHaveBeenLastCalledWith(`${apiOrigin}/api/v1/actions/start_next`, expect.objectContaining({
+      method: "POST", body: JSON.stringify({ song_id: "song-1" }),
+    }));
     await expect(logoutRemote()).resolves.toBeUndefined();
   });
 

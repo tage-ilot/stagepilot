@@ -826,6 +826,14 @@ fn bad_action(input: &str) -> Json {
 
 pub(crate) async fn run_action(rt: &Runtime, action: ActionName) -> Json {
     let outcome = rt.state_service.dispatch(action, "api").await;
+    action_answer(rt, action, outcome)
+}
+
+fn action_answer(
+    rt: &Runtime,
+    action: ActionName,
+    outcome: stagepilot_core::state_service::ActionOutcome,
+) -> Json {
     ok(json!({
         "action": action,
         "accepted": outcome.accepted,
@@ -834,10 +842,27 @@ pub(crate) async fn run_action(rt: &Runtime, action: ActionName) -> Json {
     }))
 }
 
-async fn perform_action(State(rt): State<Rt>, Path(action): Path<String>) -> Json {
-    match ActionName::parse(&action) {
-        Some(action) => run_action(&rt, action).await,
-        None => bad_action(&action),
+/// The song a Start next means: `{"song_id": "<its id in the plan>"}`. Every other body (none, as Companion and older pages
+/// send) names no song.
+fn meant_song(body: &[u8]) -> Option<String> {
+    let value: Value = serde_json::from_slice(body).ok()?;
+    let id = value.get("song_id")?.as_str()?;
+    (!id.is_empty()).then(|| id.to_string())
+}
+
+async fn perform_action(
+    State(rt): State<Rt>,
+    Path(action): Path<String>,
+    body: Result<Bytes, axum::extract::rejection::BytesRejection>,
+) -> Json {
+    let meant = body.ok().and_then(|body| meant_song(&body));
+    match (ActionName::parse(&action), meant) {
+        (Some(ActionName::StartNext), Some(song)) => {
+            let outcome = rt.state_service.dispatch_start_of(&song, "api").await;
+            action_answer(&rt, ActionName::StartNext, outcome)
+        }
+        (Some(action), _) => run_action(&rt, action).await,
+        (None, _) => bad_action(&action),
     }
 }
 

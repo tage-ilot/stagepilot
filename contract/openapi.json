@@ -8534,6 +8534,23 @@
       }
      }
     ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "properties": {
+         "song_id": {
+          "description": "start_next only: the id of the song the caller saw as up next (state.up_next_song.id). When it has already started, nothing changes.",
+          "title": "Song Id",
+          "type": "string"
+         }
+        },
+        "type": "object"
+       }
+      }
+     },
+     "required": false
+    },
     "responses": {
      "200": {
       "content": {
