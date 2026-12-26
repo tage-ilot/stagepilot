@@ -243,3 +243,137 @@ fn email_normalisation_rejects_garbage() {
     assert_eq!(normalize_email(" A@B.test ").unwrap(), "a@b.test");
     assert!(normalize_email("no-at-sign").is_err());
 }
+
+// ---- the limit on wrong remote passwords --------------------------------------------------------
+
+const PASSPHRASE: &str = "a synthetic passphrase";
+
+/// The counters as they would be after `count` wrong passwords under `key`.
+fn counted(dir: &tempfile::TempDir, key: &str, count: i64) {
+    rusqlite::Connection::open(dir.path().join("identity.sqlite3"))
+        .unwrap()
+        .execute(
+            "INSERT OR REPLACE INTO attempts VALUES (?, 1000000, ?)",
+            rusqlite::params![key, count],
+        )
+        .unwrap();
+}
+
+fn rows(dir: &tempfile::TempDir) -> i64 {
+    rusqlite::Connection::open(dir.path().join("identity.sqlite3"))
+        .unwrap()
+        .query_row("SELECT count(*) FROM attempts", [], |r| r.get(0))
+        .unwrap()
+}
+
+#[test]
+fn wrong_passwords_of_strangers_do_not_lock_everybody_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = store(&dir);
+    store.bootstrap("op@example.test", PASSPHRASE).unwrap();
+    // Thirty used to be enough; the ceiling for everybody together is far above what a few callers can reach.
+    counted(&dir, "global", 599);
+    assert!(store.login("op@example.test", PASSPHRASE, None).is_ok());
+    counted(&dir, "global", 600);
+    let refused = store
+        .login("op@example.test", PASSPHRASE, None)
+        .unwrap_err();
+    assert_eq!(refused.status, 429);
+}
+
+#[test]
+fn right_passwords_are_not_counted() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = store(&dir);
+    store.bootstrap("op@example.test", PASSPHRASE).unwrap();
+    let email = format!("email:{}", digest("op@example.test"));
+    let caller = format!("caller:{}", digest("unknown"));
+    counted(&dir, &email, 4);
+    counted(&dir, &caller, 4);
+    for n in 0..2 {
+        assert!(
+            store.login("op@example.test", PASSPHRASE, None).is_ok(),
+            "sign-in {n}"
+        );
+    }
+    assert_eq!(
+        rows(&dir),
+        2,
+        "the counter this sign-in started is gone again"
+    );
+}
+
+#[test]
+fn one_caller_cannot_lock_an_account_for_the_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, _) = store(&dir);
+    store.bootstrap("op@example.test", PASSPHRASE).unwrap();
+    let stranger = "203.0.113.9".parse().ok();
+    counted(&dir, &format!("caller:{}", digest("203.0.113.9")), 4);
+    let status = |from, password| {
+        store
+            .login_from(from, "op@example.test", password, None)
+            .map_or_else(|e| e.status, |_| 200)
+    };
+    assert_eq!(status(stranger, "bad"), 401, "the fifth");
+    assert_eq!(status(stranger, PASSPHRASE), 429, "this caller waits");
+    assert_eq!(status("198.51.100.4".parse().ok(), PASSPHRASE), 200);
+    // What a refused caller sends costs nobody anything and is not stored.
+    let before = rows(&dir);
+    for n in 0..200 {
+        let error = store
+            .login_from(stranger, &format!("u{n}@example.test"), "bad", None)
+            .unwrap_err();
+        assert_eq!(error.status, 429);
+    }
+    assert_eq!(rows(&dir), before);
+}
+
+#[test]
+fn guessing_one_account_from_many_addresses_stays_slow() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, now) = store(&dir);
+    store.bootstrap("op@example.test", PASSPHRASE).unwrap();
+    store
+        .create_user("two@example.test", PASSPHRASE, RemoteRole::Viewer, false)
+        .unwrap();
+    counted(&dir, &format!("email:{}", digest("op@example.test")), 19);
+    let from = |n: u8| Some(std::net::Ipv4Addr::new(198, 51, 100, n).into());
+    let attempt = |n, email, password| {
+        store
+            .login_from(from(n), email, password, None)
+            .map_or_else(|e| e.status, |_| 200)
+    };
+    assert_eq!(attempt(1, "op@example.test", "bad"), 401, "the twentieth");
+    for n in 2..40 {
+        assert_eq!(attempt(n, " OP@example.test ", "bad"), 429, "address {n}");
+    }
+    assert_eq!(attempt(50, "two@example.test", PASSPHRASE), 200);
+    now.fetch_add(301, Ordering::SeqCst);
+    assert_eq!(attempt(51, "op@example.test", PASSPHRASE), 200);
+}
+
+// ---- the dashboard PIN --------------------------------------------------------------------------
+
+#[test]
+fn the_factory_pin_is_recognised_also_when_it_was_saved_again() {
+    assert!(pin_is_factory(None));
+    let again = hash_dashboard_pin(DEFAULT_DASHBOARD_PIN);
+    let other = hash_dashboard_pin("8642");
+    for _ in 0..2 {
+        assert!(pin_is_factory(Some(&again)));
+        assert!(!pin_is_factory(Some(&other)));
+    }
+}
+
+#[test]
+fn pins_anybody_would_try_first_are_trivial() {
+    for pin in [
+        "1234", "000000", "aaaaaaa", "123456", "456789", "654321", "567890", "098765", "abcdef",
+    ] {
+        assert!(pin_is_trivial(pin), "{pin}");
+    }
+    for pin in ["864213", "123457", "112233", "135790", "stage-left"] {
+        assert!(!pin_is_trivial(pin), "{pin}");
+    }
+}

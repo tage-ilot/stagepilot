@@ -123,6 +123,8 @@ RUST_SCALAR_EXTENSIONS = {
 # this list short and specific; each entry should be dropped when the transcripts are next
 # re-recorded from the Rust server.
 APPROVED_DIVERGENCES = [
+    (r"^PIN set, too short is a 422\.response\.body\.detail.*(min_length: 4 != 6|at least 4 items .* != .*at least 6 items .*)$",
+     "a new dashboard PIN has at least 6 characters (a shorter one saved earlier still signs in)"),
     (r"\.(lights_status|connection_status): 'connected' != 'ready'$",
      "m5: Lighting OSC is 'ready' (socket open, delivery unconfirmed) until a cue is sent"),
     (r"\.outputs: length 0 != 1$",
