@@ -14,8 +14,8 @@
 //! any more), then the unopened ones one by one through the screen, each moved after the item that comes before it in the plan.
 
 use super::apply::{
-    compare, library_of, not_opened_text, quoted_names, ApplyOutcome, ApplyReport, Block, Guard,
-    Run, SongResult, SongStatus, Step, StepState,
+    compare, library_of, not_opened_text, ApplyOutcome, ApplyReport, Block, Guard, Run, SongResult,
+    SongStatus, Step, StepState, UNEXPLAINED_TEXT,
 };
 use super::plan::{item_name, items_of};
 use super::{AddSongs, Plan};
@@ -40,6 +40,8 @@ pub(super) struct ScreenJob<'a> {
     pub added: &'a [(String, Value, String)],
     /// The songs ProPresenter has not opened: (`ref_id`, the copy's name).
     pub unopened: &'a [(String, String)],
+    /// The write was refused and nothing shows that these songs are why (`unopened` then holds every new song).
+    pub unproven: bool,
 }
 
 /// Why ProPresenter's Add to list cannot be chosen by arrow keys safely (`None`: it can). Pure, so it is tested.
@@ -158,10 +160,11 @@ impl AddSongs {
             .await
             .map_err(|e| Unavailable(Some(e.words()), None))?;
         // The row is looked for in the library the song is in: Playback for a copy, Songs for a song that goes in as it is.
+        // Every new song's, because all of them may have to go in this way.
         let mut needed: Vec<&str> = job
-            .unopened
+            .added
             .iter()
-            .map(|(ref_id, _)| library_of(job.plan, ref_id))
+            .map(|(ref_id, _, _)| library_of(job.plan, ref_id))
             .collect();
         needed.sort_unstable();
         needed.dedup();
@@ -169,19 +172,26 @@ impl AddSongs {
             return Err(Unavailable(Some(why), None));
         }
         let playlist_name = job.plan.playlist.name.clone();
-        let is_unopened = |ref_id: &str| job.unopened.iter().any(|(r, _)| r == ref_id);
+        // The songs that go in through the screen: all of them once a write without the unopened copies was refused too.
+        let mut unopened: Vec<(String, String)> = job.unopened.to_vec();
+        // Whether ProPresenter is known not to have opened this song (else nothing is known against it).
+        let known = |ref_id: &str| !job.unproven && job.unopened.iter().any(|(r, _)| r == ref_id);
         run.say(
             None,
             Step::Playlist,
             StepState::Note,
-            "ProPresenter's API refuses the copies it has not opened, so they are added through ProPresenter's own screen.",
+            if job.unproven {
+                "ProPresenter's API refuses this playlist with the new songs, so they are added through ProPresenter's own screen."
+            } else {
+                "ProPresenter's API refuses the copies it has not opened, so they are added through ProPresenter's own screen."
+            },
         );
 
         // 1. the songs ProPresenter has opened: one write
         let opened: Vec<&(String, Value, String)> = job
             .added
             .iter()
-            .filter(|(ref_id, _, _)| !is_unopened(ref_id))
+            .filter(|(ref_id, _, _)| !unopened.iter().any(|(r, _)| r == ref_id))
             .collect();
         if !opened.is_empty() {
             let at = job.at.min(job.items.len());
@@ -200,27 +210,28 @@ impl AddSongs {
                 || self.api.put_playlist(&job.plan.playlist.id, &list),
             )
             .await;
-            if let Err(error) = put {
-                let backup = report.backup.as_deref().unwrap_or_default();
-                let message = if error == ApiError::NotFound {
-                    let existing = self.existing_playlist_problem(job.items).await;
-                    let names: Vec<String> =
-                        job.unopened.iter().map(|(_, name)| name.clone()).collect();
-                    let omitted = quoted_names(&names);
-                    format!("ProPresenter refused to change the playlist (404) even after StagePilot left out the copies ProPresenter has not opened: {omitted}. Nothing in the playlist was changed; the backup is at {backup}.{existing}")
-                } else {
-                    format!("{} Look at the playlist in ProPresenter; it is saved as it was at {backup}.", error.words())
-                };
+            // Refused without the unopened copies too: an entry that was already there can be the cause (a deck that was just made), so
+            // nothing is known against the songs. Nothing was written: all of them go in through the screen.
+            let refused = matches!(put, Err(ApiError::NotFound));
+            if refused {
                 run.say(
                     None,
                     Step::Playlist,
-                    StepState::Failed,
-                    if error == ApiError::NotFound {
-                        message.clone()
-                    } else {
-                        error.words()
-                    },
+                    StepState::Note,
+                    "ProPresenter refused that write too, so every new song is added through its own screen.",
                 );
+                unopened = job
+                    .added
+                    .iter()
+                    .map(|(ref_id, item, _)| (ref_id.clone(), item_name(item)))
+                    .collect();
+            } else if let Err(error) = put {
+                let backup = report.backup.as_deref().unwrap_or_default();
+                let message = format!(
+                    "{} Look at the playlist in ProPresenter; it is saved as it was at {backup}.",
+                    error.words()
+                );
+                run.say(None, Step::Playlist, StepState::Failed, error.words());
                 for (ref_id, _, _) in job.added {
                     if let Some(result) = results.iter_mut().find(|r| &r.ref_id == ref_id) {
                         result.status = SongStatus::NotLoaded;
@@ -230,25 +241,28 @@ impl AddSongs {
                 }
                 return Ok((ApplyOutcome::PlaylistFailed, message));
             }
-            report.playlist_changed = true;
-            run.say(
-                None,
-                Step::Playlist,
-                StepState::Done,
-                format!(
-                    "Wrote the playlist with {} song(s) ProPresenter has opened.",
-                    opened.len()
-                ),
-            );
-            self.repair_arrangements(
-                run,
-                job.items,
-                &job.plan.playlist.id,
-                &job.plan.playlist.name,
-                report,
-            )
-            .await;
+            if !refused {
+                report.playlist_changed = true;
+                run.say(
+                    None,
+                    Step::Playlist,
+                    StepState::Done,
+                    format!(
+                        "Wrote the playlist with {} song(s) ProPresenter has opened.",
+                        opened.len()
+                    ),
+                );
+                self.repair_arrangements(
+                    run,
+                    job.items,
+                    &job.plan.playlist.id,
+                    &job.plan.playlist.name,
+                    report,
+                )
+                .await;
+            }
         }
+        let is_unopened = |ref_id: &str| unopened.iter().any(|(r, _)| r == ref_id);
         // The names in the playlist before the song being placed, in plan order: what its row is dragged to follow.
         let mut placed: Vec<String> = job.items[..job.at.min(job.items.len())]
             .iter()
@@ -536,15 +550,18 @@ impl AddSongs {
         }
 
         // 3. the songs' results
-        for (ref_id, name) in job.unopened {
+        for (ref_id, name) in &unopened {
             let Some(result) = results.iter_mut().find(|r| &r.ref_id == ref_id) else {
                 continue;
             };
             if screen_done.iter().any(|(r, _)| r == ref_id) {
                 result.status = SongStatus::Added;
                 result.code = None;
-                result.text =
-                    "Added to the playlist through ProPresenter's own screen (its API does not take a copy it has not opened).".into();
+                result.text = if known(ref_id) {
+                    "Added to the playlist through ProPresenter's own screen (its API does not take a copy it has not opened).".into()
+                } else {
+                    "Added to the playlist through ProPresenter's own screen (its API refused the list).".into()
+                };
             } else if let Some(block) = blocked.as_ref().filter(|block| {
                 failed
                     .iter()
@@ -555,7 +572,7 @@ impl AddSongs {
                 block.wait_result(result);
             } else {
                 result.status = SongStatus::NotLoaded;
-                result.code = Some("not_opened".into());
+                result.code = known(ref_id).then(|| "not_opened".to_string());
                 // Its own reason when the screen tried it; else the one that ended the job before its turn.
                 let why = failed
                     .iter()
@@ -565,11 +582,15 @@ impl AddSongs {
                     .unwrap_or_default();
                 result.text = format!(
                     "{why} {}",
-                    not_opened_text(
-                        name,
-                        &playlist_name,
-                        &format!("{} library", library_of(job.plan, ref_id)),
-                    )
+                    if known(ref_id) {
+                        not_opened_text(
+                            name,
+                            &playlist_name,
+                            &format!("{} library", library_of(job.plan, ref_id)),
+                        )
+                    } else {
+                        UNEXPLAINED_TEXT.to_string()
+                    }
                 )
                 .trim()
                 .to_string();
@@ -758,7 +779,7 @@ impl AddSongs {
             // Said once in the differences too, so the outcome is never a plain "Done".
             report.differences.push(words.clone());
         }
-        let left = job.unopened.len() - screen_done.len();
+        let left = unopened.len() - screen_done.len();
         // A song counts as added only when the read-back shows it in the place the plan gave it, with its arrangement.
         for (n, (ref_id, item, arrangement)) in kept.iter().enumerate() {
             let name = item_name(item);
@@ -796,7 +817,7 @@ impl AddSongs {
         );
         // Every reason, each with its song, then the one that ended the job when it is none of them.
         let mut reasons: Vec<String> = Vec::new();
-        for (ref_id, name) in job.unopened {
+        for (ref_id, name) in &unopened {
             if screen_done.iter().any(|(r, _)| r == ref_id) {
                 continue;
             }

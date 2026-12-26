@@ -285,6 +285,9 @@ impl std::fmt::Display for ApplyRefusal {
 
 impl std::error::Error for ApplyRefusal {}
 
+/// A refused write (404) that nothing shows the new song to be the cause of.
+pub(super) const UNEXPLAINED_TEXT: &str = "Not added: ProPresenter refused the new playlist and does not say why. The cause may already have been in the playlist (for example a presentation that was just made), so nothing is known against this song.";
+
 /// What a person is told when ProPresenter says a song is not authorised by MultiTracks.
 pub const NOT_AUTHORISED_WORDS: &str =
     "ProPresenter says this song is not authorised by MultiTracks; it may refuse to show.";
@@ -1707,6 +1710,7 @@ impl AddSongs {
                 at,
                 added: &triples,
                 unopened: &not_opened,
+                unproven: false,
             };
             match self
                 .add_by_screen(run, &job, guard, &mut results, &mut report)
@@ -1770,7 +1774,7 @@ impl AddSongs {
             return Ok(self.conclude(report, results, true));
         }
         let mut list: Vec<Value> = items[..at.min(items.len())].to_vec();
-        let mut new_from = list.len();
+        let new_from = list.len();
         list.extend(added.iter().cloned());
         list.extend(items[at.min(items.len())..].iter().cloned());
         for (index, item) in list.iter_mut().enumerate() {
@@ -1808,56 +1812,65 @@ impl AddSongs {
                     .await;
             }
         }
-        if !held_back.is_empty() {
-            for (ref_id, name) in &held_back {
-                run.say(
-                    Some(ref_id),
-                    Step::Playlist,
-                    StepState::Note,
-                    format!("ProPresenter refuses a playlist that holds \"{name}\" because MultiTracks has not authorised it yet: it is left out of this write."),
-                );
-                if let Some(result) = results.iter_mut().find(|r| &r.ref_id == ref_id) {
-                    result.status = SongStatus::NotLoaded;
-                    result.code = Some("not_authorised".into());
-                    result.text = not_authorised_text(name);
-                }
-            }
+        // A song is left out only when the write WITHOUT it is taken: that is the proof. ProPresenter also answers 403 for songs it takes
+        // (measured on the rig), and refuses every list that holds a presentation that was just made, whatever the new songs are.
+        if !held_back.is_empty() && held_back.len() < added.len() {
             let keep: Vec<bool> = added_refs
                 .iter()
                 .map(|r| !held_back.iter().any(|(h, _)| h == r))
                 .collect();
-            let mut flags = keep.iter();
-            added_refs.retain(|_| *flags.next().unwrap_or(&true));
-            let mut flags = keep.iter();
-            added.retain(|_| *flags.next().unwrap_or(&true));
-            let mut flags = keep.iter();
-            expected.retain(|_| *flags.next().unwrap_or(&true));
-            if added.is_empty() {
-                run.say(
-                    None,
-                    Step::Playlist,
-                    StepState::Done,
-                    "Nothing is left to write to the playlist.",
-                );
-                return Ok(self.conclude(report, results, true));
-            }
-            list = items[..at.min(items.len())].to_vec();
-            new_from = list.len();
-            list.extend(added.iter().cloned());
-            list.extend(items[at.min(items.len())..].iter().cloned());
-            for (index, item) in list.iter_mut().enumerate() {
+            let rest: Vec<Value> = added
+                .iter()
+                .zip(&keep)
+                .filter(|(_, keep)| **keep)
+                .map(|(item, _)| item.clone())
+                .collect();
+            let mut without: Vec<Value> = items[..at.min(items.len())].to_vec();
+            without.extend(rest.iter().cloned());
+            without.extend(items[at.min(items.len())..].iter().cloned());
+            for (index, item) in without.iter_mut().enumerate() {
                 if item.is_object() {
                     item["id"]["index"] = json!(index);
                 }
             }
-            new_count = added.len();
             put = retry_while_unauthorised(
                 self.timing.authorise_tries,
                 self.timing.authorise_wait,
                 |_| {},
-                || self.api.put_playlist(&plan.playlist.id, &list),
+                || self.api.put_playlist(&plan.playlist.id, &without),
             )
             .await;
+            if put.is_ok() {
+                for (ref_id, name) in &held_back {
+                    run.say(
+                        Some(ref_id),
+                        Step::Playlist,
+                        StepState::Note,
+                        format!("ProPresenter refuses a playlist that holds \"{name}\" because MultiTracks has not authorised it yet: it is left out of this write."),
+                    );
+                    if let Some(result) = results.iter_mut().find(|r| &r.ref_id == ref_id) {
+                        result.status = SongStatus::NotLoaded;
+                        result.code = Some("not_authorised".into());
+                        result.text = not_authorised_text(name);
+                    }
+                }
+                let mut flags = keep.iter();
+                added_refs.retain(|_| *flags.next().unwrap_or(&true));
+                let mut flags = keep.iter();
+                expected.retain(|_| *flags.next().unwrap_or(&true));
+                added = rest;
+                list = without;
+                new_count = added.len();
+            }
+        }
+        // Refused, and nothing shows which entry is why: every new song goes in through the screen, and no song is named as the cause.
+        let unproven = matches!(put, Err(ApiError::NotFound)) && not_opened.is_empty();
+        if unproven {
+            not_opened = added_refs
+                .iter()
+                .zip(&added)
+                .map(|(r, item)| (r.clone(), item_name(item)))
+                .collect();
         }
         if let Err(error) = put {
             let backup = report.backup.clone().unwrap_or_default();
@@ -1878,6 +1891,7 @@ impl AddSongs {
                     at,
                     added: &triples,
                     unopened: &not_opened,
+                    unproven,
                 };
                 match self
                     .add_by_screen(run, &job, guard, &mut results, &mut report)
@@ -1890,7 +1904,9 @@ impl AddSongs {
             for result in &mut results {
                 if result.status == SongStatus::Added {
                     result.status = SongStatus::NotLoaded;
-                    result.text = if not_opened.is_empty() {
+                    result.text = if unproven {
+                        UNEXPLAINED_TEXT.into()
+                    } else if not_opened.is_empty() {
                         "Not added: ProPresenter did not take the new playlist.".into()
                     } else {
                         let names = quoted_names(
@@ -1904,7 +1920,7 @@ impl AddSongs {
                 }
                 if let Some((found, name)) = not_opened
                     .iter()
-                    .find(|(ref_id, _)| *ref_id == result.ref_id)
+                    .find(|(ref_id, _)| !unproven && *ref_id == result.ref_id)
                 {
                     result.status = SongStatus::NotLoaded;
                     result.code = Some("not_opened".into());
@@ -1919,7 +1935,7 @@ impl AddSongs {
                 }
             }
             let (outcome, mut message) = match &error {
-                ApiError::NotFound if !not_opened.is_empty() => {
+                ApiError::NotFound if !unproven && !not_opened.is_empty() => {
                     let names: Vec<String> = not_opened.iter().map(|(_, n)| n.clone()).collect();
                     let mut sentence = not_opened_sentence(
                         &names,
@@ -1933,7 +1949,10 @@ impl AddSongs {
                 }
                 ApiError::NotFound => (
                     ApplyOutcome::PlaylistRefused,
-                    format!("ProPresenter refused the new playlist (404), so nothing in the playlist was changed. The playlist as it was is saved at {backup}."),
+                    format!(
+                        "ProPresenter refused the new playlist (404), so nothing in the playlist was changed. The playlist as it was is saved at {backup}.{}",
+                        screen_note.as_ref().map_or_else(String::new, |note| format!(" StagePilot could not add the songs on ProPresenter's screen: {note}"))
+                    ),
                 ),
                 other => (
                     ApplyOutcome::PlaylistFailed,

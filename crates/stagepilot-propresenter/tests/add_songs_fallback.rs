@@ -1130,6 +1130,92 @@ async fn the_preview_of_a_file_with_no_blank_group_says_it_will_make_one_instead
 
 // ---- BUILD-15 D: the screen fallback after ProPresenter's API answers 404 ------------------------------------------------------
 
+/// The rig, 2026-12-25: the playlist holds a sermon deck that was just made. ProPresenter refuses EVERY list with it (404), answers 403
+/// for the new song (Been So Good) and takes that song in any other list. The song was called "not authorised" and left out.
+fn rig_with_a_deck_that_refuses_every_write(forbidden: bool) -> Rig {
+    let host = Arc::into_inner(sunday_host()).unwrap().with_file(
+        "Verses",
+        "Sermon deck.pro",
+        &song_with("Sermon deck", None, 0xE5000000, &SECTIONS),
+    );
+    let rig = rig_from(Arc::new(host));
+    assert!(rig
+        .api
+        .add_with_arrangement(&rig.playlist, "Verses", "Sermon deck", ""));
+    rig.api.refuse_put_for("Verses", "Sermon deck");
+    if forbidden {
+        rig.api.forbid_presentation("Songs", "Fathers House");
+    }
+    screen_does_it(&rig);
+    rig
+}
+
+#[tokio::test]
+async fn a_new_song_is_not_blamed_for_an_entry_that_was_already_there_and_goes_in_on_the_screen() {
+    for forbidden in [true, false] {
+        let rig = rig_with_a_deck_that_refuses_every_write(forbidden);
+        let report = apply(&rig, &request(&rig, goodness_and_fathers_house_as_is())).await;
+        assert_eq!(report.outcome, ApplyOutcome::Done, "{report:#?}");
+        for id in ["2", "3"] {
+            assert_eq!(status_of(&report, id), SongStatus::Added, "{report:#?}");
+        }
+        assert_eq!(
+            playlist_names(&rig),
+            [
+                "Worship",
+                "Goodness of God (1)",
+                "Fathers House",
+                "Message",
+                "Sermon deck"
+            ]
+        );
+        assert!(rig.api.puts().is_empty(), "no write was taken");
+        assert_eq!(rig.host.screen_adds().len(), 2);
+    }
+}
+
+/// The same with a new copy ProPresenter has not opened: the write of the other song is refused too, because of the deck.
+#[tokio::test]
+async fn when_the_write_without_the_unopened_copies_is_refused_too_every_new_song_goes_in_on_the_screen(
+) {
+    let rig = rig_with_a_deck_that_refuses_every_write(false);
+    rig.api.set_unopened_copies(true);
+    let report = apply(&rig, &request(&rig, goodness_and_fathers_house_as_is())).await;
+    assert_eq!(report.outcome, ApplyOutcome::Done, "{report:#?}");
+    assert_eq!(
+        playlist_names(&rig),
+        [
+            "Worship",
+            "Goodness of God (1)",
+            "Fathers House",
+            "Message",
+            "Sermon deck"
+        ]
+    );
+}
+
+/// Without a usable screen nothing changes, and the words name no song as the cause.
+#[tokio::test]
+async fn a_refusal_nobody_can_explain_blames_no_new_song() {
+    let rig = rig_with_a_deck_that_refuses_every_write(true);
+    rig.host.set_os("Windows");
+    let before = playlist_names(&rig);
+    let report = apply(&rig, &request(&rig, goodness_and_fathers_house_as_is())).await;
+    assert_eq!(report.outcome, ApplyOutcome::PlaylistRefused, "{report:#?}");
+    assert_eq!(playlist_names(&rig), before);
+    for song in &report.songs {
+        assert_eq!(song.status, SongStatus::NotLoaded);
+        assert_ne!(song.code.as_deref(), Some("not_authorised"), "{song:#?}");
+        assert!(!song.text.contains("not authorised"), "{}", song.text);
+        assert!(!song.text.contains("has not opened"), "{}", song.text);
+        assert!(
+            song.text.contains("may already have been in the playlist"),
+            "{}",
+            song.text
+        );
+    }
+}
+
 /// ProPresenter's own Add to and a drag, as the iMac does them: the song's row ends up at the end of the playlist, then after the
 /// item it was asked to follow.
 fn screen_does_it(rig: &Rig) {
