@@ -321,8 +321,11 @@ export const updateDashboardAccess = (enabled: boolean, pin?: string) =>
 
 export const getHealth = () => requestJson<HealthResponse>("/api/v1/health");
 export const getState = () => requestJson<ApplicationState>("/api/v1/state");
-export const performAction = (action: ActionName) =>
-  requestJson<ActionResponse>(`/api/v1/actions/${action}`, { method: "POST" });
+/** `songId`: the song Start next means (the Up next song on screen), so a second press for a song that has started changes nothing. */
+export const performAction = (action: ActionName, songId?: string) =>
+  requestJson<ActionResponse>(`/api/v1/actions/${action}`, songId === undefined ? { method: "POST" } : {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ song_id: songId }),
+  });
 export const selectPlanningCenterPlan = (planId: string) =>
   requestJson<PlanSelectionResponse>("/api/v1/planning-center/plans/select", {
     method: "POST",
@@ -343,9 +346,15 @@ export const unpinServicePlan = () =>
 export const getSettings = () => requestJson<SettingsResponse>("/api/v1/settings");
 // Lighting (captures, cue maps, Lightkey options) is saved by its own routes and by the server
 // itself, so the general settings save never sends it back: a page opened earlier would erase it.
-export const updateSettings = (settings: PersistentSettings) => {
-  const body: Partial<PersistentSettings> = { ...settings };
-  delete body.lights;
+// `loaded` is the settings this page was showing when the person changed something: StagePilot saves only the difference, so a
+// page that was opened a while ago never undoes what was changed somewhere else.
+export const updateSettings = (settings: PersistentSettings, loaded: PersistentSettings) => {
+  const general = (all: PersistentSettings) => {
+    const rest: Partial<PersistentSettings> = { ...all };
+    delete rest.lights;
+    return rest;
+  };
+  const body = { ...general(settings), loaded: general(loaded) };
   return requestJson<SettingsResponse>("/api/v1/settings", {
     method: "PUT",
     headers: { "Content-Type": "application/json" },

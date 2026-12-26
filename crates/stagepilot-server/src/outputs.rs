@@ -473,6 +473,9 @@ impl Outputs {
         if let Some(path) = settings_service.settings_path() {
             lights_options.lightkey.recordings_dir =
                 Some(path.with_file_name(stagepilot_lights::lightkey_recording::FOLDER));
+            // So are the names of the fixtures it holds, for the start after a crash.
+            lights_options.held_file =
+                Some(path.with_file_name(stagepilot_lights::lightkey_held::FILE_NAME));
         }
         let loudness = loudness_sink(
             cue_lock.clone(),

@@ -102,6 +102,10 @@ struct State {
     switch_delay: Duration,
     /// The switch that is on its way: when it happens and what is on screen then.
     switching: Option<(std::time::Instant, Active)>,
+    /// A slide trigger is answered at once but the slide is shown this long after (zero: at once).
+    slide_delay: Duration,
+    /// Slide triggers are taken, but their answer never comes.
+    lose_slide_answers: bool,
     delay: Duration,
     /// ProPresenter has not opened any file that was not there when the API started, until a person adds it by hand
     /// ([`FakeApi::add_by_hand`]) or opens it ([`FakeApi::open_in_library`]).
@@ -180,6 +184,8 @@ impl FakeApi {
                 ignore_items: false,
                 switch_delay: Duration::ZERO,
                 switching: None,
+                slide_delay: Duration::ZERO,
+                lose_slide_answers: false,
                 delay: Duration::ZERO,
                 unopened_copies: false,
                 no_id_copies: false,
@@ -444,6 +450,16 @@ impl FakeApi {
     /// ProPresenter does: about 100 ms).
     pub fn switch_items_after(&self, delay: Duration) {
         self.lock().switch_delay = delay;
+    }
+
+    /// ... and the same for a slide trigger.
+    pub fn switch_slides_after(&self, delay: Duration) {
+        self.lock().slide_delay = delay;
+    }
+
+    /// Slide triggers show their slide, but the answer is lost on the way (a time-out).
+    pub fn lose_slide_answers(&self, on: bool) {
+        self.lock().lose_slide_answers = on;
     }
 
     /// Every following call waits this long before it answers (a slow ProPresenter).
@@ -1197,8 +1213,16 @@ impl ProPresenterApi for FakeApi {
         if index >= total {
             return Err(ApiError::NotFound);
         }
-        if let Some(active) = s.active.as_mut() {
-            active.slide = index;
+        if s.slide_delay.is_zero() {
+            if let Some(active) = s.active.as_mut() {
+                active.slide = index;
+            }
+        } else if let Some(mut shown) = s.active.clone() {
+            shown.slide = index;
+            s.switching = Some((std::time::Instant::now() + s.slide_delay, shown));
+        }
+        if s.lose_slide_answers {
+            return Err(ApiError::NoAnswer("no answer in time".into()));
         }
         Ok(())
     }

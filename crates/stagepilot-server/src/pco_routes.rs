@@ -346,9 +346,9 @@ async fn apply_credentials(rt: &Rt) -> Result<(), Response> {
 async fn update_connection_method(rt: &Rt, method: ConnectionMethod) -> Result<(), String> {
     let settings = rt.settings_service.clone();
     blocking(move || {
-        let mut snapshot = settings.snapshot();
-        snapshot.planning_center.connection_method = method;
-        settings.save(snapshot).map_err(|e| e.0)
+        settings
+            .change(|s| s.planning_center.connection_method = method)
+            .map_err(|e| e.0)
     })
     .await
     .map_err(|e| e.message)?
@@ -881,7 +881,7 @@ async fn change_selection_now(rt: &Rt, wanted: Option<String>) -> Json {
     }
     let today = picker.today();
     let previous = picker.pin();
-    let previous_active = previous.clone().filter(|p| !p.is_expired(today));
+    let previous_active = picker.held_pin();
 
     // What the pin becomes: a plan to pin, or nothing (Back to upcoming).
     let mut pin_target = None;

@@ -727,7 +727,7 @@ async fn run(
         let stopping = *stop.borrow();
         if let (Err(err), false) = (&result, stopping) {
             let (class, detail, step) = classify_error(&err.probe_error());
-            // The first failure of a streak and every change of reason are one WARN line each; a repeat is at most one a minute
+            // The first failure and every real change are one WARN line each; a reminder comes at most every ten minutes per address
             // (Python logs one per attempt; without any line a client stuck against half-closed sockets looks silent, rig D).
             connect_log.failed(
                 tokio::time::Instant::now(),

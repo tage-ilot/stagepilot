@@ -381,8 +381,7 @@ impl RuntimeSteps {
             return err(NO_PCO);
         };
         crate::pco_order::ensure_quiet(rt).map_err(StepError)?;
-        let today = picker.today();
-        let pinned = picker.pin().filter(|p| !p.is_expired(today));
+        let pinned = picker.held_pin();
         let loaded = self.loaded_plan();
         let upcoming = if pinned.is_some() || loaded.is_none() {
             let list = picker
@@ -808,7 +807,8 @@ impl SetupSteps for RuntimeSteps {
                     if fresh.content_digest != preview.content_digest {
                         return err(stagepilot_agent::proposals::STALE_MESSAGE);
                     }
-                    let mut requested = rt.settings_service.snapshot();
+                    let base = rt.settings_service.general_snapshot();
+                    let mut requested = base.clone();
                     if let Some(on) = a.enabled {
                         requested.propresenter.presenter_follow.enabled = on;
                     }
@@ -816,7 +816,8 @@ impl SetupSteps for RuntimeSteps {
                         requested.propresenter.presenter_follow.offset_ms = ms;
                     }
                     let answer =
-                        apply_settings(rt, requested, true, true, Source::AgentProposal).await;
+                        apply_settings(rt, base, requested, true, true, Source::AgentProposal)
+                            .await;
                     if !answer.0.is_success() {
                         return Err(StepError(words(&answer)));
                     }

@@ -424,6 +424,68 @@ async fn start_next_selects_first_then_advances_and_stops_at_the_end() {
 }
 
 #[tokio::test]
+async fn start_next_pressed_on_two_devices_starts_one_song() {
+    let (bus, store, service) = setup().await;
+    let songs = [
+        ("a", "Alpha", Some(240)),
+        ("b", "Beta", Some(240)),
+        ("c", "Gamma", Some(240)),
+    ];
+    load(&bus, plan(&songs)).await;
+    // Both devices show Alpha as up next and press at the same moment.
+    let (one, two) = tokio::join!(
+        service.dispatch_start_of("a", "api"),
+        service.dispatch_start_of("a", "api")
+    );
+    assert!(one.accepted && two.accepted, "{one:?} {two:?}");
+    let mut words = [one.message, two.message];
+    words.sort();
+    assert_eq!(
+        words,
+        ["\"Alpha\" has already started.", "Started \"Alpha\"."]
+    );
+    let state = store.snapshot();
+    assert_eq!(title(&state.playing_song), Some("Alpha"));
+    assert_eq!(title(&state.up_next_song), Some("Beta"));
+
+    // The late press changes nothing.
+    service.dispatch_start_of("a", "api").await;
+    let after = store.snapshot();
+    assert_eq!(after.timer, state.timer);
+    assert_eq!(after.current_song_index, state.current_song_index);
+    assert_eq!(after.last_action, state.last_action);
+
+    // Two deliberate presses that each name the next song both work.
+    assert!(service.dispatch_start_of("b", "api").await.accepted);
+    assert!(service.dispatch_start_of("c", "api").await.accepted);
+    assert_eq!(title(&store.snapshot().playing_song), Some("Gamma"));
+    // The last song, pressed twice.
+    let again = service.dispatch_start_of("c", "api").await;
+    assert_eq!(
+        (again.accepted, again.message.as_str()),
+        (true, "\"Gamma\" has already started.")
+    );
+
+    // Up next was moved on another device: a song nobody saw is not started, and the words say what to do.
+    service.dispatch(ActionName::Previous, "test").await;
+    let moved = service.dispatch_start_of("a", "api").await;
+    assert!(!moved.accepted);
+    assert_eq!(
+        moved.message,
+        "Up next is now \"Beta\". Press Start next again to play it."
+    );
+    assert_eq!(title(&store.snapshot().playing_song), Some("Gamma"));
+    // A song that plays can be started again after Previous.
+    assert!(service.dispatch_start_of("b", "api").await.accepted);
+    service.dispatch(ActionName::Previous, "test").await;
+    service.dispatch(ActionName::Next, "test").await;
+    assert_eq!(
+        service.dispatch_start_of("b", "api").await.message,
+        "Started \"Beta\"."
+    );
+}
+
+#[tokio::test]
 async fn previous_and_next_only_move_the_cursor_and_say_so() {
     let (bus, store, service) = setup().await;
     load(

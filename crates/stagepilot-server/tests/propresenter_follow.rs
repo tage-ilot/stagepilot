@@ -735,6 +735,44 @@ async fn five_failed_triggers_pause_following_and_try_again_starts_it() {
 }
 
 #[tokio::test]
+async fn nothing_is_shown_after_the_switch_is_turned_off_while_propresenter_is_being_asked() {
+    // Between two tries of a trigger that got 403.
+    let w = world(true).await;
+    w.rt.propresenter_follow
+        .set_timing_for_test(stagepilot_propresenter::follow::engine::Timing {
+            authorise_wait_s: 0.5,
+            ..Default::default()
+        })
+        .await;
+    w.start();
+    w.switch(true, 0).await;
+    loop_status(&w, |s| s["songs"][0]["code"] == "cues").await;
+    w.api.forbid_triggers(1);
+    w.play(5.0);
+    until("the first try", || !w.api.triggers().is_empty()).await;
+    w.switch(false, 0).await;
+    // The status says so at once: the follower is not stuck in the wait.
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert_eq!(w.status().await["state"], json!("off"));
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert_eq!(log(&w), strings(&["item:1"]));
+
+    // While a slow ProPresenter is still answering what is asked before a trigger.
+    let w = world(true).await;
+    w.start();
+    w.switch(true, 0).await;
+    loop_status(&w, |s| s["songs"][0]["code"] == "cues").await;
+    w.api.clear_calls();
+    w.api.set_delay(Duration::from_millis(400));
+    w.play(5.0);
+    // The song's item is shown; the switch goes off before the slide of the cue is asked for.
+    until("the item", || !w.api.triggers().is_empty()).await;
+    w.switch(false, 0).await;
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert_eq!(log(&w), strings(&["item:1"]));
+}
+
+#[tokio::test]
 async fn a_slow_propresenter_delays_neither_the_status_nor_anything_else() {
     let w = world(true).await;
     w.start();

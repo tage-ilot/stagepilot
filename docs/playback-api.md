@@ -519,10 +519,11 @@ and `playback_connect_failed` in
 `~/Library/Logs/org.stagepilot.desktop/stagepilot-backend.log`.
 
 **The connection retry and the log.** While Playback cannot be reached (the computer is off, or off the network), StagePilot
-tries again every second, and that has not changed. The log does not say it every second: the first failure, and every change of
-reason (`class`: `no_route`, `timed_out`, `refused`..., or another address), is one `playback_connect_failed: <what happened>`
-WARN line with `host`, `port`, `class`, `step` and `retry_in_ms`. The same reason again is said at most once a minute, as
-`playback_connect_failed: <what happened> - still failing (61 attempts since 12:01:04, same reason)` (the time is the clock of the
+tries again every second, and that has not changed. The log does not say it every second. Each address has one
+`playback_connect_failed: <what happened>` WARN line (with `host`, `port`, `class`, `step` and `retry_in_ms`) for its first failure
+and one when the state really changes: `no_route` and `timed_out` both mean that the computer is not there and count as one state,
+and a state that comes back counts once it has lasted half a minute. Otherwise there is a reminder at most every ten minutes,
+`playback_connect_failed: <what happened> - still failing (601 attempts since 12:01:04)` (the time is the clock of the
 log's own timestamps, UTC). When Playback answers again (its first valid heartbeat) there is one INFO line,
 `playback_connect_recovered: connected again after 90 failed attempts since 12:01:04`.
 

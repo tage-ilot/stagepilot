@@ -13,12 +13,12 @@ use stagepilot_core::service_pin::{
     FileServicePinStore, PinKeeper, PlanPicker, ServicePin, NOTICE_PIN_PASSED, NOTICE_PIN_VANISHED,
     SOURCE_DEMO, SOURCE_PLANNING_CENTER,
 };
-use stagepilot_core::state::{ApplicationState, ServiceLoadStatus};
+use stagepilot_core::state::{ApplicationState, ServiceLoadStatus, TimerState, TimerStatus};
 use stagepilot_core::state_service::StateService;
 use stagepilot_core::store::StateStore;
 use stagepilot_pco::client::default_factory;
 use stagepilot_pco::models::PcoSettings;
-use stagepilot_pco::plugin::{PcoPlugin, TodayProvider, PLUGIN_NAME};
+use stagepilot_pco::plugin::{NowProvider, PcoPlugin, TodayProvider, PLUGIN_NAME};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use support::*;
@@ -190,6 +190,10 @@ impl Clock {
         let now = self.0.clone();
         Arc::new(move |tz| now.lock().unwrap().with_timezone(&tz).date_naive())
     }
+    fn now_provider(&self) -> NowProvider {
+        let now = self.0.clone();
+        Arc::new(move || *now.lock().unwrap())
+    }
 }
 
 struct Harness {
@@ -216,6 +220,7 @@ fn harness(mock: &Mock, settings: PcoSettings, clock: &Clock, keeper: Arc<PinKee
     )
     .expect("plugin builds");
     plugin.set_pin_keeper(keeper.clone());
+    plugin.set_now_provider(clock.now_provider());
     plugin.set_plan_list_ttl(Duration::ZERO);
     Harness {
         plugin,
@@ -583,6 +588,100 @@ async fn the_clock_check_ends_a_pin_by_itself_at_midnight() {
         h.store.snapshot().selection.unwrap().notice.as_deref(),
         Some(NOTICE_PIN_PASSED)
     );
+    h.plugin.stop().await.unwrap();
+}
+
+/// Tonight's picked service (`a2`) is loaded; it is Sunday 19:00 in Los Angeles.
+async fn tonight(m: &Mock, cal: &Arc<Cal>, clock: &Clock) -> Harness {
+    cal.add(P {
+        id: "a2",
+        title: "Evening Service",
+        starts: "2026-07-13T02:00:00Z",
+        service_type: "42",
+    });
+    let mut s = settings("42");
+    s.plan_title_preference = Some("Sunday A".into());
+    let h = harness(m, s, clock, PinKeeper::in_memory());
+    h.plugin
+        .set_expiry_check_interval(Duration::from_millis(10));
+    h.plugin.start().await.unwrap();
+    h.pick("a2").await;
+    assert_eq!(h.plan_id().as_deref(), Some("a2"));
+    h
+}
+
+/// A few of the plugin's own looks at the clock, and one reload by hand.
+async fn look(h: &Harness) -> Option<String> {
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    h.plugin.refresh_now().await;
+    h.plan_id()
+}
+
+#[tokio::test]
+async fn midnight_does_not_take_a_picked_service_away_while_the_timer_runs_or_between_two_songs() {
+    let cal = Cal::standard(true);
+    let m = mock(&cal).await;
+    let clock = july_12();
+    let h = tonight(&m, &cal, &clock).await;
+    // 23:58: a five-minute song starts. 00:01: it is still on.
+    clock.set("2026-07-13T06:58:00Z");
+    h.store.mutate(|s| {
+        s.timer = TimerState {
+            status: TimerStatus::Running,
+            duration_seconds: Some(300),
+            started_at: Some("2026-07-13T06:58:00Z".parse().unwrap()),
+            ..TimerState::default()
+        }
+    });
+    clock.set("2026-07-13T07:01:00Z");
+    assert_eq!(look(&h).await.as_deref(), Some("a2"), "a song is on");
+    let state = h.store.snapshot();
+    assert!(state.selection.unwrap().pinned);
+    assert_eq!(state.timer.status, TimerStatus::Running, "not stopped");
+    // The song ended at 00:03 (the timer still says Running); the sermon lasts an hour.
+    clock.set("2026-07-13T08:03:00Z");
+    assert_eq!(look(&h).await.as_deref(), Some("a2"), "between two songs");
+    assert!(h.keeper.get(SOURCE_PLANNING_CENTER).is_some());
+    // 90 minutes after the last song the service is over: the upcoming one loads by itself.
+    clock.set("2026-07-13T08:33:00Z");
+    assert_eq!(look(&h).await.as_deref(), Some("b"));
+    assert_eq!(h.keeper.get(SOURCE_PLANNING_CENTER), None);
+    h.plugin.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn midnight_does_not_take_a_picked_service_away_while_playback_plays() {
+    let cal = Cal::standard(true);
+    let m = mock(&cal).await;
+    let clock = july_12();
+    let h = tonight(&m, &cal, &clock).await;
+    let playing = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let probe = playing.clone();
+    h.plugin.set_playing_probe(Some(Arc::new(move || {
+        probe.load(std::sync::atomic::Ordering::SeqCst)
+    })));
+    clock.set("2026-07-13T07:10:00Z");
+    assert_eq!(look(&h).await.as_deref(), Some("a2"));
+    playing.store(false, std::sync::atomic::Ordering::SeqCst);
+    clock.set("2026-07-13T07:40:00Z");
+    assert_eq!(look(&h).await.as_deref(), Some("a2"), "between two songs");
+    // The next morning, also when the computer slept in between: the upcoming service.
+    clock.set("2026-07-13T16:00:00Z");
+    assert_eq!(look(&h).await.as_deref(), Some("b"));
+    h.plugin.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_player_that_never_stops_keeps_a_picked_service_for_one_day_at_most() {
+    let cal = Cal::standard(true);
+    let m = mock(&cal).await;
+    let clock = july_12();
+    let h = tonight(&m, &cal, &clock).await;
+    h.plugin.set_playing_probe(Some(Arc::new(|| true)));
+    clock.set("2026-07-13T07:10:00Z");
+    assert_eq!(look(&h).await.as_deref(), Some("a2"));
+    clock.set("2026-07-14T07:10:00Z");
+    assert_eq!(look(&h).await.as_deref(), Some("b"));
     h.plugin.stop().await.unwrap();
 }
 

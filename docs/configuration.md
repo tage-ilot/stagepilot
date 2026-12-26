@@ -33,7 +33,9 @@ warning; expired or mismatched service-type caches are not loaded.
 `GET /api/v1/settings` returns ordinary settings and whether a Planning Center
 secret has been saved. `PUT /api/v1/settings` validates and persists ordinary
 settings. It never accepts or returns the PAT secret. Input-source, MIDI filter,
-and Playback connection changes apply live. Other settings that affect plugin
+and Playback connection changes apply live. A page may also send `loaded`, the
+settings it was showing before the change: then only the difference is saved, so a
+page that was opened a while ago does not undo newer changes made elsewhere. Other settings that affect plugin
 registration still take effect after the backend restarts.
 
 ## General variables
@@ -168,7 +170,9 @@ today on (from a past service, next goes to the first service from today on).
 
 The pick is kept in `service-pin.json` beside `settings.json` (`STAGEPILOT_SERVICE_PIN_PATH` moves it); it is
 not a settings key, so older builds are unaffected. It is written atomically; a damaged file is logged once
-and ignored. It holds across reloads and restarts. It ends at the end of its date in the configured time zone
+and ignored. It holds across reloads and restarts. It ends at the end of its date in the configured time zone,
+but midnight never takes it away from a service that is still going on: it is held while Playback plays or the countdown runs, and for
+90 minutes after the last song (never longer than the day after)
 (a pick of a past service, a review, is held through the day it was picked and ends at the next midnight;
 `service-pin.json` then has one more optional key, `held_until`, the day it was picked, and a file without it
 reads as before; the next reload, or the clock check that runs every 30 seconds, loads the upcoming plan and the state says

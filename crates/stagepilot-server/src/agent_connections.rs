@@ -35,7 +35,7 @@ use stagepilot_agent::{
     store::now,
 };
 use stagepilot_core::{
-    config::{clean_playback_library_address, Detail, PlaybackLibrarySettings},
+    config::{clean_playback_library_address, Detail},
     settings::{valid_timezone, PersistentSettings},
 };
 use std::{net::IpAddr, str::FromStr, sync::Arc};
@@ -1043,10 +1043,12 @@ async fn write(
                 .map_err(|m| StepError(clip(&m)))
         }
         _ => {
-            let mut requested = rt.settings_service.snapshot();
+            let base = rt.settings_service.general_snapshot();
+            let mut requested = base.clone();
             lay(&mut requested, kind, new);
             checked(&mut requested)?;
-            let answer = apply_settings(rt, requested, true, true, Source::AgentProposal).await;
+            let answer =
+                apply_settings(rt, base, requested, true, true, Source::AgentProposal).await;
             if !answer.0.is_success() {
                 return err(match &answer.1["detail"] {
                     Value::String(text) => clip(text),
@@ -1056,12 +1058,10 @@ async fn write(
             if kind == ConnKind::Playback {
                 if let Some(address) = new.get("library_address").and_then(Value::as_str) {
                     let clean = clean_playback_library_address(address).unwrap_or_default();
-                    let mut next = rt.settings_service.snapshot();
-                    next.playback_library = PlaybackLibrarySettings {
-                        enabled: next.playback_library.enabled,
-                        address: clean,
-                    };
-                    if rt.settings_service.save(next).is_err() {
+                    let saved = rt
+                        .settings_service
+                        .change(|s| s.playback_library.address = clean);
+                    if saved.is_err() {
                         return err("StagePilot could not save the Library Link address.");
                     }
                     // Another address is another helper: nothing held for the old one stands.

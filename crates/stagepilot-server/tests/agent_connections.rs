@@ -1533,6 +1533,13 @@ async fn midi_input_settings_open_a_read_only_input_and_never_an_output() {
         settings_except(&after, &["midi"]),
         settings_except(&before, &["midi"])
     );
+    // The save wakes the MIDI task, which opens the input a moment later.
+    for _ in 0..500 {
+        if b.midi_in.open_calls.lock().unwrap().len() > opened {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
     let calls = b.midi_in.open_calls.lock().unwrap().clone();
     assert!(
         calls.len() > opened && calls.last().unwrap() == "Second Test In",

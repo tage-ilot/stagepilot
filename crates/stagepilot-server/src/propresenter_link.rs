@@ -895,9 +895,7 @@ async fn put_folder(State(rt): State<Rt>, body: Bytes) -> Json {
         );
     }
     let _serialised = rt.reconcile.lock().await;
-    let mut next = rt.settings_service.snapshot();
-    next.propresenter.link = link;
-    if let Err(error) = rt.settings_service.save(next) {
+    if let Err(error) = rt.settings_service.change(|s| s.propresenter.link = link) {
         return http_error(503, &error.0);
     }
     ok(json!({"ok": true}))

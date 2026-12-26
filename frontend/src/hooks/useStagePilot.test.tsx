@@ -491,6 +491,26 @@ describe("useStagePilot", () => {
     expect(result.current.actionMessage).toBe("Reloaded.");
   });
 
+  it("tells Start next which song the page shows as up next, and only Start next", async () => {
+    const song = (id: string) => ({ id, title: id, duration_seconds: 240, order: 0 }) as ApplicationState["up_next_song"];
+    mockedPerformAction.mockImplementation(async (action) => ({
+      action, accepted: true, message: "Started.", state: { ...applicationState(3), up_next_song: song("song-3") },
+    }));
+    const { result } = renderHook(() => useStagePilot());
+    await waitFor(() => expect(result.current.state?.revision).toBe(1));
+    // Nothing is up next yet: no song is named.
+    await act(async () => result.current.dispatch("start_next"));
+    expect(mockedPerformAction).toHaveBeenLastCalledWith("start_next", undefined);
+    // Each press names the song on screen at that moment.
+    await act(async () => result.current.dispatch("start_next"));
+    expect(mockedPerformAction).toHaveBeenLastCalledWith("start_next", "song-3");
+    act(() => MockWebSocket.instances[0]!.sendState({ ...applicationState(4), up_next_song: song("song-4") }));
+    await act(async () => result.current.dispatch("start_next"));
+    expect(mockedPerformAction).toHaveBeenLastCalledWith("start_next", "song-4");
+    await act(async () => result.current.dispatch("next"));
+    expect(mockedPerformAction).toHaveBeenLastCalledWith("next", undefined);
+  });
+
   it("loads MIDI inputs and exposes refresh and session selection actions", async () => {
     mockedRefreshMidiInputs.mockResolvedValueOnce({ ...midi, channel: 2 });
     mockedSelectMidiInput.mockResolvedValueOnce({
@@ -578,7 +598,7 @@ describe("useStagePilot", () => {
       }),
     );
 
-    expect(mockedUpdateSettings).toHaveBeenCalledWith(updated.settings);
+    expect(mockedUpdateSettings).toHaveBeenCalledWith(updated.settings, settings.settings);
     // No PIN change was made, so the dashboard-access endpoint (which signs every dashboard out) is not called (owner 2026-10-14).
     expect(mockedUpdateDashboardAccess).not.toHaveBeenCalled();
     expect(mockedRememberServerPort).toHaveBeenCalledWith(9001);
@@ -623,7 +643,7 @@ describe("useStagePilot", () => {
 
     await act(async () => result.current.saveMidiSettings(midiSettings));
 
-    expect(mockedUpdateSettings).toHaveBeenCalledWith(updated.settings);
+    expect(mockedUpdateSettings).toHaveBeenCalledWith(updated.settings, settings.settings);
     expect(result.current.settings).toEqual(updated);
     expect(result.current.settingsMessage).toMatch(/saved and applied/i);
   });
@@ -688,7 +708,7 @@ describe("useStagePilot", () => {
 
     await act(async () => result.current.saveProPresenter(input));
 
-    expect(mockedUpdateSettings).toHaveBeenCalledWith(updated.settings);
+    expect(mockedUpdateSettings).toHaveBeenCalledWith(updated.settings, settings.settings);
     expect(mockedUpdateProPresenterSettings).toHaveBeenCalledWith(input);
     expect(result.current.settings).toEqual(updated);
   });

@@ -848,6 +848,18 @@ fn rig_with_helper_and_hold(
     helper_up: Arc<std::sync::atomic::AtomicBool>,
     test_cue_hold: Option<Duration>,
 ) -> Rig {
+    rig_with_helper_options(settings, helper_up, |options| {
+        if let Some(hold) = test_cue_hold {
+            options.test_cue_hold = hold;
+        }
+    })
+}
+
+fn rig_with_helper_options(
+    settings: LightsSettings,
+    helper_up: Arc<std::sync::atomic::AtomicBool>,
+    change: impl FnOnce(&mut LightsOptions),
+) -> Rig {
     let bus = EventBus::new();
     let midi = FakeOutputBackend::new(&["StagePilot to Lightkey"]);
     let osc = Arc::new(FakeOscBackend::default());
@@ -859,9 +871,7 @@ fn rig_with_helper_and_hold(
         let osc = osc.clone();
         Arc::new(move || osc.clone() as Arc<dyn OscBackend>)
     };
-    if let Some(hold) = test_cue_hold {
-        options.test_cue_hold = hold;
-    }
+    change(&mut options);
     options.lightkey.http_factory = Arc::new(move || {
         Arc::new(SwitchableHelper(helper_up.clone()))
             as Arc<dyn stagepilot_lights::lightkey_link::LightkeyHttp>
@@ -1050,4 +1060,146 @@ async fn midi_ports_are_listed_read_only_while_the_method_is_osc() {
     assert_eq!(snapshot.connection_status, ConnectionStatus::Ready);
     assert!(r.midi.ports().is_empty(), "listing must not open a port");
     r.plugin.stop().await.unwrap();
+}
+
+// ---- fixtures held by a run that crashed -----------------------------------------------------------
+
+/// A look that holds `Wash 1` and `Wash 2` at the start and changes them many times a second later on.
+fn holding_song() -> LightsSettings {
+    let mut rows = Vec::new();
+    for i in 0..60 {
+        for name in ["Wash 1", "Wash 2"] {
+            rows.push(osc_cue(
+                f64::from(i) * 0.02,
+                &format!("/fixture/{name}/overrides/dimmer"),
+                vec![aof("float", serde_json::json!(f64::from(i) / 100.0))],
+                "Look",
+            ));
+        }
+    }
+    settings(LightingMethod::Osc, vec![], rows)
+}
+
+fn held_rig(
+    settings: LightsSettings,
+    file: &std::path::Path,
+    up: bool,
+) -> (Rig, Arc<std::sync::atomic::AtomicBool>) {
+    let up = Arc::new(std::sync::atomic::AtomicBool::new(up));
+    let rig = rig_with_helper_options(settings, up.clone(), |options| {
+        options.monitor_interval = Duration::from_millis(20);
+        options.held_file = Some(file.to_path_buf());
+    });
+    (rig, up)
+}
+
+fn clears(osc: &FakeOscBackend) -> Vec<String> {
+    osc.sent()
+        .iter()
+        .filter(|m| m.0.contains("overrides/clear"))
+        .map(|m| m.0.clone())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_after_a_crash_releases_exactly_the_fixtures_that_were_held_and_only_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("lightkey-held-fixtures.json");
+    let (first, _) = held_rig(holding_song(), &file, true);
+    first.plugin.start().await.unwrap();
+    assert!(!file.exists(), "nothing is held yet");
+    publish_song_start(&first.bus, 300).await;
+    wait_for("the names on disk", || {
+        std::fs::read_to_string(&file).is_ok_and(|t| t.contains("Wash 1") && t.contains("Wash 2"))
+    })
+    .await;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    // The rows that follow change the same two fixtures: the file is not written again for them.
+    let written = std::fs::read(&file).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    let sent = first.osc.sent().len();
+    wait_for("more rows", || first.osc.sent().len() > sent + 20).await;
+    assert!(!file.exists(), "written although nothing changed");
+
+    // The computer crashed here: this is the file the next start finds. Lightkey is not up yet.
+    let left = dir.path().join("after-the-crash.json");
+    std::fs::write(&left, &written).unwrap();
+    let (second, up) = held_rig(settings(LightingMethod::Osc, vec![], vec![]), &left, false);
+    second.plugin.start().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(second.osc.sent().is_empty(), "nobody would hear it");
+    assert!(left.exists(), "and they are not forgotten");
+    up.store(true, std::sync::atomic::Ordering::SeqCst);
+    wait_for("the file to go", || !left.exists()).await;
+    let mut got = clears(&second.osc);
+    got.sort();
+    // Each fixture's clear is sent twice, as for every release.
+    assert_eq!(
+        got,
+        [
+            "/fixture/Wash 1/overrides/clear",
+            "/fixture/Wash 1/overrides/clear",
+            "/fixture/Wash 2/overrides/clear",
+            "/fixture/Wash 2/overrides/clear",
+        ]
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(second.osc.sent().len(), 4, "once, and nothing else");
+    second.plugin.stop().await.unwrap();
+    assert_eq!(second.osc.sent().len(), 4);
+    first.plugin.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_normal_quit_leaves_no_list_of_held_fixtures() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("lightkey-held-fixtures.json");
+    let (r, _) = held_rig(holding_song(), &file, true);
+    r.plugin.start().await.unwrap();
+    publish_song_start(&r.bus, 300).await;
+    wait_for("the names on disk", || file.exists()).await;
+    r.plugin.stop().await.unwrap();
+    assert!(!file.exists());
+    assert_eq!(clears(&r.osc).len(), 4);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fixtures_the_replay_has_again_and_a_damaged_list_are_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("lightkey-held-fixtures.json");
+    std::fs::write(
+        &file,
+        r#"{"schema_version":1,"fixtures":["Wash 1","Spot 9"]}"#,
+    )
+    .unwrap();
+    let (r, up) = held_rig(holding_song(), &file, false);
+    r.plugin.start().await.unwrap();
+    // The operator starts the song before Lightkey's helper answers: Wash 1 belongs to the replay now.
+    publish_song_start(&r.bus, 300).await;
+    wait_for("the look", || r.osc.sent().len() >= 2).await;
+    up.store(true, std::sync::atomic::Ordering::SeqCst);
+    wait_for("the clears", || clears(&r.osc).len() == 2).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        clears(&r.osc),
+        [
+            "/fixture/Spot 9/overrides/clear",
+            "/fixture/Spot 9/overrides/clear"
+        ]
+    );
+    r.plugin.stop().await.unwrap();
+
+    std::fs::write(&file, "{\"fixtures\": [\"Wash").unwrap();
+    let (r, _) = held_rig(settings(LightingMethod::Osc, vec![], vec![]), &file, true);
+    r.plugin.start().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    r.plugin.stop().await.unwrap();
+    assert!(r.osc.sent().is_empty());
+    assert!(!file.exists());
 }

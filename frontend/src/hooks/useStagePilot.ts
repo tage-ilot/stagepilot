@@ -516,7 +516,10 @@ export function useStagePilot() {
       setPendingAction(action);
       setActionMessage(null);
       try {
-        const response = await performAction(action);
+        const response = await performAction(
+          action,
+          action === "start_next" ? stateRef.current?.up_next_song?.id : undefined,
+        );
         applyState(response.state);
         setActionMessage(response.message);
         if (!response.accepted) setError(response.message);
@@ -573,7 +576,7 @@ export function useStagePilot() {
             ? { web_dashboard_pin_enabled }
             : {}),
           onboarding: { general_completed: true },
-        });
+        }, settings.settings);
         // Changing the dashboard PIN (or whether one is required) signs every open dashboard out, so only call that endpoint when
         // one of those really changes. Choosing the Connection Access option saves on every click and must not sign you out.
         const savedPinEnabled = settings.settings.web_dashboard_pin_enabled ?? true;
@@ -622,7 +625,7 @@ export function useStagePilot() {
             midi_source: "real",
           },
           midi: { ...input, enabled: true },
-        });
+        }, settings.settings);
         setSettings(response);
         setSettingsMessage("MIDI configuration saved and applied to the running Playback input.");
         return true;
@@ -699,7 +702,7 @@ export function useStagePilot() {
             ...planningCenterResponse.settings.integration_modes,
             service_source: "planning_center",
           },
-        });
+        }, planningCenterResponse.settings);
         setSettings(response);
         // Services connects and switches live: the backend has already started or rebuilt the
         // plugin, so there is never a restart step here.
@@ -847,7 +850,7 @@ export function useStagePilot() {
           ...input,
           enabled: true,
         },
-      });
+      }, settings.settings);
       setSettings(activated);
       const response = await updateProPresenterSettings(input);
       setProPresenter(response.propresenter);

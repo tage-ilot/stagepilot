@@ -259,9 +259,9 @@ impl LengthService {
     }
 
     fn persist(&self, records: Vec<PlanningCenterLengthUndo>) -> Result<(), String> {
-        let mut snapshot = self.settings.snapshot();
-        snapshot.planning_center_length_undo = records;
-        self.settings.save(snapshot).map_err(|e| e.0)
+        self.settings
+            .change(|s| s.planning_center_length_undo = records)
+            .map_err(|e| e.0)
     }
 
     pub async fn categories(&self) -> Result<Vec<ServiceType>, PcoError> {

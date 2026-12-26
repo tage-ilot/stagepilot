@@ -2224,12 +2224,17 @@ pub async fn note_in_use(rt: &Runtime, active: bool) {
         return;
     }
     let _serialised = rt.reconcile.lock().await;
-    let mut next = rt.settings_service.snapshot();
-    if next.playback_library.enabled == Some(true) {
+    if rt
+        .settings_service
+        .with_persistent(|p| p.playback_library.enabled)
+        == Some(true)
+    {
         return;
     }
-    next.playback_library.enabled = Some(true);
-    if let Err(error) = rt.settings_service.save(next) {
+    if let Err(error) = rt
+        .settings_service
+        .change(|s| s.playback_library.enabled = Some(true))
+    {
         tracing::warn!(error = %error.0, "playback_library_in_use_not_saved");
     }
 }
@@ -2475,12 +2480,10 @@ async fn settings(State(rt): State<Rt>, body: Bytes) -> Json {
     };
     {
         let _serialised = rt.reconcile.lock().await;
-        let mut next = rt.settings_service.snapshot();
-        next.playback_library = PlaybackLibrarySettings {
-            enabled: next.playback_library.enabled,
-            address,
-        };
-        if let Err(error) = rt.settings_service.save(next) {
+        if let Err(error) = rt
+            .settings_service
+            .change(|s| s.playback_library.address = address)
+        {
             return http_error(503, &error.0);
         }
     }
