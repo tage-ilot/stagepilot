@@ -2122,11 +2122,11 @@ describe("StagePilot has stopped answering", () => {
 
   it("says it in one word on a phone, where the logo leaves room for only a few letters", () => {
     const wide = window.innerWidth;
-    window.innerWidth = 375;
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 375, writable: true });
     try {
       renderDashboard(loadedServiceState, { live: false, silent: true });
       expect(screen.getByTestId("header-chip").querySelector(".header-chip-status")).toHaveTextContent(/^Offline$/);
-    } finally { window.innerWidth = wide; }
+    } finally { Object.defineProperty(window, "innerWidth", { configurable: true, value: wide, writable: true }); }
   });
 
   it("says so on the read-only view too, instead of Live status", () => {

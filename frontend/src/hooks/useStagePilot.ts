@@ -361,6 +361,7 @@ export function useStagePilot() {
       };
     };
 
+    setSilent(false); // a new watch starts without a verdict
     const stopWatching = watchServer({
       ask: getState,
       onSilent: setSilent,
