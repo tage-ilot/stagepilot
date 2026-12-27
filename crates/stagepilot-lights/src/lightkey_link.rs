@@ -1700,6 +1700,9 @@ impl Inner {
         let started_at = self.clock_from(payload, 0.0);
         let capture = decision.action == Action::Capture;
         let pinned = decision.reason == Reason::PinnedRecord;
+        // Asked before the lock is taken: the settings wait for the lights plugin's lock, whose holder may be waiting for ours.
+        let link = self.st().link;
+        let live = self.available_now(link);
         // The old recording ends and the new one begins in one step: no change falls between them.
         let (had_previous, recording) = {
             let mut st = self.st();
@@ -1713,7 +1716,6 @@ impl Inner {
                 session.project = st.hello.as_ref().and_then(|hello| hello.project.clone());
                 if self.relay.is_live() || !pinned {
                     let state = self.relay.state();
-                    let live = self.available_now(st.link);
                     if live && position <= START_LOOK_TOLERANCE_SECONDS {
                         session.fixtures = Some(LookRecorder::new(&state));
                         // Counted from here all the same: nothing was heard before.
