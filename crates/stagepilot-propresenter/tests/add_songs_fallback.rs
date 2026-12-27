@@ -2063,6 +2063,52 @@ async fn a_copy_that_gets_its_id_while_waiting_is_written_like_any_other() {
     );
 }
 
+/// Seen on a real service computer: new copies are listed with no id and a background picture is on, as it always is there.
+/// Selecting the library lists nothing new, so its stricter rule (a clear screen) must not end the job: the add by title has the
+/// guard that allows a background while nobody uses the computer.
+#[tokio::test]
+async fn copies_listed_with_no_id_go_in_with_a_background_on_and_the_computer_left_alone() {
+    let rig = no_id_rig();
+    screen_does_it(&rig);
+    let picture = Layers {
+        media: true,
+        video_input: true,
+        ..Layers::default()
+    };
+    rig.api.set_layers(picture);
+    rig.host.set_idle(Some(3600));
+    let report = apply(&rig, &request(&rig, vec![sunday_songs().remove(1)])).await;
+    assert_eq!(report.outcome, ApplyOutcome::Done, "{report:#?}");
+    assert_eq!(
+        playlist_names(&rig),
+        ["Worship", "Goodness of God (1)", "Message"]
+    );
+    assert!(rig.host.title_adds().iter().all(|(_, keys)| !keys));
+    assert_eq!(rig.api.layers().await.unwrap(), picture);
+}
+
+#[tokio::test]
+async fn copies_listed_with_no_id_wait_while_a_person_uses_the_computer_with_something_on() {
+    let rig = no_id_rig();
+    screen_does_it(&rig);
+    rig.api.set_layers(Layers {
+        media: true,
+        ..Layers::default()
+    });
+    rig.host.set_idle(Some(10));
+    let report = apply(&rig, &request(&rig, vec![sunday_songs().remove(1)])).await;
+    assert_ne!(report.outcome, ApplyOutcome::Done, "{report:#?}");
+    assert!(
+        report.songs[0]
+            .text
+            .contains("someone used this computer 10 seconds ago"),
+        "{}",
+        report.songs[0].text
+    );
+    assert!(rig.host.selected().is_empty() && rig.host.title_adds().is_empty());
+    assert_eq!(playlist_names(&rig), ["Worship", "Message"]);
+}
+
 #[tokio::test]
 async fn playlists_in_folders_stop_the_screen_add_before_anything_is_clicked() {
     let rig = no_id_rig();

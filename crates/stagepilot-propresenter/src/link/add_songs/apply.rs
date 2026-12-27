@@ -2685,7 +2685,8 @@ impl AddSongs {
 
     /// Waits until every `(ref_id, file)` has an id in ProPresenter's Playback library. Selects the library on screen once.
     /// A copy ProPresenter lists by its file name but gives no id is "listed, not opened": it is waited for until the library was
-    /// selected and [`Timing::unopened_wait`] passed, then it is handed back in `listed_only` (the screen add takes it). A copy
+    /// selected and [`Timing::unopened_wait`] passed, then it is handed back in `listed_only` (the screen add takes it); with something
+    /// live and every copy listed it is handed back without selecting the library. A copy
     /// that is not listed at all stays missing.
     async fn wait_loaded(
         &self,
@@ -2762,6 +2763,20 @@ impl AddSongs {
                 selected_at = Some(tokio::time::Instant::now());
                 // The first screen step of the job: the lock is asked BEFORE it, so a locked screen is named as such and nothing is tried.
                 if let Err(block) = self.screen_gate().await {
+                    // Something is live, and ProPresenter lists every copy already: selecting its library would list nothing new. The
+                    // screen add takes the copies with no id, behind its own guard (a background is fine while nobody is there).
+                    if !block.is_screen() && found.len() + no_id.len() == wanted.len() {
+                        run.say(
+                            None,
+                            Step::Load,
+                            StepState::Note,
+                            "ProPresenter lists the copies but has not opened them all.",
+                        );
+                        return Ok(Loaded {
+                            found,
+                            listed_only: no_id,
+                        });
+                    }
                     return Err(if block.is_screen() {
                         blocked(block, found, wanted)
                     } else {
