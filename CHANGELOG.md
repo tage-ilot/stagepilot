@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **StagePilot no longer freezes when the lighting status is asked for twice at the same moment.** Two open dashboards, or one dashboard and StagePilot's own check of the Lightkey helper, could each wait for the other for ever. The window still said Ready, but nothing answered until StagePilot was started again.
+
 ## [2.48.3-rc.3] - 2026-12-26
 
 ### Fixed
