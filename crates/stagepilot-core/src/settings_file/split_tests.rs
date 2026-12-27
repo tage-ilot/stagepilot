@@ -31,11 +31,17 @@ pub(super) fn checkpoint() -> io::Result<()> {
     })
 }
 
+/// Too long to be a file name; its folder is named after a hash.
+fn long_id() -> String {
+    "🎵".repeat(256)
+}
+
 fn old_file() -> Vec<u8> {
     serde_json::to_vec(&json!({"schema_version":2,"server_port":8822,"lights":{
         "method":"osc", "cue_revisions":{"../X":7}, "cue_maps":{
             "../X":{"song_key":"../X","song_title":"First","future":123},
-            "../x":{"song_key":"../x","song_title":"Second"}
+            "../x":{"song_key":"../x","song_title":"Second"},
+            (long_id()):{"song_key":long_id(),"song_title":"Long"}
         }
     }}))
     .unwrap()
@@ -61,7 +67,8 @@ fn check_complete(store: &SettingsFileStore) {
     assert_eq!(fs::read(store.backup_path()).unwrap(), old_file());
     let settings = store.load().unwrap().unwrap();
     assert_eq!(settings.server_port, 8822);
-    assert_eq!(settings.lights.cue_maps.len(), 2);
+    assert_eq!(settings.lights.cue_maps.len(), 3);
+    assert_eq!(settings.lights.cue_maps[&long_id()].song_title, "Long");
     assert_eq!(settings.lights.cue_maps["../X"].song_title, "First");
     assert_eq!(settings.lights.cue_maps["../x"].song_title, "Second");
     assert_eq!(settings.lights.cue_revisions["../X"], 7);
@@ -112,7 +119,7 @@ fn every_migration_step_survives_process_death_disk_full_and_access_denied() {
                 FAIL.set((0, stop, fault));
                 let settings = store.load().unwrap().unwrap();
                 FAIL.set((0, 0, Fault::None));
-                assert_eq!(settings.lights.cue_maps.len(), 2);
+                assert_eq!(settings.lights.cue_maps.len(), 3);
                 if fs::read(&store.path).unwrap() == old_file() {
                     assert!(store.save(&settings).is_err());
                 }
@@ -150,4 +157,42 @@ fn interrupted_multi_song_save_never_publishes_half_of_the_change() {
         SettingsFileStore::new(&store.path).load().unwrap().unwrap(),
         settings
     );
+}
+
+#[test]
+fn a_long_song_id_survives_a_damaged_map_and_a_damaged_id_file() {
+    for damaged in ["map", "id"] {
+        let (_dir, store) = fixture();
+        let settings = store.load().unwrap().unwrap();
+        let id = guard(&store.memory).generation.unwrap();
+        let dir = fs::read_dir(store.cue_root(id))
+            .unwrap()
+            .flatten()
+            .find(|e| e.file_name().to_string_lossy().starts_with("h-"))
+            .unwrap();
+        let folder = dir.file_name().to_string_lossy().into_owned();
+        let map = dir.path().join(format!("{folder}.json"));
+        let (file, reported) = if damaged == "map" {
+            (map, long_id())
+        } else {
+            (dir.path().join("song-id.json"), folder)
+        };
+        fs::write(&file, "damaged").unwrap();
+        let reopened = SettingsFileStore::new(&store.path);
+        let loaded = reopened.load().unwrap().unwrap();
+        assert_eq!(loaded.lights.cue_maps.len(), 2, "{damaged}");
+        assert_eq!(guard(&reopened.memory).set_aside[0].0, reported);
+        assert_eq!(fs::read(&file).unwrap(), b"damaged");
+        // Recording it again brings it back and keeps what was there.
+        reopened.save(&settings).unwrap();
+        let again = SettingsFileStore::new(&store.path);
+        assert_eq!(again.load().unwrap().unwrap(), settings, "{damaged}");
+        let id = guard(&again.memory).generation.unwrap();
+        let kept = fs::read_dir(again.cue_root(id).join(dir.file_name()))
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("damaged-"))
+            .count();
+        assert_eq!(kept, 1, "{damaged}");
+    }
 }

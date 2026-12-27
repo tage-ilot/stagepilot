@@ -135,10 +135,7 @@ def saved_map(path, key):
     encoded = key.encode().hex()
     root = path + ".cue-maps"
     song = os.path.join(root, settings["cue_map_generation"])
-    while len(encoded) > 120:
-        song = os.path.join(song, "k-" + encoded[:120])
-        encoded = encoded[120:]
-    name = "s-" + encoded
+    name = "s-" + encoded if len(encoded) <= 120 else "h-" + hashlib.sha256(key.encode()).hexdigest()
     path = os.path.join(song, name, name + ".json")
     return (read_json(path)["map"] or {}) if os.path.isfile(path) else {}
 

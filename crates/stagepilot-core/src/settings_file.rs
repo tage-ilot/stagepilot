@@ -66,6 +66,7 @@ struct Memory {
     generation: Option<uuid::Uuid>,
     previous: Option<PersistentSettings>,
     migration_failed: bool,
+    /// Folders of the songs whose file could not be used; re-recording keeps what is in them.
     bad: BTreeSet<String>,
 }
 
@@ -696,7 +697,7 @@ impl SettingsStore for SettingsFileStore {
             SettingsFileError("Settings could not be saved atomically.".into())
         })?;
         for key in &changed {
-            memory.bad.remove(key);
+            memory.bad.remove(&cue_files::song_folder(key));
         }
         memory.previous = Some(settings.clone());
         Ok(())

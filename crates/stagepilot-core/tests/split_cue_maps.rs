@@ -200,6 +200,16 @@ fn adding_and_removing_one_song_only_changes_its_file_and_keeps_its_revision() {
     map.song_key = key.clone();
     lights.cue_maps.insert(key.clone(), map);
     service.persist_lights(lights).unwrap();
+    // macOS allows 1024 bytes for a whole path, however long the song ID is.
+    let root = first.parent().unwrap().parent().unwrap();
+    for song in fs::read_dir(root).unwrap().flatten() {
+        assert!(song.file_type().unwrap().is_dir());
+        for file in fs::read_dir(song.path()).unwrap().flatten() {
+            assert!(file.file_type().unwrap().is_file(), "no nested folders");
+            let below = file.path().strip_prefix(root).unwrap().as_os_str().len();
+            assert!(below < 300, "{below} bytes below the settings folder");
+        }
+    }
     let loaded = open(&path);
     let mut lights = loaded.snapshot().lights;
     assert_eq!(lights.cue_maps[&key].cues.len(), 1000);

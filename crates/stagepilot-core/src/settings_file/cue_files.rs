@@ -14,7 +14,10 @@ use uuid::Uuid;
 
 pub(super) const SCHEMA: u64 = 3;
 pub(super) const POINTER: &str = "cue_map_generation";
-const CHUNK: usize = 120;
+/// Longest hex song ID used directly as a name (the ID is then at most 60 bytes).
+const LONGEST: usize = 120;
+/// The ID of a song whose folder is named after a hash, beside its map.
+const ID_FILE: &str = "song-id.json";
 
 pub(super) fn parent(path: &Path) -> &Path {
     path.parent()
@@ -144,22 +147,44 @@ fn read_song(path: &Path) -> io::Result<SavedSong> {
     serde_json::from_slice(&fs::read(path)?).map_err(io::Error::other)
 }
 
+/// Lowercase hex is reversible and unique on case-insensitive filesystems. A long ID would
+/// not fit: macOS allows 1024 bytes for a whole path. Its folder has the ID's hash instead.
+pub(super) fn song_folder(key: &str) -> String {
+    let hex = hex::encode(key);
+    if hex.len() > LONGEST {
+        format!("h-{}", hash(key))
+    } else {
+        format!("s-{hex}")
+    }
+}
+
 fn song_dir(root: &Path, key: &str) -> io::Result<PathBuf> {
-    // Lowercase hex is reversible and unique on case-insensitive filesystems. Split the
-    // encoded key into components for legal, long Unicode IDs (up to 256 characters).
     if key.is_empty() || key.len() > 1024 {
         return Err(invalid());
     }
-    let hex = hex::encode(key);
-    let mut dir = root.to_owned();
-    let mut rest = hex.as_str();
-    while rest.len() > CHUNK {
-        let (part, tail) = rest.split_at(CHUNK);
-        dir.push(format!("k-{part}"));
-        rest = tail;
+    Ok(root.join(song_folder(key)))
+}
+
+fn hash(key: &str) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(key))
+}
+
+fn read_id(dir: &Path) -> Option<String> {
+    serde_json::from_slice(&fs::read(dir.join(ID_FILE)).ok()?).ok()
+}
+
+/// Only a folder named after a hash needs the ID written out.
+fn write_id(dir: &Path, name: &Path, key: &str) -> io::Result<()> {
+    let hashed = name
+        .file_name()
+        .is_some_and(|name| name.to_string_lossy().starts_with("h-"));
+    if !hashed || read_id(dir).as_deref() == Some(key) {
+        return Ok(());
     }
-    dir.push(format!("s-{rest}"));
-    Ok(dir)
+    atomic_file(&dir.join(ID_FILE), false, |out| {
+        serde_json::to_writer(out, key).map_err(io::Error::other)
+    })
 }
 
 fn song_filename(dir: &Path) -> std::ffi::OsString {
@@ -172,7 +197,7 @@ fn song_filename(dir: &Path) -> std::ffi::OsString {
 }
 
 fn is_hex(s: &str) -> bool {
-    s.len() <= CHUNK
+    s.len() <= LONGEST
         && !s.is_empty()
         && s.len().is_multiple_of(2)
         && s.bytes()
@@ -195,7 +220,7 @@ fn real_dir(path: &Path) -> io::Result<()> {
     }
 }
 
-fn each_song(root: &Path, prefix: &str, visit: &mut impl FnMut(String, PathBuf)) -> io::Result<()> {
+fn each_song(root: &Path, visit: &mut impl FnMut(String, PathBuf)) -> io::Result<()> {
     real_dir(root)?;
     for entry in fs::read_dir(root)? {
         let entry = entry?;
@@ -203,17 +228,19 @@ fn each_song(root: &Path, prefix: &str, visit: &mut impl FnMut(String, PathBuf))
         let Some((kind, part)) = name.to_str().and_then(|name| name.split_once('-')) else {
             continue;
         };
-        if !is_hex(part) || prefix.len() + part.len() > 2048 {
+        if !is_hex(part) {
             continue;
         }
         if kind == "s" {
-            if let Ok(key) =
-                String::from_utf8(hex::decode(format!("{prefix}{part}")).map_err(io::Error::other)?)
-            {
+            if let Ok(key) = String::from_utf8(hex::decode(part).map_err(io::Error::other)?) {
                 visit(key, entry.path());
             }
-        } else if kind == "k" && part.len() == CHUNK && entry.file_type()?.is_dir() {
-            each_song(&entry.path(), &format!("{prefix}{part}"), visit)?;
+        } else if kind == "h" {
+            // Without a readable ID the song is reported under its folder's name.
+            let key = read_id(&entry.path())
+                .filter(|key| hash(key) == part)
+                .unwrap_or_else(|| format!("h-{part}"));
+            visit(key, entry.path());
         }
     }
     Ok(())
@@ -253,16 +280,6 @@ fn write_song(
     checkpoint()?;
     let dir = song_dir(root, key)?;
     let filename = song_filename(&dir);
-    let home = parent(&dir);
-    let mut cursor = root.to_owned();
-    for part in home
-        .strip_prefix(root)
-        .map_err(io::Error::other)?
-        .components()
-    {
-        cursor.push(part);
-        ensure_dir(&cursor)?;
-    }
     let write = |path: &Path| {
         atomic_file(path, false, |out| {
             serde_json::to_writer(&mut *out, song).map_err(io::Error::other)?;
@@ -282,20 +299,22 @@ fn write_song(
                 fs::hard_link(&path, &saved)?;
                 sync_dir(&dir)?;
             }
+            write_id(&dir, &dir, key)?;
             write(&path)?;
         }
         Ok(_) => return Err(invalid()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             // Publish the directory only after it contains the complete file. Empty/stale
             // staging directories aren't expected songs and never produce warnings.
-            let stage = home.join(format!(".song-{}", Uuid::new_v4().simple()));
+            let stage = root.join(format!(".song-{}", Uuid::new_v4().simple()));
             fs::create_dir(&stage)?;
             let result = (|| -> io::Result<()> {
+                write_id(&stage, &dir, key)?;
                 write(&stage.join(&filename))?;
                 sync_dir(&stage)?;
                 checkpoint()?;
                 fs::rename(&stage, &dir)?;
-                if let Err(error) = sync_dir(home) {
+                if let Err(error) = sync_dir(root) {
                     tracing::warn!(kind = %error.kind(), "StagePilot saved a song but could not sync its folder.");
                 }
                 Ok(())
@@ -370,14 +389,16 @@ impl SettingsFileStore {
         let mut pending = Vec::new();
         let root = self.cue_root(id);
         real_dir(parent(&root))?;
-        each_song(&root, "", &mut |key, dir| pending.push((key, dir)))?;
+        each_song(&root, &mut |key, dir| pending.push((key, dir)))?;
         pending.sort_unstable();
         for (key, dir) in pending {
             let path = dir.join(song_filename(&dir));
             let song = real_dir(&dir).and_then(|()| read_song(&path));
+            let folder = dir.file_name().unwrap_or_default().to_string_lossy();
             let mut title = key.clone();
             if let Ok(mut song) = song {
-                if let Some(revision) = song.revision {
+                // Without its ID the song is reported below, and its revision has no owner.
+                if let Some(revision) = song.revision.filter(|_| folder != key) {
                     settings.lights.cue_revisions.insert(key.clone(), revision);
                 }
                 let Some(mut map) = song.map.take() else {
@@ -401,7 +422,7 @@ impl SettingsFileStore {
             tracing::warn!("{message}");
             memory.notices.push(message);
             memory.set_aside.push((key.clone(), title));
-            memory.bad.insert(key);
+            memory.bad.insert(folder.into_owned());
         }
         Ok(())
     }
@@ -427,7 +448,7 @@ impl SettingsFileStore {
             }
             for key in keys {
                 let song = song_view(key, settings, &memory.extras);
-                write_song(&root, key, &song, memory.bad.contains(key))?;
+                write_song(&root, key, &song, memory.bad.contains(&song_folder(key)))?;
             }
             checkpoint()?;
             sync_dir(&root)?;
@@ -473,7 +494,7 @@ impl SettingsFileStore {
             &root,
             key,
             &song_view(key, settings, &memory.extras),
-            memory.bad.contains(key),
+            memory.bad.contains(&song_folder(key)),
         )
     }
 
