@@ -1483,6 +1483,109 @@ async fn registration_refuses_bad_redirects_confidential_clients_and_big_bodies_
     }
 }
 
+/// The web version of an app StagePilot does not know: refused with words a person can act on, connected once a person
+/// added its exact address, refused again once it is removed.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unknown_web_app_is_told_where_its_address_is_added_and_connects_only_while_it_is_listed(
+) {
+    const WEB_APP: &str = "https://app.example.com/mcp/oauth/callback";
+    const REFUSED: &str = "This app's return address is not allowed. A person can add it in the StagePilot dashboard on the computer or local network: StagePilot configuration > Model context protocol access > Webpage AI Plugin > Other app addresses.";
+    let env = Env::on().await;
+    let refused = |answer: Answer| {
+        assert_eq!(answer.status, 400, "{}", answer.text);
+        assert_eq!(
+            answer.json(),
+            json!({"error": "invalid_redirect_uri", "error_description": REFUSED})
+        );
+    };
+    refused(env.register(&[WEB_APP]).await);
+    // Nothing the app sent comes back, whatever it sent.
+    refused(
+        env.register(&["https://evil.example.com/<b>spa_canary</b>\u{7}"])
+            .await,
+    );
+
+    let (code, saved) = env
+        .lan("PUT", "/oauth/redirect-allow", json!({"uris": [WEB_APP]}))
+        .await;
+    assert_eq!((code, saved), (200, json!({"redirect_allow": [WEB_APP]})));
+    let (_, summary) = env.lan("GET", "/oauth", Value::Null).await;
+    assert_eq!(summary["redirect_allow"], json!([WEB_APP]));
+    // Exactly that address: not a neighbour of it.
+    refused(
+        env.register(&["https://app.example.com/mcp/oauth/callback2"])
+            .await,
+    );
+    let made = env.register(&[WEB_APP]).await;
+    assert_eq!(made.status, 201, "{}", made.text);
+    assert_eq!(made.json()["redirect_uris"], json!([WEB_APP]));
+    let client = made.json()["client_id"].as_str().unwrap().to_string();
+
+    let encoded =
+        |uri: &str| -> String { url::form_urlencoded::byte_serialize(uri.as_bytes()).collect() };
+    let query = Env::query(&client, &[]).replace(&encoded(LOOPBACK_APP), &encoded(WEB_APP));
+    let asked = env.authorize(&query).await;
+    assert_eq!(asked.status, 302, "{}", asked.text);
+    let id = asked
+        .header("location")
+        .strip_prefix("/?connect=")
+        .expect("the consent address")
+        .to_string();
+    // The Allow screen does not vouch for it: no known name, and the host in plain view.
+    let view = env
+        .operator("GET", &format!("{ADMIN}/oauth/requests/{id}"), Body::None)
+        .await
+        .json();
+    assert_eq!(
+        (
+            view["known_app"].clone(),
+            view["unfamiliar"].clone(),
+            view["redirect_host"].clone()
+        ),
+        (Value::Null, json!(true), json!("app.example.com"))
+    );
+    let decided = env
+        .decide(&id, json!({"allow": true, "scope": "read"}))
+        .await;
+    assert_eq!(decided.status, 200, "{}", decided.text);
+    let back = decided.json()["redirect"].as_str().unwrap().to_string();
+    assert!(back.starts_with(&format!("{WEB_APP}?")), "{back}");
+    let (_, pairs) = query_of(&back);
+    let issued = env
+        .token(&[
+            ("grant_type", "authorization_code"),
+            ("client_id", &client),
+            ("code", &pairs["code"]),
+            ("redirect_uri", WEB_APP),
+            ("code_verifier", VERIFIER),
+            ("resource", &format!("{ORIGIN}/mcp")),
+        ])
+        .await;
+    assert_eq!(issued.status, 200, "{}", issued.text);
+    let issued = issued.json();
+    let names = env
+        .tool_names(issued["access_token"].as_str().unwrap())
+        .await;
+    assert!(names.contains(&"get_overview".to_string()), "{names:?}");
+
+    let (code, saved) = env
+        .lan("PUT", "/oauth/redirect-allow", json!({"uris": []}))
+        .await;
+    assert_eq!((code, saved), (200, json!({"redirect_allow": []})));
+    refused(env.register(&[WEB_APP]).await);
+    // The app that registered before cannot start another sign-in either, and is not sent anywhere.
+    let again = env.authorize(&query).await;
+    assert_eq!(
+        (again.status, again.header("location")),
+        (400, String::new())
+    );
+    // The connection a person already allowed is not cut by this (the dashboard says so): Revoke MCP Access does that.
+    let renewed = env
+        .refresh(&client, issued["refresh_token"].as_str().unwrap())
+        .await;
+    assert_eq!(renewed.status, 200, "{}", renewed.text);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn registration_is_throttled_and_the_table_is_bounded_and_purged() {
     let env = Env::on().await;

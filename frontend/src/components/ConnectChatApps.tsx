@@ -10,6 +10,7 @@ import { ActionButton, ActionRow, OptionalSection, SectionNotice } from "./secti
 import { toClipboard, type WriteText } from "./PromptDelivery";
 import { Button } from "./ui/Button";
 import type { WebAiApi } from "./ConnectAiLine";
+import { ReturnAddresses, type ReturnAddressApi } from "./ReturnAddresses";
 
 function Steps({ app }: { app: ChatAppSteps }) {
   return <div data-testid={`chat-steps-${app.name.toLowerCase()}`}>
@@ -23,13 +24,14 @@ function Steps({ app }: { app: ChatAppSteps }) {
 
 /**
  * The manual way to connect ChatGPT or Claude on their websites: the address to paste and the steps for each app. Carries no access code. When
- * the internet switch for AI apps is off it asks the person, once, to turn it on (the same question Copy prompt asks).
+ * the internet switch for AI apps is off it asks the person, once, to turn it on (the same question Copy prompt asks). Last, the return
+ * addresses a person added for other apps: always there, so one can be removed while Remote Access is off.
  */
 export function ConnectChatApps({ remote, webApi = agentAdmin, writeText = toClipboard, defaultOpen = false }: {
   remote: RemoteFacts;
   /** For the gallery. */
   defaultOpen?: boolean;
-  webApi?: WebAiApi;
+  webApi?: WebAiApi & ReturnAddressApi;
   writeText?: WriteText;
 }) {
   const address = remote.on ? mcpAddress(remote.url) : null;
@@ -82,6 +84,7 @@ export function ConnectChatApps({ remote, webApi = agentAdmin, writeText = toCli
           <p className="text-sm text-ink-muted">{CHAT_APPS_AFTER}</p>
         </>}
       {error && <SectionNotice tone="danger" variant="line" role="alert">{error}</SectionNotice>}
+      <ReturnAddresses api={webApi} />
     </div>}
   </OptionalSection>;
 }

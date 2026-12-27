@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **You can connect the web or mobile version of other AI apps, such as Hermes.** If StagePilot refuses an app because of its return address, add that address in StagePilot configuration > Model context protocol access > Webpage AI Plugin > Other app addresses, on the computer or your local network. The refused app is now told this too. Only add an address the app itself shows you.
+
 ### Security
 
 - **StagePilot answers only to its own names.** The dashboard opens by this computer's IP address, its name, its `.local` name and `localhost`; under any other name it refuses. If you gave the computer a name in your own DNS or reach it over a VPN, list that name in `STAGEPILOT_ALLOWED_HOSTS` (see the configuration guide).

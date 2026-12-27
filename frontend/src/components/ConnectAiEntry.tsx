@@ -8,6 +8,7 @@ import { ConnectChatApps } from "./ConnectChatApps";
 import { McpPreferences, type PreferencesApi } from "./McpPreferences";
 import { OptionalSection, SectionNotice, SettingsSection } from "./sections";
 import type { WriteText } from "./PromptDelivery";
+import type { ReturnAddressApi } from "./ReturnAddresses";
 
 const NO_REMOTE: RemoteFacts = { on: false, url: null };
 
@@ -19,7 +20,7 @@ const NO_REMOTE: RemoteFacts = { on: false, url: null };
 export function ConnectAiEntry({ remote = NO_REMOTE, webApi = agentAdmin, preferencesApi = agentAdmin, actionsApi = agentAdmin, defaultPreferencesOpen = false, defaultRevokeAsking = false, defaultChatAppsOpen = false, defaultHarnessOpen = false, writeText }: {
   /** What Remote Access says about itself, live. */
   remote?: RemoteFacts;
-  webApi?: WebAiApi;
+  webApi?: WebAiApi & ReturnAddressApi;
   preferencesApi?: PreferencesApi;
   actionsApi?: McpActionsApi;
   /** For the gallery. */
