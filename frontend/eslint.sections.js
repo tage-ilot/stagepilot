@@ -21,6 +21,7 @@ export const PAGE_FILES = [
   "src/components/ConnectAiLine.tsx",
   "src/components/McpPreferences.tsx",
   "src/components/ConnectAiEntry.tsx",
+  "src/components/ReturnAddresses.tsx",
   // The Allow screen web AI apps send people to.
   "src/components/ConnectConsent.tsx",
 ];
