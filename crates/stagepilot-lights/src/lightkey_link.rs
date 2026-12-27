@@ -578,6 +578,7 @@ impl KnownHello {
 
 struct Inner {
     bus: EventBus,
+    /// Never ask while `state` is locked: the answer waits for the lights plugin's lock.
     settings: SettingsProvider,
     armed_store: Arc<dyn ArmedStore>,
     looks_sink: Option<LooksSink>,
@@ -1033,8 +1034,12 @@ impl Inner {
         })
     }
 
-    fn replay_blocked_reason(&self, armed: bool, auto_capture: bool) -> Option<String> {
-        let (enabled, osc, _host, settings) = (self.settings)();
+    /// `settings` is what `status` read before it took the lock.
+    fn replay_blocked_reason(
+        (enabled, osc, _host, settings): &LinkSettings,
+        armed: bool,
+        auto_capture: bool,
+    ) -> Option<String> {
         if !enabled {
             return Some("Lighting is off.".into());
         }
@@ -1054,9 +1059,10 @@ impl Inner {
     }
 
     fn status(&self) -> LightkeyStatus {
-        let (enabled, _osc, osc_host, settings) = (self.settings)();
+        let current = (self.settings)();
+        let (enabled, _osc, osc_host, settings) = &current;
         let armed_now = self.st().armed;
-        let mode = Self::effective_mode(armed_now, &settings);
+        let mode = Self::effective_mode(armed_now, settings);
         let auto = self.auto_status(mode);
         let mut st = self.st();
         let auto_capture = st
@@ -1065,8 +1071,8 @@ impl Inner {
             .is_some_and(|d| d.decision.action == Action::Capture);
         let message = self.live_message(&mut st, settings.replay);
         LightkeyStatus {
-            api_url: effective_api_url(&settings, &osc_host),
-            link: if enabled { st.link } else { Link::Off },
+            api_url: effective_api_url(settings, osc_host),
+            link: if *enabled { st.link } else { Link::Off },
             detail: st.detail.clone(),
             active_count: st
                 .active
@@ -1075,9 +1081,9 @@ impl Inner {
             recording: st.armed,
             recording_song: st.session.as_ref().map(|s| s.song.title.clone()),
             replay: settings.replay,
-            mode: Self::effective_mode(st.armed, &settings),
+            mode: Self::effective_mode(st.armed, settings),
             auto,
-            replay_blocked: self.replay_blocked_reason(st.armed, auto_capture),
+            replay_blocked: Self::replay_blocked_reason(&current, st.armed, auto_capture),
             replaying_song: st.replaying.clone(),
             message,
             detail_level: settings.detail,
@@ -1700,6 +1706,9 @@ impl Inner {
         let started_at = self.clock_from(payload, 0.0);
         let capture = decision.action == Action::Capture;
         let pinned = decision.reason == Reason::PinnedRecord;
+        // Asked before the lock is taken: the settings wait for the lights plugin's lock, whose holder may be waiting for ours.
+        let link = self.st().link;
+        let live = self.available_now(link);
         // The old recording ends and the new one begins in one step: no change falls between them.
         let (had_previous, recording) = {
             let mut st = self.st();
@@ -1713,7 +1722,6 @@ impl Inner {
                 session.project = st.hello.as_ref().and_then(|hello| hello.project.clone());
                 if self.relay.is_live() || !pinned {
                     let state = self.relay.state();
-                    let live = self.available_now(st.link);
                     if live && position <= START_LOOK_TOLERANCE_SECONDS {
                         session.fixtures = Some(LookRecorder::new(&state));
                         // Counted from here all the same: nothing was heard before.
@@ -2555,5 +2563,67 @@ mod resources_tests {
         assert!(parse_health(&json!({"restart": true, "resources": "x"}))
             .resources
             .is_none());
+    }
+}
+
+/// The settings come from the lights plugin, behind the plugin's own lock. Asking for them while the link's lock is held
+/// is one half of a deadlock: the plugin, or one page of the dashboard, can hold its lock and wait for the link's.
+#[cfg(test)]
+mod lock_order_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::OnceLock;
+
+    #[tokio::test]
+    async fn the_settings_are_never_asked_for_while_the_link_is_locked() {
+        let inner: Arc<OnceLock<std::sync::Weak<Inner>>> = Arc::default();
+        let (asked, locked) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let provider: SettingsProvider = {
+            let (inner, asked, locked) = (inner.clone(), asked.clone(), locked.clone());
+            Arc::new(move || {
+                if let Some(inner) = inner.get().and_then(std::sync::Weak::upgrade) {
+                    asked.fetch_add(1, Ordering::SeqCst);
+                    if inner.state.try_lock().is_err() {
+                        locked.fetch_add(1, Ordering::SeqCst);
+                    }
+                }
+                let settings = LightkeySettings {
+                    mode: LightkeyMode::Auto,
+                    ..Default::default()
+                };
+                (true, true, "127.0.0.1".into(), settings)
+            })
+        };
+        let link = LightkeyLink::new(EventBus::new(), provider, LinkOptions::default());
+        inner.set(Arc::downgrade(&link.inner)).unwrap();
+
+        link.status();
+        assert!(asked.load(Ordering::SeqCst) > 0);
+        assert_eq!(locked.load(Ordering::SeqCst), 0, "the status");
+
+        // A song starts that Auto records: the connection was up a moment ago.
+        let now = link.inner.clock.mono();
+        link.inner.st().availability.observe(now, true);
+        let song: Song = serde_json::from_value(serde_json::json!({
+            "id": "item", "title": "Song", "duration_seconds": 300, "order": 1, "source_song_id": "1"
+        }))
+        .unwrap();
+        let started = stagepilot_core::events::new_event(
+            EventType::TimerStarted,
+            "test",
+            EventPayload::Timer(TimerPayload {
+                duration_seconds: 300,
+                song: Some(song),
+                started_at: Some(Utc::now()),
+                message: None,
+                position_seconds: None,
+                remaining_seconds: None,
+                running: false,
+            }),
+        );
+        link.inner.on_started(&started).await;
+        assert!(link.inner.st().session.is_some(), "the song is recorded");
+        link.status();
+        assert_eq!(locked.load(Ordering::SeqCst), 0, "a song that starts");
     }
 }

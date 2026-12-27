@@ -405,13 +405,15 @@ impl LightsPlugin {
     pub async fn lightkey_status(&self) -> LightkeyStatus {
         let mut status = self.link().status();
         status.discovery = Some(self.inner.discovery.status(&self.inner.discovery_inputs()));
+        // Before the lock below: the link has a lock of its own, and asks for ours.
+        let current_song = self.link().current_song_key();
         let st = lock(&self.inner.state);
         let some = |n: usize| (n > 0).then(|| u32::try_from(n).unwrap_or(u32::MAX));
         status.holding_fixtures = some(st.held_fixtures.len());
         status.yielded_fixtures = some(st.operator.yielded_count());
         status.known_fixtures = some(Self::releasable(&st).len());
         // Warn only: the notice never touches replay.
-        if let Some(key) = self.link().current_song_key() {
+        if let Some(key) = current_song {
             if let Some(map) = st.settings.cue_maps.get(&key) {
                 status.project_mismatch = crate::lightkey::project_mismatch(
                     &map.song_title,

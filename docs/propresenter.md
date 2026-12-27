@@ -215,7 +215,8 @@ section does not warn about it. Planning Center names go in **as they are** in P
 6. ProPresenter loads a new file **lazily**: StagePilot waits up to 30 seconds (looking every 2) for the copy to get an id in
    ProPresenter's Playback library, selects that library on screen once after 10 seconds (Mac), and if the id is still missing
    answers `needs_library_open`: **Open the Playback library in ProPresenter once, then press Try again.** Nothing is written to
-   the playlist in that case. Try again is a new preview and apply: files made before are reused, so it is safe to repeat.
+   the playlist in that case. Try again is a new preview and apply: files made before are reused, so it is safe to repeat. With something on screen that step is not made: copies that
+   ProPresenter lists without an id go straight to the add on its screen, which allows a background while nobody uses the computer.
 7. Then the playlist is written **once**, as a whole: every item that was there is sent back exactly as it was read (id, name,
    kind, hidden and PCO flags, header colour, duration), the new songs are inserted at the place, the indexes renumbered. A
    song item names the Playback-library entry (its id twice, its name without ` - [ Playback ]`) and `Playback` as the

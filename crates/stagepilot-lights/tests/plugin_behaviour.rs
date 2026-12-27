@@ -1203,3 +1203,33 @@ async fn fixtures_the_replay_has_again_and_a_damaged_list_are_left_alone() {
     assert!(r.osc.sent().is_empty());
     assert!(!file.exists());
 }
+
+/// Two pages that ask for the lighting status at the same moment, or one page and StagePilot's own look at the helper,
+/// stopped the whole app: each held the lock the other waited for.
+#[tokio::test]
+async fn many_looks_at_the_lighting_status_at_once_never_stop_the_app() {
+    let rig = rig(LightsSettings {
+        enabled: true,
+        method: LightingMethod::Osc,
+        ..Default::default()
+    });
+    publish_song_start(&rig.bus, 300).await;
+    let plugin = Arc::new(rig.plugin);
+    let (done, finished) = std::sync::mpsc::channel();
+    // Threads of their own: when they do stop, the test still ends and says so.
+    for _ in 0..4 {
+        let (plugin, done) = (plugin.clone(), done.clone());
+        let runtime = tokio::runtime::Handle::current();
+        std::thread::spawn(move || {
+            for _ in 0..20_000 {
+                runtime.block_on(plugin.lightkey_status());
+            }
+            let _ = done.send(());
+        });
+    }
+    for _ in 0..4 {
+        finished
+            .recv_timeout(Duration::from_secs(60))
+            .expect("the lighting status stopped answering");
+    }
+}

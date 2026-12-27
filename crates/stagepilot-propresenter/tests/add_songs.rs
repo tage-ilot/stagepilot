@@ -1651,6 +1651,8 @@ async fn a_refused_write_names_old_unopened_and_missing_id_playlist_entries() {
         FakeApi::presentation_item("", "Old copy without an ID", "Playback", 5.0),
     ];
     rig.playlist = rig.api.add_playlist("Old setlist", None, old);
+    // Where the screen cannot do it instead, the refusal and its likely cause are what the person gets.
+    rig.host.set_os("Windows");
     let before = rig.api.stored(&rig.playlist);
     let req = request(
         &rig,
@@ -1690,6 +1692,7 @@ async fn a_refused_write_names_old_unopened_and_missing_id_playlist_entries() {
 #[tokio::test]
 async fn a_refused_playlist_write_changes_nothing_and_keeps_the_backup() {
     let rig = rig(Loading::Immediately);
+    rig.host.set_os("Windows");
     rig.api.fail_put(Some(ApiError::NotFound));
     let req = request(
         &rig,

@@ -401,6 +401,7 @@ pub struct LocalHost {
     import_wait: Duration,
     /// The look at the folder and the screen that is running now, if any (see [`LocalHost::info`]).
     looking: Mutex<Option<tokio::sync::watch::Receiver<Option<HostInfo>>>>,
+    own_input: Mutex<Option<super::OwnInput>>,
 }
 
 impl LocalHost {
@@ -454,6 +455,7 @@ impl LocalHost {
             one_import: tokio::sync::Mutex::new(()),
             import_wait: Duration::from_secs(IMPORT_WAIT_SECONDS),
             looking: Mutex::new(None),
+            own_input: Mutex::new(None),
         }
     }
 
@@ -752,6 +754,20 @@ impl ProPresenterHost for LocalHost {
 
     async fn input_idle_seconds(&self) -> Option<u64> {
         self.screen.idle_seconds().await
+    }
+
+    fn own_input(&self) -> Option<super::OwnInput> {
+        *self
+            .own_input
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn note_own_input(&self, step: super::OwnInput) {
+        *self
+            .own_input
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(step);
     }
 
     async fn pointer_position(&self) -> Option<(i64, i64)> {
