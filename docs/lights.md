@@ -810,14 +810,10 @@ An older StagePilot that does not know `messages` would send that placeholder, w
 no rig listens to, instead of a fixture address without its value; still, do not
 downgrade with look rows saved.
 
-Captured looks live in the one settings file, which is rewritten (pretty-printed) on every save and sent to
-the browser with every settings read. Measured with 40 dense songs (148 rows of 40
-fixture messages each, 236,800 messages): `settings.json` 60.5 MiB on disk, 22.4 MiB as
-the settings payload, and about 2.2 s per save in a debug build (the test is
-`forty_dense_songs_settings_file_size_and_save_latency`). That is above what a real
-service needs (real takes are 3 to 6 thousand messages a song, so roughly a quarter of
-this for 40 songs), and the storage layout is unchanged; moving looks out of the
-settings file is a separate design (see the report's open items).
+Captured looks and the rest of a song's lighting map live in that song's file in
+`settings.json.cue-maps/`. A normal settings save does not rewrite the maps. Saving one song's
+lighting data updates that song's file. The browser still receives the maps with settings reads.
+See [back up settings or return to 2.48.2](configuration.md#back-up-settings-or-return-to-2482).
 
 ### Edited captured looks
 
@@ -1332,13 +1328,13 @@ before it is saved, and again when the settings file is read.
   that is wrong is not repaired: the song is **not saved**, the message says which song and why,
   your other settings are left as they were, and the raw recording is kept (see above) so the
   song can be fitted again.
-- **Loading.** If the only problem in the settings file is inside one song's lighting data, the
-  same repair is tried first. If it cannot be repaired, only that song is taken out: its data is
-  copied to `settings.json.song-<song key>-<UTC time>.json` next to the settings file (the newest
-  5 are kept), the log says `settings_song_set_aside`, and everything else (Planning Center,
-  MIDI, ProPresenter, Playback, the other songs, the PIN) loads as usual. `GET /api/v1/settings`
-  then has `settings_notice`: `The lighting data for <song> was damaged and set aside; record it
-  again.` The next save does not bring the song back; arm Record and play the song once.
+- **Loading.** If a song's map file is missing or damaged, StagePilot leaves it alone and loads
+  everything else, including the other songs. The log and the Lighting page each show one line
+  for that song. With StagePilot stopped, restore the map from a backup, or record the song again;
+  on re-recording a damaged file is kept as `damaged-….json` beside the new map. For lighting
+  data still inside an old settings file, StagePilot first tries the lossless phase repair above.
+  If it cannot repair a map, the original is kept in the pre-move backup as well as in a separate
+  `settings.json.song-<song key>-<UTC time>.json` copy (the newest five of those copies are kept).
 - A problem anywhere else in the file still behaves as before: the whole file is kept as
   `settings.json.corrupt-*` and StagePilot starts on the defaults (`settings_degraded`).
 - **On screen.** The operator is told in the header status pill, like every other problem (no

@@ -557,7 +557,7 @@ impl LightsPlugin {
                 .cue_maps
                 .insert(cue_map.song_key.clone(), cue_map);
         } else {
-            st.settings.cue_maps.remove(&cue_map.song_key);
+            st.settings.cue_maps.discard(&cue_map.song_key);
         }
     }
 

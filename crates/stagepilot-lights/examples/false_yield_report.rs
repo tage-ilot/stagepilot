@@ -18,6 +18,7 @@
 
 use serde_json::Value;
 use stagepilot_core::config::{LightingEffect, OscArgument, OscLightingCue};
+use stagepilot_core::settings::SettingsFileStore;
 use stagepilot_lights::lightkey_fixtures::{FixtureArg, FixtureCommand};
 use stagepilot_lights::lightkey_yield_check::{echo_window_ms, run, Timeline};
 
@@ -57,7 +58,7 @@ fn main() {
         std::process::exit(2);
     }
     let key = a.get(3).cloned().unwrap_or_else(|| "27859457".into());
-    let settings: Value = serde_json::from_slice(&std::fs::read(&a[1]).unwrap()).unwrap();
+    let settings = SettingsFileStore::new(&a[1]).read_portable().unwrap();
     let ring: Value = serde_json::from_slice(&std::fs::read(&a[2]).unwrap()).unwrap();
     let map = &settings["lights"]["cue_maps"][&key];
     let rows: Vec<OscLightingCue> = serde_json::from_value(map["osc_cues"].clone()).unwrap();

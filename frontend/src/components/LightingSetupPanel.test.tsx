@@ -153,6 +153,16 @@ const state: ApplicationState = {
 };
 
 describe("LightingSetupPanel", () => {
+  it("shows one line for an unavailable map but not for a song recorded again", () => {
+    const saved = { ...settings, settings_set_aside: [
+      { song_key: "constructor", song_title: "Unrecorded Song" },
+      { song_key: "song-1", song_title: "Already restored" },
+    ] };
+    render(
+      <LightingSetupPanel error={null} lights={lights} message={null} onRefresh={vi.fn()} onSaveCues={vi.fn()} onSaveSettings={vi.fn()} onTest={vi.fn()} pendingOperation={null} settings={saved} state={state} />,
+    );
+    expect(screen.getByTestId("lighting-map-unavailable")).toHaveTextContent("The lighting map for Unrecorded Song is missing or damaged.");
+  });
   it("keeps 40 cues in a bounded scroll region and renders a 200-character cue label", () => {
     const label = "W".repeat(200);
     const cues = Array.from({ length: 40 }, (_, index) => ({ id: `c${index}`, at_seconds: index * 5, note: 60, velocity: 100, label: index === 0 ? label : `Cue ${index}` }));

@@ -12,6 +12,7 @@
 - **Lights no longer stay stuck after a crash.** When StagePilot or its computer stopped in the middle of a song, the lights it was controlling stayed held in Lightkey. StagePilot now lets go of exactly those lights at the next start.
 - **Settings changed on two devices are both kept.** A page that was opened a while ago no longer undoes what was changed somewhere else, and two saves at the same moment no longer lose one of them.
 - **The log stays readable when the Playback computer is off.** It now has one line when the connection fails, one when the reason really changes, a reminder every 10 minutes and one line when it is back. StagePilot still tries again every second.
+- Lighting maps are saved one song at a time, so changing a setting no longer rewrites every song. The first start keeps a copy of your original settings.
 
 ## [2.48.3-rc.2] - 2026-12-25
 

@@ -516,7 +516,7 @@ async fn status_after(
         method: LightingMethod::Osc,
         osc_host: "127.0.0.1".into(),
         osc_port: 9000,
-        cue_maps,
+        cue_maps: cue_maps.into(),
         lightkey: LightkeySettings {
             api_url: "http://127.0.0.1:9".into(),
             replay: true,

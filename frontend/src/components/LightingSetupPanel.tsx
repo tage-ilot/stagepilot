@@ -516,6 +516,7 @@ export function LightingSetupPanel({
   // Every Clear waits here for the in-app permanent-erase dialog (never window.confirm).
   const [pendingClear, setPendingClear] = useState<ClearCuesRequest | null>(null);
   const cueMaps = settings?.settings.lights.cue_maps;
+  const unavailableMaps = settings?.settings_set_aside?.filter(({ song_key }) => !Object.prototype.hasOwnProperty.call(cueMaps ?? {}, song_key)) ?? [];
 
   // Clearing a song's OSC cues clears its loops too; the MIDI clear sends nothing about loops.
   const saveEmpty = (song: Song, forMethod: LightingMethod, loops: LightingEffect[] = []) => {
@@ -1138,7 +1139,14 @@ export function LightingSetupPanel({
           </div>
         </>
       )}
-      notices={blockedReason ? <SectionNotice id="lighting-save-blocked" tone="info" variant="line">{blockedReason}</SectionNotice> : undefined}
+      notices={(blockedReason || unavailableMaps.length > 0) ? <>
+        {blockedReason && <SectionNotice id="lighting-save-blocked" tone="info" variant="line">{blockedReason}</SectionNotice>}
+        {unavailableMaps.map(({ song_key, song_title }) => (
+          <SectionNotice key={song_key} role="status" testId="lighting-map-unavailable" tone="warning" variant="line">
+            The lighting map for {songs.find((song) => songKey(song) === song_key)?.title || song_title || song_key} is missing or damaged. Restore it from a backup or record it again.
+          </SectionNotice>
+        ))}
+      </> : undefined}
       saveBar={<SaveBar onDiscard={discard} onRetry={save} onSave={save} state={saveState} />}
     />
   );

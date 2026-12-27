@@ -86,7 +86,7 @@ fn settings(
         channel: 3,
         pulse_ms: 10,
         osc_port: 9000,
-        cue_maps,
+        cue_maps: cue_maps.into(),
         ..LightsSettings::default()
     }
 }
