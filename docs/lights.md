@@ -123,8 +123,11 @@ The strip has these controls:
   fade-out after the last cue is kept; the ProPresenter timer deliberately keeps
   counting into overrun, so no stop event is needed or expected), when Record is turned
   off mid-song, when a new song starts, on a stop within 2 s of the song's length, or
-  when StagePilot shuts down (saved as incomplete; the wait is capped at 3 s so
-  quitting is never held up). The changes are fitted with ramps and effects (see
+  when StagePilot shuts down (saved as incomplete; the wait is capped at 3 s, for this song and
+  any that are still being saved, so quitting is never held up; what was not saved by then is
+  still in the raw recordings folder). Nothing waits for a save: the next song is recorded from
+  its own start while the one before it is fitted and saved, and finished songs are saved one at
+  a time in the order they were played. The changes are fitted with ramps and effects (see
   Smooth capture), saved into the song's lighting cue map with the normal, serialized save, and the raw
   changes are discarded. **Every capture with at least one fixture change is saved,
   however short;** one with no change is not (`Not saved: no fixture changes ...`), and
@@ -241,8 +244,9 @@ cannot be read (nothing was reported at the start) the capture is saved exactly 
 the status says `Saved N looks to <song>'s timeline. The starting look of the other lights could
 not be read.` (`capture.start_lights` is then 0). A capture is never blocked or discarded
 because of this. If the recorder begins late (the stream was not live at the start of the song)
-the starting look is taken when recording begins and stamped at that song position; the capture
-stays incomplete as before.
+the starting look is taken when recording begins and stamped at that song position. The same goes
+for a countdown that starts more than 2 s into the song. The seconds before it are not counted as
+recorded, so a capture that misses more than 10 s stays incomplete.
 
 **Songs captured before this change** have no starting look (`capture.start_lights` absent).
 With Record off they replay exactly as before and are never touched or re-recorded; the
@@ -263,7 +267,9 @@ to a minute. The recording is not lost." When it ends the field is gone and the 
 is already up: `Saved N looks to <song>'s timeline.` on success, and on failure the same
 `Could not save the looks to the timeline. ...` as before. A recording that is thrown away before
 any fit (`Not saved: no fixture changes were recorded for <song>.`, too short, discarded) never
-says "Saving". The mark is cleared by a guard, so it cannot be left on after an early return.
+says "Saving". While another song plays, `saving` still names the song being saved and
+`recording_song` the one being recorded; a message that has no song in it then starts with the
+title of its song (`<song>: Could not save the looks to the timeline. ...`). The mark is cleared by a guard, so it cannot be left on after an early return.
 
 ### Smooth capture: ramps and effects
 

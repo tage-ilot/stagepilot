@@ -39,12 +39,12 @@ use stagepilot_core::config::{
 use stagepilot_core::events::{EventPayload, EventType, StagePilotEvent, TimerPayload};
 use stagepilot_core::state::Song;
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::Notify;
-use tokio::task::JoinHandle;
+use tokio::sync::{mpsc, oneshot, Notify};
+use tokio::task::{JoinHandle, JoinSet};
 
 /// Closest spacing of two OSC packets: 5 ms = at most 200 packets per second.
 /// A stop within this many seconds of the song's end is the song ending, not a pause.
@@ -54,7 +54,11 @@ const SONG_END_TOLERANCE_SECONDS: f64 = 2.0;
 /// A recording finishes by itself this long after the song's scheduled length (the timer keeps
 /// counting into overrun, so there is no stop). The grace keeps a fade-out after the last cue.
 const SONG_END_GRACE_SECONDS: f64 = 5.0;
-/// How long a shutdown waits for an unfinished recording to be saved before it gives up.
+/// When a song start is handled at most this long after song time 0 (the countdown takes a moment to
+/// start), the lights of that moment are the song's starting look, at 0. Later than this they say
+/// nothing about the start, which is then a gap like any other missed part of the song.
+const START_LOOK_TOLERANCE_SECONDS: f64 = 2.0;
+/// How long a shutdown waits for the finished recordings to be saved before it gives up.
 const SHUTDOWN_SAVE_WAIT: Duration = Duration::from_secs(3);
 // Spacing of the paced packets of rows, re-syncs and clears. The smooth replay engine does not
 // use it: a tick leaves at once in OSC bundles.
@@ -425,15 +429,43 @@ impl Session {
             self.played.add(from, position);
         }
     }
+}
 
-    /// Seconds the timer ran, including the run in progress at `wall`.
-    fn played_total(&self, wall: f64, duration: f64) -> f64 {
-        let mut played = self.played.clone();
-        if let Some(from) = self.played_from {
-            played.add(from, self.position_at(wall));
-        }
-        played.total(duration)
-    }
+/// A recording that is over, on its way to the song's timeline. Everything about it was settled
+/// the moment it ended, so nothing that happens while it waits for its turn (the next song, a
+/// reset, a settings change) can alter it.
+struct Finished {
+    song: Song,
+    key: String,
+    project: Option<String>,
+    /// Why it ended, for the log.
+    reason: &'static str,
+    /// Wall-clock second it ended.
+    ended_at: f64,
+    /// Seconds of the song that were recorded, and that the timer ran.
+    covered: f64,
+    played: f64,
+    verdict: PassVerdict,
+    /// Set when it was thrown away while it ran (see `Session::discarded`).
+    discarded: Option<String>,
+    loudness: Option<SharedRecorder>,
+    /// What was wrong with the audio input when it ended.
+    audio_problem: Option<String>,
+    /// The changes, being laid out and written to disk. `None`: there is nothing to save.
+    raw: Option<JoinHandle<RawTake>>,
+}
+
+/// A finished recording and who gets its closing message.
+type Queued = (Finished, oneshot::Sender<String>);
+
+/// The changes of a finished recording, ready to be fitted.
+struct RawTake {
+    baseline: Vec<FixtureCommand>,
+    changes: Vec<(f64, FixtureCommand)>,
+    /// The starting look that was put in (`None`: the relay's state could not be read).
+    start: Option<lightkey_start::Applied>,
+    /// Where the raw recording was written.
+    kept_in: Option<PathBuf>,
 }
 
 /// The capture/replay decision for one timer start of one song.
@@ -462,7 +494,6 @@ struct SavingGuard {
 impl Drop for SavingGuard {
     fn drop(&mut self) {
         let mut st = lock(&self.inner.state);
-        // Another song may have started its own save since: only this one's mark is removed.
         if st.saving.as_ref() == Some(&self.mark) {
             st.saving = None;
         }
@@ -490,6 +521,9 @@ struct State {
     subscriptions: Vec<Subscription>,
     poll_task: Option<JoinHandle<()>>,
     relay_task: Option<JoinHandle<()>>,
+    /// Finished recordings waiting to be saved, and the one task that saves them in that order.
+    saves: Option<mpsc::UnboundedSender<Queued>>,
+    save_task: Option<JoinHandle<()>>,
     stopped: bool,
     link: Link,
     detail: Option<String>,
@@ -663,6 +697,8 @@ impl LightkeyLink {
                     subscriptions: Vec::new(),
                     poll_task: None,
                     relay_task: None,
+                    saves: None,
+                    save_task: None,
                     stopped: false,
                     link: Link::Off,
                     detail: None,
@@ -1105,7 +1141,11 @@ impl Inner {
         sub!(EventType::TimerResetRequested, on_reset);
         let task = tokio::spawn(self.clone().poll_loop());
         let relay_task = tokio::spawn(self.clone().relay_loop());
+        let (saves, queue) = mpsc::unbounded_channel();
+        let save_task = tokio::spawn(self.clone().save_loop(queue));
         let mut st = self.st();
+        st.saves = Some(saves);
+        st.save_task = Some(save_task);
         st.subscriptions.extend(subs);
         st.poll_task = Some(task);
         st.relay_task = Some(relay_task);
@@ -1114,15 +1154,28 @@ impl Inner {
     async fn stop(self: Arc<Self>) {
         self.st().stopped = true;
         self.wake.notify_one();
-        // Save what a recording in progress captured (as an incomplete capture), but never hold
-        // the exit up for long.
-        let unfinished = self.st().session.take();
-        if let Some(session) = unfinished {
-            let _ = tokio::time::timeout(
-                SHUTDOWN_SAVE_WAIT,
-                self.finish(session, "StagePilot is shutting down."),
-            )
-            .await;
+        let subs: Vec<_> = std::mem::take(&mut self.st().subscriptions);
+        for sub in subs {
+            self.bus.unsubscribe(&sub);
+        }
+        self.tick();
+        // Save what a recording in progress captured (as an incomplete capture) after the ones
+        // still waiting, but never hold the exit up for long.
+        let save_task = {
+            let mut st = self.st();
+            self.hand_over(&mut st, "StagePilot is shutting down.");
+            st.saves = None; // the task ends when the last one is saved
+            st.save_task.take()
+        };
+        if let Some(mut task) = save_task {
+            if tokio::time::timeout(SHUTDOWN_SAVE_WAIT, &mut task)
+                .await
+                .is_err()
+            {
+                tracing::warn!("lightkey_saves_unfinished_at_shutdown");
+                task.abort();
+                let _ = task.await;
+            }
         }
         let task = self.st().poll_task.take();
         if let Some(task) = task {
@@ -1141,10 +1194,6 @@ impl Inner {
             }
         }
         self.relay.reset();
-        let subs: Vec<_> = std::mem::take(&mut self.st().subscriptions);
-        for sub in subs {
-            self.bus.unsubscribe(&sub);
-        }
         {
             let mut st = self.st();
             st.session = None;
@@ -1179,7 +1228,8 @@ impl Inner {
             self.persist_armed(true).await;
             return self.say("Recording starts with the next song.");
         }
-        let session = {
+        self.tick();
+        let saved = {
             let mut st = self.st();
             st.armed = false;
             // A decision pinned by Record describes a mode that is now off; leaving it would
@@ -1191,11 +1241,15 @@ impl Inner {
             {
                 st.decision = None;
             }
-            st.session.take()
+            self.hand_over(&mut st, "Recording turned off.")
         };
         self.persist_armed(false).await;
-        match session {
-            Some(session) => self.finish(session, "Recording turned off.").await,
+        match saved {
+            // The operator asked, so the answer says how the save went. It goes on without them.
+            Some(saved) => {
+                self.sync_audio().await;
+                saved.await.unwrap_or_default()
+            }
             None => self.say("Recording is off."),
         }
     }
@@ -1641,37 +1695,46 @@ impl Inner {
             return;
         };
         let decision = self.decide_for_start(&song, payload.started_at);
-        let previous = self.st().session.take();
-        if let Some(previous) = previous {
-            self.finish(previous, "A new song started.").await;
-        }
         let started_at = self.clock_from(payload, 0.0);
-        if decision.action == Action::Capture {
-            let pinned = decision.reason == Reason::PinnedRecord;
-            let recording = {
-                let mut st = self.st();
-                // A pinned Record needs the API linked; Auto already counted the grace period.
-                if !pinned || st.link == Link::Connected {
-                    let mut session = Session::new(song.clone(), started_at);
-                    session.project = st.hello.as_ref().and_then(|hello| hello.project.clone());
-                    if self.relay.is_live() || !pinned {
-                        let state = self.relay.state();
-                        let mut recorder = LookRecorder::new(&state);
-                        // Not live yet (Auto rides out a short drop): the first stretch opens
-                        // when the stream is, so the start is a gap.
-                        if self.available_now(st.link) {
-                            session.recorded_from = Some(0.0);
-                        } else {
-                            recorder.end_stretch(0.0);
-                        }
+        let capture = decision.action == Action::Capture;
+        let pinned = decision.reason == Reason::PinnedRecord;
+        // The old recording ends and the new one begins in one step: no change falls between them.
+        let (had_previous, recording) = {
+            let mut st = self.st();
+            let had_previous = self.hand_over(&mut st, "A new song started.").is_some();
+            // A pinned Record needs the API linked; Auto already counted the grace period.
+            let recording = capture && (!pinned || st.link == Link::Connected);
+            if recording {
+                let mut session = Session::new(song.clone(), started_at);
+                let position = session.position_at(self.clock.wall());
+                session.played_from = Some(position);
+                session.project = st.hello.as_ref().and_then(|hello| hello.project.clone());
+                if self.relay.is_live() || !pinned {
+                    let state = self.relay.state();
+                    let live = self.available_now(st.link);
+                    if live && position <= START_LOOK_TOLERANCE_SECONDS {
+                        session.fixtures = Some(LookRecorder::new(&state));
+                        // Counted from here all the same: nothing was heard before.
+                        session.recorded_from = Some(position);
+                    } else {
+                        // The start is a gap. The first stretch opens where the song is now, or
+                        // when the stream is live (Auto rides out a short drop).
+                        let mut recorder = LookRecorder::new(&FixtureState::new());
+                        recorder.end_stretch(0.0);
                         session.fixtures = Some(recorder);
+                        if live {
+                            session.open_stretch(position, &state);
+                        }
                     }
-                    st.session = Some(session);
-                    true
-                } else {
-                    false
                 }
-            };
+                st.session = Some(session);
+            }
+            (had_previous, recording)
+        };
+        if had_previous {
+            self.sync_audio().await; // the input lets go of the song that ended
+        }
+        if capture {
             if !recording {
                 self.say("Not recording this song: Lightkey is not connected.");
                 return;
@@ -1679,11 +1742,13 @@ impl Inner {
             // The room's loudness is measured only for a song with no Playback waveform; the input opens now
             // (and a failure never stops the lights capture).
             let audio_problem = self.start_loudness(&song).await;
-            let with_fixtures = self
-                .st()
-                .session
-                .as_ref()
-                .is_some_and(|session| session.fixtures.is_some());
+            let with_fixtures = {
+                let st = self.st();
+                match st.session.as_ref() {
+                    Some(session) if session.key == song_key(&song) => session.fixtures.is_some(),
+                    _ => return, // over already: another song has the status line
+                }
+            };
             let lead = if pinned {
                 "Recording"
             } else {
@@ -1751,7 +1816,7 @@ impl Inner {
     async fn on_stopped(self: &Arc<Self>, event: &StagePilotEvent) {
         self.tick();
         enum Next {
-            Finish(Box<Session>),
+            Finished,
             Paused(String),
             Nothing,
         }
@@ -1789,10 +1854,8 @@ impl Inner {
                         let ended = event.event_type == EventType::TimerFailed
                             || session.position >= duration - SONG_END_TOLERANCE_SECONDS;
                         if ended {
-                            match st.session.take() {
-                                Some(session) => Next::Finish(Box::new(session)),
-                                None => Next::Nothing,
-                            }
+                            self.hand_over(&mut st, "Song finished.");
+                            Next::Finished
                         } else {
                             Next::Paused(session.song.title.clone())
                         }
@@ -1801,8 +1864,8 @@ impl Inner {
             }
         };
         match next {
-            Next::Finish(session) => {
-                self.finish(*session, "Song finished.").await;
+            Next::Finished => {
+                self.sync_audio().await;
             }
             Next::Paused(title) => {
                 self.say(format!(
@@ -1827,14 +1890,10 @@ impl Inner {
                     && duration > 0.0
                     && wall - session.started_at >= duration + SONG_END_GRACE_SECONDS
             });
-            if due {
-                st.session.take()
-            } else {
-                None
-            }
+            due && self.hand_over(&mut st, "Song finished.").is_some()
         };
-        if let Some(session) = over {
-            self.finish(session, "Song finished.").await;
+        if over {
+            self.sync_audio().await;
         }
     }
 
@@ -1851,11 +1910,101 @@ impl Inner {
         self.sync_audio().await;
     }
 
-    /// A recording ends: below half the song it is thrown away, otherwise thinned into look
-    /// rows and saved to the song's timeline. The raw changes go with `session`.
-    async fn finish(self: &Arc<Self>, mut session: Session, reason: &str) -> String {
-        let note = self.save_loudness(&mut session).await;
-        let text = self.finish_looks(session, reason).await;
+    /// The current recording is over: settle what it is and queue it for `save_loop`. It never waits,
+    /// so the caller (which holds the state lock) can begin the next recording in the same step.
+    /// The receiver gets the closing message; a caller that does not want it just drops it.
+    /// The caller points the audio input away from it afterwards (`sync_audio`).
+    fn hand_over(&self, st: &mut State, reason: &'static str) -> Option<oneshot::Receiver<String>> {
+        let mut session = st.session.take()?;
+        let ended_at = self.clock.wall();
+        if session.running {
+            let now = session.position_at(ended_at);
+            session.close_run(now);
+        }
+        if let Some(loudness) = &session.loudness {
+            let mut loudness = loudness.lock().unwrap_or_else(|p| p.into_inner());
+            loudness.set_running(false);
+        }
+        let duration = f64::from(session.song.duration_seconds.unwrap_or(0));
+        // Where the missing seconds are does not matter, only how many.
+        let covered = session.covered.total(duration);
+        let recorder = session.fixtures.take().filter(|r| !r.is_empty());
+        let verdict = judge(duration, covered, recorder.is_some());
+        let raw = recorder
+            .filter(|_| {
+                matches!(verdict, PassVerdict::Complete | PassVerdict::Partial)
+                    && self.looks_sink.is_some()
+            })
+            .map(|recorder| {
+                // At once, not when its turn comes: the raw recording is then on disk even if
+                // StagePilot quits before the save.
+                let (key, dir) = (session.key.clone(), self.recordings_dir.clone());
+                tokio::task::spawn_blocking(move || {
+                    take_raw(recorder, &key, duration, ended_at, dir.as_deref())
+                })
+            });
+        let (told, answer) = oneshot::channel();
+        let finished = Finished {
+            covered,
+            played: session.played.total(duration),
+            verdict,
+            reason,
+            ended_at,
+            discarded: session.discarded,
+            audio_problem: (self.audio.as_ref())
+                .filter(|_| session.loudness.is_some())
+                .and_then(|hub| hub.snapshot().reason),
+            loudness: session.loudness,
+            raw,
+            project: session.project,
+            key: session.key,
+            song: session.song,
+        };
+        let queued = (st.saves.as_ref()).is_some_and(|saves| saves.send((finished, told)).is_ok());
+        if !queued {
+            tracing::error!(reason, "lightkey_recording_not_queued");
+        }
+        Some(answer)
+    }
+
+    /// Saves the finished recordings one at a time, in the order they ended. A save that panics
+    /// costs only its own song.
+    async fn save_loop(self: Arc<Self>, mut queue: mpsc::UnboundedReceiver<Queued>) {
+        while let Some((finished, told)) = queue.recv().await {
+            let (key, title) = (finished.key.clone(), finished.song.title.clone());
+            // In a set, so that ending this task ends the save too.
+            let mut job = JoinSet::new();
+            job.spawn(self.clone().finish(finished));
+            let text = match job.join_next().await {
+                Some(Ok(text)) => text,
+                _ => {
+                    tracing::error!(song = %key, "lightkey_save_failed");
+                    self.say_about(&key, &title, failure_text(None))
+                }
+            };
+            let _ = told.send(text);
+        }
+    }
+
+    /// `say`, for a text that does not name its song: names it when another song is current.
+    fn say_about(&self, key: &str, title: &str, text: String) -> String {
+        let other = {
+            let st = self.st();
+            (st.pending_song.as_ref())
+                .or(st.session.as_ref().map(|s| &s.song))
+                .is_some_and(|song| song_key(song) != key)
+        };
+        self.say(if other {
+            format!("{title}: {text}")
+        } else {
+            text
+        })
+    }
+
+    /// Saves one finished recording: its loudness, then its looks to the song's timeline.
+    async fn finish(self: Arc<Self>, mut finished: Finished) -> String {
+        let note = self.save_loudness(&mut finished).await;
+        let text = self.finish_looks(finished).await;
         match note {
             Some(note) => self.say(format!("{text} {note}")),
             None => text,
@@ -1921,14 +2070,12 @@ impl Inner {
 
     /// A finished recording's loudness goes to the song, under the same keep-it rule as the
     /// looks (at least half the song). The line is added to the status; never an error.
-    async fn save_loudness(self: &Arc<Self>, session: &mut Session) -> Option<String> {
-        let recorder = session.loudness.take()?;
-        let problem = self.audio.as_ref().and_then(|hub| hub.snapshot().reason);
-        self.sync_audio().await;
-        let duration = f64::from(session.song.duration_seconds.unwrap_or(0));
+    async fn save_loudness(&self, finished: &mut Finished) -> Option<String> {
+        let recorder = finished.loudness.take()?;
+        let problem = finished.audio_problem.take();
+        let duration = f64::from(finished.song.duration_seconds.unwrap_or(0));
         // The take is kept when the timer ran for half the song, whatever the link did.
-        let covered = session.played_total(self.clock.wall(), duration);
-        if !recording_is_worth_keeping(covered, duration) {
+        if !recording_is_worth_keeping(finished.played, duration) {
             return None;
         }
         let Some(loudness) = AudioHub::finish(&recorder, duration) else {
@@ -1939,8 +2086,8 @@ impl Inner {
         };
         let sink = self.loudness_sink.clone()?;
         let saved = sink(SongLoudnessTake {
-            song_key: session.key.clone(),
-            song_title: session.song.title.clone(),
+            song_key: finished.key.clone(),
+            song_title: finished.song.title.clone(),
             loudness,
         })
         .await;
@@ -1965,24 +2112,18 @@ impl Inner {
         }
     }
 
-    async fn finish_looks(self: &Arc<Self>, mut session: Session, reason: &str) -> String {
-        self.tick();
-        if let Some(text) = session.discarded.take() {
-            tracing::info!(song = %session.key, reason, "lightkey_recording_discarded");
-            return self.say(text);
+    async fn finish_looks(self: &Arc<Self>, finished: Finished) -> String {
+        let Finished {
+            song, key, reason, ..
+        } = finished;
+        let title = song.title;
+        if let Some(text) = finished.discarded {
+            tracing::info!(song = %key, reason, "lightkey_recording_discarded");
+            return self.say_about(&key, &title, text);
         }
-        let duration = f64::from(session.song.duration_seconds.unwrap_or(0));
-        if session.running {
-            let now = session.position_at(self.clock.wall());
-            session.close_run(now);
-            session.running = false;
-        }
-        // Where the missing seconds are does not matter, only how many.
-        let covered = session.covered.total(duration);
-        let title = session.song.title.clone();
-        let recorder = session.fixtures.take().filter(|r| !r.is_empty());
-        let verdict = judge(duration, covered, recorder.is_some());
-        let complete = match verdict {
+        let duration = f64::from(song.duration_seconds.unwrap_or(0));
+        let covered = finished.covered;
+        let complete = match finished.verdict {
             PassVerdict::UnknownLength => {
                 return self.say(format!(
                     "Not saved: the length of {title} is unknown, so the capture cannot be judged."
@@ -1996,13 +2137,8 @@ impl Inner {
             PassVerdict::Complete => true,
             PassVerdict::Partial => false,
         };
-        let Some(recorder) = recorder else {
-            return self.say(format!(
-                "Not saved: no fixture changes were recorded for {title}."
-            ));
-        };
-        let Some(sink) = self.looks_sink.clone() else {
-            return self.say("Could not save the looks to the timeline.");
+        let (Some(sink), Some(raw)) = (self.looks_sink.clone(), finished.raw) else {
+            return self.say_about(&key, &title, failure_text(None));
         };
         // From here the recording is being fitted and saved (35-45 s for a long, busy song). The
         // guard clears the mark on every way out, after the closing message is said.
@@ -2010,37 +2146,34 @@ impl Inner {
         let status = CaptureStatus {
             complete,
             coverage_seconds: covered,
-            recorded_at: DateTime::<Utc>::from_timestamp(self.clock.wall() as i64, 0)
+            recorded_at: DateTime::<Utc>::from_timestamp(finished.ended_at as i64, 0)
                 .unwrap_or_default()
                 .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-            project: session.project.clone(),
+            project: finished.project,
             simplified: None,
             start_lights: None,
         };
-        let raw = recorder.raw_with_start();
-        drop(recorder);
-        let (baseline, mut changes) = (raw.baseline, raw.changes);
-        // The relay's state of every fixture when recording began is the song's first look:
-        // fixtures that never change would otherwise leave no sample at all (the house lights).
-        let start = raw
-            .start
-            .map(|(at, snapshot)| lightkey_start::apply(&mut changes, at, &snapshot));
+        // On disk before anything is fitted, so a song that cannot be saved can still be looked at.
+        let Ok(raw) = raw.await else {
+            tracing::error!(song = %key, "lightkey_raw_recording_failed");
+            return self.say_about(&key, &title, failure_text(None));
+        };
+        let RawTake {
+            baseline,
+            changes,
+            start,
+            kept_in,
+        } = raw;
         let raw_changes = changes.len();
-        let (baseline, changes) = (Arc::new(baseline), Arc::new(changes));
-        // The raw recording goes to disk before anything is fitted, so a song that cannot be
-        // saved can still be looked at. A failure here never stops the save.
-        let folder = self.recordings_dir.clone();
-        let kept_in = self
-            .keep_raw_recording(&session.key, duration, &baseline, &changes)
-            .await;
+        let folder = kept_in.and(self.recordings_dir.as_ref());
         let caps = self.caps;
         let fitted = tokio::task::spawn_blocking(move || {
             fit_within_caps(&baseline, &changes, duration, &caps)
         })
         .await;
         let Ok(fitted) = fitted else {
-            tracing::error!(song = %session.key, "lightkey_fit_failed");
-            return self.say(failure_text(kept_in.as_ref().and(folder.as_ref())));
+            tracing::error!(song = %key, "lightkey_fit_failed");
+            return self.say_about(&key, &title, failure_text(folder));
         };
         if fitted.exact_items == 0 {
             return self.say(format!(
@@ -2078,7 +2211,7 @@ impl Inner {
                 simplified.clone()
             };
             let saved = sink(SongLooks {
-                song_key: session.key.clone(),
+                song_key: key.clone(),
                 song_title: title.clone(),
                 rows,
                 effects: capture.effects.clone(),
@@ -2092,7 +2225,7 @@ impl Inner {
             match saved {
                 Ok(()) => {
                     tracing::info!(
-                        song = %session.key,
+                        song = %key,
                         rows = count,
                         effects = loops,
                         complete,
@@ -2138,7 +2271,7 @@ impl Inner {
                 Err(LooksError::TooLarge) => {
                     // Manual rows already in the song's timeline take part of the room: trim
                     // this capture further (a quarter less each time) and save again.
-                    tracing::warn!(song = %session.key, rows = count, effects = loops, share, "lightkey_looks_too_large");
+                    tracing::warn!(song = %key, rows = count, effects = loops, share, "lightkey_looks_too_large");
                     share *= 0.75;
                     let aim = caps.below(&crate::lightkey_fit::Size::of_capture(&capture), 0.75);
                     let (smaller, removed) = trim_to_caps(&capture, &aim);
@@ -2146,41 +2279,50 @@ impl Inner {
                     trimmed += removed;
                 }
                 Err(LooksError::Failed(error)) => {
-                    tracing::error!(song = %session.key, error = %error, "lightkey_looks_save_failed");
-                    return self.say(failure_text(kept_in.as_ref().and(folder.as_ref())));
+                    tracing::error!(song = %key, error = %error, "lightkey_looks_save_failed");
+                    return self.say_about(&key, &title, failure_text(folder));
                 }
             }
         }
-        self.say(failure_text(kept_in.as_ref().and(folder.as_ref())))
+        self.say_about(&key, &title, failure_text(folder))
     }
+}
 
-    /// Writes the raw recording next to the settings file (off the runtime's threads). `Some`
-    /// is where; a failure is logged and is `None`.
-    async fn keep_raw_recording(
-        &self,
-        key: &str,
-        duration: f64,
-        baseline: &Arc<Vec<FixtureCommand>>,
-        changes: &Arc<Vec<(f64, FixtureCommand)>>,
-    ) -> Option<PathBuf> {
-        let dir = self.recordings_dir.clone()?;
-        let now = DateTime::<Utc>::from_timestamp(self.clock.wall() as i64, 0).unwrap_or_default();
-        let (key, shared) = (key.to_string(), (baseline.clone(), changes.clone()));
-        let job = {
-            let key = key.clone();
-            tokio::task::spawn_blocking(move || {
-                let view = RawRecordingView::new(&key, duration, &shared.0, &shared.1);
-                lightkey_recording::save(&dir, &view, now)
-            })
-        };
-        match job.await {
-            Ok(Ok(path)) => Some(path),
-            Ok(Err(error)) => {
+/// Lays a finished recording out for the fit and writes it next to the settings file. Blocking: a
+/// long, busy song holds a million changes. A recording that cannot be written is logged and is
+/// still fitted.
+fn take_raw(
+    recorder: LookRecorder,
+    key: &str,
+    duration: f64,
+    ended_at: f64,
+    dir: Option<&Path>,
+) -> RawTake {
+    let raw = recorder.raw_with_start();
+    drop(recorder);
+    let (baseline, mut changes) = (raw.baseline, raw.changes);
+    // The relay's state of every fixture when recording began is the song's first look:
+    // fixtures that never change would otherwise leave no sample at all (the house lights).
+    let start = raw
+        .start
+        .map(|(at, snapshot)| lightkey_start::apply(&mut changes, at, &snapshot));
+    let kept_in = dir.and_then(|dir| {
+        // Two songs that end close together: the folder is written and pruned by one at a time.
+        static FOLDER: Mutex<()> = Mutex::new(());
+        let _turn = FOLDER.lock().unwrap_or_else(|p| p.into_inner());
+        let at = DateTime::<Utc>::from_timestamp(ended_at as i64, 0).unwrap_or_default();
+        let view = RawRecordingView::new(key, duration, &baseline, &changes);
+        lightkey_recording::save(dir, &view, at)
+            .map_err(|error| {
                 tracing::warn!(song = %key, error = %error, "lightkey_raw_recording_not_kept");
-                None
-            }
-            Err(_) => None,
-        }
+            })
+            .ok()
+    });
+    RawTake {
+        baseline,
+        changes,
+        start,
+        kept_in,
     }
 }
 

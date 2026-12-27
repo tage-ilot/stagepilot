@@ -358,6 +358,8 @@ struct Rig {
     link: LightkeyLink,
     /// While true the timeline's save does not answer (a slow fit and save, F-H5).
     hold: Arc<std::sync::atomic::AtomicBool>,
+    /// The titles whose save came back, in that order (`saved` has them when it begins).
+    landed: Arc<Mutex<Vec<String>>>,
     /// The clock the link, the fake relay and the fake HTTP agent all read.
     clock: Arc<dyn Clock>,
 }
@@ -429,6 +431,19 @@ impl Rig {
         fail: bool,
         clock: Arc<dyn Clock>,
     ) -> Self {
+        let bus = EventBus::new();
+        Self::build_on(bus, initial, limit, caps_rows, recordings_dir, fail, clock).await
+    }
+
+    async fn build_on(
+        bus: EventBus,
+        initial: Vec<FixtureCommand>,
+        limit: usize,
+        caps_rows: usize,
+        recordings_dir: Option<std::path::PathBuf>,
+        fail: bool,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
         let relay = FakeRelay::start(initial, clock.clone()).await;
         let active: Active = Arc::new(Mutex::new(vec!["Warm".into()]));
         let http_port = serve_http(active, clock.clone()).await;
@@ -442,7 +457,6 @@ impl Rig {
                 ..LightkeySettings::default()
             },
         )));
-        let bus = EventBus::new();
         let provider_settings = settings.clone();
         let provider: stagepilot_lights::lightkey_link::SettingsProvider =
             Arc::new(move || provider_settings.lock().unwrap().clone());
@@ -452,9 +466,12 @@ impl Rig {
         let sink_attempts = attempts.clone();
         let hold = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let sink_hold = hold.clone();
+        let landed: Arc<Mutex<Vec<String>>> = Arc::default();
+        let sink_landed = landed.clone();
         let sink: LooksSink = Arc::new(move |looks| {
             *sink_attempts.lock().unwrap() += 1;
             let refused = looks.rows.len() > limit;
+            let (landed, title) = (sink_landed.clone(), looks.song_title.clone());
             if !refused {
                 sink_saved.lock().unwrap().push(looks);
             }
@@ -470,6 +487,7 @@ impl Rig {
                 } else if refused {
                     Err(stagepilot_lights::lightkey_link::LooksError::TooLarge)
                 } else {
+                    landed.lock().unwrap().push(title);
                     Ok(())
                 }
             })
@@ -497,6 +515,7 @@ impl Rig {
             settings,
             link,
             hold,
+            landed,
             clock,
         }
     }
@@ -1563,4 +1582,418 @@ async fn a_recording_with_no_changes_never_says_saving() {
         Some("Not saved: no fixture changes were recorded for Holy Forever.")
     );
     rig.link.stop().await;
+}
+
+// ------------------------------------------------------------------ songs played back to back
+
+/// A rig on a clock the test moves, with Record on and every save held until the test lets go
+/// (`release`): the save of a long song, without the wait.
+struct Service {
+    rig: Rig,
+    clock: Arc<StepClock>,
+}
+
+const AT_ONCE: Duration = Duration::from_secs(5);
+
+fn titled(title: &str, duration: u32) -> Song {
+    Song {
+        id: format!("item-{title}"),
+        title: title.into(),
+        source_song_id: Some(format!("song-{title}")),
+        ..song(duration)
+    }
+}
+
+impl Service {
+    async fn new(initial: Vec<FixtureCommand>) -> Self {
+        Self::with(initial, EventBus::new(), None, false).await
+    }
+
+    async fn with(
+        initial: Vec<FixtureCommand>,
+        bus: EventBus,
+        recordings: Option<std::path::PathBuf>,
+        fail: bool,
+    ) -> Self {
+        let clock = StepClock::new();
+        let max = usize::MAX;
+        let rig = Rig::build_on(bus, initial, max, max, recordings, fail, clock.clone()).await;
+        rig.connect().await;
+        rig.link.set_recording(true).await;
+        rig.hold.store(true, std::sync::atomic::Ordering::SeqCst);
+        Self { rig, clock }
+    }
+
+    fn release(&self) {
+        self.rig
+            .hold
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// `seconds` later the dimmer of `fixture` goes to `value`.
+    async fn change_after(&self, seconds: f64, fixture: &str, value: f64) {
+        self.clock.advance(seconds);
+        self.rig
+            .relay
+            .change(vec![dim(fixture, value)], 0.0, 0)
+            .await;
+        let address = format!("/fixture/{fixture}/overrides/dimmer");
+        let there = || {
+            self.rig
+                .link
+                .fixture_value(&address)
+                .is_some_and(|v| (v - value).abs() < 1e-6)
+        };
+        wait_until("the change", there, 3.0).await;
+        pause(0.05).await; // the recorder hears of it right after the relay's state
+    }
+
+    async fn saving(&self, title: &str) {
+        let is = || {
+            self.rig
+                .link
+                .status()
+                .saving
+                .is_some_and(|s| s.song == title)
+        };
+        wait_until("saving", is, 5.0).await;
+    }
+
+    async fn landed(&self, titles: &[&str]) {
+        let all = || self.rig.landed.lock().unwrap().len() >= titles.len();
+        wait_until("the saves", all, 5.0).await;
+        assert_eq!(*self.rig.landed.lock().unwrap(), titles);
+    }
+
+    fn saved(&self, title: &str) -> SongLooks {
+        let saved = self.rig.saved.lock().unwrap();
+        saved
+            .iter()
+            .find(|s| s.song_title == title)
+            .unwrap_or_else(|| panic!("{title} was not saved"))
+            .clone()
+    }
+
+    /// The countdown of `song` starts now, for a song that began `ago` seconds earlier.
+    async fn start_late(&self, song: &Song, ago: f64) {
+        self.publish(
+            EventType::TimerStarted,
+            TimerPayload {
+                duration_seconds: song.duration_seconds.unwrap_or(0),
+                song: Some(song.clone()),
+                started_at: Some(datetime(self.clock.wall() - ago)),
+                ..TimerPayload::default()
+            },
+        )
+        .await;
+    }
+
+    async fn publish(&self, kind: EventType, payload: TimerPayload) {
+        self.rig
+            .bus
+            .publish(new_event(kind, "t", EventPayload::Timer(payload)))
+            .await;
+    }
+}
+
+fn near(times: &[f64], at: f64) -> bool {
+    times.iter().any(|t| (t - at).abs() < 0.11)
+}
+
+/// The next song is recorded from its own start while the song before it is still being saved.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_song_right_after_another_is_recorded_from_its_start_while_the_first_is_saved() {
+    let s = Service::new(vec![dim("P1", 0.0), dim("P2", 0.3)]).await;
+    let (first, second) = (titled("First", 10), titled("Second", 20));
+    s.rig.song_start(&first).await;
+    s.change_after(1.0, "P1", 0.5).await;
+    s.clock.advance(9.0);
+    let during = async {
+        s.saving("First").await;
+        s.change_after(1.0, "P1", 0.9).await;
+        s.change_after(2.0, "P2", 0.8).await;
+        s.release();
+    };
+    tokio::join!(s.rig.song_start(&second), during);
+    s.change_after(7.0, "P1", 0.1).await;
+    s.clock.advance(10.0);
+    s.rig.song_stop(&second, 20.0).await;
+    s.landed(&["First", "Second"]).await;
+    let saved = s.saved("Second");
+    assert!(
+        near(&dimmer_rows(&saved, "P1", 0.9), 1.0),
+        "{:?}",
+        saved.rows
+    );
+    assert!(
+        near(&dimmer_rows(&saved, "P2", 0.8), 3.0),
+        "{:?}",
+        saved.rows
+    );
+    // The starting look is the one the song started with.
+    assert!(
+        near(&dimmer_rows(&saved, "P1", 0.5), 0.0),
+        "{:?}",
+        saved.rows
+    );
+    assert!(
+        near(&dimmer_rows(&saved, "P2", 0.3), 0.0),
+        "{:?}",
+        saved.rows
+    );
+    assert!(saved.status.complete);
+    assert!((saved.status.coverage_seconds - 20.0).abs() < 0.01);
+    // And nothing of it is in the song before.
+    assert!(dimmer_rows(&s.saved("First"), "P1", 0.9).is_empty());
+    s.rig.link.stop().await;
+}
+
+/// Three songs in a row, with a stop, a pause and a resume, all while the first is still being
+/// saved: every event is handled at once and the songs are saved one at a time, in order.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_timer_event_waits_for_a_save_and_three_songs_are_saved_in_order() {
+    let s = Service::new(vec![dim("P1", 0.0)]).await;
+    let songs = [titled("One", 10), titled("Two", 10), titled("Three", 10)];
+    let service = async {
+        s.rig.song_start(&songs[0]).await;
+        s.change_after(1.0, "P1", 0.5).await;
+        s.clock.advance(9.0);
+        s.rig.song_stop(&songs[0], 10.0).await;
+        s.saving("One").await;
+        s.rig.song_start(&songs[1]).await;
+        s.change_after(1.0, "P1", 0.6).await;
+        s.rig.song_stop(&songs[1], 1.0).await; // a pause
+        let resumed = TimerPayload {
+            duration_seconds: 9,
+            song: Some(songs[1].clone()),
+            started_at: Some(datetime(s.clock.wall())),
+            position_seconds: Some(1.0),
+            remaining_seconds: Some(9),
+            running: true,
+            ..TimerPayload::default()
+        };
+        s.publish(EventType::TimerResumed, resumed).await;
+        s.clock.advance(9.0);
+        s.rig.song_start(&songs[2]).await;
+        s.change_after(1.0, "P1", 0.7).await;
+    };
+    tokio::time::timeout(AT_ONCE, service)
+        .await
+        .expect("an event waited for the save");
+    let status = s.rig.link.status();
+    assert_eq!(status.recording_song.as_deref(), Some("Three"));
+    assert_eq!(status.saving.expect("saving").song, "One");
+    assert_eq!(*s.rig.attempts.lock().unwrap(), 1, "one at a time");
+    s.release();
+    s.clock.advance(9.0);
+    s.rig.song_stop(&songs[2], 10.0).await;
+    s.landed(&["One", "Two", "Three"]).await;
+    for (title, value) in [("One", 0.5), ("Two", 0.6), ("Three", 0.7)] {
+        let saved = s.saved(title);
+        assert!(saved.status.complete, "{title}: {:?}", saved.status);
+        assert!(near(&dimmer_rows(&saved, "P1", value), 1.0), "{title}");
+    }
+    s.rig.link.stop().await;
+}
+
+/// The bus gives up on a handler after 30 s (here 0.2 s). A save may take longer: the song is
+/// still saved, and the next one is recorded.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_save_longer_than_the_handler_timeout_still_lands() {
+    let bus = EventBus::with_handler_timeout(Duration::from_millis(200));
+    let s = Service::with(vec![dim("P1", 0.0)], bus, None, false).await;
+    s.rig.song_start(&titled("First", 10)).await;
+    s.change_after(1.0, "P1", 0.5).await;
+    s.clock.advance(9.0);
+    s.rig.song_start(&titled("Second", 10)).await;
+    pause(0.5).await;
+    let recording = s.rig.link.status().recording_song;
+    s.release();
+    pause(0.5).await;
+    let landed = s.rig.landed.lock().unwrap().clone();
+    assert_eq!(
+        (recording.as_deref(), landed),
+        (Some("Second"), vec!["First".to_string()])
+    );
+    s.rig.link.stop().await;
+}
+
+/// The song ends by itself (no event at all): the link goes on watching the helper meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_link_is_still_watched_while_a_song_that_ran_out_is_saved() {
+    let s = Service::new(vec![dim("P1", 0.0)]).await;
+    s.rig.song_start(&titled("First", 10)).await;
+    s.change_after(1.0, "P1", 0.5).await;
+    s.clock.advance(15.0);
+    s.saving("First").await;
+    s.rig.settings.lock().unwrap().0 = false; // Lighting off
+    pause(1.0).await;
+    s.rig.settings.lock().unwrap().0 = true;
+    // Only the poll loop sets the link state: it saw Lighting go off.
+    assert_eq!(s.rig.link.link_state(), Link::Off);
+    s.release();
+    s.landed(&["First"]).await;
+    s.rig.link.stop().await;
+}
+
+/// Quitting waits for a save that is running, and for the song that was still being recorded.
+#[tokio::test(flavor = "multi_thread")]
+async fn quitting_during_a_save_finishes_it_and_the_song_in_progress() {
+    for in_progress in [false, true] {
+        let s = Service::new(vec![dim("P1", 0.0)]).await;
+        s.rig.song_start(&titled("First", 10)).await;
+        s.change_after(1.0, "P1", 0.5).await;
+        s.clock.advance(15.0);
+        s.saving("First").await;
+        if in_progress {
+            s.rig.song_start(&titled("Second", 100)).await;
+            s.change_after(1.0, "P1", 0.6).await;
+        }
+        let release = async {
+            pause(0.3).await;
+            s.release();
+        };
+        tokio::join!(s.rig.link.stop(), release);
+        if in_progress {
+            assert_eq!(*s.rig.landed.lock().unwrap(), ["First", "Second"]);
+            assert!(!s.saved("Second").status.complete);
+        } else {
+            assert_eq!(*s.rig.landed.lock().unwrap(), ["First"]);
+        }
+    }
+}
+
+/// A save that does not end never holds up the quit, writes nothing afterwards, and the raw
+/// recordings of both songs are on disk.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_save_that_hangs_does_not_hold_up_the_quit_and_the_raw_recordings_are_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().to_path_buf();
+    let initial = vec![dim("P1", 0.0)];
+    let s = Service::with(initial, EventBus::new(), Some(folder.clone()), false).await;
+    s.rig.song_start(&titled("First", 10)).await;
+    s.change_after(1.0, "P1", 0.5).await;
+    s.clock.advance(15.0);
+    s.saving("First").await;
+    s.rig.song_start(&titled("Second", 100)).await;
+    s.change_after(1.0, "P1", 0.6).await;
+    let began = Instant::now();
+    s.rig.link.stop().await;
+    assert!(
+        began.elapsed() < Duration::from_secs(6),
+        "{:?}",
+        began.elapsed()
+    );
+    assert!(s.rig.link.status().saving.is_none());
+    s.release();
+    pause(0.3).await;
+    assert!(
+        s.rig.landed.lock().unwrap().is_empty(),
+        "saved after the quit"
+    );
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 2);
+}
+
+/// The countdown starts long after the song did: the missed start is a gap, not "recorded".
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_that_was_missed_is_not_counted_as_recorded() {
+    let s = Service::new(vec![dim("P1", 0.2)]).await;
+    s.release();
+    let late = titled("Late", 40);
+    s.start_late(&late, 20.0).await;
+    s.change_after(5.0, "P1", 0.5).await;
+    s.clock.advance(15.0);
+    s.rig.song_stop(&late, 40.0).await;
+    // A moment late is normal: the look is still the song's first, and the second is counted.
+    let normal = titled("Normal", 40);
+    s.start_late(&normal, 1.0).await;
+    s.change_after(5.0, "P1", 0.8).await;
+    s.clock.advance(34.0);
+    s.rig.song_stop(&normal, 40.0).await;
+    s.landed(&["Late", "Normal"]).await;
+    let saved = s.saved("Late");
+    assert!(!saved.status.complete);
+    assert!((saved.status.coverage_seconds - 20.0).abs() < 0.01);
+    assert!(
+        near(&dimmer_rows(&saved, "P1", 0.2), 20.0),
+        "{:?}",
+        saved.rows
+    );
+    let saved = s.saved("Normal");
+    assert!(saved.status.complete);
+    assert!((saved.status.coverage_seconds - 39.0).abs() < 0.01);
+    assert!(
+        near(&dimmer_rows(&saved, "P1", 0.5), 0.0),
+        "{:?}",
+        saved.rows
+    );
+    s.rig.link.stop().await;
+}
+
+/// The same song again while its own save runs, then a reset, a settings change and Record off:
+/// only the new recording is dropped, and the finished one is saved once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_a_reset_and_record_off_do_not_touch_the_save_that_runs() {
+    let s = Service::new(vec![dim("P1", 0.0)]).await;
+    let same = titled("Same", 10);
+    let events = async {
+        s.rig.song_start(&same).await;
+        s.change_after(1.0, "P1", 0.5).await;
+        s.clock.advance(9.0);
+        s.rig.song_start(&same).await;
+        s.saving("Same").await;
+        s.change_after(1.0, "P1", 0.9).await;
+        assert_eq!(s.rig.link.status().recording_song.as_deref(), Some("Same"));
+        s.publish(EventType::TimerResetRequested, TimerPayload::default())
+            .await;
+        assert!(s.rig.link.status().recording_song.is_none());
+        s.rig.link.settings_changed();
+        assert_eq!(s.rig.link.set_recording(false).await, "Recording is off.");
+    };
+    tokio::time::timeout(AT_ONCE, events)
+        .await
+        .expect("something waited for the save");
+    assert_eq!(s.rig.link.status().saving.expect("saving").song, "Same");
+    s.release();
+    s.landed(&["Same"]).await;
+    let saved = s.saved("Same");
+    assert!(saved.status.complete);
+    assert!(
+        near(&dimmer_rows(&saved, "P1", 0.5), 1.0),
+        "{:?}",
+        saved.rows
+    );
+    assert!(
+        dimmer_rows(&saved, "P1", 0.9).is_empty(),
+        "{:?}",
+        saved.rows
+    );
+    s.rig.link.stop().await;
+    assert_eq!(s.rig.saved.lock().unwrap().len(), 1);
+}
+
+/// A save that fails while the next song plays says which song it was.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_save_names_its_song_when_another_one_plays() {
+    let s = Service::with(vec![dim("P1", 0.0)], EventBus::new(), None, true).await;
+    s.rig.song_start(&titled("First", 10)).await;
+    s.change_after(1.0, "P1", 0.5).await;
+    s.clock.advance(9.0);
+    let second = titled("Second", 10);
+    tokio::time::timeout(AT_ONCE, s.rig.song_start(&second))
+        .await
+        .expect("the start waited for the save");
+    s.saving("First").await;
+    s.release();
+    wait_until(
+        "the end of the save",
+        || s.rig.link.status().saving.is_none(),
+        5.0,
+    )
+    .await;
+    assert_eq!(
+        s.rig.link.status().message.as_deref(),
+        Some("First: Could not save the looks to the timeline.")
+    );
+    s.rig.link.stop().await;
 }
