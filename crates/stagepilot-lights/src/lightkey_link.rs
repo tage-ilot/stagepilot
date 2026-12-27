@@ -39,12 +39,14 @@ use stagepilot_core::config::{
 use stagepilot_core::events::{EventPayload, EventType, StagePilotEvent, TimerPayload};
 use stagepilot_core::state::Song;
 use std::future::Future;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::task::Poll;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, Notify};
-use tokio::task::{JoinHandle, JoinSet};
+use tokio::task::JoinHandle;
 
 /// Closest spacing of two OSC packets: 5 ms = at most 200 packets per second.
 /// A stop within this many seconds of the song's end is the song ending, not a pause.
@@ -1972,16 +1974,20 @@ impl Inner {
     async fn save_loop(self: Arc<Self>, mut queue: mpsc::UnboundedReceiver<Queued>) {
         while let Some((finished, told)) = queue.recv().await {
             let (key, title) = (finished.key.clone(), finished.song.title.clone());
-            // In a set, so that ending this task ends the save too.
-            let mut job = JoinSet::new();
-            job.spawn(self.clone().finish(finished));
-            let text = match job.join_next().await {
-                Some(Ok(text)) => text,
-                _ => {
-                    tracing::error!(song = %key, "lightkey_save_failed");
-                    self.say_about(&key, &title, failure_text(None))
+            // Inside this task, not in one of its own: when a quit ends this task, the save is over.
+            let mut save = Box::pin(self.clone().finish(finished));
+            let saved = std::future::poll_fn(|cx| {
+                match catch_unwind(AssertUnwindSafe(|| save.as_mut().poll(cx))) {
+                    Ok(poll) => poll.map(Some),
+                    Err(_) => Poll::Ready(None),
                 }
-            };
+            })
+            .await;
+            drop(save); // clears the "saving" mark after a panic
+            let text = saved.unwrap_or_else(|| {
+                tracing::error!(song = %key, "lightkey_save_failed");
+                self.say_about(&key, &title, failure_text(None))
+            });
             let _ = told.send(text);
         }
     }

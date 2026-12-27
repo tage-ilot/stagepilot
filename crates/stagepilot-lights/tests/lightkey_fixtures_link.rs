@@ -29,6 +29,8 @@ use tokio::net::UdpSocket;
 /// The Lightkey Mac's clock runs this far ahead of ours.
 const OFFSET: f64 = 5.0;
 const NTP: u64 = 2_208_988_800;
+/// The save of a song with this title panics.
+const PANICS: &str = "Panics";
 
 /// A clock the test moves by hand: `wall` stands still until `advance` is called, `mono` is real
 /// time (the relay's timeouts and the poll loops still need it to run). The link, the fake
@@ -469,6 +471,7 @@ impl Rig {
         let landed: Arc<Mutex<Vec<String>>> = Arc::default();
         let sink_landed = landed.clone();
         let sink: LooksSink = Arc::new(move |looks| {
+            assert_ne!(looks.song_title, PANICS, "the save of this song panics");
             *sink_attempts.lock().unwrap() += 1;
             let refused = looks.rows.len() > limit;
             let (landed, title) = (sink_landed.clone(), looks.song_title.clone());
@@ -1970,6 +1973,23 @@ async fn a_restart_a_reset_and_record_off_do_not_touch_the_save_that_runs() {
     );
     s.rig.link.stop().await;
     assert_eq!(s.rig.saved.lock().unwrap().len(), 1);
+}
+
+/// A save that panics costs only its own song: the next one is still saved.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_save_that_panics_does_not_stop_the_next_one() {
+    let s = Service::new(vec![dim("P1", 0.0)]).await;
+    s.release();
+    for (title, value) in [(PANICS, 0.5), ("Next", 0.6)] {
+        s.rig.song_start(&titled(title, 10)).await;
+        s.change_after(1.0, "P1", value).await;
+        s.clock.advance(9.0);
+        s.rig.song_stop(&titled(title, 10), 10.0).await;
+    }
+    s.landed(&["Next"]).await;
+    let done = || s.rig.link.status().saving.is_none();
+    wait_until("the end of the save", done, 5.0).await;
+    s.rig.link.stop().await;
 }
 
 /// A save that fails while the next song plays says which song it was.
