@@ -2,6 +2,7 @@ import type { PlaybackLibraryController } from "../hooks/usePlaybackLibrary";
 import type { LibraryPlanSong, ServicePlan } from "../types";
 import { useKeyChangeClock } from "../hooks/useKeyChangeClock";
 import { anyKeyWas, chipLibrary, libraryNotices, songKeyLength } from "./playbackLibrary";
+import { withPlanLengths } from "./songMatchup";
 import { FactChips } from "./sections/FactChips";
 import { cardLibrary, SongCardBody, songCover } from "./SongCard";
 
@@ -45,10 +46,11 @@ export function PlaybackLibrarySongs({ library, plan, timeZone }: { library: Pla
   // The backend answers `ready` only while the Library Link is ready or outdated, so this one gate is the whole rule.
   // The order sentence ("X is song 1 in the plan but song 2 in Playback.") is not drawn under the songs: the ledger's Check order stamp says it, and
   // it still counts in the header pill, which uses the same notices.
-  const notices = libraryNotices(library.plan, plan, timeZone).filter((notice) => notice.kind !== "order");
+  const held = withPlanLengths(library.plan, plan?.songs ?? []);
+  const notices = libraryNotices(held, plan, timeZone).filter((notice) => notice.kind !== "order");
   // "(was X)" on a key lasts a day: while one shows, the cards look again every minute so it goes away by itself.
   const now = useKeyChangeClock((at) => anyKeyWas(library.plan, at));
-  const songs = library.plan?.enabled && library.plan.state === "ready" ? library.plan.songs : [];
+  const songs = held?.enabled && held.state === "ready" ? held.songs : [];
   if (!songs.length && !notices.length) return null;
   return (
     <section aria-label="Songs in Playback" className="space-y-1.5" data-testid="playback-library">

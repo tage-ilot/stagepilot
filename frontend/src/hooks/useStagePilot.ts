@@ -78,6 +78,7 @@ import { useSingleFlight } from "./useSingleFlight";
 import { useServicePlanChoice } from "./useServicePlanChoice";
 
 import { keepUnchanged } from "../lib/keepUnchanged";
+import { watchServer } from "../lib/serverWatch";
 import { useDashboardAccess } from "../access/AccessContext";
 import { accessGeneration, invalidateAccess, onAccessInvalidated } from "../access/accessState";
 
@@ -104,7 +105,10 @@ export function useStagePilot() {
   const { canOperate, canConfigure, canActivateServices } = access.capabilities;
   const [state, setState] = useState<ApplicationState | null>(null);
   const [health, setHealth] = useState<HealthResponse | null>(null);
-  const [live, setLive] = useState(false);
+  const [connected, setLive] = useState(false);
+  // StagePilot has stopped answering (`watchServer`), whatever the live connection still looks like: what is held is only the last known state.
+  const [silent, setSilent] = useState(false);
+  const live = connected && !silent;
   const [error, setError] = useState<string | null>(null);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
   const [pendingAction, setPendingAction] = useState<ActionName | null>(null);
@@ -246,6 +250,9 @@ export function useStagePilot() {
     let active = true;
     let socket: WebSocket | null = null;
     let reconnectTimer: number | undefined;
+    // The last revision this live connection delivered (null: nothing yet), and whether the last ask found StagePilot at another one.
+    let deliveredRevision: number | null = null;
+    let behind = false;
 
     const refresh = async () => {
       try {
@@ -268,6 +275,7 @@ export function useStagePilot() {
 
     const stopForAuth = () => {
       active = false;
+      stopWatching();
       if (reconnectTimer !== undefined) window.clearTimeout(reconnectTimer);
       socket?.close();
       setLive(false);
@@ -284,27 +292,38 @@ export function useStagePilot() {
 
     const connect = () => {
       if (!active) return;
-      socket = new WebSocket(websocketUrl);
-      socket.onopen = () => {
-        if (!active) return;
+      reconnectTimer = undefined;
+      deliveredRevision = null;
+      behind = false;
+      const mine = new WebSocket(websocketUrl);
+      socket = mine;
+      // A connection that was replaced has no say any more.
+      const current = () => active && socket === mine;
+      mine.onopen = () => {
+        if (!current()) return;
         reconnectAttempts.current = 0;
         liveConnectionEstablished.current = true;
         setLive(true);
         setError(null);
         void refresh();
       };
-      socket.onmessage = (message) => {
-        if (!active) return;
+      mine.onmessage = (message) => {
+        if (!current()) return;
         try {
           const envelope = JSON.parse(String(message.data)) as StateEnvelope;
-          if (envelope.type === "state.snapshot") applyState(envelope.data);
+          if (envelope.type !== "state.snapshot") return;
+          // The first snapshot of a connection is the truth even with a lower revision: a restarted StagePilot counts from 0 again.
+          if (deliveredRevision === null) setState(envelope.data);
+          else applyState(envelope.data);
+          deliveredRevision = envelope.data.revision;
+          behind = false;
         } catch {
           setError("Received an invalid live-state message.");
         }
       };
-      socket.onerror = () => socket?.close();
-      socket.onclose = async (event) => {
-        if (!active) return;
+      mine.onerror = () => mine.close();
+      mine.onclose = async (event) => {
+        if (!current()) return;
         setLive(false);
         if (event?.code === 4401 || event?.code === 4403) {
           invalidateAccess();
@@ -321,7 +340,7 @@ export function useStagePilot() {
           const generation = accessGeneration();
           try {
             const nextAccess = await getAccess();
-            if (!active) return;
+            if (!current()) return;
             if (!nextAccess.authenticated || !nextAccess.capabilities.canRead
               || nextAccess.capabilities.canConfigure !== canConfigure
               || nextAccess.capabilities.canOperate !== canOperate) {
@@ -332,7 +351,7 @@ export function useStagePilot() {
             // Transport/storage unavailability is not evidence of a logged-out session.
           }
         }
-        if (!active) return;
+        if (!current()) return;
         const delay = Math.min(
           1000 * 2 ** reconnectAttempts.current,
           MAX_RECONNECT_DELAY,
@@ -341,6 +360,20 @@ export function useStagePilot() {
         reconnectTimer = window.setTimeout(connect, delay);
       };
     };
+
+    const stopWatching = watchServer({
+      ask: getState,
+      onSilent: setSilent,
+      onAnswer: (next) => {
+        if (next.revision > (stateRef.current?.revision ?? -1)) applyState(next);
+        if (reconnectTimer !== undefined || next.revision === deliveredRevision) { behind = false; return; }
+        if (!behind) { behind = true; return; }
+        // StagePilot answers, but twice in a row the live connection had not brought what it says: that connection is dead. Open a new one.
+        const dead = socket;
+        connect();
+        dead?.close();
+      },
+    });
 
     void refresh();
     void loadMidiInputs();
@@ -352,6 +385,7 @@ export function useStagePilot() {
 
     return () => {
       active = false;
+      stopWatching();
       unsubscribeAuth();
       if (reconnectTimer !== undefined) window.clearTimeout(reconnectTimer);
       socket?.close();
@@ -1229,6 +1263,7 @@ export function useStagePilot() {
     state,
     health,
     live,
+    silent,
     error,
     actionMessage,
     pendingAction,

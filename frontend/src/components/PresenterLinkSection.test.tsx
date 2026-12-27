@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as api from "../api";
-import { ADD_SONGS_CHOICE_KEY, JOB_POLL_MS } from "../hooks/useAddSongs";
+import { ADD_SONGS_CHOICE_KEY, defaultPlace, JOB_POLL_MS } from "../hooks/useAddSongs";
 import type { PlaybackLibraryController } from "../hooks/usePlaybackLibrary";
 import type { ProPresenterLinkController } from "../hooks/useProPresenterLink";
 import type { AddSongsPlan } from "../propresenterLink";
@@ -380,7 +380,7 @@ describe("the options: playlist and section", () => {
     await choose(user);
     // No End of Playlist next to real sections: the last section is the same place.
     expect(within(screen.getByLabelText("Section")).getAllByRole("option").map((o) => o.textContent)).toEqual(["Welcome", "Worship", "Message"]);
-    expect(screen.getByLabelText("Section")).toHaveValue("Message");
+    expect(screen.getByLabelText("Section")).toHaveValue("Worship");
     expect(screen.queryByRole("option", { name: "End of Playlist" })).toBeNull();
     expect(section().textContent).not.toMatch(/After \u201C/);
     await user.selectOptions(screen.getByLabelText("Playlist"), "PL-WED");
@@ -442,38 +442,60 @@ describe("the last playlist, and per playlist the section last USED FOR AN IMPOR
     await screen.findByTestId("add-songs-progress");
   };
 
-  it("the very first default is the LAST section (the same place as the end); a playlist with no section starts at its one option, End of Playlist", async () => {
+  it("the very first default is the one section with a usual song name; a playlist with no section starts at its one option, End of Playlist", async () => {
     view();
     const user = await ready();
     await choose(user);
-    expect(screen.getByLabelText("Section")).toHaveValue("Message");
-    expect(within(screen.getByLabelText("Section")).getByRole("option", { selected: true })).toHaveTextContent("Message");
+    expect(screen.getByLabelText("Section")).toHaveValue("Worship");
+    expect(within(screen.getByLabelText("Section")).getByRole("option", { selected: true })).toHaveTextContent("Worship");
     await choose(user, "PL-WED");
     expect(within(screen.getByLabelText("Section")).getByRole("option", { selected: true })).toHaveTextContent("End of Playlist");
-    // The last section is what is asked of the engine: after its header, which is the end of that playlist.
+    // What the box shows is what is asked of the engine.
     await choose(user, "PL-SUNDAY");
     await press(user);
     await screen.findByTestId("add-songs-progress");
-    expect(vi.mocked(api.previewAddSongs).mock.calls[0]![0]).toMatchObject({ after_header: "Message" });
+    expect(vi.mocked(api.previewAddSongs).mock.calls[0]![0]).toMatchObject({ after_header: "Worship" });
+  });
+
+  it.each([
+    [["Welcome", "Worship", "Sermon"], "Worship"],
+    [["Pre-service", "WORSHIP SET", "Sermon"], "WORSHIP SET"],
+    [["Songs", "Sermon", "Closing"], "Songs"],
+    [["Praise & Prayer", "Sermon"], "Praise & Prayer"],
+    [["music", "Sermon"], "music"],
+    // No usual name, only a part of a word, more than one, or one name twice: StagePilot does not guess, the last section it is.
+    [["Welcome", "Opening", "Sermon"], "Sermon"],
+    [["Songstress", "Musical", "Sermon"], "Sermon"],
+    [["Worship", "Sermon", "Closing Songs", "Notices"], "Notices"],
+    [["Worship", "Sermon", "Worship", "Notices"], "Notices"],
+    [[], ""],
+  ])("the first default of %j is %j", (headers, expected) => {
+    expect(defaultPlace({ id: "PL-NEW", name: "New", folder: null, headers })).toBe(expected);
+  });
+
+  it("the section used before for that playlist wins over the usual song name", () => {
+    window.localStorage.setItem(ADD_SONGS_CHOICE_KEY, JSON.stringify({ playlist_id: "", places: { "PL-SUNDAY": "Message" } }));
+    expect(defaultPlace({ id: "PL-SUNDAY", name: "Sunday", folder: null, headers: ["Welcome", "Worship", "Message"] })).toBe("Message");
+    expect(defaultPlace({ id: "PL-OTHER", name: "Other", folder: null, headers: ["Welcome", "Worship", "Message"] })).toBe("Worship");
   });
 
   it("choosing a section is not remembered; an import is, for that playlist, and is the default the next time", async () => {
     const first = view();
     const user = await ready();
-    await choose(user, "PL-SUNDAY", "Worship");
+    await choose(user, "PL-SUNDAY", "Message");
     expect(stored()).toEqual({ playlist_id: "PL-SUNDAY", places: {} });
     first.unmount();
     view();
     await ready();
     expect(screen.getByLabelText("Playlist")).toHaveValue("PL-SUNDAY");
-    expect(screen.getByLabelText("Section")).toHaveValue("Message");
-    await importInto(user, "PL-SUNDAY", "Worship");
-    expect(stored()).toEqual({ playlist_id: "PL-SUNDAY", places: { "PL-SUNDAY": "Worship" } });
+    expect(screen.getByLabelText("Section")).toHaveValue("Worship");
+    await importInto(user, "PL-SUNDAY", "Message");
+    expect(stored()).toEqual({ playlist_id: "PL-SUNDAY", places: { "PL-SUNDAY": "Message" } });
     cleanup();
     view();
     await ready();
     expect(screen.getByLabelText("Playlist")).toHaveValue("PL-SUNDAY");
-    expect(screen.getByLabelText("Section")).toHaveValue("Worship");
+    expect(screen.getByLabelText("Section")).toHaveValue("Message");
   });
 
   it("is per playlist: another playlist has its own default, and coming back brings the remembered section back", async () => {
@@ -498,11 +520,11 @@ describe("the last playlist, and per playlist the section last USED FOR AN IMPOR
     expect(vi.mocked(api.previewAddSongs).mock.calls[0]![0]).toMatchObject({ place: "end" });
   });
 
-  it("a remembered End of Playlist in a playlist that now has sections falls back to the last section; a remembered section in one that has none, to End of Playlist", async () => {
+  it("a remembered End of Playlist in a playlist that now has sections falls back to the first default; a remembered section in one that has none, to End of Playlist", async () => {
     window.localStorage.setItem(ADD_SONGS_CHOICE_KEY, JSON.stringify({ playlist_id: "PL-SUNDAY", places: { "PL-SUNDAY": "", "PL-WED": "Worship" } }));
     view();
     const user = await ready();
-    expect(screen.getByLabelText("Section")).toHaveValue("Message");
+    expect(screen.getByLabelText("Section")).toHaveValue("Worship");
     expect(within(screen.getByLabelText("Section")).queryByRole("option", { name: "End of Playlist" })).toBeNull();
     await user.selectOptions(screen.getByLabelText("Playlist"), "PL-WED");
     expect(screen.getByLabelText("Section")).toHaveValue("");
@@ -518,12 +540,12 @@ describe("the last playlist, and per playlist the section last USED FOR AN IMPOR
     expect(stored().places).toEqual({});
   });
 
-  it("falls back to the last section when the remembered section is not in the playlist any more, and to nothing when the playlist is gone", async () => {
+  it("falls back to the first default when the remembered section is not in the playlist any more, and to nothing when the playlist is gone", async () => {
     window.localStorage.setItem(ADD_SONGS_CHOICE_KEY, JSON.stringify({ playlist_id: "PL-SUNDAY", places: { "PL-SUNDAY": "Old header" } }));
     const { unmount } = view();
     await ready();
     expect(screen.getByLabelText("Playlist")).toHaveValue("PL-SUNDAY");
-    expect(screen.getByLabelText("Section")).toHaveValue("Message");
+    expect(screen.getByLabelText("Section")).toHaveValue("Worship");
     unmount();
     window.localStorage.setItem(ADD_SONGS_CHOICE_KEY, JSON.stringify({ playlist_id: "GONE", places: {} }));
     view();
@@ -532,11 +554,11 @@ describe("the last playlist, and per playlist the section last USED FOR AN IMPOR
   });
 
   it("ignores a damaged or older value, and works when storage refuses to write", async () => {
-    window.localStorage.setItem(ADD_SONGS_CHOICE_KEY, JSON.stringify({ playlist_id: "PL-SUNDAY", place: "Worship" }));
+    window.localStorage.setItem(ADD_SONGS_CHOICE_KEY, JSON.stringify({ playlist_id: "PL-SUNDAY", place: "Welcome" }));
     const older = view();
     await ready();
-    // The older shape remembered a choice, not an import: the section is not taken from it (the last section shows).
-    expect(screen.getByLabelText("Section")).toHaveValue("Message");
+    // The older shape remembered a choice, not an import: the section is not taken from it (the first default shows).
+    expect(screen.getByLabelText("Section")).toHaveValue("Worship");
     older.unmount();
     window.localStorage.setItem(ADD_SONGS_CHOICE_KEY, "{not json");
     const spy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("quota"); });

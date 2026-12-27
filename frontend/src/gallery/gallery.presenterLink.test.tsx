@@ -19,7 +19,7 @@ describe("the Presenter Link states", { timeout: 450000 }, () => {
   it("lists every state, as the task names them", () => {
     draw();
     const ids = Array.from(document.querySelectorAll('[data-group="presenter-link"] [data-sample]')).map((node) => node.getAttribute("data-sample")?.replace("presenter-link-", ""));
-    expect(ids).toEqual(["closed-ready", "closed-some", "closed-none", "closed-playing", "closed-no-songs", "open", "forced-preview", "forced-importing", "forced-finished", "no-playlists", "options", "end-of-playlist", "no-sections", "two-headers", "names", "playback", "mixed", "no-songs", "playback-stopped", "pick-one", "picked", "picked-by-name", "statuses", "not-a-song", "playing", "swap", "previewing", "progress", "result", "result-differs", "result-stopped", "result-names", "choice", "choice-no-default", "choice-pick", "choice-skipped", "choice-continued", "choice-reasons", "preflight", "preflight-ready", "not-authorised", "live", "library", "try-again", "this-computer", "not-ready"]);
+    expect(ids).toEqual(["closed-ready", "closed-some", "closed-none", "closed-playing", "closed-no-songs", "open", "forced-preview", "forced-importing", "forced-finished", "no-playlists", "options", "end-of-playlist", "last-section", "no-sections", "two-headers", "names", "playback", "mixed", "no-songs", "playback-stopped", "pick-one", "picked", "picked-by-name", "statuses", "not-a-song", "playing", "swap", "previewing", "progress", "result", "result-differs", "result-stopped", "result-names", "choice", "choice-no-default", "choice-pick", "choice-skipped", "choice-continued", "choice-reasons", "preflight", "preflight-ready", "not-authorised", "live", "library", "try-again", "this-computer", "not-ready"]);
   });
 
   it("the fold: every closed state is folded and says whether the songs can be imported; the others are open for what they show", async () => {
@@ -72,10 +72,12 @@ describe("the Presenter Link states", { timeout: 450000 }, () => {
     expect(Array.from(within(sample("options")).getByLabelText("Section").querySelectorAll("option")).map((o) => o.textContent)).toEqual(["Welcome", "Worship", "Message", "Closing"]);
   });
 
-  it("the Section box: the last section first (End of Playlist only with no section), and two headers of one name show the engine's line and stop the button", async () => {
+  it("the Section box: the section with a usual song name first, else the last one (End of Playlist only with no section), and two headers of one name show the engine's line and stop the button", async () => {
     draw();
     await waitFor(() => expect(within(sample("end-of-playlist")).getByLabelText("Playlist")).toHaveValue("PL-SUNDAY"), WAIT);
-    expect(within(sample("end-of-playlist")).getByLabelText("Section")).toHaveValue("Closing");
+    expect(within(sample("end-of-playlist")).getByLabelText("Section")).toHaveValue("Worship");
+    await waitFor(() => expect(within(sample("last-section")).getByLabelText("Playlist")).toHaveValue("PL-TWO"), WAIT);
+    expect(within(sample("last-section")).getByLabelText("Section")).toHaveValue("Closing");
     await waitFor(() => expect(within(sample("no-sections")).getByLabelText("Playlist")).toHaveValue("PL-WED"), WAIT);
     expect(Array.from(within(sample("no-sections")).getByLabelText("Section").querySelectorAll("option")).map((o) => o.textContent)).toEqual(["End of Playlist"]);
     await waitFor(() => expect(hook("two-headers", "add-songs-two-headers")()).toHaveTextContent("More than one header in this playlist is named \u201CWorship\u201D."), WAIT);

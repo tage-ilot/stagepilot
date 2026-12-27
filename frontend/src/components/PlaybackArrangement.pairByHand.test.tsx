@@ -9,7 +9,7 @@ import type { LibraryPlan, LibrarySong, PairChoice } from "../types";
 import { PlaybackArrangement } from "./PlaybackArrangement";
 import { chipLibrary } from "./playbackLibrary";
 
-const PLAN = ["Song One", "Oceans", "Our Name For It", "Third"].map((title, i) => ({ id: `p${i + 1}`, title, duration_seconds: 300 }));
+const PLAN = ["Song One", "Oceans", "Our Name For It", "Third"].map((title, i) => ({ id: `p${i + 1}`, title, duration_seconds: title === "Our Name For It" ? 243 : 300 }));
 const pb = (title: string, position: number, over: Partial<LibrarySong> = {}) => librarySong({ title, position, setlist_song_id: 2000000 + position, content_id: 5000000 + position, countdown_length_s: 297, ...over });
 const choice = (song: LibrarySong, suggested = false): PairChoice => ({ setlist_song_id: song.setlist_song_id, content_id: song.content_id!, position: song.position, title: song.title, key: song.key, countdown_length_s: song.countdown_length_s, suggested });
 
