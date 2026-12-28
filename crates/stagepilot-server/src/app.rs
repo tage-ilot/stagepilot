@@ -420,7 +420,7 @@ async fn get_settings(State(rt): State<Rt>) -> Json {
 /// route compares after it removes `midi`, `playback_api` and `integration_modes`, and after the
 /// Services/Presentation settings it applies live).
 fn restart_relevant(settings: &PersistentSettings) -> Value {
-    let mut value = to_value(settings);
+    let mut value = to_value(&settings.without_cue_data());
     if let Value::Object(map) = &mut value {
         for key in [
             "midi",

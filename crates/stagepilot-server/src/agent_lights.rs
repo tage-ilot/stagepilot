@@ -1210,7 +1210,7 @@ pub(crate) async fn execute(
                     lights.cue_maps.insert(key.clone(), *map);
                 }
                 None => {
-                    lights.cue_maps.remove(&key);
+                    lights.cue_maps.discard(&key);
                 }
             }
             persist(rt, lights)?;

@@ -1,7 +1,7 @@
 //! Persistent settings, the on-disk store and the settings service: port of `core/settings.py`.
 //!
-//! The settings file is the same JSON file the Python app writes (`settings.json`, schema 2). A
-//! file this code writes is read by the Python app and the reverse. Behaviour kept from Python:
+//! Inline settings and the settings API use the original schema 2. The file store also supports
+//! a disk-only schema in which Lighting maps live beside `settings.json`. Behaviour kept from Python:
 //!
 //! * path logic (`STAGEPILOT_SETTINGS_PATH`, `%APPDATA%`, `$XDG_CONFIG_HOME`);
 //! * unknown keys are rejected on the top level and in `planning_center`, `onboarding` and
@@ -455,6 +455,14 @@ impl PersistentSettings {
         }
         value
     }
+
+    /// The settings document without the independently persisted song data.
+    pub fn without_cue_data(&self) -> Self {
+        let mut out = self.clone();
+        out.lights.cue_maps.clear();
+        out.lights.cue_revisions.clear();
+        out
+    }
 }
 
 // ---- runtime settings (the part of Python `Settings` this phase needs) ------------------------
@@ -715,9 +723,11 @@ fn apply_output_environment(runtime: &mut RuntimeSettings, environ: &BTreeMap<St
     if let Some(v) = environ.get("STAGEPILOT_LIGHTS_ENABLED") {
         lights.enabled = truthy(v);
     }
-    lights.normalise();
+    // These overrides cannot change a song's data. The loader/lighting writer has already
+    // checked the maps; don't make a deep copy of all their rows on every settings save.
+    lights.normalise_controls();
     let mut errors = Vec::new();
-    lights.validate(&[], &mut errors);
+    lights.validate_controls(&[], &mut errors);
     if errors.is_empty() {
         runtime.lights = lights;
     }
@@ -1117,9 +1127,8 @@ pub struct SettingsService {
     /// How many saves this process has made (0 at start). Bumped in the one place every save passes
     /// through, so a recording, a loudness take, a cue-map save and a settings save all count.
     revision: AtomicU64,
-    /// How many whole copies of the settings have been handed out (`snapshot`, `effective_snapshot`,
-    /// `effective_runtime_settings`). A copy is a copy of every song's rows, so a loop that makes one per tick is a
-    /// cost; tests read this to prove none does.
+    /// How many full settings snapshots have been handed out (`snapshot`, `effective_snapshot`,
+    /// `effective_runtime_settings`). Song rows are shared, but polling should still only read the fields it needs.
     copies: AtomicU64,
 }
 
@@ -1543,11 +1552,30 @@ impl SettingsService {
         // the app throw the song away).
         {
             let current = self.lock();
-            for (key, map) in settings.lights.cue_maps.iter_mut() {
-                if current.persistent.lights.cue_maps.get(key) == Some(map) {
-                    continue;
-                }
+            let keys: Vec<_> = settings
+                .lights
+                .cue_maps
+                .keys()
+                .filter(|key| {
+                    !settings
+                        .lights
+                        .cue_maps
+                        .same_song(&current.persistent.lights.cue_maps, key)
+                })
+                .cloned()
+                .collect();
+            for key in keys {
+                let map = settings
+                    .lights
+                    .cue_maps
+                    .get_mut(&key)
+                    .expect("collected song key");
                 prepare_cue_map_for_save(map).map_err(SettingsFileError)?;
+                if map.song_key != key {
+                    return Err(SettingsFileError(
+                        "A lighting map must match its song ID.".into(),
+                    ));
+                }
             }
         }
         self.store.save(&settings)?;
@@ -1576,7 +1604,10 @@ impl SettingsService {
         self.change(|saved| {
             // Cue-map revisions (U-01): count every save that changes a song's rows.
             let mut revisions = saved.lights.cue_revisions.clone();
-            for (key, map) in &settings.cue_maps {
+            for (key, map) in settings.cue_maps.iter() {
+                if settings.cue_maps.same_song(&saved.lights.cue_maps, key) {
+                    continue;
+                }
                 let before = saved.lights.cue_maps.get(key);
                 let changed = before.is_none_or(|b| {
                     b.cues != map.cues

@@ -128,6 +128,18 @@ def read_json(path):
         return json.load(f)
 
 
+def saved_map(path, key):
+    settings = read_json(path)
+    if settings.get("schema_version") != 3:
+        return settings["lights"].get("cue_maps", {}).get(key, {})
+    encoded = key.encode().hex()
+    root = path + ".cue-maps"
+    song = os.path.join(root, settings["cue_map_generation"])
+    name = "s-" + encoded if len(encoded) <= 120 else "h-" + hashlib.sha256(key.encode()).hexdigest()
+    path = os.path.join(song, name, name + ".json")
+    return (read_json(path)["map"] or {}) if os.path.isfile(path) else {}
+
+
 def corrupt_files(d):
     return sorted(os.path.basename(p) for p in glob.glob(os.path.join(d, "settings.json.corrupt-*")))
 
@@ -377,8 +389,9 @@ def scenario_upgrade(args, root, level):
         info(f"{sc}.new.order.kind", sc, "learned order: preserved or rebuilt?",
              f"scanned order preserved as stored and it takes precedence over passive learning (song_order={after['playback_api']['song_order']}, "
              f"captured_version={after['playback_api']['captured_version']}); nothing is rescanned")
-        check(f"{sc}.new.file.untouched", sc, "starting main without saving does not rewrite settings.json",
-              sha(sp) == sha_file, "file changed on start")
+        split = read_json(sp).get("schema_version") == 3
+        check(f"{sc}.new.file.untouched", sc, "startup preserves the original inline settings bytes",
+              sha(sp + ".pre-cue-maps.bak" if split else sp) == sha_file, "original not preserved")
         st, lk = new.call("GET", "/api/v1/lights/lightkey")
         check(f"{sc}.new.detail.echo", sc, f"stored Detail ({level}) is still echoed as detail_level",
               isinstance(lk, dict) and lk.get("detail_level") == level, lk.get("detail_level") if isinstance(lk, dict) else lk)
@@ -419,8 +432,11 @@ def scenario_upgrade(args, root, level):
         check(f"{sc}.new.noquarantine2", sc, "still no .corrupt file after save and stop", not corrupt_files(d), corrupt_files(d))
         NOTES.setdefault("log_warnings", {})[f"{sc} v2.42.0"] = old.log_issues()
 
+        if split:
+            shutil.copy2(sp, sp + ".split-before-downgrade")
+            shutil.copy2(sp + ".pre-cue-maps.bak", sp)
         down = Server("v2.42.0-again", args.old, d, port=port, extra_env=env)
-        ok = check(f"{sc}.down.start", sc, "downgrade: v2.42.0 starts on the file main saved", down.start())
+        ok = check(f"{sc}.down.start", sc, "downgrade: v2.42.0 starts after restoring the inline file", down.start())
         if ok:
             login(down)
             st, g = get_settings(down)
@@ -446,10 +462,6 @@ def scenario_downgrade_new_fields(args, root):
     sc = "downgrade-newfields"
     d = os.path.join(root, sc)
     os.makedirs(d)
-    json.dump({"web_dashboard_pin_enabled": False}, open(os.path.join(d, "settings.json"), "w"))
-    new = Server("main", args.new, d)
-    if not check(f"{sc}.new.start", sc, "main starts", new.start()):
-        return
     effect = {"id": str(uuid.uuid4()), "label": "Pan sweep", "start_seconds": 4.0, "end_seconds": 20.0,
               "period_seconds": 4.0, "members": [{"fixture": "MH1"}, {"fixture": "MH2", "offset_seconds": 0.5}],
               "cycle": [{"at_seconds": 0.0, "property": "panAngle", "value": [30.0], "fade_seconds": 2.0},
@@ -462,24 +474,33 @@ def scenario_downgrade_new_fields(args, root):
                          cue(8.0, "/test/manual/dimmer", 0.1, "Manual")],
             "effects": [effect],
             "capture": {"complete": True, "coverage_seconds": 270.0, "recorded_at": "2026-11-04T10:00:00Z"}}
-    st, body = new.call("PUT", "/api/v1/lights/cue-map", cmap)
-    check(f"{sc}.new.put", sc, "main saves a cue map with fade_seconds, effects, messages and source", st == 200, f"{st} {str(body)[:300]}")
-    # `effects` and `capture` normally come from a recording (needs Lightkey); the full settings
-    # route accepts them as well, which is how this test gets them onto disk.
-    login(new)
-    st, cur = get_settings(new)
-    full = cur["settings"]
-    full["lights"]["cue_maps"][PLAN[0]]["effects"] = [effect]
-    full["lights"]["cue_maps"][PLAN[0]]["capture"] = cmap["capture"]
-    st, body = new.call("PUT", "/api/v1/settings", full)
-    check(f"{sc}.new.putfull", sc, "main saves effects and capture through the full settings route", st == 200, f"{st} {str(body)[:300]}")
-    cm = read_json(new.settings_path)["lights"]["cue_maps"].get(PLAN[0], {})
-    check(f"{sc}.new.disk", sc, "main wrote fade_seconds and effects to settings.json",
+    # Seed a completed capture without a live Lightkey. The general settings API does not edit cues.
+    sp = os.path.join(d, "settings.json")
+    with open(sp, "w") as f:
+        json.dump({"schema_version": 2, "web_dashboard_pin_enabled": False,
+                   "lights": {"method": "osc", "cue_maps": {PLAN[0]: cmap}}}, f)
+    new = Server("main", args.new, d)
+    if not check(f"{sc}.new.start", sc, "main starts", new.start()):
+        return
+    cm = saved_map(new.settings_path, PLAN[0])
+    check(f"{sc}.new.disk", sc, "the saved map keeps both fades and effects",
           bool(cm.get("effects")) and any("fade_seconds" in r for r in cm.get("osc_cues", [])), list(cm.keys()))
     new.stop()
     shutil.copy(new.settings_path, os.path.join(d, "settings.main-written.json"))
 
     old = Server("v2.42.0", args.old, d)
+    if read_json(sp).get("schema_version") == 3:
+        before = sha(sp)
+        if check(f"{sc}.old.start", sc, "old app starts without using the split settings", old.start()):
+            login(old, "1234")
+            st, response = get_settings(old)
+            check(f"{sc}.old.protected", sc, "old app reports the settings were written by a newer version",
+                  st == 200 and "newer" in response.get("settings_degraded_reason", ""), st)
+            st, _ = old.call("PUT", "/api/v1/lights/lightkey/settings", {"replay": False})
+            check(f"{sc}.old.nooverwrite", sc, "old app refuses the save and leaves both files alone",
+                  st == 503 and sha(sp) == before and saved_map(sp, PLAN[0]) == cm, st)
+        old.stop()
+        return
     ok = check(f"{sc}.old.start", sc, "v2.42.0 starts on a file containing fade_seconds / effects / messages / source", old.start())
     if ok:
         st, g = get_settings(old)

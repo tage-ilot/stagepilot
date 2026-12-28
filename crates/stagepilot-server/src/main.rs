@@ -177,7 +177,7 @@ fn contract_lightkey_settings(agent_port: u16) -> PersistentSettings {
                 replay: true,
                 ..LightkeySettings::default()
             },
-            cue_maps: contract_lightkey_cue_maps(),
+            cue_maps: contract_lightkey_cue_maps().into(),
             ..LightsSettings::default()
         },
         ..PersistentSettings::default()

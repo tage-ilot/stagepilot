@@ -783,9 +783,9 @@ async fn lights_settings_work(rt: Rt, raw: Bytes) -> Json {
         lightkey: current.lightkey.clone(),
         cue_revisions: current.cue_revisions.clone(),
     };
-    updated.normalise();
+    updated.normalise_controls();
     let mut errors = Vec::new();
-    updated.validate(&[], &mut errors);
+    updated.validate_controls(&[], &mut errors);
     if !errors.is_empty() {
         return unprocessable(details(&errors, &[]));
     }
@@ -945,7 +945,7 @@ async fn lights_cue_map(State(rt): State<Rt>, raw: Bytes) -> Json {
     {
         updated.cue_maps.insert(song_key.clone(), merged.clone());
     } else {
-        updated.cue_maps.remove(&song_key);
+        updated.cue_maps.discard(&song_key);
     }
     if let Err(response) = persist_lights(&rt, updated) {
         return response;
@@ -1025,9 +1025,9 @@ async fn lights_pads(State(rt): State<Rt>, raw: Bytes) -> Json {
         pads: request.pads.clone(),
         ..current
     };
-    updated.normalise();
+    updated.normalise_controls();
     let mut errors = Vec::new();
-    updated.validate(&[], &mut errors);
+    updated.validate_controls(&[], &mut errors);
     if !errors.is_empty() {
         let mut out = details(&errors, &[json!("body")]);
         for e in &mut out {
@@ -1188,7 +1188,7 @@ async fn lights_capture(State(rt): State<Rt>, raw: Bytes) -> Json {
                 effects: existing.map(|m| m.effects.clone()).unwrap_or_default(),
             },
         );
-        updated.normalise();
+        updated.normalise_song(song_key);
         let merged = updated.cue_maps.get(song_key).cloned();
         if let Err(response) = persist_lights(&rt, updated) {
             return response;
@@ -1269,7 +1269,7 @@ async fn lights_capture_undo(State(rt): State<Rt>, raw: Bytes) -> Json {
             .cue_maps
             .insert(request.song_key.clone(), merged.clone());
     } else {
-        updated.cue_maps.remove(&request.song_key);
+        updated.cue_maps.discard(&request.song_key);
     }
     if let Err(response) = persist_lights(&rt, updated) {
         return response;
@@ -1772,7 +1772,7 @@ async fn lightkey_simplify(State(rt): State<Rt>, raw: Bytes) -> Json {
     }
     let mut updated = current.clone();
     updated.cue_maps.insert(song_key.clone(), result.map);
-    updated.normalise();
+    updated.normalise_song(&song_key);
     let merged = updated.cue_maps.get(&song_key).cloned();
     if let Err(response) = persist_lights(&rt, updated) {
         return response;
@@ -1943,7 +1943,7 @@ async fn lightkey_clean_glitches_work(rt: Rt, raw: Bytes) -> Json {
     updated
         .cue_maps
         .insert(request.song_key.clone(), cleaned.map);
-    updated.normalise();
+    updated.normalise_song(&request.song_key);
     let saved = updated.cue_maps.get(&request.song_key).cloned();
     if let Err(response) = persist_lights(&rt, updated) {
         return response;
@@ -2127,7 +2127,7 @@ async fn lights_loudness_clear(State(rt): State<Rt>, raw: Bytes) -> Json {
     }
     let mut updated = current.clone();
     if map.cues.is_empty() && map.osc_cues.is_empty() && map.effects.is_empty() {
-        updated.cue_maps.remove(&request.song_key);
+        updated.cue_maps.discard(&request.song_key);
     } else {
         updated
             .cue_maps

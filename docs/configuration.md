@@ -16,13 +16,44 @@ The active configuration order, from lowest to highest priority, is:
 
 The settings file is versioned, validated on read, and atomically replaced on
 write. A corrupt or invalid file is left untouched and StagePilot starts from
-safe defaults with a warning. The exception is a song's lighting data: if only that is
-invalid it is repaired when it can be repaired losslessly, otherwise only that song is set aside
-(`settings.json.song-<key>-<UTC>.json`) and the rest loads; see "A damaged song never costs you the
-settings" in `docs/lights.md`. Either way the dashboard says so in the header status pill and its
-list (`Error: Saved settings could not be read`, or `Record <song> again`), never in a banner.
+safe defaults with a warning in the dashboard's status pill. A missing or damaged lighting map
+only affects that song; see [A damaged song never costs you the settings](lights.md#a-damaged-song-never-costs-you-the-settings).
 `STAGEPILOT_SETTINGS_PATH` may point development
 and test processes at a different file.
+
+### Back up settings or return to 2.48.2
+
+StagePilot keeps each lighting map next to `settings.json`, in `settings.json.cue-maps/`.
+The first start with inline maps writes, syncs and reads back the new files before it replaces
+`settings.json`. The exact original is kept as `settings.json.pre-cue-maps.bak`. If a different
+inline file is migrated later, its backup has a `pre-cue-maps-…` suffix instead of replacing the
+first backup. StagePilot never deletes these backups or changes existing older backups.
+If the move cannot finish, the original settings (including the maps) stay in use for that run.
+Settings saves are refused until you free disk space or fix permissions and restart StagePilot.
+
+For a current backup or to move to another machine, **quit StagePilot and copy `settings.json`
+and `settings.json.cue-maps/` together**, as well as any other settings-folder files you want to
+keep. A split `settings.json` alone does not contain any lighting maps. When importing into the
+App Store edition, choose the whole settings folder so the importer can read the song files.
+On macOS and Linux, new settings and cue files are readable and writable only by their owner
+(`0600`).
+
+To go back to **2.48.2**:
+
+1. Quit StagePilot. Save a copy of the current `settings.json` and leave `settings.json.cue-maps/`
+   in place. Keep that pair if you want to return to your newer settings later.
+2. Copy `settings.json.pre-cue-maps.bak` (or the preserved `pre-cue-maps-….bak` for the migration
+   you are rolling back) to `settings.json` in the same folder. Do not rename or delete the backup.
+3. Start 2.48.2. It sees the settings and cue maps as they were before the move, not edits made
+   since then. If you start 2.48.2 with the small file instead, it recognizes the newer **disk
+   format**, uses defaults, may save a `settings.json.corrupt-*` copy, and refuses to overwrite
+   `settings.json`. It does not read, overwrite or delete `settings.json.cue-maps/`.
+
+To return to the newer build with your newer edits, quit 2.48.2 and put the split `settings.json`
+back with its matching cue-map folder before launching the newer build. If you instead leave the
+inline file in place, the newer build moves its maps into a separate set of files.
+
+## Service cache
 
 The most recently loaded Planning Center service is cached separately at
 `%APPDATA%\StagePilot\last-known-good-service.json`. It contains only the plan,
@@ -441,9 +472,9 @@ values are persisted to the local settings file and reused after restart.
 ## Lighting MIDI output
 
 The dashboard **Lighting** panel is the normal configuration path. Its output
-port, channel, Note On/Off pulse length, and per-song cue maps are stored in the
-ordinary StagePilot settings file. Cue maps use the stable Planning Center
-source song ID when one is available.
+port, channel and Note On/Off pulse length are stored in the ordinary StagePilot settings
+file. Per-song maps live beside it and use the stable Planning Center source song ID when one
+is available. The settings API still returns them under `lights.cue_maps`.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |

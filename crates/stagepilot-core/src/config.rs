@@ -1632,6 +1632,95 @@ impl LightkeySettings {
     }
 }
 
+/// Settings snapshots share the rows of each song; editing one song copies only that song.
+/// The serialized form is still the same object of song maps used by the settings API.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct CueMaps(BTreeMap<String, std::sync::Arc<SongLightingCueMap>>);
+
+impl PartialEq for CueMaps {
+    fn eq(&self, other: &Self) -> bool {
+        self.len() == other.len() && self.keys().all(|key| self.same_song(other, key))
+    }
+}
+
+impl CueMaps {
+    pub fn get(&self, key: &str) -> Option<&SongLightingCueMap> {
+        self.0.get(key).map(std::sync::Arc::as_ref)
+    }
+
+    pub fn get_mut(&mut self, key: &str) -> Option<&mut SongLightingCueMap> {
+        self.0.get_mut(key).map(std::sync::Arc::make_mut)
+    }
+
+    pub fn insert(&mut self, key: String, map: SongLightingCueMap) {
+        self.0.insert(key, map.into());
+    }
+
+    pub fn remove(&mut self, key: &str) -> Option<SongLightingCueMap> {
+        self.0.remove(key).map(std::sync::Arc::unwrap_or_clone)
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn contains_key(&self, key: &str) -> bool {
+        self.0.contains_key(key)
+    }
+
+    pub fn keys(&self) -> impl Iterator<Item = &String> {
+        self.0.keys()
+    }
+
+    pub fn values(&self) -> impl Iterator<Item = &SongLightingCueMap> {
+        self.0.values().map(std::sync::Arc::as_ref)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &SongLightingCueMap)> {
+        self.0.iter().map(|(key, map)| (key, map.as_ref()))
+    }
+
+    pub(crate) fn same_song(&self, other: &Self, key: &str) -> bool {
+        match (self.0.get(key), other.0.get(key)) {
+            (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b) || a == b,
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
+    /// Avoid a deep copy for call sites that remove a map without reading the old value.
+    pub fn discard(&mut self, key: &str) {
+        self.0.remove(key);
+    }
+}
+
+impl From<BTreeMap<String, SongLightingCueMap>> for CueMaps {
+    fn from(maps: BTreeMap<String, SongLightingCueMap>) -> Self {
+        Self(
+            maps.into_iter()
+                .map(|(key, map)| (key, map.into()))
+                .collect(),
+        )
+    }
+}
+
+impl std::ops::Index<&str> for CueMaps {
+    type Output = SongLightingCueMap;
+
+    fn index(&self, key: &str) -> &Self::Output {
+        self.0[key].as_ref()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct LightsSettings {
@@ -1652,7 +1741,8 @@ pub struct LightsSettings {
     #[serde(default = "osc_port_default")]
     pub osc_port: u16,
     #[serde(default)]
-    pub cue_maps: BTreeMap<String, SongLightingCueMap>,
+    #[ts(as = "BTreeMap<String, SongLightingCueMap>")]
+    pub cue_maps: CueMaps,
     #[serde(default)]
     pub pads: Vec<LightingPad>,
     #[serde(default)]
@@ -1692,7 +1782,7 @@ impl Default for LightsSettings {
             pulse_ms: 100,
             osc_host: osc_host_default(),
             osc_port: 21_600,
-            cue_maps: BTreeMap::new(),
+            cue_maps: CueMaps::default(),
             pads: vec![],
             lightkey: LightkeySettings::default(),
             cue_revisions: BTreeMap::new(),
@@ -1850,6 +1940,14 @@ impl LightsSettings {
     /// Apply the field normalisers (trimming, tenths rounding, cue ordering) of the Python
     /// validators. Called after deserialisation, before `validate`.
     pub fn normalise(&mut self) {
+        self.normalise_controls();
+        for map in self.cue_maps.0.values_mut() {
+            std::sync::Arc::make_mut(map).normalise();
+        }
+    }
+
+    /// The Lighting controls can be edited without visiting any saved song's rows.
+    pub fn normalise_controls(&mut self) {
         self.output_name = trim_or_none(&self.output_name);
         self.osc_host = self.osc_host.trim().to_string();
         if let Ok(clean) = clean_lightkey_api_url(&self.lightkey.api_url) {
@@ -1869,12 +1967,25 @@ impl LightsSettings {
                 pad.args.clear();
             }
         }
-        for map in self.cue_maps.values_mut() {
+    }
+
+    /// Normalise a Lighting edit that replaced exactly one song.
+    pub fn normalise_song(&mut self, key: &str) {
+        self.normalise_controls();
+        if let Some(map) = self.cue_maps.get_mut(key) {
             map.normalise();
         }
     }
 
     pub fn validate(&self, path: &[Value], errors: &mut Errors) {
+        self.validate_controls(path, errors);
+        for (key, map) in self.cue_maps.iter() {
+            validate_cue_map(key, map, path, errors);
+        }
+    }
+
+    /// Validate a controls-only change; saved song maps have already been checked.
+    pub fn validate_controls(&self, path: &[Value], errors: &mut Errors) {
         if let Some(name) = &self.output_name {
             check_len(errors, path, "output_name", name, 0, 512);
         }
@@ -1956,9 +2067,6 @@ impl LightsSettings {
             );
         }
         let pad_ids: std::collections::BTreeSet<_> = self.pads.iter().map(|p| p.id).collect();
-        for (key, map) in &self.cue_maps {
-            validate_cue_map(key, map, path, errors);
-        }
         if pad_ids.len() != self.pads.len() {
             value_error(
                 errors,

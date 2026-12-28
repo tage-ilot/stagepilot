@@ -339,7 +339,7 @@ fn looks_sink(
             stagepilot_core::settings::prepare_cue_map_for_save(&mut map)
                 .map_err(LooksError::Failed)?;
             lights.cue_maps.insert(looks.song_key.clone(), map);
-            lights.normalise();
+            lights.normalise_controls();
             let merged = lights.cue_maps.get(&looks.song_key).cloned();
             settings_service
                 .persist_lights(lights)
@@ -366,7 +366,7 @@ fn discovery_persist(
             let _guard = cue_lock.lock().await;
             let mut lights = settings_service.effective_runtime_settings().lights;
             let applied = apply_change(&mut lights, &change);
-            lights.normalise();
+            lights.normalise_controls();
             settings_service
                 .persist_lights(lights.clone())
                 .map_err(|error| error.0)?;
@@ -410,7 +410,7 @@ fn loudness_sink(
             stagepilot_core::settings::prepare_cue_map_for_save(&mut map)
                 .map_err(LooksError::Failed)?;
             lights.cue_maps.insert(take.song_key.clone(), map);
-            lights.normalise();
+            lights.normalise_controls();
             let merged = lights.cue_maps.get(&take.song_key).cloned();
             settings_service
                 .persist_lights(lights)

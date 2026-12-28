@@ -17,16 +17,23 @@
 //!   repaired is copied to `settings.json.song-<key>-<UTC>.json` (the newest five are kept),
 //!   left out, and everything else loads normally; a notice says which song. Anything invalid
 //!   outside the cue maps is quarantined as above.
-//! * **Loading never writes.** A migrated file reaches the disk with the next save.
+//! * Inline cue maps are moved on first load, after a verified copy of every song and the
+//!   original settings have reached disk. Other migrations are written on the next save.
 //! * The first overwrite is still copied once to `settings.json.pre-rust.bak`.
 
 use crate::settings::{
     PersistentSettings, SettingsFileError, SettingsStore, BACKUP_SUFFIX, SETTINGS_SCHEMA_VERSION,
 };
 use serde_json::Value;
-use std::io::Write;
+use std::collections::BTreeSet;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+
+pub(crate) mod cue_files;
+use cue_files::{atomic_file, checkpoint, copy_once, parent};
+#[cfg(test)]
+mod split_tests;
 
 pub const CORRUPT: &str = "Saved settings are corrupt or invalid; built-in defaults were used.";
 const NEWER: &str = "Saved settings were written by a newer version of StagePilot; built-in defaults are used and the file is left untouched.";
@@ -45,15 +52,22 @@ pub struct SettingsDegraded {
     pub write_protected: bool,
 }
 
+type Extras = Vec<(Vec<Value>, Value)>;
+
 #[derive(Default)]
 struct Memory {
     /// Keys the typed settings do not know: `(path, value)`, written back on save.
-    extras: Vec<(Vec<Value>, Value)>,
+    extras: Extras,
     degraded: Option<SettingsDegraded>,
     /// Songs whose lighting data was set aside by the last load, in plain words.
     notices: Vec<String>,
     /// The same songs as `(song key, song title)`, so the screen can stop mentioning one once it is recorded again.
     set_aside: Vec<(String, String)>,
+    generation: Option<uuid::Uuid>,
+    previous: Option<PersistentSettings>,
+    migration_failed: bool,
+    /// Folders of the songs whose file could not be used; re-recording keeps what is in them.
+    bad: BTreeSet<String>,
 }
 
 /// How many `settings.json.song-*` copies are kept.
@@ -61,8 +75,9 @@ pub const SONG_ASIDE_KEEP: usize = 5;
 
 pub struct SettingsFileStore {
     pub path: PathBuf,
-    backed_up: Mutex<bool>,
     memory: Mutex<Memory>,
+    /// Also serializes callers of the store that do not go through SettingsService.
+    disk: Mutex<()>,
 }
 
 fn guard<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -84,8 +99,8 @@ impl SettingsFileStore {
     pub fn new(path: impl Into<PathBuf>) -> Self {
         Self {
             path: path.into(),
-            backed_up: Mutex::new(false),
             memory: Mutex::new(Memory::default()),
+            disk: Mutex::new(()),
         }
     }
 
@@ -155,7 +170,7 @@ impl SettingsFileStore {
         while target.exists() {
             target = PathBuf::from(format!("{}-1", target.display()));
         }
-        if std::fs::write(&target, original).is_err() {
+        if atomic_file(&target, false, |out| out.write_all(original)).is_err() {
             return None;
         }
         let files = self.quarantine_files();
@@ -216,7 +231,7 @@ impl SettingsFileStore {
             target = target.with_file_name(name.replace(".json", "x.json"));
         }
         let bytes = serde_json::to_vec_pretty(song).ok()?;
-        std::fs::write(&target, bytes).ok()?;
+        atomic_file(&target, false, |out| out.write_all(&bytes)).ok()?;
         let files = self.song_aside_files();
         for old in files
             .iter()
@@ -248,20 +263,62 @@ impl SettingsFileStore {
         SettingsFileError(if newer { NEWER } else { CORRUPT }.into())
     }
 
-    /// Copy the existing file aside once, before the first write of this process, unless a backup
-    /// already exists (an older backup is never overwritten).
-    fn backup_once(&self) -> Result<(), SettingsFileError> {
-        let mut done = guard(&self.backed_up);
-        if *done {
-            return Ok(());
-        }
-        *done = true;
-        let backup = self.backup_path();
-        if self.path.is_file() && !backup.exists() {
-            std::fs::copy(&self.path, &backup)
-                .map_err(|_| SettingsFileError("Settings could not be saved atomically.".into()))?;
+    fn backup_once(&self) -> io::Result<()> {
+        if self.path.is_file() && !self.backup_path().try_exists()? {
+            copy_once(&self.backup_path(), |out| {
+                io::copy(&mut std::fs::File::open(&self.path)?, out)?;
+                Ok(())
+            })?;
         }
         Ok(())
+    }
+
+    fn write_value(&self, value: &Value) -> io::Result<()> {
+        std::fs::create_dir_all(parent(&self.path))?;
+        atomic_file(&self.path, false, |out| {
+            use serde::Serialize;
+            value
+                .serialize(&mut serde_json::Serializer::with_formatter(
+                    &mut *out,
+                    RowsOnOneLine::new(),
+                ))
+                .map_err(io::Error::other)?;
+            out.write_all(b"\n")
+        })
+    }
+
+    fn migrate_song_files(
+        &self,
+        bytes: &[u8],
+        settings: &PersistentSettings,
+        memory: &Memory,
+    ) -> io::Result<uuid::Uuid> {
+        use sha2::{Digest, Sha256};
+        checkpoint()?;
+        let mut rollback = self.sibling(".pre-cue-maps.bak");
+        if rollback.try_exists()? && std::fs::read(&rollback)? != bytes {
+            // A later rollback/import may bring back a different inline file. Keep both originals.
+            rollback = self.sibling(&format!(
+                ".pre-cue-maps-{}.bak",
+                hex::encode(Sha256::digest(bytes))
+            ));
+        }
+        copy_once(&rollback, |out| out.write_all(bytes))?;
+        checkpoint()?;
+        if std::fs::read(&rollback)? != bytes {
+            return Err(cue_files::invalid());
+        }
+        self.backup_once()?;
+        let keys = settings
+            .lights
+            .cue_maps
+            .keys()
+            .chain(settings.lights.cue_revisions.keys())
+            .cloned()
+            .collect();
+        self.stage_songs(settings, memory, &keys, true, |id| {
+            self.write_value(&Self::split_value(settings, id, &memory.extras))
+        })
     }
 }
 
@@ -559,11 +616,137 @@ impl SettingsStore for SettingsFileStore {
     }
 
     fn load(&self) -> Result<Option<PersistentSettings>, SettingsFileError> {
-        if !self.path.exists() {
-            return Ok(None);
+        let _disk = guard(&self.disk);
+        self.load_locked()
+    }
+
+    fn save(&self, settings: &PersistentSettings) -> Result<(), SettingsFileError> {
+        let _disk = guard(&self.disk);
+        if guard(&self.memory).previous.is_none() && self.path.exists() {
+            // A caller can save without first asking for a snapshot. Still respect the disk's
+            // layout and refusal to overwrite an unreadable file or one from a newer version.
+            let _ = self.load_locked();
         }
+        let mut memory = guard(&self.memory);
+        if memory.migration_failed || memory.degraded.as_ref().is_some_and(|d| d.write_protected) {
+            return Err(SettingsFileError(PROTECTED.into()));
+        }
+        let keys = |s: &PersistentSettings| -> BTreeSet<String> {
+            s.lights
+                .cue_maps
+                .keys()
+                .chain(s.lights.cue_revisions.keys())
+                .cloned()
+                .collect()
+        };
+        let mut changed = keys(settings);
+        let mut general_changed = true;
+        if let Some(before) = &memory.previous {
+            changed.extend(keys(before));
+            changed.retain(|key| {
+                !settings
+                    .lights
+                    .cue_maps
+                    .same_song(&before.lights.cue_maps, key)
+                    || settings.lights.cue_revisions.get(key)
+                        != before.lights.cue_revisions.get(key)
+            });
+            general_changed = before.without_cue_data() != settings.without_cue_data();
+        }
+        let result = match memory.generation {
+            Some(id) if changed.is_empty() => {
+                if general_changed {
+                    self.write_value(&Self::split_value(settings, id, &memory.extras))
+                } else {
+                    Ok(())
+                }
+            }
+            Some(id) if changed.len() == 1 && !general_changed => self.update_song(
+                id,
+                changed.first().expect("one changed song"),
+                settings,
+                &memory,
+            ),
+            generation if generation.is_some() || !changed.is_empty() => {
+                // No split generation exists on a fresh install until the first map is saved.
+                // An inline document already on disk has either migrated on load or has no maps.
+                let backup = if generation.is_none() {
+                    self.backup_once()
+                } else {
+                    Ok(())
+                };
+                backup
+                    .and_then(|()| {
+                        self.stage_songs(settings, &memory, &changed, false, |id| {
+                            self.write_value(&Self::split_value(settings, id, &memory.extras))
+                        })
+                    })
+                    .map(|id| memory.generation = Some(id))
+            }
+            None => self.backup_once().and_then(|()| {
+                let mut value = settings.to_file_value();
+                for (path, extra) in &memory.extras {
+                    put_path(&mut value, path, extra);
+                }
+                self.write_value(&value)
+            }),
+            Some(_) => unreachable!(),
+        };
+        result.map_err(|error| {
+            tracing::warn!(kind = %error.kind(), "StagePilot could not save settings.");
+            SettingsFileError("Settings could not be saved atomically.".into())
+        })?;
+        for key in &changed {
+            memory.bad.remove(&cue_files::song_folder(key));
+        }
+        memory.previous = Some(settings.clone());
+        Ok(())
+    }
+}
+
+impl SettingsFileStore {
+    /// Read the file, putting split maps back inline for offline tools. Does not migrate or
+    /// rewrite anything. Missing song data is an error rather than a partial export.
+    pub fn read_portable(&self) -> io::Result<Value> {
+        let bytes = std::fs::read(&self.path)?;
+        let value = serde_json::from_slice(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes))
+            .map_err(io::Error::other)?;
+        if Self::cue_generation(&value).is_some() {
+            self.inline_split(value)
+        } else {
+            Ok(value)
+        }
+    }
+
+    /// A portable inline copy for import and offline tools, without migrating the source.
+    pub(crate) fn inline_split(&self, mut value: Value) -> io::Result<Value> {
+        let id = Self::cue_generation(&value).ok_or_else(cue_files::invalid)?;
+        Self::unsplit_header(&mut value)?;
+        let mut settings = PersistentSettings::default();
+        let mut memory = Memory::default();
+        self.load_songs(id, &mut settings, &mut memory)?;
+        if !memory.notices.is_empty() {
+            return Err(cue_files::invalid());
+        }
+        value["lights"]["cue_maps"] =
+            serde_json::to_value(&settings.lights.cue_maps).map_err(io::Error::other)?;
+        if !settings.lights.cue_revisions.is_empty() {
+            value["lights"]["cue_revisions"] =
+                serde_json::to_value(&settings.lights.cue_revisions).map_err(io::Error::other)?;
+        }
+        for (p, v) in &memory.extras {
+            put_path(&mut value, p, v);
+        }
+        Ok(value)
+    }
+
+    fn load_locked(&self) -> Result<Option<PersistentSettings>, SettingsFileError> {
         let bytes = match std::fs::read(&self.path) {
             Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                *guard(&self.memory) = Memory::default();
+                return Ok(None);
+            }
             Err(error) => {
                 // Cannot read it, so cannot copy it either: never overwrite what we cannot see.
                 tracing::error!(
@@ -590,6 +773,14 @@ impl SettingsStore for SettingsFileStore {
                 return Err(self.reject(&bytes, "not valid JSON (empty or truncated?)", false))
             }
         };
+        let generation = Self::cue_generation(&payload);
+        if generation.is_some() && Self::unsplit_header(&mut payload).is_err() {
+            return Err(self.reject(&bytes, "invalid lighting file layout", true));
+        }
+        let had_inline_maps = payload
+            .pointer("/lights/cue_maps")
+            .and_then(Value::as_object)
+            .is_some_and(|maps| !maps.is_empty());
         let Value::Object(map) = &mut payload else {
             return Err(self.reject(&bytes, "not a JSON object", false));
         };
@@ -612,7 +803,7 @@ impl SettingsStore for SettingsFileStore {
         let mut notices: Vec<String> = Vec::new();
         let mut set_aside: Vec<(String, String)> = Vec::new();
         let mut tried_repair: Vec<String> = Vec::new();
-        let (settings, migration) = loop {
+        let (mut settings, migration) = loop {
             match strip_unknown(&mut payload, &mut extras) {
                 Ok(parsed) => break parsed,
                 Err((reason, locs)) => {
@@ -704,69 +895,42 @@ impl SettingsStore for SettingsFileStore {
                 m.midi_source
             );
         }
-        let mut memory = guard(&self.memory);
-        memory.extras = extras;
-        memory.degraded = None;
-        memory.notices = notices;
-        memory.set_aside = set_aside;
-        Ok(Some(settings))
-    }
-
-    fn save(&self, settings: &PersistentSettings) -> Result<(), SettingsFileError> {
-        use std::io::Write;
-        let failure = || SettingsFileError("Settings could not be saved atomically.".into());
-        if guard(&self.memory)
-            .degraded
-            .as_ref()
-            .is_some_and(|d| d.write_protected)
-        {
-            return Err(SettingsFileError(PROTECTED.into()));
-        }
-        self.backup_once()?;
-        let parent = self
-            .path
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_default();
-        let name = self
-            .path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "settings.json".into());
-        let temporary = parent.join(format!(".{name}.{}.tmp", uuid::Uuid::new_v4().simple()));
-        let mut value = settings.to_file_value();
-        for (path, extra) in &guard(&self.memory).extras {
-            put_path(&mut value, path, extra);
-        }
-        let result = (|| -> std::io::Result<()> {
-            std::fs::create_dir_all(&parent)?;
-            let mut file = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temporary)?;
-            // Streamed (no 200 MB string) and pretty down to the rows of a song's timeline; a row
-            // is one line. A song at the caps is 85 MB this way instead of 216 MB.
-            let mut writer = std::io::BufWriter::with_capacity(1 << 20, &mut file);
-            {
-                use serde::Serialize;
-                let mut serializer =
-                    serde_json::Serializer::with_formatter(&mut writer, RowsOnOneLine::new());
-                value
-                    .serialize(&mut serializer)
-                    .map_err(std::io::Error::other)?;
+        drop(payload);
+        let mut memory = Memory {
+            extras,
+            notices,
+            set_aside,
+            generation,
+            ..Memory::default()
+        };
+        if let Some(id) = generation {
+            if self.load_songs(id, &mut settings, &mut memory).is_err() {
+                let _ = self.reject(
+                    &bytes,
+                    "the lighting cue-map folder could not be opened",
+                    false,
+                );
+                if let Some(degraded) = &mut guard(&self.memory).degraded {
+                    degraded.write_protected = true;
+                }
+                return Err(SettingsFileError("The saved lighting folder could not be opened. The settings were left untouched.".into()));
             }
-            writer.write_all(b"\n")?;
-            writer.flush()?;
-            drop(writer);
-            file.flush()?;
-            file.sync_all()?;
-            drop(file);
-            std::fs::rename(&temporary, &self.path)
-        })();
-        if result.is_err() {
-            let _ = std::fs::remove_file(&temporary);
-            return Err(failure());
+        } else if had_inline_maps || !settings.lights.cue_revisions.is_empty() {
+            match self.migrate_song_files(&bytes, &settings, &memory) {
+                Ok(id) => memory.generation = Some(id),
+                Err(error) => {
+                    let message = "StagePilot could not move the lighting maps. Your original settings are still in use. Check disk space and permissions, then restart StagePilot.";
+                    tracing::warn!(kind = %error.kind(), "{message}");
+                    memory.notices.push(message.into());
+                    memory.migration_failed = true;
+                }
+            }
         }
-        Ok(())
+        if let Err(error) = cue_files::make_private(&self.path) {
+            tracing::warn!(kind = %error.kind(), "StagePilot could not make the settings file private.");
+        }
+        memory.previous = Some(settings.clone());
+        *guard(&self.memory) = memory;
+        Ok(Some(settings))
     }
 }

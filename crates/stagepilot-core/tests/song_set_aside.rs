@@ -55,7 +55,7 @@ fn the_real_file_is_invalid_under_the_loaders_rules_before_the_repair() {
 #[test]
 fn the_file_loads_with_the_offset_in_phase_and_everything_else_unchanged() {
     // (b)
-    let (dir, store) = store_with(&fixture());
+    let (_dir, store) = store_with(&fixture());
     let settings = store.load().unwrap().expect("loads");
     assert!(store.degraded().is_none());
     assert!(store.notices().is_empty());
@@ -66,13 +66,12 @@ fn the_file_loads_with_the_offset_in_phase_and_everything_else_unchanged() {
         .find(|m| m.fixture == "Z1")
         .unwrap();
     assert_eq!(z1.offset_seconds, 0.022);
-    // no quarantine, no set-aside copy
-    assert_eq!(names(&dir), ["settings.json"]);
+    // The startup migration has no quarantine or set-aside copy.
+    assert!(store.quarantine_files().is_empty());
+    assert!(store.song_aside_files().is_empty());
 
     store.save(&settings).unwrap();
-    let saved: Value =
-        serde_json::from_str(&std::fs::read_to_string(dir.path().join("settings.json")).unwrap())
-            .unwrap();
+    let saved = store.read_portable().unwrap();
 
     // Every other section and song equals the original.
     let original = fixture();
@@ -90,15 +89,15 @@ fn the_file_loads_with_the_offset_in_phase_and_everything_else_unchanged() {
     expected_ever["effects"][5]["members"][1]["offset_seconds"] = json!(0.022);
     assert_eq!(saved["lights"]["cue_maps"][EVER_BE], expected_ever);
 
-    // Byte for byte: the same file with only that one value corrected by hand saves identically.
+    // The same file with only that value corrected by hand exports identically.
     let by_hand = FIXTURE.replace("\"offset_seconds\": 8.025", "\"offset_seconds\": 0.022");
     assert_ne!(by_hand, FIXTURE);
     let hand: Value = serde_json::from_str(&by_hand).unwrap();
-    let (dir2, store2) = store_with(&hand);
+    let (_dir2, store2) = store_with(&hand);
     store2.save(&store2.load().unwrap().unwrap()).unwrap();
     assert_eq!(
-        std::fs::read(dir.path().join("settings.json")).unwrap(),
-        std::fs::read(dir2.path().join("settings.json")).unwrap()
+        store.read_portable().unwrap(),
+        store2.read_portable().unwrap()
     );
 }
 
@@ -149,9 +148,7 @@ fn an_unrepairable_song_is_set_aside_and_everything_else_loads() {
 
     // a write after the load does not bring the bad song back
     store.save(&settings).unwrap();
-    let saved: Value =
-        serde_json::from_str(&std::fs::read_to_string(dir.path().join("settings.json")).unwrap())
-            .unwrap();
+    let saved = store.read_portable().unwrap();
     assert!(saved["lights"]["cue_maps"].get(EVER_BE).is_none());
     assert_eq!(
         saved["lights"]["cue_maps"][OTHER],
