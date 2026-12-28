@@ -37,11 +37,11 @@ export function inspectTime(summary: SongTimelineSummary, at: number): string {
 }
 
 export function rulerTicks(length: number, width: number): number[] {
-  const slots = Math.max(2, Math.min(12, Math.floor(width / 44)));
+  const slots = Math.max(2, Math.min(12, Math.floor(width / 60)));
   const steps = [1, 2, 5, 10, 15, 20, 30, 60, 90, 120, 180, 300, 600, 900, 1800, 3600];
   const step = steps.find((value) => length / value <= slots) ?? Math.ceil(length / slots / 3600) * 3600;
   // Leave room for the label at the right edge.
   const ticks = Array.from({ length: Math.floor(length / step) + 1 }, (_, i) => i * step)
-    .filter((t) => t === 0 || length - t > length * 48 / Math.max(160, width));
+    .filter((t) => t === 0 || length - t > length * 66 / Math.max(160, width));
   return [...ticks, length];
 }

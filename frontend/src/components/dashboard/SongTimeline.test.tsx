@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getSongTimeline, getPlaybackLibraryWaveform } from "../../api";
 import type { ApplicationState, ServicePlan, Song, SongTimelineSummary } from "../../types";
 import { SongTimeline } from "./SongTimeline";
-import { LIGHT_LANE_LABEL } from "./songTimelineWords";
+import { LIGHT_LANE_LABEL, rulerTicks } from "./songTimelineWords";
 
 vi.mock("../../api", () => ({ getSongTimeline: vi.fn(), getPlaybackLibraryWaveform: vi.fn() }));
 
@@ -28,6 +28,19 @@ beforeEach(() => {
   vi.mocked(getPlaybackLibraryWaveform).mockResolvedValue({ step_s: 1, peak: [1, 2, 2, 0] });
 });
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+
+describe("the ruler", () => {
+  it.each([306, 341, 480, 586, 720, 1066])("keeps its labels apart at %i px", (width) => {
+    for (const length of [45, 224, 309, 600, 1500]) {
+      const ticks = rulerTicks(length, width);
+      const px = ticks.map((t) => t / length * width);
+      // A label is about 39 px. The first starts at its time, the last ends at it, the others are centred on theirs.
+      const edges = px.map((x, i) => i === 0 ? [0, 39] : i === px.length - 1 ? [x - 39, x] : [x - 19.5, x + 19.5]);
+      edges.slice(1).forEach(([left], i) => expect(left! - edges[i]![1]!, `${length} s, label ${i + 1}`).toBeGreaterThan(0));
+      expect(ticks.length).toBeGreaterThanOrEqual(3);
+    }
+  });
+});
 
 describe("dashboard Song timeline", () => {
   it("shows up next, lets a person preview a song and go back to live, then follows a start", async () => {
