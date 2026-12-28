@@ -1,3 +1,4 @@
+import type { SongTimelineSummary } from "./types";
 import { desktopAgentCredential, isDesktopShell } from "./desktop";
 import { accessGeneration, apiAccess, invalidateAccess } from "./access/accessState";
 import { OPEN_ON_COMPUTER, remoteAdminAllowed } from "./access/remoteAdmin";
@@ -126,7 +127,7 @@ const accessEndpoints = new Set([
 ]);
 const ownMutations = new Set(["/api/v1/remote-auth/logout", "/api/v1/remote-auth/revoke-sessions"]);
 const viewerReads = new Set([
-  "/api/v1/state", "/api/v1/health", "/api/v1/health/live", "/api/v1/health/ready",
+  "/api/v1/state", "/api/v1/song-timeline", "/api/v1/health", "/api/v1/health/live", "/api/v1/health/ready",
 ]);
 
 const AGENT_ADMIN = "/api/v1/agent-admin/";
@@ -138,7 +139,7 @@ async function request(path: string, init?: RequestInit): Promise<Response> {
   if (access && !accessEndpoints.has(path)) {
     if (!access.authenticated) throw new ApiError("Please sign in to continue.", 401);
     if ((!access.capabilities.canOperate && mutation && !ownMutations.has(path))
-      || (!access.capabilities.canConfigure && !mutation && !viewerReads.has(path))) {
+      || (!access.capabilities.canConfigure && !mutation && !viewerReads.has(path.split("?")[0]!) && !/^\/api\/v1\/playback-library\/songs\/\d+\/waveform$/.test(path))) {
       throw new ApiError("This session has read-only access.", 403);
     }
   }
@@ -602,6 +603,10 @@ const libraryAsk = (path: string, check: boolean) => `/api/v1/playback-library/$
 /** Where the window gets a song's cover (the backend serves it; the window never calls the helper). `?v=` is the picture's etag, so a changed picture is fetched again. */
 export const playbackLibraryArtworkUrl = (setlistSongId: number, etag: string) =>
   `${apiOrigin}/api/v1/playback-library/songs/${setlistSongId}/artwork?v=${encodeURIComponent(etag)}`;
+/** Bounded dashboard read. The card only asks on a song or data change. */
+export const getSongTimeline = (songId: string, signal?: AbortSignal) =>
+  requestJson<SongTimelineSummary>(`/api/v1/song-timeline?${new URLSearchParams({ song_id: songId })}`, { signal, cache: "no-store" });
+
 /** A song's waveform (the backend asks the helper only when this is called; 404 when the song has none). */
 export const getPlaybackLibraryWaveform = (setlistSongId: number) =>
   requestJson<SongWaveform>(`/api/v1/playback-library/songs/${setlistSongId}/waveform`);

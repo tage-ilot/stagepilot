@@ -38,9 +38,10 @@ export const createDefaultDashboardLayout = (): DashboardLayoutState => ({
   version: 2,
   desktop: DASHBOARD_WIDGET_IDS.map((id) => widgetItem(id, "desktop")),
   tablet: DASHBOARD_WIDGET_IDS.map((id) => widgetItem(id, "tablet")),
-  mobileOrder: ["now-playing", "service-plan", "manual-controls", "events"],
+  mobileOrder: ["now-playing", "service-plan", "manual-controls", "events", "song-timeline"],
   mobileHeights: {},
   eventsHidden: false,
+  timelineHidden: false,
 });
 
 const validInteger = (value: unknown, minimum = 0): value is number =>
@@ -84,10 +85,20 @@ const normalizeItem = (
   };
 };
 
+/** A card a saved layout does not name goes full width under everything it does name, so nothing that was placed moves. */
+const addBelow = (
+  items: DashboardLayoutItem[],
+  id: DashboardWidgetId,
+  mode: "desktop" | "tablet",
+): DashboardLayoutItem[] => items.some((item) => item.id === id)
+  ? items
+  : [...items, { ...widgetItem(id, mode), x: 0, y: Math.max(0, ...items.map(({ y, h }) => y + h)) }];
+
 const validItems = (
   value: unknown,
   columns: number,
   mode: "desktop" | "tablet",
+  eventsHidden: boolean,
 ): DashboardLayoutItem[] | null => {
   if (!Array.isArray(value)) return null;
   const withoutLegacyReadiness = value.filter(
@@ -95,7 +106,11 @@ const validItems = (
   );
   const items = withoutLegacyReadiness.map((item) => normalizeItem(item, columns, mode));
   if (items.some((item) => item === null)) return null;
-  const normalized = items as DashboardLayoutItem[];
+  // Two cards may be missing: the Song timeline (layouts saved before 2.48.4), and a hidden event stream, whose entry earlier versions
+  // dropped when they saved what was on the grid. Every other card has always been there, so without it the layout is not ours.
+  let normalized = items as DashboardLayoutItem[];
+  if (eventsHidden) normalized = addBelow(normalized, "events", mode);
+  normalized = addBelow(normalized, "song-timeline", mode);
   const ids = normalized.map(({ id }) => id);
   if (new Set(ids).size !== ids.length) return null;
   if (!DASHBOARD_WIDGET_IDS.every((id) => ids.filter((valueId) => valueId === id).length === 1)) {
@@ -119,10 +134,12 @@ const validMobileHeights = (
 
 export const parseDashboardLayout = (value: unknown): DashboardLayoutState | null => {
   if (!isRecord(value) || value.version !== 2) return null;
-  const desktop = validItems(withoutLegacySpacers(value.desktop), DASHBOARD_COLUMNS.desktop, "desktop");
-  const tablet = validItems(withoutLegacySpacers(value.tablet), DASHBOARD_COLUMNS.tablet, "tablet");
+  const eventsHidden = value.eventsHidden === true;
+  const desktop = validItems(withoutLegacySpacers(value.desktop), DASHBOARD_COLUMNS.desktop, "desktop", eventsHidden);
+  const tablet = validItems(withoutLegacySpacers(value.tablet), DASHBOARD_COLUMNS.tablet, "tablet", eventsHidden);
   if (!desktop || !tablet || !Array.isArray(value.mobileOrder)) return null;
   const mobileOrder = (withoutLegacySpacers(value.mobileOrder) as unknown[]).filter((id) => id !== "readiness");
+  if (!mobileOrder.includes("song-timeline")) mobileOrder.push("song-timeline");
   if (
     mobileOrder.some((id) => !isDashboardWidgetId(id))
     || new Set(mobileOrder).size !== mobileOrder.length
@@ -132,7 +149,6 @@ export const parseDashboardLayout = (value: unknown): DashboardLayoutState | nul
     value.mobileHeights,
     new Set(mobileOrder as DashboardItemId[]),
   );
-  const eventsHidden = typeof value.eventsHidden === "boolean" ? value.eventsHidden : false;
   return {
     version: 2,
     desktop,
@@ -140,6 +156,7 @@ export const parseDashboardLayout = (value: unknown): DashboardLayoutState | nul
     mobileOrder: mobileOrder as DashboardItemId[],
     mobileHeights,
     eventsHidden,
+    timelineHidden: value.timelineHidden === true,
   };
 };
 
@@ -166,9 +183,11 @@ export const packWidgetsInOrder = (
 };
 
 export const migrateDashboardOrder = (value: unknown): DashboardLayoutState | null => {
-  const orderWithoutLegacyReadiness = Array.isArray(value)
+  const orderWithoutLegacyReadiness: unknown = Array.isArray(value)
     ? value.filter((id) => id !== "readiness")
     : value;
+  // That version is older than the Song timeline.
+  if (Array.isArray(orderWithoutLegacyReadiness) && !orderWithoutLegacyReadiness.includes("song-timeline")) orderWithoutLegacyReadiness.push("song-timeline");
   if (
     !Array.isArray(orderWithoutLegacyReadiness)
     || orderWithoutLegacyReadiness.length !== DASHBOARD_WIDGET_IDS.length
@@ -184,6 +203,7 @@ export const migrateDashboardOrder = (value: unknown): DashboardLayoutState | nu
     mobileOrder: [...order],
     mobileHeights: {},
     eventsHidden: false,
+    timelineHidden: false,
   };
 };
 

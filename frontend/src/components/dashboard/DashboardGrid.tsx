@@ -128,10 +128,13 @@ export function DashboardGrid({
 
   const hiddenWidgets = Object.entries(widgets).filter(([, content]) => content == null).map(([id]) => id).join(",");
   const eventsHidden = layout.eventsHidden ?? false;
+  const timelineHidden = layout.timelineHidden ?? false;
   const items = useMemo(() => activeItems(layout, mode).filter(
     (item) => !hiddenWidgets.split(",").includes(item.id)
-      && !(item.id === "events" && eventsHidden && !editing),
-  ), [layout, mode, hiddenWidgets, eventsHidden, editing]);
+      && !(item.id === "events" && eventsHidden && !editing)
+      && !(item.id === "song-timeline" && timelineHidden && !editing),
+  ), [layout, mode, hiddenWidgets, eventsHidden, timelineHidden, editing]);
+  const shownIds = items.map(({ id }) => id).join(",");
   const orderedIds = useMemo(
     () => orderedLayoutItems(items).map(({ id }) => id),
     [items],
@@ -146,21 +149,21 @@ export function DashboardGrid({
   const readGridItems = useCallback((): DashboardLayoutItem[] => {
     const grid = gridRef.current;
     if (!grid) return activeItems(layoutRef.current, modeRef.current);
-    const current = new Map(
-      activeItems(layoutRef.current, modeRef.current).map((item) => [item.id, item]),
-    );
-    return grid.getGridItems().flatMap((element) => {
-      const id = element.getAttribute("gs-id") as DashboardItemId | null;
-      const node = (element as GridItemHTMLElement).gridstackNode;
-      const source = id ? current.get(id) : null;
-      if (!id || !node || !source) return [];
-      return [{
+    const nodes = new Map(grid.getGridItems().map((element) => [
+      element.getAttribute("gs-id"),
+      (element as GridItemHTMLElement).gridstackNode,
+    ]));
+    // A card that is hidden (or not for this person) is not on the grid. It keeps the place it had: a saved layout without it
+    // could not be read again.
+    return activeItems(layoutRef.current, modeRef.current).map((source) => {
+      const node = nodes.get(source.id);
+      return node ? {
         ...source,
         x: node.x ?? source.x,
         y: node.y ?? source.y,
         w: node.w ?? source.w,
         h: node.h ?? source.h,
-      }];
+      } : source;
     });
   }, []);
 
@@ -431,7 +434,7 @@ export function DashboardGrid({
     const mutationObserver = new MutationObserver((mutations) => {
       const changedTargets = new Set(
         mutations.flatMap((mutation) => observed
-          .filter(({ target }) => target.contains(mutation.target))
+          .filter(({ target }) => target.contains(mutation.target) && !mutation.target.parentElement?.closest("[data-clock-text]"))
           .map(({ target }) => target)),
       );
       for (const target of changedTargets) {
@@ -451,7 +454,8 @@ export function DashboardGrid({
       resizeObserver.disconnect();
       mutationObserver.disconnect();
     };
-  }, [interactingId, mode, saveGridResult, saveMobileHeightsResult, settle]);
+    // `shownIds`: a card that is shown again is watched again.
+  }, [interactingId, mode, shownIds, saveGridResult, saveMobileHeightsResult, settle]);
 
   useEffect(() => {
     const grid = gridRef.current;
@@ -499,6 +503,13 @@ export function DashboardGrid({
     setAnnouncement(next ? "Recent event stream hidden" : "Recent event stream shown");
   }, [commitLayout]);
 
+  const toggleTimelineHidden = useCallback(() => {
+    const current = layoutRef.current;
+    const next = !(current.timelineHidden ?? false);
+    commitLayout({ ...current, timelineHidden: next });
+    setAnnouncement(next ? "Song timeline hidden" : "Song timeline shown");
+  }, [commitLayout]);
+
   return (
     <section aria-label="Customizable dashboard" className="mt-5">
       <p aria-live="polite" className="sr-only">{announcement}</p>
@@ -541,6 +552,8 @@ export function DashboardGrid({
         onEdit={() => setEditing(true)}
         onReset={resetLayout}
         onToggleEventsHidden={toggleEventsHidden}
+        onToggleTimelineHidden={toggleTimelineHidden}
+        timelineHidden={timelineHidden}
       />}
     </section>
   );

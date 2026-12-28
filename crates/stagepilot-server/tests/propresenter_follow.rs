@@ -1177,3 +1177,237 @@ async fn agent_status_projects_song_readiness_and_fix_words_without_lyrics_or_wr
     assert!(w.api.triggers().is_empty() && w.api.puts().is_empty());
     w.rt.propresenter_follow.stop();
 }
+
+const SONG_TIMELINE: &str = "/api/v1/song-timeline?song_id=entry-one";
+
+fn timeline_plan(w: &World, length: u32) {
+    use stagepilot_core::state::{ServicePlan, Song};
+    let mut song = Song::new("entry-one", "Test Song", Some(length), 1);
+    song.source_song_id = Some("song-1".into());
+    song.description = Some("private lyric text, never in a timeline".into());
+    w.rt.store.mutate(|s| {
+        s.plan = Some(ServicePlan {
+            id: "timeline-plan".into(),
+            title: "Testing".into(),
+            date: chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+            service_type: "Testing".into(),
+            service_type_id: None,
+            service_times: vec![],
+            duration_source: "test".into(),
+            songs: vec![song],
+        })
+    });
+}
+
+#[tokio::test]
+async fn song_timeline_shows_the_followers_repaired_cut_times_not_the_raw_cues() {
+    let w = world(true).await;
+    // The first verse of a song got shorter when Playback cut ten seconds off the front of it. The raw lyric cues
+    // still use the recording's clock; the later sections and all of their cues are shifted ten seconds earlier.
+    let mut library = library_plan(true);
+    let song = library.songs[0].library.as_mut().unwrap();
+    for (i, s) in song.sections.iter_mut().enumerate() {
+        let original_start = s.start + if i == 1 { 10.0 } else { 0.0 };
+        s.original = Some((original_start, s.end));
+        if i >= 2 {
+            s.start -= 10.0;
+        }
+        if i >= 1 {
+            s.end -= 10.0;
+        }
+    }
+    // All four slides of the first verse survive the cut, one old cue in the cut is skipped.
+    let raw = [
+        (3.5, 1),
+        (9.0, 1),
+        (14.0, 1),
+        (15.5, 2),
+        (17.0, 3),
+        (18.5, 4),
+    ]
+    .into_iter()
+    .chain(CUES.iter().copied().skip(4))
+    .map(|(time_s, slide)| LyricCue { time_s, slide })
+    .collect();
+    song.set_lyric_cues(raw);
+    w.rt.propresenter_add_songs.set_plan_for_test(Some(library));
+    timeline_plan(&w, 45); // countdown finishes before the arranged song ends
+    w.switch_direct(true, 0);
+    w.rt.propresenter_follow.read_if_due_for_test(&w.rt).await;
+    let status = w.status().await;
+    assert_eq!(status["songs"][0]["code"], "cues_repaired", "{status}");
+    let before = w.rt.settings_service.copies();
+    w.api.clear_calls();
+    let (code, summary) = call(&w.app, "GET", SONG_TIMELINE, None).await;
+    assert_eq!(code, StatusCode::OK, "{summary}");
+    assert_eq!(summary["length_seconds"], 50.0);
+    assert_eq!(summary["sections"][2]["start"], 10.0);
+    assert_eq!(summary["waveform_song_id"], 11);
+    assert_eq!(
+        summary["slides"].as_array().unwrap().last().unwrap(),
+        &json!({"at_seconds":46.0,"number":15})
+    );
+    assert!(
+        summary["slides"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["at_seconds"] == 18.0 && s["number"] == 8),
+        "{summary}"
+    );
+    assert_eq!(summary["slides_reason"], Value::Null);
+    assert_eq!(summary["lights"], Value::Null);
+    assert!(!summary.to_string().contains("private lyric text"));
+    assert_eq!(w.rt.settings_service.copies(), before);
+    assert!(w.api.triggers().is_empty() && w.api.puts().is_empty());
+}
+
+#[tokio::test]
+async fn song_timeline_says_the_existing_reason_when_auto_presenter_cannot_follow() {
+    let w = world(false).await;
+    timeline_plan(&w, 60);
+    w.switch_direct(true, 0);
+    w.rt.propresenter_follow.read_if_due_for_test(&w.rt).await;
+    let followed = w.status().await;
+    let (status, body) = call(&w.app, "GET", SONG_TIMELINE, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["slides"], json!([]));
+    assert_eq!(body["slides_reason"], followed["songs"][0]["text"]);
+    assert_eq!(
+        body["lights_reason"],
+        "No light recording or cues for this song."
+    );
+    assert_eq!(
+        call(
+            &w.app,
+            "GET",
+            "/api/v1/song-timeline?song_id=another-plan",
+            None
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn song_timeline_is_small_and_fast_for_a_forty_three_thousand_row_song() {
+    use stagepilot_core::config::{OscArgument, OscCueSource, OscLightingCue, OscMessage};
+    use std::time::Instant;
+    let mut base = PersistentSettings::default();
+    let canary = "private-address-or-argument-do-not-show";
+    let row = OscLightingCue {
+        id: uuid::Uuid::nil(),
+        at_seconds: 0.0,
+        address: String::new(),
+        args: vec![],
+        label: canary.into(),
+        color: None,
+        messages: (0..6)
+            .map(|i| OscMessage {
+                address: format!("/fixture/Test {i}/overrides/dimmer"),
+                args: vec![OscArgument::String(canary.into())],
+            })
+            .collect(),
+        source: OscCueSource::Captured,
+        edited: false,
+        fade_seconds: 0.0,
+    };
+    let osc_cues: Vec<_> = (0..43_000)
+        .map(|i| OscLightingCue {
+            id: uuid::Uuid::from_u128(i + 1),
+            at_seconds: i as f64 / 160.0,
+            fade_seconds: if i % 3 == 0 { 2.5 } else { 0.0 },
+            ..row.clone()
+        })
+        .collect();
+    base.lights.cue_maps.insert(
+        "song-1".into(),
+        stagepilot_core::config::SongLightingCueMap {
+            song_key: "song-1".into(),
+            song_title: "Test Song".into(),
+            cues: vec![],
+            osc_cues,
+            loudness: None,
+            captured_edited: false,
+            capture: None,
+            effects: vec![],
+        },
+    );
+    let w = world_from(false, true, base).await;
+    w.rt.propresenter_add_songs.set_plan_for_test(None);
+    timeline_plan(&w, 280);
+    let before = w.rt.settings_service.copies();
+    let began = Instant::now();
+    let (status, body) = call(&w.app, "GET", SONG_TIMELINE, None).await;
+    let took = began.elapsed();
+    let bytes = body.to_string();
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["lights"]["heat"].as_array().unwrap().len(), 560);
+    assert!(body["lights"]["heat"][60].as_u64().unwrap() > 0);
+    assert_eq!(body["lights"]["heat"][555], 0);
+    assert!(
+        !bytes.contains(canary) && !bytes.contains("/fixture") && !bytes.contains("lyric text")
+    );
+    assert!(bytes.len() < 3_000, "{} bytes", bytes.len());
+    assert!(took < Duration::from_secs(1), "{took:?}");
+    assert_eq!(w.rt.settings_service.copies(), before);
+    println!(
+        "43,000 rows: {} response bytes, {took:?} for GET (+ parse), no settings copies",
+        bytes.len()
+    );
+}
+
+#[tokio::test]
+async fn song_timeline_changes_invalidate_the_state_stream_without_a_poll() {
+    let w = world(false).await;
+    timeline_plan(&w, 60);
+    w.start();
+    let mut changes = w.rt.store.subscribe();
+    let initial = changes
+        .borrow_and_update()
+        .song_timeline_revision
+        .unwrap_or(0);
+    w.switch_direct(true, 0);
+    tokio::time::timeout(
+        Duration::from_secs(4),
+        changes.wait_for(|s| s.song_timeline_revision.unwrap_or(0) > initial),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    w.rt.propresenter_follow.stop();
+}
+
+#[tokio::test]
+async fn song_timeline_agent_projection_matches_the_dashboard_and_cleans_text() {
+    let w = world(false).await;
+    timeline_plan(&w, 60);
+    let canary = "fake-secret-not-for-the-answer";
+    w.rt.store
+        .mutate(|s| s.plan.as_mut().unwrap().songs[0].title = format!("Song password={canary}"));
+    let (_, reader) = agent::token(&w.app, &w.rt, "read").await;
+    let (code, person) = call(&w.app, "GET", SONG_TIMELINE, None).await;
+    assert_eq!(code, StatusCode::OK);
+    let (code, tool) = agent::tool(
+        &w.app,
+        &reader,
+        "get_lights_cue_map",
+        json!({"song":"entry-one","timeline":true}),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{tool}");
+    assert_eq!(tool, person);
+    assert!(!tool.to_string().contains(canary));
+    assert_eq!(
+        agent::tool(
+            &w.app,
+            &reader,
+            "get_lights_cue_map",
+            json!({"song":"unloaded","timeline":true})
+        )
+        .await
+        .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+}

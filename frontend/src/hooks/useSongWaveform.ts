@@ -25,9 +25,9 @@ export function useSongWaveform(songId: number | null, refreshKey = ""): SongWav
     getPlaybackLibraryWaveform(songId).then(
       (answer) => {
         const waveform = readWaveform(answer);
-        if (!cancelled && waveform) setLoaded({ id: songId, key: refreshKey, waveform });
+        if (!cancelled) setLoaded(waveform ? { id: songId, key: refreshKey, waveform } : null);
       },
-      () => { /* No waveform: the bar stands alone. */ },
+      () => { if (!cancelled) setLoaded(null); }, // No waveform: the bar stands alone.
     );
     return () => { cancelled = true; };
   }, [songId, refreshKey]);

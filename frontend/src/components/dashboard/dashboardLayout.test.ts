@@ -131,7 +131,7 @@ describe("v1 dashboard order migration", () => {
 
   it("preserves a valid v1 order across the new layouts", () => {
     const migrated = migrateDashboardOrder([...order]);
-    const currentOrder = order.filter((id) => id !== "readiness");
+    const currentOrder = [...order.filter((id) => id !== "readiness"), "song-timeline"];
     expect(migrated?.mobileOrder).toEqual(currentOrder);
     expect(migrated?.desktop.map(({ id }) => id)).toEqual(currentOrder);
     expect(parseDashboardLayout(migrated)).not.toBeNull();

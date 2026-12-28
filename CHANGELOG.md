@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Song timeline on the dashboard.** See the sections, waveform, slide changes and light activity together for the song playing or up next. Look ahead at another song without changing the show. The card starts below the other cards and keeps your existing dashboard layout.
+
 ### Fixed
 
 - **The header says when StagePilot has stopped answering.** The window kept saying Ready, with every card on Connected, while nothing answered any more. Within about 15 seconds it now says **StagePilot not answering** (**Offline** on a phone), no card says Connected, and Now playing is marked **Last known**. It goes back by itself as soon as StagePilot answers. One slow request, a short restart, or a window that was hidden or asleep does not set it off.

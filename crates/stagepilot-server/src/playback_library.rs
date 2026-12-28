@@ -266,7 +266,7 @@ fn usable_key(key: &str) -> bool {
 }
 
 /// What one ask of `/setlists/<date>` gave.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 enum Fetched {
     /// The setlist, and Playback's recent setlists for the chooser (read only when one was chosen).
     Setlist(ParsedSetlist, Vec<LibrarySetlist>),
@@ -559,6 +559,7 @@ pub struct PlaybackLibrary {
     wave_gate: tokio::sync::Semaphore,
     /// Added to the clock (tests move it to pass minutes at once; it is 0 in the product).
     skew_ms: AtomicU64,
+    plan_revision: AtomicU64,
     /// The key StagePilot made for the helper. Guarded: a keychain that waits on a dialog never holds a
     /// request up.
     keys: Arc<dyn CredentialStore>,
@@ -607,6 +608,7 @@ impl PlaybackLibrary {
             waves: std::sync::Mutex::new(WaveCache::default()),
             wave_gate: tokio::sync::Semaphore::new(WAVEFORM_AT_ONCE),
             skew_ms: AtomicU64::new(0),
+            plan_revision: AtomicU64::new(0),
             keys: Arc::new(GuardedCredentialStore::new(credentials)),
             key_gate: std::sync::Mutex::new(()),
             wall: std::sync::Mutex::new(Box::new(system_seconds)),
@@ -663,7 +665,9 @@ impl PlaybackLibrary {
                 planning_center_id: song.source_song_id.clone(),
                 content_id,
                 playback_title: playback_title.to_string(),
-            })
+            })?;
+        self.plan_revision.fetch_add(1, Ordering::Relaxed);
+        Ok(())
     }
 
     /// The pair a person confirmed for `song`, if any.
@@ -676,10 +680,14 @@ impl PlaybackLibrary {
 
     /// Forgets the pair of `song`; `Ok(false)` when it had none.
     pub fn undo_pair(&self, song: &Song) -> Result<bool, String> {
-        self.pairs.lock().unwrap_or_else(|p| p.into_inner()).undo(
+        let removed = self.pairs.lock().unwrap_or_else(|p| p.into_inner()).undo(
             &normalise_title(&song.title),
             song.source_song_id.as_deref(),
-        )
+        )?;
+        if removed {
+            self.plan_revision.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(removed)
     }
 
     /// Keeps the keys it has seen in `path`, so a restart does not forget a change (the product; tests and the demo
@@ -756,6 +764,7 @@ impl PlaybackLibrary {
     pub async fn reset(&self) {
         self.clear_held();
         *self.inner.lock().await = Inner::default();
+        self.plan_revision.fetch_add(1, Ordering::Relaxed);
         if let Err(error) = self.set_choice(None, None) {
             *self.choice.lock().unwrap_or_else(|p| p.into_inner()) = None;
             tracing::warn!(%error, "playback_setlist_choice_not_cleared");
@@ -799,6 +808,7 @@ impl PlaybackLibrary {
                 crate::remote_feature::atomic_write(path, &serde_json::to_string(&next)?)?;
             }
             *saved = next;
+            self.plan_revision.fetch_add(1, Ordering::Relaxed);
         }
         Ok(())
     }
@@ -1563,6 +1573,10 @@ impl PlaybackLibrary {
     }
 
     /// The loaded plan paired with Playback's setlist for the plan's date.
+    pub(crate) fn plan_revision(&self) -> u64 {
+        self.plan_revision.load(Ordering::Relaxed)
+    }
+
     pub async fn plan(
         &self,
         settings: &PlaybackLibrarySettings,
@@ -1639,6 +1653,9 @@ impl PlaybackLibrary {
                             .await
                             .unwrap_or(Err(Failure::NoAnswer));
                     let good = answer.is_ok();
+                    if inner.setlist.last.as_ref() != Some(&answer) {
+                        self.plan_revision.fetch_add(1, Ordering::Relaxed);
+                    }
                     inner.setlist.record(answer, self.now());
                     inner.read = good.then(|| ReadMark {
                         at: self.now(),

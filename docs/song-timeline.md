@@ -1,0 +1,11 @@
+# Song timeline
+
+The **Song timeline** card on the dashboard shows where the song is: its sections, the Playback waveform when one is available, when the slides change, and where the lights are busiest. The line below the ruler tells you how long until the next slide and the next big light change. This card never starts a song or changes a slide or light.
+
+- The card follows the playing song. When nothing is playing, it shows **Up next**. Use **Song to view** to inspect another song in the service plan. Choose **Back to live** to follow again, or wait for the next song to start.
+- Hover, tap, or focus the timeline and use the arrow keys to look along the song. Shift and an arrow moves ten seconds; Home and End take you to the ends. The readout names the section, current slide and light activity at that point.
+- Each orange fade starts at a slide change that Auto-Presenter has worked out, including the cuts in the Playback arrangement. If Auto-Presenter cannot follow, the card says why instead of showing an empty strip.
+- The pink strip shows more activity where more lights change. A slow fade is spread over the time it takes, and a repeating effect shows as motion rather than thousands of messages. Brightness is relative to the song. MIDI cues count too. With no saved lights to show, there is a short note instead of a strip.
+- Press **Slides** or **Lights** to hide that strip. **Edit layout** lets you move or resize the card, or hide it altogether. Your other cards stay where you put them.
+
+The dashboard reads only a small summary for the selected song (`GET /api/v1/song-timeline?song_id=…`), not its cue map or any lyric text. The same read works over Remote Access. An AI with read access can ask `get_lights_cue_map` for a plan song with `timeline: true` to read the same summary, without gaining any new permission.

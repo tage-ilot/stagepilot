@@ -117,6 +117,8 @@ RUST_SCALAR_EXTENSIONS = {
     # status and on the settings response, so an open window reloads settings the backend saved by
     # itself (a finished recording). The recorded Python app never told a window.
     "settings_revision": (int,),
+    # The dashboard only reads the Song timeline again when the server signals a data change.
+    "song_timeline_revision": (int,),
 }
 # Reviewed, intentional differences from the Python 2.41.1 recording (rc.4 audit fixes). Each entry
 # is a regex over one diff line plus the reason. Anything not listed still fails the replay, so keep
