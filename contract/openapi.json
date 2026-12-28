@@ -10487,6 +10487,18 @@
     "summary": "Update Settings"
    }
   },
+  "/api/v1/song-timeline": {
+   "get": {
+    "summary": "Read the dashboard timeline for one song of the loaded service plan",
+    "description": "Uses the same dashboard session as the state read, including Remote Access. No lyric text, cue rows or light addresses. See docs/song-timeline.md.",
+    "parameters": [{ "in": "query", "name": "song_id", "required": true, "schema": { "type": "string" } }],
+    "responses": {
+     "200": { "description": "Song length, sections, paired waveform ID, Auto-Presenter slide times, and bounded light activity bins (0 to 100), or reasons a strip is unavailable" },
+     "401": { "description": "Dashboard sign-in required" },
+     "404": { "description": "The song is not in the loaded plan" }
+    }
+   }
+  },
   "/api/v1/state": {
    "get": {
     "operationId": "state_api_v1_state_get",

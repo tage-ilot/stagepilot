@@ -42,6 +42,8 @@ The title-bar **X** hides the dashboard while StagePilot keeps running. Restore 
 
 While StagePilot is running, the dashboard is also at [http://127.0.0.1:8765](http://127.0.0.1:8765) (or the port saved in **Backend**). To open it from another computer on a trusted network, set **Connection Access** to **Local network** in **Backend**, then replace the initial PIN (`1234`) under **Access PIN**. Restart StagePilot if it asks, then open `http://<this computer's IP>:8765`. **Internet** turns on Remote access. A PIN is always required from other devices; don't use Local network on public Wi-Fi.
 
+The [Song timeline](song-timeline.md) on the dashboard shows the sections, waveform, slide changes and light activity of the song playing or up next. Looking at another song there does not change the show.
+
 ## Each week
 
 StagePilot loads the plan for today, or the next upcoming plan for the selected service type. If several are equally likely, it asks you to choose.

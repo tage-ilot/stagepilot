@@ -24,8 +24,9 @@ use tokio::sync::Semaphore;
 use tokio::time::timeout;
 use url::Url;
 
-const VIEWER_READ_PATHS: [&str; 5] = [
+const VIEWER_READ_PATHS: [&str; 6] = [
     "/api/v1/state",
+    "/api/v1/song-timeline",
     "/api/v1/health",
     "/api/v1/health/live",
     "/api/v1/health/ready",
@@ -289,7 +290,7 @@ async fn authorise(
             }
         }
         let allowed = (websocket && path == "/ws")
-            || (read && VIEWER_READ_PATHS.contains(&path.as_str()))
+            || (read && (VIEWER_READ_PATHS.contains(&path.as_str()) || waveform_read(&path)))
             || (method == Method::POST && OWN_MUTATIONS.contains(&path.as_str()));
         if session.role == RemoteRole::Viewer && !allowed {
             return Err(denial(403, "Viewer access is read-only."));
@@ -305,6 +306,14 @@ async fn authorise(
         return Ok(Request::from_parts(parts, Body::from(bytes)));
     }
     Ok(request)
+}
+
+// The waveform handler still checks that the number is a paired song of the current plan. No other Library Link
+// path is exposed to viewers (in particular not the plan, health or helper actions).
+fn waveform_read(path: &str) -> bool {
+    path.strip_prefix("/api/v1/playback-library/songs/")
+        .and_then(|path| path.strip_suffix("/waveform"))
+        .is_some_and(|id| !id.is_empty() && id.bytes().all(|ch| ch.is_ascii_digit()))
 }
 
 async fn lookup(

@@ -69,12 +69,19 @@ struct Snapshot {
     songs: Vec<SongStatus>,
     /// What each of `songs` was judged on, in the same order (so one song can be looked at again without asking Playback).
     inputs: Vec<SongInput>,
+    plan_id: Option<String>,
+    library_revision: u64,
     /// The song views by Playback's own number for the song.
     views: HashMap<i64, SongView>,
 }
 
 impl Snapshot {
-    fn new(songs: Vec<SongStatus>, inputs: Vec<SongInput>) -> Self {
+    fn new(
+        songs: Vec<SongStatus>,
+        inputs: Vec<SongInput>,
+        plan_id: Option<String>,
+        library_revision: u64,
+    ) -> Self {
         let views = songs
             .iter()
             .filter_map(|s| {
@@ -92,6 +99,8 @@ impl Snapshot {
         Self {
             songs,
             inputs,
+            plan_id,
+            library_revision,
             views,
         }
     }
@@ -166,9 +175,24 @@ impl FollowService {
         }));
         let service = self.clone();
         tasks.push(tokio::spawn(async move {
+            let mut last = None;
             loop {
                 tokio::time::sleep(READ_EVERY).await;
                 let Some(rt) = rt.upgrade() else { break };
+                // Use the existing reader wakeup and dashboard state stream. No network request is made for this check.
+                let revisions = (
+                    rt.settings_service.revision(),
+                    rt.playback_library.plan_revision(),
+                    service.handle.not_shown_songs(),
+                );
+                let data_changed = last.as_ref().map_or_else(
+                    || revisions.0 != 0 || revisions.1 != 0,
+                    |old| old != &revisions,
+                );
+                last = Some(revisions);
+                if data_changed {
+                    crate::song_timeline::invalidate(&rt);
+                }
                 service.read_if_due(&rt).await;
             }
         }));
@@ -375,7 +399,7 @@ impl FollowService {
             )
         });
         format!(
-            "{}|{}|{}:{}|{}|{}|{}|{}",
+            "{}|{}|{}:{}|{}|{}|{}|{}|{}",
             plan_id,
             songs.join(";"),
             settings.host,
@@ -387,7 +411,8 @@ impl FollowService {
                 .data_folder_bookmark
                 .as_deref()
                 .map_or(0, str::len),
-            self.binding_rev.load(Ordering::SeqCst)
+            self.binding_rev.load(Ordering::SeqCst),
+            rt.playback_library.plan_revision(),
         )
     }
 
@@ -397,7 +422,9 @@ impl FollowService {
             let mut inner = lock(&self.inner);
             if inner.at.is_some() {
                 *inner = Inner::default();
+                drop(inner);
                 self.force.store(true, Ordering::SeqCst);
+                crate::song_timeline::invalidate(rt);
             }
             return;
         }
@@ -418,10 +445,17 @@ impl FollowService {
         }
         let snapshot = self.read(rt).await;
         let mut inner = lock(&self.inner);
+        let changed = inner.snapshot.plan_id != snapshot.plan_id
+            || inner.snapshot.songs != snapshot.songs
+            || inner.snapshot.library_revision != snapshot.library_revision;
         inner.snapshot = Arc::new(snapshot);
         inner.key = key;
         inner.at = Some(Instant::now());
         inner.next_at = inner.at;
+        drop(inner);
+        if changed {
+            crate::song_timeline::invalidate(rt);
+        }
     }
 
     /// The song whose file is worth another look now (its place in the snapshot): the one that has just started (or goes on after a
@@ -482,11 +516,22 @@ impl FollowService {
         }
         let mut songs = snapshot.songs.clone();
         songs[index] = status;
-        let next = Snapshot::new(songs, snapshot.inputs.clone());
+        let changed = songs != snapshot.songs;
+        let next = Snapshot::new(
+            songs,
+            snapshot.inputs.clone(),
+            snapshot.plan_id.clone(),
+            snapshot.library_revision,
+        );
         let mut inner = lock(&self.inner);
         // Switched off, or read afresh, in the meantime: this look is out of date.
-        if Arc::ptr_eq(&inner.snapshot, &snapshot) {
-            inner.snapshot = Arc::new(next);
+        if !Arc::ptr_eq(&inner.snapshot, &snapshot) {
+            return;
+        }
+        inner.snapshot = Arc::new(next);
+        drop(inner);
+        if changed {
+            crate::song_timeline::invalidate(rt);
         }
     }
 
@@ -504,6 +549,7 @@ impl FollowService {
                     .await
             }
         };
+        let library_revision = rt.playback_library.plan_revision();
         let inputs = song_inputs(&library, plan.as_ref());
         let statuses = if library.state != LibraryState::Ready || !library.enabled {
             Preparer::unavailable(&inputs, Readiness::LibraryNotReady)
@@ -524,7 +570,47 @@ impl FollowService {
                 None => Preparer::unavailable(&inputs, Readiness::LinkNotReady),
             }
         };
-        Snapshot::new(statuses, inputs)
+        Snapshot::new(statuses, inputs, plan.map(|plan| plan.id), library_revision)
+    }
+
+    /// The exact plan the follower consumes, not a fresh interpretation of the raw lyric cues. Only this one song leaves
+    /// the snapshot. The settings, snapshot and follower status are each read separately.
+    pub(crate) fn timeline_steps(
+        &self,
+        rt: &Runtime,
+        plan_id: &str,
+        song_key: &str,
+        paired_id: Option<i64>,
+    ) -> Result<(Arc<stagepilot_propresenter::follow::prepare::Prepared>, i32), String> {
+        let config = self.config(rt);
+        let follow = &config.settings.presenter_follow;
+        if !follow.enabled {
+            return Err(format!("Auto-Presenter: {}", Readiness::SwitchOff.text()));
+        }
+        let snapshot = lock(&self.inner).snapshot.clone();
+        let Some(song) = snapshot
+            .songs
+            .iter()
+            .find(|s| s.key == song_key && s.playback_song_id == paired_id)
+            .filter(|_| {
+                snapshot.plan_id.as_deref() == Some(plan_id)
+                    && snapshot.library_revision == rt.playback_library.plan_revision()
+            })
+        else {
+            return Err("Auto-Presenter is checking this song.".into());
+        };
+        if self
+            .handle
+            .not_shown_songs()
+            .iter()
+            .any(|(key, _)| key == song_key)
+        {
+            return Err(not_shown_words(&song.title));
+        }
+        song.prepared
+            .clone()
+            .map(|prepared| (prepared, follow.offset_ms))
+            .ok_or_else(|| song.readiness.text())
     }
 
     pub(crate) fn current_status(&self) -> stagepilot_propresenter::follow::engine::FollowStatus {

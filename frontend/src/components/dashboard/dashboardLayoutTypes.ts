@@ -3,6 +3,7 @@ export const DASHBOARD_WIDGET_IDS = [
   "now-playing",
   "manual-controls",
   "events",
+  "song-timeline",
 ] as const;
 
 export type DashboardWidgetId = (typeof DASHBOARD_WIDGET_IDS)[number];
@@ -39,6 +40,9 @@ export type DashboardLayoutState = {
   // older persisted layouts (pre-eventsHidden) still parse cleanly and
   // default to visible.
   eventsHidden?: boolean;
+  // The same for the Song timeline card (2.48.4). Optional, so older layouts
+  // default to visible.
+  timelineHidden?: boolean;
 };
 
 export const DASHBOARD_COLUMNS: Record<DashboardLayoutMode, number> = {

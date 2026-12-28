@@ -66,6 +66,7 @@ pub mod remote_types;
 pub mod routes_outputs;
 pub mod runtime;
 pub mod security;
+mod song_timeline;
 pub mod startup_activation;
 pub mod static_files;
 pub mod validation;

@@ -379,6 +379,10 @@ pub struct ApplicationState {
     pub playing_song: Option<Song>,
     pub playing_song_index: Option<usize>,
     pub up_next_song: Option<Song>,
+    /// An invalidation for the dashboard's small timeline read, sent on the existing state stream.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub song_timeline_revision: Option<u64>,
     pub planning_center_status: ConnectionStatus,
     pub midi_status: ConnectionStatus,
     pub propresenter_status: ConnectionStatus,
@@ -414,6 +418,7 @@ impl Default for ApplicationState {
             playing_song: None,
             playing_song_index: None,
             up_next_song: None,
+            song_timeline_revision: None,
             planning_center_status: ConnectionStatus::Disconnected,
             midi_status: ConnectionStatus::Disconnected,
             propresenter_status: ConnectionStatus::Disconnected,
