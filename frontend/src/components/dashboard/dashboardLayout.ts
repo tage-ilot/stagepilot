@@ -7,6 +7,7 @@ import {
   type DashboardLayoutState,
   type DashboardWidgetId,
 } from "./dashboardLayoutTypes";
+import { CONTENT_FIT } from "./contentFit";
 import { DASHBOARD_WIDGETS } from "./dashboardWidgetRegistry";
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -69,7 +70,9 @@ const normalizeItem = (
   const maxW = Math.min(constraints?.maxW ?? columns, columns);
   const maxH = constraints?.maxH;
   const w = Math.min(Math.max(value.w, minW), maxW);
-  const h = Math.max(value.h, minH);
+  // The height of a content-fit card is what its content needed, which can be less than the usual minimum. Stretching it here
+  // would lay it over the card below, and the grid would push cards the person placed out of the way.
+  const h = CONTENT_FIT[id] ? value.h : Math.max(value.h, minH);
   return {
     id,
     kind,
@@ -78,7 +81,7 @@ const normalizeItem = (
     w,
     h: maxH ? Math.min(h, maxH) : h,
     minW,
-    minH,
+    minH: Math.min(minH, h),
     maxW,
     ...(maxH ? { maxH } : {}),
     ...(value.locked === true ? { locked: true } : {}),

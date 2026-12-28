@@ -498,8 +498,10 @@ def _run_steps(
             # times and which intermediate revision a client sees first depends on scheduling (the
             # recorded Python run itself saw a half-applied state). Their content is covered by the
             # HTTP step that follows, so only their envelope is compared.
+            # The Song timeline's revision is only there once its data changed, and the recording has none.
             entry["messages"] = messages[:1] + [
-                {"type": m.get("type"), "data_keys": sorted(m.get("data", {}))} for m in messages[1:]
+                {"type": m.get("type"), "data_keys": sorted(set(m.get("data", {})) - {"song_timeline_revision"})}
+                for m in messages[1:]
             ]
         else:
             # The recorded request is the template (placeholders intact); the wire request has the

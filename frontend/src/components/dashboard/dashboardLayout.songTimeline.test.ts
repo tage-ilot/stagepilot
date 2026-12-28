@@ -63,6 +63,22 @@ describe("a layout saved before the Song timeline existed", () => {
     expect(parseDashboardLayout(JSON.parse(JSON.stringify(layout)))).toEqual(layout);
   });
 
+  it("a card saved shorter than its usual minimum (its height follows its content) keeps that height, so no saved cards overlap", () => {
+    // Manual controls across the full width need five rows. Stretched to seven they ran into the Service plan, and the grid
+    // resolved that by moving cards: the new card ended up in the middle.
+    const desktop = [
+      widget("service-plan", 5, 35, 7, 60, 5, 9, 12),
+      widget("now-playing", 0, 0, 12, 13, 4, 11, 12),
+      widget("manual-controls", 0, 30, 12, 5, 3, 7, 12),
+      widget("events", 0, 13, 5, 17, 4, 7, 12),
+    ];
+    const parsed = parseDashboardLayout({ ...SAVED, eventsHidden: false, desktop })!;
+    expect(parsed.desktop.map(({ id, x, y, w, h }) => [id, x, y, w, h])).toEqual([
+      ...desktop.map(({ id, x, y, w, h }) => [id, x, y, w, h]), ["song-timeline", 0, 95, 12, 12],
+    ]);
+    for (const item of parsed.desktop) expect(item.minH ?? 1).toBeLessThanOrEqual(item.h);
+  });
+
   it("a layout whose hidden event stream was left out of the saved list keeps the rest", () => {
     // Earlier versions wrote only what was on the grid, so hiding the event stream dropped its entry.
     const parsed = parseDashboardLayout({ ...SAVED, desktop: SAVED.desktop.filter(({ id }) => id !== "events") })!;

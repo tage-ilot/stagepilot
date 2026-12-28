@@ -163,6 +163,8 @@ export function DashboardGrid({
         y: node.y ?? source.y,
         w: node.w ?? source.w,
         h: node.h ?? source.h,
+        // A card fitted to its content can be shorter than its usual minimum: the grid must not stretch it again.
+        ...(source.minH && node.h ? { minH: Math.min(source.minH, node.h) } : {}),
       } : source;
     });
   }, []);
