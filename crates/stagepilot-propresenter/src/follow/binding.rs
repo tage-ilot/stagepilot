@@ -166,7 +166,7 @@ struct FileBody {
 }
 
 /// `presenter-follow-bindings.json` beside the settings file, replaced atomically (temp file, then rename). Holds ids, file
-/// names and counts, never a lyric and never a key.
+/// and group names, counts and fingerprints of slides, never a lyric and never a key.
 pub struct FileBindingStore {
     path: PathBuf,
     warned: Mutex<bool>,
@@ -189,7 +189,8 @@ impl FileBindingStore {
             schema_version: 1,
             songs: all.values().cloned().collect(),
         };
-        let text = serde_json::to_string_pretty(&body).map_err(|e| e.to_string())?;
+        // In one line: with every song's slides in it the file is read often and by nobody.
+        let text = serde_json::to_string(&body).map_err(|e| e.to_string())?;
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir)
                 .map_err(|e| format!("the folder could not be made: {e}"))?;
