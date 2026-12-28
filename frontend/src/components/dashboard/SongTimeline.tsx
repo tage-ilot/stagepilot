@@ -24,14 +24,16 @@ interface ResponseState {
 export const SongTimeline = memo(function SongTimeline({ plan, playing, next, timer, revision, silent = false }: SongTimelineProps) {
   const running = timer.status === "running" && playing !== null;
   const live = running ? playing : next;
-  // A restart of the same song has a new anchor. A saved selection belongs to its plan and the start it was made during,
-  // so a start resets it before an old song can be drawn under the new header.
+  // A saved selection belongs to its plan and to the song it was made during: a new start resets it before an old song can be
+  // drawn under the new header. A clock correction or a resume also gives the timer a new `started_at`, but in the middle of
+  // the song, so only another song, or this one from its beginning, is a start.
   const [choice, setChoice] = useState<string | null>(null);
-  const [previousLive, setPreviousLive] = useState({ id: running ? playing.id : null, started: timer.started_at, plan: plan?.id });
-  const liveId = running ? playing.id : null;
-  if (previousLive.plan !== plan?.id || previousLive.id !== liveId || previousLive.started !== timer.started_at) {
-    setPreviousLive({ id: liveId, started: timer.started_at, plan: plan?.id });
-    if (previousLive.plan !== plan?.id || running) setChoice(null);
+  const [seen, setSeen] = useState({ plan: plan?.id, id: running ? playing.id : null, started: timer.started_at });
+  const newPlan = seen.plan !== plan?.id;
+  if (newPlan || (running && (seen.id !== playing.id || seen.started !== timer.started_at))) {
+    const fromTheTop = (timer.position_seconds ?? 0) < 1;
+    setSeen({ plan: plan?.id, id: running ? playing.id : seen.id, started: timer.started_at });
+    if (newPlan || seen.id !== playing?.id || fromTheTop) setChoice(null);
   }
   const preview = choice ? plan?.songs.find((song) => song.id === choice) : null;
   const song = preview ?? live;

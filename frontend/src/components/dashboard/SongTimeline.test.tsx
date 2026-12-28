@@ -64,6 +64,38 @@ describe("dashboard Song timeline", () => {
     await screen.findByTestId("timeline-slides");
   });
 
+  it("keeps the song a person is looking at when Playback corrects the clock or resumes, and leaves it on a restart", async () => {
+    const start = running();
+    const draw = (timer: ApplicationState["timer"]) => <SongTimeline plan={plan} next={second} playing={first} timer={timer} />;
+    const view = render(draw({ ...start, position_seconds: 0 }));
+    await screen.findByTestId("timeline-slides");
+    fireEvent.change(screen.getByRole("combobox", { name: "Song to view" }), { target: { value: "song:three" } });
+    await screen.findByTestId("timeline-slides");
+    // A clock correction, a stop and a resume all give the timer a new anchor, in the middle of the same song.
+    view.rerender(draw({ ...running(Date.now() + 1000), position_seconds: 21.4 }));
+    expect(screen.getByRole("heading", { name: third.title })).toBeInTheDocument();
+    view.rerender(draw({ ...idle, status: "stopped", position_seconds: 30 }));
+    view.rerender(draw({ ...running(Date.now() + 2000), position_seconds: 30 }));
+    expect(screen.getByRole("heading", { name: third.title })).toBeInTheDocument();
+    view.rerender(draw({ ...running(Date.now() + 3000), position_seconds: 0 }));
+    expect(screen.getByRole("heading", { name: first.title })).toBeInTheDocument();
+    await screen.findByTestId("timeline-slides");
+  });
+
+  it("shows what comes next again when the pointer leaves or Escape is pressed", async () => {
+    render(<SongTimeline plan={plan} next={first} playing={null} timer={idle} />);
+    const track = await screen.findByRole("slider", { name: "Inspect song timeline" });
+    const readout = screen.getByTestId("timeline-readout");
+    fireEvent.focus(track);
+    expect(readout).toHaveTextContent("00:00 · Verse 1");
+    fireEvent.keyDown(track, { key: "Escape" });
+    expect(readout).not.toHaveTextContent("Verse 1");
+    fireEvent.keyDown(track, { key: "ArrowRight" });
+    expect(readout).toHaveTextContent("00:01 · Verse 1");
+    fireEvent.pointerLeave(track);
+    expect(readout).not.toHaveTextContent("Verse 1");
+  });
+
   it("cancels the last request on a song switch and does not show the old answer for the new song", async () => {
     let complete!: (summary: SongTimelineSummary) => void;
     vi.mocked(getSongTimeline).mockImplementationOnce(() => new Promise((resolve) => { complete = resolve; }));

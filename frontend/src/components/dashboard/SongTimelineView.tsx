@@ -168,9 +168,10 @@ export function SongTimelineView({ summary, title, status, waveform, select, tim
         aria-valuenow={inspected ?? 0} aria-valuetext={spoken ?? inspectTime(summary, 0)}
         onFocus={() => inspect(active.current)} onBlur={() => inspect(null)}
         onClick={fromPointer} onPointerMove={(event) => { if (event.pointerType !== "touch") fromPointer(event); }}
-        onPointerLeave={(event) => { if (event.pointerType !== "touch" && document.activeElement !== track.current) inspect(null); }}
+        onPointerLeave={(event) => { if (event.pointerType !== "touch") inspect(null); }}
         onPointerCancel={() => inspect(null)}
         onKeyDown={(event) => {
+          if (event.key === "Escape") return inspect(null);
           const at = inspected ?? active.current;
           const step = event.shiftKey ? 10 : 1;
           const to = { Home: 0, End: length, ArrowLeft: at - step, ArrowDown: at - step, ArrowRight: at + step, ArrowUp: at + step, PageUp: at + 10, PageDown: at - 10 }[event.key];
