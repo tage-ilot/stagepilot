@@ -3655,8 +3655,13 @@ class LyricsBusSwitch:
             except LookupError:
                 newest = old_newest
             type_id, cues = seen
-            fresh = old_type == LB_USER_CUES_ID or (type_id != old_type and newest != old_newest)
-            if fresh and cues > 0 and type_id == wanted:
+            was_empty = old_type == LB_USER_CUES_ID
+            fresh = was_empty or (type_id != old_type and newest != old_newest)
+            # The ids of 2 and 4 Line are presumed. From empty User Cues another new id (never 1 Line's) still means the template is set.
+            unmeasured = was_empty and request["template_lines"] != 1 and type_id is not None and type_id > LB_TYPE_IDS[1]
+            if fresh and cues > 0 and (type_id == wanted or unmeasured):
+                if type_id != wanted:
+                    log.warning("lyrics bus: %d Line Template was saved as id %s (presumed %s)", request["template_lines"], type_id, wanted)
                 return self._answer("set", cues=cues, type_id=type_id, screen=screen)
             if self.clock() >= until:
                 return self._answer("failed", "cues_not_created", screen=screen)

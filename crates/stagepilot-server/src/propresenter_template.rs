@@ -171,7 +171,9 @@ pub(crate) async fn change(
         (200, "refused", "not_user_cues") if !replace => Change::Stop(RowState::Failed("Playback changed its Lyrics Bus choice or now has its own cues. Nothing was changed.")),
         (200, "refused", "already_set") => Change::Stop(RowState::Waiting("The choice just changed in Playback. Wait for the Library Link to read it again.")),
         (200, "refused", "user_busy") => Change::Stop(RowState::Waiting("Someone is using this Mac. Playback needs a full minute without keyboard or mouse activity.")),
-        (200, "refused", "busy" | "recent") => Change::Stop(RowState::Waiting("The Library Link is busy or tried this song in the last 10 minutes.")),
+        (200, "refused", "busy") => Change::Stop(RowState::Waiting("The Library Link is busy.")),
+        // Only about this song, and the screen was not touched: the other songs go on.
+        (200, "refused", "recent") => Change::Skip(RowState::Waiting("The Library Link tried this song in the last 10 minutes. It can try again after that.")),
         (200, "refused", "edit_mode") => Change::Stop(RowState::Waiting("Turn off Edit mode in Playback.")),
         (200, "refused", "popover_open" | "dialog_open") => Change::Stop(RowState::Waiting("Close the open window or dialog in Playback.")),
         (200, "refused", "no_card") => Change::Stop(RowState::Failed("This song’s card isn’t visible. Choose its template by hand in Playback.")),

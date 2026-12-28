@@ -190,10 +190,11 @@ async fn helper_answer(
             let why = match outcome {
                 "refused" => "user_busy",
                 "failed" => "timeout",
+                "recent" => "recent",
                 _ => "",
             };
             return axum::Json(
-                json!({"state": outcome, "why": why, "text":"CANARY: password=secret007"}),
+                json!({"state": if outcome == "recent" { "refused" } else { outcome }, "why": why, "text":"CANARY: password=secret007"}),
             )
             .into_response();
         }
@@ -871,6 +872,61 @@ async fn check_now_can_use_the_window_but_the_keyboard_refusal_stops_the_pass() 
     );
     assert!(!done.to_string().contains("secret007"));
     assert_eq!(done["songs"][1]["state"], "waiting");
+}
+
+async fn check_now(w: &World) -> Value {
+    w.rt.playback_library.advance_clock(Duration::from_secs(61));
+    assert_eq!(call(&w.app, "POST", CHECK, None).await.0, StatusCode::OK);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let status = call(&w.app, "GET", STATUS, None).await.1["lyric_lines"].clone();
+            if status["running"] == false {
+                break status;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn check_now_asks_again_about_a_template_that_was_not_offered_before() {
+    let w = world(Setup::standard()).await;
+    preference(&w, 1);
+    service(&w, 121);
+    w.helper.set(|b| {
+        b.open = Some(setlist(314, &[(14, -1), (15, -1)]));
+        b.by_song.insert(14, "not_offered");
+    });
+    for _ in 0..2 {
+        let report = automatic(&w).await;
+        assert_eq!(report["songs"][0]["state"], "not_offered", "{report}");
+        assert_eq!(w.helper.posts().len(), 2, "asked once for each song");
+    }
+    // MultiTracks made the cues since. Only a person's Check now asks again.
+    w.helper.set(|b| b.by_song.clear());
+    let report = check_now(&w).await;
+    assert_eq!(report["songs"][0]["state"], "set", "{report}");
+    assert_eq!(w.helper.posts().len(), 3);
+}
+
+#[tokio::test]
+async fn a_song_tried_minutes_ago_does_not_hold_up_the_other_songs() {
+    let w = world(Setup::standard()).await;
+    preference(&w, 1);
+    service(&w, 121);
+    w.helper.set(|b| {
+        b.open = Some(setlist(314, &[(11, -1), (12, -1)]));
+        b.by_song.insert(11, "recent");
+    });
+    let report = automatic(&w).await;
+    assert_eq!(report["songs"][0]["state"], "waiting", "{report}");
+    assert!(report["songs"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("10 minutes"));
+    assert_eq!(report["songs"][1]["state"], "set", "{report}");
 }
 
 #[tokio::test]

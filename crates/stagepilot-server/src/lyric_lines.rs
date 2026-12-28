@@ -98,7 +98,7 @@ struct Inner {
     scope: Option<Scope>,
     rows: Vec<Row>,
     message: &'static str,
-    // Kept across setlists in this run, bounded. A different helper or choice is a different question.
+    // Kept across setlists in this run, bounded. A different helper or choice is a different question, and Check now asks again.
     not_offered: VecDeque<(String, u64, u8)>,
     // A failure stops the pass for this setlist and choice. Only a deliberate Check now clears it.
     failed: Option<(u32, &'static str)>,
@@ -188,7 +188,10 @@ impl LyricLines {
         };
         match inner.rows.iter_mut().find(|r| r.id == song.position) {
             Some(old) => *old = row,
-            None => inner.rows.push(row),
+            None => {
+                inner.rows.push(row);
+                inner.rows.sort_by_key(|r| r.id); // the setlist's order, also when an earlier pass left rows
+            }
         }
     }
 
@@ -228,7 +231,11 @@ impl LyricLines {
                 inner.scope = Some(scope);
             }
             if mode == Mode::Manual {
+                // A person asks again: MultiTracks may have made the cues since.
                 inner.failed = None;
+                inner.not_offered.retain(|(b, id, _)| {
+                    *b != base || !songs.iter().any(|s| s.content_id == Some(*id))
+                });
             }
             let failed = inner.failed;
             // Keep completed rows while the same song and choice still match. Everything else is judged anew below.

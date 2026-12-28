@@ -515,6 +515,17 @@ class RunTests(SwitchBase):
         answer = self.ask(template_lines=2, replace_template=True)
         self.assertEqual((answer["state"], answer["why"]), ("failed", "cues_not_created"), answer)
 
+    def test_an_unmeasured_id_counts_only_for_two_and_four_lines_from_empty_user_cues(self):
+        # Only 1 Line's id (0) is measured. A song that had a template must get exactly the presumed id.
+        for before, lines, saved, state in ((-1, 2, 5, "set"), (-1, 4, 5, "set"), (-1, 2, 0, "failed"), (-1, 1, 5, "failed"), (0, 2, 5, "failed")):
+            self.setUp()
+            self.db.update(type=before, cues=0 if before == -1 else 40)
+            self.fake.choice = pl.LB_USER_CUES if before == -1 else "ProPresenter 1 Line Template"
+            real = self.switch.song_state
+            self.switch.song_state = lambda row, real=real, saved=saved: (saved, 55) if real(row)[1] == 55 else real(row)
+            answer = self.ask(template_lines=lines, replace_template=before != -1)
+            self.assertEqual(answer["state"], state, (before, lines, saved, answer))
+
     def test_the_wait_for_the_events_is_at_most_thirty_seconds(self):
         self.grows = 0
         started = self.now
