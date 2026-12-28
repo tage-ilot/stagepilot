@@ -455,6 +455,12 @@ selection, StagePilot tries one more click, provided nothing has gone live. If i
 `ProPresenter may refuse to show {title} until you click it once in the playlist, or restart ProPresenter.` The warning doesn't fail the
 song or the job. The log records the screen step, its answer and elapsed time.
 
+If the step is skipped because something is live, the screen is locked or a song plays, StagePilot clicks nothing, and every song that was
+not yet selected gets the same warning, so the person knows the one thing left to do: click each once in the playlist. Songs already
+selected get no warning, and a warning already on a song stays. The job is still a success. The page shows the warning on the song's row
+(the chip says **Click it once**, in the warning look, never as an error), and an AI that started the job gets it in the song's
+`warning` field, with the status still `added`. The log says `Did not complete playlist selection for N song(s)`.
+
 In a ProPresenter 19.0.1 test, several new songs answered `403` right after import. They answered `204` within a minute of a single
 playlist click; quitting and restarting ProPresenter also cleared the `403` without a click. We don't know why. A confirmed selection
 doesn't prove that ProPresenter will show the song: StagePilot never triggers a song just to check it.

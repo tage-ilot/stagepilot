@@ -2552,6 +2552,136 @@ async fn selection_is_blocked_by_a_live_slide_and_names_only_the_slide() {
     assert!(note.contains("ProPresenter is showing something on screen (slides). Clear it or wait, then press Try again."), "{note}");
 }
 
+/// Four new copies ProPresenter has not opened yet (the rig's case), none of them as-is: all four are added on screen.
+fn four_new_songs_rig() -> Rig {
+    let host = Arc::try_unwrap(sunday_host())
+        .ok()
+        .expect("only one owner")
+        .with_file(
+            "Songs",
+            "Holy Forever.pro",
+            &song_with("Holy Forever", Some(7_007), 0xC7000000, &SECTIONS),
+        )
+        .with_file(
+            "Songs",
+            "How Great Is Our God.pro",
+            &song_with("How Great Is Our God", Some(6_006), 0xC6000000, &SECTIONS),
+        )
+        .with_file(
+            "Songs",
+            "Great Are You Lord.pro",
+            &song_with("Great Are You Lord", Some(5_005), 0xE5000000, &SECTIONS),
+        );
+    let rig = rig_from(Arc::new(host));
+    rig.api.set_unopened_copies(true);
+    rig.api.set_layers(Layers::default());
+    screen_does_it(&rig);
+    rig
+}
+
+fn four_new_songs() -> Vec<WantedSong> {
+    vec![
+        wanted("1", "Holy Forever", 1, 7_007, &SECTIONS),
+        wanted("2", "Goodness of God", 2, 11_699, &SECTIONS),
+        wanted("3", "How Great Is Our God", 3, 6_006, &SECTIONS),
+        wanted("4", "Great Are You Lord", 4, 5_005, &SECTIONS),
+    ]
+}
+
+fn click_once_words(title: &str) -> String {
+    format!("ProPresenter may refuse to show {title} until you click it once in the playlist, or restart ProPresenter.")
+}
+
+/// AG-33: a slide and a background were live while four new songs were added; nothing may be clicked, and each song says it still
+/// needs one click. Still a success.
+#[tokio::test]
+async fn with_a_slide_and_background_live_every_new_song_is_warned_that_it_needs_one_click_and_nothing_is_clicked(
+) {
+    let rig = four_new_songs_rig();
+    rig.api.set_layers(Layers {
+        slide: true,
+        media: true,
+        ..Layers::default()
+    });
+    let (report, events) = apply_with_log(&rig, &request(&rig, four_new_songs())).await;
+    assert_eq!(report.outcome, ApplyOutcome::Done, "{report:#?}");
+    assert_eq!(rig.host.screen_adds().len(), 4);
+    // The safety stays: no click, no clearing.
+    assert!(
+        rig.host.item_selects().is_empty(),
+        "{:?}",
+        rig.host.item_selects()
+    );
+    assert!(!rig.api.calls().iter().any(|c| c.contains("clear")));
+    assert!(selection_note(&events).is_some(), "{events:#?}");
+    for (id, title) in [
+        ("1", "Holy Forever"),
+        ("2", "Goodness of God"),
+        ("3", "How Great Is Our God"),
+        ("4", "Great Are You Lord"),
+    ] {
+        let result = song(&report, id);
+        assert_eq!(result.status, SongStatus::Added, "{id}");
+        assert_eq!(
+            result.warning.as_deref(),
+            Some(click_once_words(title).as_str()),
+            "{id}"
+        );
+    }
+}
+
+/// Output goes live after the second song was selected: those two are confirmed and carry nothing; the other two say it.
+#[tokio::test]
+async fn when_output_goes_live_after_the_second_song_only_the_songs_not_yet_selected_are_warned() {
+    let rig = four_new_songs_rig();
+    let api = rig.api.clone();
+    let clicks = Arc::new(AtomicU32::new(0));
+    rig.host.on_item_select(move |_| {
+        // The read right after the click still sees a clear screen; the next read (the guard before the third click) sees a slide.
+        if clicks.fetch_add(1, Ordering::SeqCst) + 1 == 2 {
+            api.queue_layers(vec![
+                Ok(Layers::default()),
+                Ok(Layers {
+                    slide: true,
+                    ..Layers::default()
+                }),
+            ]);
+        }
+    });
+    let (report, events) = apply_with_log(&rig, &request(&rig, four_new_songs())).await;
+    assert_eq!(report.outcome, ApplyOutcome::Done, "{report:#?}");
+    let selects = rig.host.item_selects();
+    assert_eq!(selects.len(), 2, "{selects:?}");
+    assert!(
+        selection_note(&events).is_some_and(|n| n.contains("2 song(s)")),
+        "{events:#?}"
+    );
+    for id in ["1", "2"] {
+        assert_eq!(song(&report, id).warning, None, "{id}");
+    }
+    for (id, title) in [("3", "How Great Is Our God"), ("4", "Great Are You Lord")] {
+        assert_eq!(song(&report, id).status, SongStatus::Added, "{id}");
+        assert_eq!(
+            song(&report, id).warning.as_deref(),
+            Some(click_once_words(title).as_str()),
+            "{id}"
+        );
+    }
+}
+
+/// The normal case is unchanged: a clear screen selects all four and nobody is warned.
+#[tokio::test]
+async fn with_a_clear_screen_all_four_new_songs_are_selected_and_none_is_warned() {
+    let rig = four_new_songs_rig();
+    let (report, events) = apply_with_log(&rig, &request(&rig, four_new_songs())).await;
+    assert_eq!(report.outcome, ApplyOutcome::Done, "{report:#?}");
+    assert_eq!(rig.host.item_selects().len(), 4);
+    assert_eq!(selection_note(&events), None);
+    for id in ["1", "2", "3", "4"] {
+        assert_eq!(song(&report, id).warning, None, "{id}");
+    }
+}
+
 #[tokio::test]
 async fn selection_treats_an_unreadable_layers_answer_as_live() {
     let unreadable = "StagePilot could not read what ProPresenter is showing on screen, so it treats the screen as live and does not touch it.";

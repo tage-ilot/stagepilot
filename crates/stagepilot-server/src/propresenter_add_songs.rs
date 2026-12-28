@@ -1965,6 +1965,9 @@ struct AgentSongResult<'a> {
     title: &'a str,
     status: &'static str,
     reason: &'a str,
+    /// What is still left for a person to do for this song (it stays `added`): never a failure.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    warning: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -1975,7 +1978,10 @@ struct AgentAddReport<'a> {
 }
 
 pub(crate) fn agent_add_poll(rt: &Rt, id: &str) -> JobPoll {
-    let job = job_for(rt, id).1;
+    agent_poll_of(&job_for(rt, id).1)
+}
+
+fn agent_poll_of(job: &Value) -> JobPoll {
     let rows = job["songs"]
         .as_array()
         .map(Vec::as_slice)
@@ -2017,6 +2023,7 @@ pub(crate) fn agent_add_poll(rt: &Rt, id: &str) -> JobPoll {
                     reason: result["text"]
                         .as_str()
                         .unwrap_or("The job did not finish this song."),
+                    warning: result["warning"].as_str(),
                 }
             })
             .collect(),
@@ -2262,5 +2269,26 @@ mod tests {
         assert!(picks(json!(["a"])).is_empty());
         assert!(picks(json!({"1": "y".repeat(241)})).is_empty());
         assert!(parse_preview(&Bytes::from(vec![b' '; MAX_BODY + 1])).is_err());
+    }
+
+    /// A song that went in but still needs one click in ProPresenter keeps its warning in an AI's answer, and stays `added`.
+    #[test]
+    fn an_ai_job_answer_carries_a_songs_warning_and_still_calls_it_added() {
+        let words = "ProPresenter may refuse to show B until you click it once in the playlist, or restart ProPresenter.";
+        let job = json!({
+            "state": "done", "events": [],
+            "report": {"outcome": "done", "playlist_changed": true, "message": "Done: 2 added"},
+            "songs": [
+                {"ref_id": "1", "title": "A", "result": {"status": "added", "text": "Added to the playlist."}},
+                {"ref_id": "2", "title": "B", "result": {"status": "added", "text": "Added to the playlist.", "warning": words}},
+            ],
+        });
+        let JobPoll::Done(answer) = agent_poll_of(&job) else {
+            panic!("a warning is still a success");
+        };
+        assert_eq!(answer["songs"][0]["status"], "added");
+        assert!(answer["songs"][0].get("warning").is_none());
+        assert_eq!(answer["songs"][1]["status"], "added");
+        assert_eq!(answer["songs"][1]["warning"], words);
     }
 }

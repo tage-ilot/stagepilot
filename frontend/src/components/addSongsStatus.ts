@@ -1,5 +1,5 @@
 import type { AddSongsGuess, AddSongsPlan, AddSongsReport, AddSongsSong, AddSongsSongResult } from "../propresenterLink";
-import { guessLine, mappingLines, NOT_AUTHORISED_WORD, ordinal, OUTCOME, songSentence, usingPhrase } from "./addSongsWording";
+import { guessLine, mappingLines, NEEDS_CLICK_WORD, NOT_AUTHORISED_WORD, ordinal, OUTCOME, songSentence, usingPhrase } from "./addSongsWording";
 import type { Tone } from "./ui/types";
 
 /**
@@ -158,6 +158,12 @@ export const placeHeading = (plan: Pick<AddSongsPlan, "playlist">, header: strin
 
 /** The warning chip of a song ProPresenter says MultiTracks has not authorised: a notice, never a reason not to add it. */
 export const NOT_AUTHORISED: StatusWords = { word: NOT_AUTHORISED_WORD, mark: "!", tone: "warning" };
+
+/** The warning chip of a song that is in the playlist but still needs one click in ProPresenter. Warning look, never an error. */
+export const NEEDS_CLICK: StatusWords = { word: NEEDS_CLICK_WORD, mark: "!", tone: "warning" };
+
+/** The chip for a song's warning: the MultiTracks one says so, every other warning is the one click still to be made. */
+export const warningChip = (warning: string): StatusWords => (/not authorised by MultiTracks/i.test(warning) ? NOT_AUTHORISED : NEEDS_CLICK);
 
 /** The chip of a copy ProPresenter lists in the Playback library but has not opened yet (same warning look as `! Not loaded`). */
 export const NOT_OPENED_WORD = "Not opened";
