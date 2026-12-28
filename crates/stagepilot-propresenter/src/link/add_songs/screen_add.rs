@@ -926,6 +926,16 @@ fn unconfirmed_words(title: &str) -> String {
     )
 }
 
+/// Adds a warning to a song's row after any earlier one, so nothing already said on the row is lost.
+fn warn_row(results: &mut [SongResult], ref_id: &str, words: String) {
+    if let Some(result) = results.iter_mut().find(|r| r.ref_id == ref_id) {
+        result.warning = Some(match result.warning.take() {
+            Some(earlier) => format!("{earlier} {words}"),
+            None => words,
+        });
+    }
+}
+
 impl AddSongs {
     /// Selects the row of every song the screen added, one single click each (nothing is shown or triggered), and confirms each click
     /// with ProPresenter's focused playlist item. Never an error: a click that is not confirmed is a warning on the song, and nothing
@@ -973,6 +983,15 @@ impl AddSongs {
                             targets.len() - n
                         ),
                     );
+                    // The songs not yet selected are still in, but ProPresenter may refuse them until a person clicks each once.
+                    // Still a success: the warning is a line on the row, never a failure.
+                    for rest in &targets[n..] {
+                        let title = results
+                            .iter()
+                            .find(|r| r.ref_id == rest.ref_id)
+                            .map_or_else(|| rest.name.clone(), |r| r.title.clone());
+                        warn_row(results, &rest.ref_id, unconfirmed_words(&title));
+                    }
                     return None;
                 }
                 let selected = self.host.select_item_by_screen(&asked).await;
@@ -1071,7 +1090,7 @@ impl AddSongs {
 
 #[cfg(test)]
 mod tests {
-    use super::{classify_add, menu_problem, running_words, AddCheck};
+    use super::{classify_add, menu_problem, running_words, warn_row, AddCheck};
     use crate::link::api::{LibraryRef, PlaylistRef};
     use serde_json::{json, Value};
 
@@ -1187,5 +1206,44 @@ mod tests {
             None
         );
         assert!(menu_problem(&plain, 1, &[library("Playback")], &["Songs"]).is_some());
+    }
+
+    fn row(ref_id: &str, warning: Option<&str>) -> crate::link::add_songs::SongResult {
+        crate::link::add_songs::SongResult {
+            auto_presenter: crate::follow::prepare::AutoPresenterVerdict {
+                works: true,
+                code: "ready".into(),
+                text: String::new(),
+                advice: None,
+                fix: None,
+                template: None,
+                fix_words: None,
+                lines: None,
+            },
+            ref_id: ref_id.into(),
+            title: ref_id.into(),
+            status: crate::link::add_songs::SongStatus::Added,
+            file: None,
+            text: String::new(),
+            code: None,
+            guesses: Vec::new(),
+            do_this: None,
+            offer: None,
+            warning: warning.map(str::to_string),
+            via: None,
+            template: None,
+        }
+    }
+
+    /// AG-33: a warning already on the row stays, the new one follows it, and only the named row changes.
+    #[test]
+    fn a_new_warning_follows_the_one_already_on_the_row_and_touches_no_other_row() {
+        let mut rows = [row("a", Some("Earlier.")), row("b", None)];
+        warn_row(&mut rows, "a", "Later.".into());
+        warn_row(&mut rows, "missing", "Never.".into());
+        assert_eq!(rows[0].warning.as_deref(), Some("Earlier. Later."));
+        assert_eq!(rows[1].warning, None);
+        warn_row(&mut rows, "b", "Only.".into());
+        assert_eq!(rows[1].warning.as_deref(), Some("Only."));
     }
 }

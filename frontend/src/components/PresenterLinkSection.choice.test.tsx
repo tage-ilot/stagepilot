@@ -195,6 +195,23 @@ describe("the warning for a song MultiTracks has not authorised", () => {
   });
 });
 
+describe("the warning for a song that still needs one click in ProPresenter", () => {
+  it("says so on the row of each song that was added, in the warning look and never as an error", async () => {
+    const words = (title: string) => `ProPresenter may refuse to show ${title} until you click it once in the playlist, or restart ProPresenter.`;
+    const warned = (n: number) => ({ ...result(REF[n]!, TITLES[n]!, "added"), warning: words(TITLES[n]!) });
+    await runUntilResult(report({ songs: [warned(0), warned(1), result(REF[2]!, TITLES[2]!, "added")] }));
+    for (const n of [0, 1]) {
+      const warning = within(row(TITLES[n]!)).getByTestId("add-songs-warning");
+      expect(warning).toHaveTextContent("Click it once");
+      expect(warning).not.toHaveTextContent("Not authorised");
+      expect(warning).toHaveTextContent(words(TITLES[n]!));
+      expect(within(row(TITLES[n]!)).getByText("Added")).toBeInTheDocument();
+    }
+    expect(within(row(TITLES[2]!)).queryByTestId("add-songs-warning")).toBeNull();
+    expect(screen.getByTestId("add-songs-result")).toHaveAttribute("data-outcome", "done");
+  });
+});
+
 describe("the checks before a screen step, in the preview", () => {
   it("shows each as ready, not ready with its Do this line, or not checked; none of them stops the button", async () => {
     const stuck = addPlan([
