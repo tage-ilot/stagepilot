@@ -9,7 +9,8 @@ export type DashboardWidgetDefinition = {
   tablet: Omit<DashboardLayoutItem, "id" | "kind">;
 };
 // Default desktop arrangement (owner, 2026-10-15), the same for a first-time user and for "Reset layout": Service plan on the left;
-// on the right, Now playing, then Manual controls, then Event stream, all the same width as Now playing (5 columns, x = 7).
+// on the right, Now playing, then Manual controls, then Event stream, all the same width as Now playing (5 columns, x = 7);
+// the Song timeline full width under both.
 export const DASHBOARD_WIDGETS: Record<DashboardWidgetId, DashboardWidgetDefinition> = {
   "service-plan": {
     title: "Service plan",
@@ -30,5 +31,10 @@ export const DASHBOARD_WIDGETS: Record<DashboardWidgetId, DashboardWidgetDefinit
     title: "Recent Event Stream",
     desktop: { x: 7, y: 23, w: 5, h: 12, minW: 4, minH: 7, maxW: 12 },
     tablet: { x: 0, y: 38, w: 6, h: 11, minW: 4, minH: 7, maxW: 6 },
+  },
+  "song-timeline": {
+    title: "Song Timeline",
+    desktop: { x: 0, y: 35, w: 12, h: 12, minW: 4, minH: 5, maxW: 12 },
+    tablet: { x: 0, y: 49, w: 6, h: 12, minW: 4, minH: 5, maxW: 6 },
   },
 };

@@ -472,7 +472,7 @@ describe("Lighting API", () => {
 });
 
 // Remote sessions stay in HttpOnly cookies; only capabilities/CSRF live in memory.
-import { getAccess, getState, loginRemote, logoutRemote, performAction, resolveApiOrigin, ApiError } from "./api";
+import { getAccess, getState, getSongTimeline, getPlaybackLibraryWaveform, loginRemote, logoutRemote, performAction, resolveApiOrigin, ApiError } from "./api";
 import { NO_CAPABILITIES, LOCAL_CAPABILITIES, onAccessInvalidated, setApiAccess } from "./access/accessState";
 import type { DashboardAccess } from "./types";
 
@@ -531,6 +531,10 @@ describe("remote access API", () => {
     await expect(performAction("start_next")).rejects.toBeInstanceOf(ApiError);
     expect(fetchMock).not.toHaveBeenCalled();
     await expect(getState()).resolves.toEqual({ revision: 9 });
+    await getSongTimeline("entry / one");
+    expect(fetchMock).toHaveBeenLastCalledWith(`${apiOrigin}/api/v1/song-timeline?song_id=entry+%2F+one`, expect.objectContaining({ credentials: "include", cache: "no-store" }));
+    await getPlaybackLibraryWaveform(12);
+    expect(fetchMock).toHaveBeenLastCalledWith(`${apiOrigin}/api/v1/playback-library/songs/12/waveform`, expect.objectContaining({ credentials: "include" }));
   });
 
   it.each([401, 403])("invalidates access on API rejection (%s), without treating login failures as session expiry", async (status) => {

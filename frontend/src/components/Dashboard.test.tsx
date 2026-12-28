@@ -1809,7 +1809,7 @@ describe("Dashboard widget layout", () => {
     await user.click(screen.getByRole("button", { name: "Reset layout" }));
     expect(screen.queryByRole("dialog", { name: "Reset dashboard layout?" })).not.toBeInTheDocument();
     const reset = JSON.parse(window.localStorage.getItem("stagepilot.dashboard-layout.v2")!);
-    expect(reset.desktop.map((item: { id: string }) => item.id).sort()).toEqual(["events", "manual-controls", "now-playing", "service-plan"]);
+    expect(reset.desktop.map((item: { id: string }) => item.id).sort()).toEqual(["events", "manual-controls", "now-playing", "service-plan", "song-timeline"]);
   });
 
   it("switches responsive modes without replacing the saved desktop geometry", async () => {

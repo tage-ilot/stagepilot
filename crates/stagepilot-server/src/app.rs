@@ -75,6 +75,7 @@ pub fn build_app(runtime: Rt, options: AppOptions) -> Router {
         .route("/api/v1/health", get(health))
         .route("/api/v1/health/live", get(liveness))
         .route("/api/v1/state", get(state))
+        .merge(crate::song_timeline::routes())
         .route("/api/v1/settings", get(get_settings).put(put_settings))
         .route("/api/v1/dashboard-auth/status", get(dashboard_status))
         .route("/api/v1/dashboard-auth/login", post(dashboard_login))

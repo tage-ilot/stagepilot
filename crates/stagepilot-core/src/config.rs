@@ -1649,6 +1649,11 @@ impl CueMaps {
         self.0.get(key).map(std::sync::Arc::as_ref)
     }
 
+    /// One song's rows without copying them: a reader takes them out of the settings lock and works on them after it.
+    pub fn shared(&self, key: &str) -> Option<std::sync::Arc<SongLightingCueMap>> {
+        self.0.get(key).cloned()
+    }
+
     pub fn get_mut(&mut self, key: &str) -> Option<&mut SongLightingCueMap> {
         self.0.get_mut(key).map(std::sync::Arc::make_mut)
     }

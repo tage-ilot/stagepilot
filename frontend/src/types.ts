@@ -131,6 +131,8 @@ export interface ApplicationState {
   playing_song: Song | null;
   playing_song_index: number | null;
   up_next_song: Song | null;
+  /** Changes when the view-only Song timeline should be read again, not on timer ticks. */
+  song_timeline_revision?: number;
   planning_center_status: ConnectionStatus;
   midi_status: ConnectionStatus;
   propresenter_status: ConnectionStatus;
@@ -1207,6 +1209,17 @@ export interface LibrarySong {
   lyric_cue_count: number;
   /** The highest slide number among them, null when there are none. */
   lyric_cue_max_slide: number | null;
+}
+
+export interface SongTimelineSummary {
+  title: string;
+  length_seconds: number;
+  waveform_song_id: number | null;
+  sections: LibrarySection[];
+  slides: { at_seconds: number; number: number }[];
+  slides_reason: string | null;
+  lights: { bin_seconds: number; heat: number[] } | null;
+  lights_reason: string | null;
 }
 
 export interface LibrarySection {

@@ -1416,3 +1416,70 @@ async fn remote_viewers_cannot_use_the_propresenter_song_routes() {
         StatusCode::FORBIDDEN
     );
 }
+
+#[tokio::test]
+async fn song_timeline_is_a_dashboard_read_for_both_remote_roles() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = edge_harness(dir.path());
+    let store = &e.h.access.store;
+    store.bootstrap("operator@example.test", PASSWORD).unwrap();
+    store
+        .create_user("viewer@example.test", PASSWORD, RemoteRole::Viewer, false)
+        .unwrap();
+    let mut plan = stagepilot_server::demo::demo_service_plan(
+        chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+    );
+    plan.songs = vec![stagepilot_core::state::Song::new(
+        "a-timeline-song",
+        "A timeline song",
+        Some(120),
+        1,
+    )];
+    e.h.runtime.store.mutate(|s| s.plan = Some(plan));
+    let path = "/api/v1/song-timeline?song_id=a-timeline-song";
+    assert_eq!(
+        edge(&e.router, "GET", path, None, &ingress_headers(&[]))
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+    for role in ["viewer", "operator"] {
+        let (token, csrf) = session_for(&e, &format!("{role}@example.test"));
+        let headers = ingress_headers(&[
+            ("cookie", format!("__Host-stagepilot_remote={token}")),
+            ("x-csrf-token", csrf),
+        ]);
+        let read = edge(&e.router, "GET", path, None, &headers).await;
+        assert_eq!(read.0, StatusCode::OK);
+        assert_eq!(json_of(&read)["length_seconds"], 120.0);
+        let wave = edge(
+            &e.router,
+            "GET",
+            "/api/v1/playback-library/songs/999/waveform",
+            None,
+            &headers,
+        )
+        .await;
+        assert_eq!(wave.0, StatusCode::NOT_FOUND, "not a paired song");
+        if role == "viewer" {
+            assert_eq!(
+                edge(
+                    &e.router,
+                    "GET",
+                    "/api/v1/playback-library/plan",
+                    None,
+                    &headers
+                )
+                .await
+                .0,
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                edge(&e.router, "GET", "/api/v1/settings", None, &headers)
+                    .await
+                    .0,
+                StatusCode::FORBIDDEN
+            );
+        }
+    }
+}
