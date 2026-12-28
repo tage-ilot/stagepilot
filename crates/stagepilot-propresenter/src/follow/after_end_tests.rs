@@ -114,9 +114,20 @@ fn the_real_holy_is_followed_and_says_four_cues_after_the_end_were_left_out() {
     assert!(one_clock(&holy.sections, &holy.original));
 
     let schedule = build_schedule_in(&map, &holy.sections, &holy.original, &holy.cues).unwrap();
-    assert_eq!(schedule.steps.len(), 49);
-    // The 2 the walk always left out, and the 4 after the end.
-    assert_eq!((schedule.skipped_cues, schedule.after_end_cues), (6, 4));
+    // AG-34: with the 4 last cues left out the file seemed to have 4 slides more than Playback numbers, and because the blank slide
+    // in front has a cue here, all 49 cues that were placed showed the slide AFTER the one Playback meant. Now every cue shows the slide
+    // its number says, and each section's first cue shows that section's first slide.
+    assert_eq!(schedule.steps.len(), 50);
+    for step in &schedule.steps {
+        assert!(
+            holy.cues
+                .iter()
+                .any(|c| c.time_s == step.time_s && c.slide as usize == step.raw),
+            "{step:?}"
+        );
+    }
+    // The one of the last Verse, which is not in the arrangement, and the 4 after the end.
+    assert_eq!((schedule.skipped_cues, schedule.after_end_cues), (5, 4));
     assert!(!schedule.clock_repaired);
     assert!(schedule.steps.iter().all(|s| s.time_s < end));
 
@@ -130,11 +141,11 @@ fn the_real_holy_is_followed_and_says_four_cues_after_the_end_were_left_out() {
     );
     assert_eq!(
         readiness.text(),
-        "Following by Playback cues, aligned with extra slides (check the first slide of Intro) (2 cues of a cut section skipped; 4 cues after the end of the arranged song were left out)"
+        "Following by Playback cues, aligned with extra slides (check the first slide of Intro) (1 cue of a cut section skipped; 4 cues after the end of the arranged song were left out)"
     );
     assert_eq!(readiness.code(), "cues_skipping");
     assert_eq!(readiness.following(), Some("cues"));
-    assert_eq!(followed.unwrap().steps.len(), 49);
+    assert_eq!(followed.unwrap().steps.len(), 50);
 
     // Without the recording's times nothing proves the two clocks are one: a cue after the end is still refused, and the label is that
     // problem's, not "the sections changed" (13 entries against 14 sections is how a copy of the cues looks).

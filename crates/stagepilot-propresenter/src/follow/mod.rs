@@ -17,7 +17,8 @@
 //! * Cues are used only when at least three are placed. When the highest slide number is the file's cue total minus one (nothing was
 //!   added to the file) the global raw index is used as it is. When the file has up to [`MAX_EXTRA_CUES`] more cues than Playback
 //!   numbers (background or blank slides someone added, or slides the template never cues), the numbers are aligned (see
-//!   [`walk::align`], design `SPEC.md`, "Revision 2"). Anything else is a `CueProblem`, said in plain words, and the song is
+//!   [`walk::align`], design `SPEC.md`, "Revision 2"). Slides a person added after StagePilot wrote the song are known and taken out
+//!   before all this ([`slides`]). Anything else is a `CueProblem`, said in plain words, and the song is
 //!   not followed.
 
 pub mod binding;
@@ -27,6 +28,7 @@ pub mod clock;
 pub mod engine;
 pub mod lines;
 pub mod prepare;
+pub mod slides;
 pub mod walk;
 
 pub use lines::LineFit;
@@ -291,15 +293,21 @@ impl SongMap {
     /// arrangement does not play, do not change it (the map is read again from the file every time); another order, another length
     /// or another group do. Version [`HASH_VERSION`].
     pub fn arrangement_hash(&self) -> String {
-        let mut text = String::from("stagepilot-follow-arrangement-2\nselected Playback\n");
-        for g in &self.arrangement {
-            text.push_str(&format!(
-                "a {}\n",
-                self.groups[*g].uuid.to_ascii_lowercase()
-            ));
-        }
-        hex::encode(Sha256::digest(text.as_bytes()))
+        arrangement_hash_of(
+            self.arrangement
+                .iter()
+                .map(|g| self.groups[*g].uuid.as_str()),
+        )
     }
+}
+
+/// [`SongMap::arrangement_hash`] of the groups with these ids, in playing order.
+pub(crate) fn arrangement_hash_of<'a>(groups: impl Iterator<Item = &'a str>) -> String {
+    let mut text = String::from("stagepilot-follow-arrangement-2\nselected Playback\n");
+    for uuid in groups {
+        text.push_str(&format!("a {}\n", uuid.to_ascii_lowercase()));
+    }
+    hex::encode(Sha256::digest(text.as_bytes()))
 }
 
 /// Where a schedule entry came from.
@@ -350,6 +358,10 @@ pub enum CueProblem {
     /// The arrangement has cuts, no cue is past its end, and neither the cues as they are nor mapped through the cuts clearly fit
     /// the section names: the list's clock is not known.
     ClockUnknown,
+    /// Slides were added to (or taken out of) the song and nothing says which ones are the lyric slides Playback counts.
+    AddedText,
+    /// ProPresenter has the song open with other groups than its file: a change that is not saved yet.
+    NotSaved,
 }
 
 impl CueProblem {
@@ -369,6 +381,13 @@ impl CueProblem {
             Self::NoSection { .. } => "a cue is in no section".to_string(),
             Self::ClickNotLeadIn => "Click is not part of the opening count-in or has lyric cues".into(),
             Self::ClockUnknown => "cannot tell which clock these cues use".to_string(),
+            Self::AddedText => {
+                "slides were changed in ProPresenter and StagePilot cannot tell which are the lyrics"
+                    .to_string()
+            }
+            Self::NotSaved => {
+                "the song was changed in ProPresenter and is not saved yet".to_string()
+            }
         }
     }
 }

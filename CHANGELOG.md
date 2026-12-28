@@ -9,6 +9,11 @@
 
 ### Fixed
 
+- **Auto-Presenter shows the right lyrics after you add slides to a song.** A slide with text (a welcome, a title) added in ProPresenter before the lyrics made every lyric of the song come one slide early, and more than 8 added slides, or a new group in front, switched the song off. StagePilot now remembers which slides are the song's own, so you can add as many backgrounds, macro slides and texts as you like, where you like. Slide #1 still shows when the track starts. Songs you added with an earlier version learn this by themselves, if they were not changed yet; when StagePilot cannot tell your slides from the lyrics it says so and what to do.
+- **A lyric slide you delete, double or move in ProPresenter never puts the wrong words on screen.** A deleted one is left out, and the song says so.
+- **A song changed shortly before it is played is noticed.** StagePilot looks at the next song every 5 seconds, also while another one plays, and once more when it starts. It also sees changes you have not saved yet, or asks you to save the song.
+- **A macro slide or a timed background before the lyrics no longer stops them.** When it changed the slide by itself, StagePilot took that for a click and could wait until the next section.
+- **Some songs were one slide off from the start.** That could happen when the arrangement ends before the last slides of the song and a blank slide has a cue of its own. Every lyric now comes at its own time.
 - **Hiding the event stream no longer resets the dashboard.** With the event stream hidden, the next time the dashboard opened every card could jump back to the default arrangement. Your arrangement now stays, and the event stream stays hidden.
 - **The header says when StagePilot has stopped answering.** The window kept saying Ready, with every card on Connected, while nothing answered any more. Within about 15 seconds it now says **StagePilot not answering** (**Offline** on a phone), no card says Connected, and Now playing is marked **Last known**. It goes back by itself as soon as StagePilot answers. One slow request, a short restart, or a window that was hidden or asleep does not set it off.
 - **After StagePilot restarts, an open window shows what is true now**, instead of holding on to what it knew before the restart.

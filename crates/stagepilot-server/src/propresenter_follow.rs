@@ -51,6 +51,10 @@ pub const TICK: Duration = Duration::from_millis(100);
 pub const READ_EVERY: Duration = Duration::from_millis(500);
 /// While no song plays, the songs are worked out again at least this often (ProPresenter or Playback may have changed).
 pub const READ_AGAIN: Duration = Duration::from_secs(15);
+/// The song that comes next is looked at again this often: the loaded one while nothing plays, the one after it while a song plays. Any
+/// song is also looked at once when it starts, by the reader and never in the follower's step: its first slide is not waiting for it, and
+/// the answer is there before the first lyric.
+pub const READ_NEXT: Duration = Duration::from_secs(5);
 
 /// Playback's song, position and whether it plays: what the follower follows. Tests give their own.
 pub type Probe = Arc<dyn Fn() -> Option<(i64, f64, bool)> + Send + Sync>;
@@ -63,10 +67,43 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[derive(Default)]
 struct Snapshot {
     songs: Vec<SongStatus>,
+    /// What each of `songs` was judged on, in the same order (so one song can be looked at again without asking Playback).
+    inputs: Vec<SongInput>,
     plan_id: Option<String>,
     library_revision: u64,
     /// The song views by Playback's own number for the song.
     views: HashMap<i64, SongView>,
+}
+
+impl Snapshot {
+    fn new(
+        songs: Vec<SongStatus>,
+        inputs: Vec<SongInput>,
+        plan_id: Option<String>,
+        library_revision: u64,
+    ) -> Self {
+        let views = songs
+            .iter()
+            .filter_map(|s| {
+                Some((
+                    s.playback_song_id?,
+                    SongView {
+                        key: s.key.clone(),
+                        title: s.title.clone(),
+                        readiness_text: s.readiness.text(),
+                        prepared: s.prepared.clone(),
+                    },
+                ))
+            })
+            .collect();
+        Self {
+            songs,
+            inputs,
+            plan_id,
+            library_revision,
+            views,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -75,6 +112,10 @@ struct Inner {
     /// What the last reading was made for.
     key: String,
     at: Option<Instant>,
+    /// When the song that comes next was last looked at.
+    next_at: Option<Instant>,
+    /// Playback's song, its start and whether it played, at the reader's last look.
+    seen: Option<(i64, u64, bool)>,
 }
 
 /// What the tick and the reader need of the settings: ProPresenter's section only, read again after a save.
@@ -321,6 +362,12 @@ impl FollowService {
         self.read_if_due(rt).await;
     }
 
+    /// The song that comes next is due for its next look now (tests do not wait [`READ_NEXT`]).
+    #[doc(hidden)]
+    pub fn next_look_is_due_for_test(&self) {
+        lock(&self.inner).next_at = None;
+    }
+
     /// What the reader's last pass was made for: the plan, the switch and where ProPresenter is, and the bindings.
     fn reading_key(&self, rt: &Runtime) -> String {
         let settings = &self.config(rt).settings;
@@ -387,9 +434,13 @@ impl FollowService {
             (inner.key == key, inner.at.map(|at| at.elapsed()))
         };
         let forced = self.force.swap(false, Ordering::SeqCst);
-        let song_playing = self.playback_now(rt).is_some_and(|(_, now)| now.playing);
+        let playback = self.playback_now(rt);
+        let song_playing = playback.is_some_and(|(_, now)| now.playing);
         let due = forced || !same || age.is_none_or(|age| age >= READ_AGAIN && !song_playing);
         if !due {
+            if let Some(index) = self.song_to_look_at(playback) {
+                self.read_one(rt, index).await;
+            }
             return;
         }
         let snapshot = self.read(rt).await;
@@ -400,6 +451,84 @@ impl FollowService {
         inner.snapshot = Arc::new(snapshot);
         inner.key = key;
         inner.at = Some(Instant::now());
+        inner.next_at = inner.at;
+        drop(inner);
+        if changed {
+            crate::song_timeline::invalidate(rt);
+        }
+    }
+
+    /// The song whose file is worth another look now (its place in the snapshot): the one that has just started (or goes on after a
+    /// pause), else the one that comes next, every [`READ_NEXT`].
+    fn song_to_look_at(&self, playback: Option<(i64, PlaybackNow)>) -> Option<usize> {
+        let mut inner = lock(&self.inner);
+        let now = playback.map(|(id, now)| (id, now.starts, now.playing));
+        let before = std::mem::replace(&mut inner.seen, now);
+        let (id, _, playing) = now?;
+        let songs = &inner.snapshot.inputs;
+        let current = songs.iter().position(|s| s.playback_song_id == Some(id));
+        if playing && before != now {
+            return current;
+        }
+        if inner.next_at.is_some_and(|at| at.elapsed() < READ_NEXT) {
+            return None;
+        }
+        let index = if playing {
+            let after = current? + 1;
+            after
+                + songs[after..]
+                    .iter()
+                    .position(|s| s.playback_song_id.is_some())?
+        } else {
+            current?
+        };
+        inner.next_at = Some(Instant::now());
+        Some(index)
+    }
+
+    /// Looks at one song's file and what ProPresenter has open of it again, with what Playback said about the song at the last full pass.
+    /// When ProPresenter cannot be asked now, what was known stays.
+    async fn read_one(&self, rt: &Runtime, index: usize) {
+        let snapshot = lock(&self.inner).snapshot.clone();
+        let Some(input) = snapshot.inputs.get(index) else {
+            return;
+        };
+        if !self.config(rt).settings.enabled {
+            return;
+        }
+        let Some((_, host)) = rt.propresenter_link.connect().await else {
+            return;
+        };
+        let api = self.api_for(rt);
+        let input = std::slice::from_ref(input);
+        let mut judged = self
+            .preparer
+            .prepare(host.as_ref(), api.as_ref(), input, true)
+            .await;
+        let Some(status) = judged.pop() else {
+            return;
+        };
+        if matches!(
+            status.readiness,
+            Readiness::LinkNotReady | Readiness::NoActivePlaylist
+        ) {
+            return;
+        }
+        let mut songs = snapshot.songs.clone();
+        songs[index] = status;
+        let changed = songs != snapshot.songs;
+        let next = Snapshot::new(
+            songs,
+            snapshot.inputs.clone(),
+            snapshot.plan_id.clone(),
+            snapshot.library_revision,
+        );
+        let mut inner = lock(&self.inner);
+        // Switched off, or read afresh, in the meantime: this look is out of date.
+        if !Arc::ptr_eq(&inner.snapshot, &snapshot) {
+            return;
+        }
+        inner.snapshot = Arc::new(next);
         drop(inner);
         if changed {
             crate::song_timeline::invalidate(rt);
@@ -441,26 +570,7 @@ impl FollowService {
                 None => Preparer::unavailable(&inputs, Readiness::LinkNotReady),
             }
         };
-        let views = statuses
-            .iter()
-            .filter_map(|s| {
-                Some((
-                    s.playback_song_id?,
-                    SongView {
-                        key: s.key.clone(),
-                        title: s.title.clone(),
-                        readiness_text: s.readiness.text(),
-                        prepared: s.prepared.clone(),
-                    },
-                ))
-            })
-            .collect();
-        Snapshot {
-            songs: statuses,
-            plan_id: plan.map(|plan| plan.id),
-            library_revision,
-            views,
-        }
+        Snapshot::new(statuses, inputs, plan.map(|plan| plan.id), library_revision)
     }
 
     /// The exact plan the follower consumes, not a fresh interpretation of the raw lyric cues. Only this one song leaves

@@ -354,6 +354,16 @@ pub struct Group {
     signature: Vec<Vec<Vec<u8>>>,
 }
 
+impl Group {
+    /// The words of each slide ([`words_of`]), in the order of `cue_ids`; empty for a slide that has none.
+    pub fn cue_words(&self) -> Vec<String> {
+        self.signature
+            .iter()
+            .map(|texts| texts.iter().map(|text| words_of(text)).collect())
+            .collect()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Arrangement {
     pub uuid: String,
@@ -441,7 +451,7 @@ fn cue_texts(cue: &[u8]) -> Vec<Vec<u8>> {
 
 /// What the RTF walker sees: a character that shows, or a line break that shows nothing itself.
 enum RtfEvent {
-    Visible,
+    Visible(char),
     LineBreak,
 }
 
@@ -472,7 +482,7 @@ fn walk_rtf(rtf: &[u8], mut event: impl FnMut(RtfEvent) -> bool) {
             let go = if c == '\n' {
                 event(RtfEvent::LineBreak)
             } else if !c.is_whitespace() && !c.is_control() {
-                event(RtfEvent::Visible)
+                event(RtfEvent::Visible(c))
             } else {
                 true
             };
@@ -484,6 +494,8 @@ fn walk_rtf(rtf: &[u8], mut event: impl FnMut(RtfEvent) -> bool) {
     }
     // One entry per open group: true while inside a part that never shows (a table, a `{\*...}` destination).
     let mut skipping: Vec<bool> = Vec::new();
+    // How many plain characters stand in for a `\u` character (`\uc`: one unless the file says so).
+    let mut stand_ins = 1usize;
     let mut i = 0;
     while i < rtf.len() {
         let b = rtf[i];
@@ -533,18 +545,32 @@ fn walk_rtf(rtf: &[u8], mut event: impl FnMut(RtfEvent) -> bool) {
                     {
                         return;
                     }
+                    let number = || {
+                        let digits = String::from_utf8_lossy(&rtf[end..at]);
+                        digits.trim().parse::<i32>().ok()
+                    };
+                    if word == b"uc" {
+                        stand_ins = number()
+                            .and_then(|n| usize::try_from(n).ok())
+                            .unwrap_or(1)
+                            .min(4);
+                    }
                     if word == b"u" && !hidden {
-                        // A unicode character, then the one plain character (or `\'xx`) that stands in for it.
-                        let number = String::from_utf8_lossy(&rtf[end..at]).trim().to_string();
-                        if number.parse::<i32>().is_ok_and(|n| n != 32 && n != 160)
-                            && !event(RtfEvent::Visible)
-                        {
-                            return;
+                        // A unicode character, then the plain characters (or `\'xx`) that stand in for it. Numbers over 32767 are
+                        // written as negative ones.
+                        if let Some(n) = number().filter(|n| *n != 32 && *n != 160) {
+                            let code = if n < 0 { n + 65536 } else { n };
+                            let shown = u32::try_from(code).ok().and_then(char::from_u32);
+                            if !event(RtfEvent::Visible(shown.unwrap_or('\u{fffd}'))) {
+                                return;
+                            }
                         }
-                        if rtf[at..].starts_with(b"\\'") {
-                            at += 4;
-                        } else {
-                            at += 1;
+                        for _ in 0..stand_ins {
+                            if rtf.get(at..).is_some_and(|r| r.starts_with(b"\\'")) {
+                                at += 4;
+                            } else {
+                                at += 1;
+                            }
                         }
                     }
                     i = at.min(rtf.len());
@@ -554,10 +580,11 @@ fn walk_rtf(rtf: &[u8], mut event: impl FnMut(RtfEvent) -> bool) {
                         let value = std::str::from_utf8(hex)
                             .ok()
                             .and_then(|h| u8::from_str_radix(h, 16).ok());
-                        if value.is_some_and(|v| v != 0xa0 && (visible(v) || v >= 0x80))
-                            && !event(RtfEvent::Visible)
+                        if let Some(v) = value.filter(|v| *v != 0xa0 && (visible(*v) || *v >= 0x80))
                         {
-                            return;
+                            if !event(RtfEvent::Visible(windows_1252(v))) {
+                                return;
+                            }
                         }
                     }
                     i += 4;
@@ -566,7 +593,7 @@ fn walk_rtf(rtf: &[u8], mut event: impl FnMut(RtfEvent) -> bool) {
                     // before a new line is a line break.
                     if !hidden {
                         let go = if matches!(next, b'\\' | b'{' | b'}') {
-                            event(RtfEvent::Visible)
+                            event(RtfEvent::Visible(char::from(next)))
                         } else if matches!(next, b'\n' | b'\r') {
                             event(RtfEvent::LineBreak)
                         } else {
@@ -582,7 +609,7 @@ fn walk_rtf(rtf: &[u8], mut event: impl FnMut(RtfEvent) -> bool) {
             _ => {
                 if !skipping.last().copied().unwrap_or(false)
                     && visible(b)
-                    && !event(RtfEvent::Visible)
+                    && !event(RtfEvent::Visible(char::from(b)))
                 {
                     return;
                 }
@@ -597,7 +624,7 @@ fn walk_rtf(rtf: &[u8], mut event: impl FnMut(RtfEvent) -> bool) {
 pub fn rtf_has_visible_text(rtf: &[u8]) -> bool {
     let mut found = false;
     walk_rtf(rtf, |event| {
-        found = matches!(event, RtfEvent::Visible);
+        found = matches!(event, RtfEvent::Visible(_));
         !found
     });
     found
@@ -609,7 +636,7 @@ pub fn rtf_visible_lines(rtf: &[u8]) -> usize {
     let (mut lines, mut open) = (0, false);
     walk_rtf(rtf, |event| {
         match event {
-            RtfEvent::Visible => open = true,
+            RtfEvent::Visible(_) => open = true,
             RtfEvent::LineBreak => {
                 lines += usize::from(open);
                 open = false;
@@ -618,6 +645,35 @@ pub fn rtf_visible_lines(rtf: &[u8]) -> usize {
         true
     });
     lines + usize::from(open)
+}
+
+/// The words of a text, for comparing slides: its letters and digits in lower case, nothing else (so a line break, a quote mark or
+/// capitals never make two slides differ). ProPresenter's API gives a slide's text plainly, the song file as RTF; both come out the
+/// same.
+pub fn words_of(text: &[u8]) -> String {
+    let mut words = String::new();
+    walk_rtf(text, |event| {
+        if let RtfEvent::Visible(c) = event {
+            words.extend(c.to_lowercase().filter(|c| c.is_alphanumeric()));
+        }
+        true
+    });
+    words
+}
+
+/// The character a byte of an RTF `\'xx` stands for (Windows-1252; only the letters differ from Latin-1 in a way that matters).
+fn windows_1252(byte: u8) -> char {
+    match byte {
+        0x8a => 'Š',
+        0x8c => 'Œ',
+        0x8e => 'Ž',
+        0x9a => 'š',
+        0x9c => 'œ',
+        0x9e => 'ž',
+        0x9f => 'Ÿ',
+        0x80..=0x9f => '\'',
+        _ => char::from(byte),
+    }
 }
 
 fn read_music(message: &[u8]) -> Music {

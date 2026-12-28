@@ -11,7 +11,8 @@
 //! * After every trigger the expected slide is remembered. ProPresenter's current slide is read about four times a second;
 //!   when it is not the expected one, more than 0.6 s after the last trigger was answered, a person clicked: the song is held
 //!   until its schedule moves into another section. It is also read right before a slide is changed, so a click of a moment ago
-//!   is not overruled by the next cue.
+//!   is not overruled by the next cue. Before the song's first lyric cue a changed slide holds only until that cue: a macro slide
+//!   or a timed background in front of the lyrics changes the slide by itself.
 //! * A trigger that fails is not tried again for a second; five in a row pause following until the next song, a new start of
 //!   the same song or a manual `Try again`. The first failure and then one a minute are logged.
 //! * A 403 (MultiTracks has not authorised the song yet) is asked again in a LATER step, never by waiting inside one: every try
@@ -312,8 +313,8 @@ impl FollowHandle {
 
 #[derive(Debug, Clone, Copy)]
 struct Hold {
-    /// The section the person clicked in.
-    section: usize,
+    /// The section the person clicked in; `None` when the slide was changed before the song's first lyric cue, which ends it.
+    section: Option<usize>,
 }
 
 /// A trigger that got 403 and is asked again later.
@@ -342,6 +343,9 @@ struct Run {
     authorising: Option<Authorising>,
     last_poll_at: f64,
     hold: Option<Hold>,
+    /// The song was started before its first lyric cue and no lyric was shown yet. A slide that changes now may be a macro slide's or
+    /// a timed background's own doing, so it never holds the song past the first lyric.
+    opening: bool,
     failures: u32,
     paused: bool,
     last_error: Option<String>,
@@ -373,6 +377,7 @@ impl Run {
             authorising: None,
             last_poll_at: f64::NEG_INFINITY,
             hold: None,
+            opening: false,
             failures: 0,
             paused: false,
             last_error: None,
@@ -947,6 +952,9 @@ impl Follower {
             None => (0, 0, None),
         };
 
+        if !run.started {
+            run.opening = cue_s.is_none();
+        }
         self.rec.expire(now);
         // The presentation this step saw on screen, when it asked.
         let mut on_screen = None;
@@ -1008,7 +1016,13 @@ impl Follower {
                             (run.last_fired, now - run.last_fire_at >= timing.grace_s)
                         {
                             if slide != Some(expected) {
-                                run.hold = Some(Hold { section });
+                                run.hold = match (run.opening, cue_s) {
+                                    (true, Some(_)) => None,
+                                    (true, None) => Some(Hold { section: None }),
+                                    (false, _) => Some(Hold {
+                                        section: Some(section),
+                                    }),
+                                };
                                 run.last_fired = None;
                                 run.unanswered = None;
                             }
@@ -1026,7 +1040,7 @@ impl Follower {
                 }
             }
             if let Some(hold) = run.hold {
-                if section != hold.section {
+                if hold.section.map_or(cue_s.is_some(), |held| held != section) {
                     run.hold = None;
                     run.last_fired = None;
                 }
@@ -1050,6 +1064,9 @@ impl Follower {
                     still,
                 )
                 .await;
+                if cue_s.is_some() && run.last_fired == Some(wanted) {
+                    run.opening = false;
+                }
             }
         }
         self.status_of(song, prepared, playback, section)
