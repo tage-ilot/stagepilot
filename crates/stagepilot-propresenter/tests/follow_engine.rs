@@ -128,6 +128,7 @@ fn rig() -> Rig {
 
 /// [`rig`] with another file for `Oh My Soul` (one with slides added, say).
 fn rig_with(oh_my_soul: SyntheticSong) -> Rig {
+    install_log();
     let host = Arc::new(
         FakeHost::new()
             .with_library("Playback")
@@ -1860,7 +1861,15 @@ async fn a_403_that_goes_away_is_no_pause_and_names_no_song() {
 /// What the code wrote to the backend log while `body` ran on this thread: (level, message, fields).
 type Logged = Vec<(String, String, Vec<(String, String)>)>;
 
-fn capture_log(body: impl FnOnce()) -> Logged {
+thread_local! {
+    /// The lines of the test that runs on this thread, while it asks for them.
+    static LINES: std::cell::RefCell<Option<Logged>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The one log of this test program, as the backend has one. A subscriber of one thread only (`with_default`) lost lines: `tracing` asks
+/// for each log line ONCE whether anybody wants it, on the thread that comes to it first, and that was often a test without a log. The
+/// line was then switched off for every thread. So it is there before any test logs ([`rig_with`]).
+fn install_log() {
     use tracing::field::{Field, Visit};
     struct Fields(Vec<(String, String)>);
     impl Visit for Fields {
@@ -1869,7 +1878,7 @@ fn capture_log(body: impl FnOnce()) -> Logged {
                 .push((field.name().to_string(), format!("{value:?}")));
         }
     }
-    struct Collect(Arc<std::sync::Mutex<Logged>>);
+    struct Collect;
     impl tracing::Subscriber for Collect {
         fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
             true
@@ -1880,31 +1889,35 @@ fn capture_log(body: impl FnOnce()) -> Logged {
         fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
         fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
         fn event(&self, event: &tracing::Event<'_>) {
-            let mut fields = Fields(Vec::new());
-            event.record(&mut fields);
-            let message = fields
-                .0
-                .iter()
-                .find(|(n, _)| n == "message")
-                .map(|(_, v)| v.clone())
-                .unwrap_or_default();
-            self.0.lock().unwrap().push((
-                event.metadata().level().to_string(),
-                message,
-                fields
-                    .0
-                    .into_iter()
-                    .filter(|(n, _)| n != "message")
-                    .collect(),
-            ));
+            LINES.with_borrow_mut(|lines| {
+                let Some(lines) = lines else { return };
+                let mut fields = Fields(Vec::new());
+                event.record(&mut fields);
+                let (message, rest): (Vec<_>, Vec<_>) =
+                    fields.0.into_iter().partition(|(n, _)| n == "message");
+                lines.push((
+                    event.metadata().level().to_string(),
+                    message
+                        .into_iter()
+                        .map(|(_, v)| v)
+                        .next()
+                        .unwrap_or_default(),
+                    rest,
+                ));
+            });
         }
         fn enter(&self, _: &tracing::span::Id) {}
         fn exit(&self, _: &tracing::span::Id) {}
     }
-    let lines = Arc::new(std::sync::Mutex::new(Vec::new()));
-    tracing::subscriber::with_default(Collect(lines.clone()), body);
-    let out = lines.lock().unwrap().clone();
-    out
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| tracing::subscriber::set_global_default(Collect).unwrap());
+}
+
+fn capture_log(body: impl FnOnce()) -> Logged {
+    install_log();
+    LINES.set(Some(Vec::new()));
+    body();
+    LINES.take().unwrap()
 }
 
 fn field<'a>(line: &'a (String, String, Vec<(String, String)>), name: &str) -> &'a str {

@@ -136,10 +136,28 @@ fn angels_is_read_on_the_recordings_clock_with_the_click_put_back() {
     )
     .unwrap();
     assert!(got.repaired);
-    assert_eq!((got.cues.len(), got.strays), (44, 0));
-    for (before, after) in angels.cues.iter().zip(&got.cues) {
-        assert_eq!(before.slide, after.slide);
-        assert!((after.time_s - before.time_s - 4.068).abs() < 1e-9);
+    // The recording's 207.5 to 223.7 s (both Outros, 4 cues) is played twice, the second time 16.271 s later, and the Ending after it.
+    // Before AG-35 the list was only moved by the Click: the Ending came where the second pass of the Outro starts.
+    let repeat = 16.271;
+    let outro = angels.cues.len() - 5;
+    assert_eq!((got.cues.len(), got.strays), (44 + 4, 0));
+    for (i, before) in angels.cues.iter().enumerate() {
+        let plays: &[f64] = match i {
+            i if i < outro => &[0.0],
+            43 => &[repeat],
+            _ => &[0.0, repeat],
+        };
+        for later in plays {
+            let time_s = before.time_s + 4.068 + later;
+            assert!(
+                got.cues
+                    .iter()
+                    .any(|c| c.slide == before.slide && (c.time_s - time_s).abs() < 0.002),
+                "slide {} at {time_s}: {:?}",
+                before.slide,
+                got.cues
+            );
+        }
     }
     // The first slide now fires 0.508 s before the first Intro (8.135 s), inside the Count Off, as every section's first slide does.
     assert!((got.cues[0].time_s - 7.627).abs() < 1e-9);
@@ -166,7 +184,8 @@ fn angels_is_followed_the_first_slide_comes_before_the_first_intro_and_the_sched
         .steps
         .windows(2)
         .all(|w| w[0].time_s <= w[1].time_s));
-    assert_eq!(schedule.steps.len() + schedule.skipped_cues, 44);
+    // 44 cues, and the 4 of the Outros that are played twice (AG-35).
+    assert_eq!(schedule.steps.len() + schedule.skipped_cues, 48);
     assert_eq!(schedule.skipped_cues, 0);
     // The Click and the Count Off are two Playback sections but one blank slide; the first slide is the Intro's (the status shows
     // the section a slide belongs to).

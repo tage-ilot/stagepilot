@@ -50,6 +50,8 @@ pub const PLAYBACK_ARRANGEMENT: &str = "Playback";
 pub const MAX_SONGS: usize = 60;
 
 use crate::follow::prepare::{AutoPresenterVerdict, SongInput};
+use crate::follow::TimedCues;
+use crate::pro_file::CopyCues;
 
 /// The most groups one custom arrangement may list.
 pub const MAX_CUSTOM_GROUPS: usize = 64;
@@ -127,6 +129,24 @@ impl WantedSong {
             &[]
         } else {
             &self.cues
+        }
+    }
+
+    /// [`Self::copy_cues`] with their times and sections, when they are known for these very cues.
+    pub(super) fn copy_cued(&self) -> CopyCues<'_> {
+        let slides = self.copy_cues();
+        let timed = self.follow.as_ref().filter(|song| {
+            !slides.is_empty()
+                && song.cues.iter().map(|c| c.slide).eq(slides.iter().copied())
+                && song.sections.iter().map(|s| &s.name).eq(&self.sections)
+        });
+        CopyCues {
+            slides,
+            timed: timed.map(|song| TimedCues {
+                sections: &song.sections,
+                original: &song.original,
+                cues: &song.cues,
+            }),
         }
     }
 

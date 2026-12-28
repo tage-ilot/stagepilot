@@ -183,6 +183,11 @@ section does not warn about it. Planning Center names go in **as they are** in P
    group no cue uses is left out, and so is a group no Playback section is named after (a cut Intro whose cues Playback kept). Count
    Off is always the first entry. The preview says so (*The copy's arrangement is built from Playback's lyric cues, not from the
    section names: N entries ...*). Without cues, or with cues that do not fit the file's slides, the names decide as before.
+   The cues are read as the Auto-Presenter reads them (see [Where the timing comes from](#where-the-timing-comes-from)): with a repeated
+   section both times, and with the same slide for every number. Copies made before version 2.48.4 took the numbers as they are, so a
+   slide Playback does not count could put a stray entry in the middle and wrong sections at the end. The Auto-Presenter still shows the
+   right lyrics on such a copy. For the better arrangement add the song again: a new copy is made (the old one no longer counts as
+   *already plays*), and the old item can be taken out of the playlist.
 4. If a copy that **already plays what Playback plays now, in the same key** is in the Playback library, it is used and nothing
    new is made. When several files in `Songs` carry the number, the one with a `Full` arrangement whose groups match is used;
    when more than one qualifies StagePilot first applies **one rule, no guessing**: if the song's title (Playback's title when
@@ -733,13 +738,31 @@ text). Time only says WHEN to show the slide.
 **Which clock the cues use.** Playback writes the lyric cues when the template is chosen and maps them through the song's arrangement (its
 cuts) only if that song is the loaded song at that moment. A list made while the song was not loaded is on the original recording's
 clock (the last cue of one real song was at 533 s on an arrangement 514 s long); the same list made while loaded is on the arranged one.
-An arrangement with nothing cut has one clock, and when the library gives the recording's range of EVERY section and each equals the range the section plays, that is proven: Playback stops at the end of the last section, so a cue at or after that end can never be reached. Those cues are left out and counted (`4 cues after the end of the arranged song were left out`; the real Holy: the arrangement ends at 309.2 s, the file's last Verse and Ending are cued at 314.7 to 336.2 s and are not in it), and the song is followed with the rest; fewer than 3 cues left is `too few`. The same holds after an opening Click when nothing else is cut. Where the ranges are not known, or the arrangement is cut, repeated or reordered, a cue past the end is not that proof and is handled as below (a cut: the original clock; otherwise `cue after the song end` and the song is not followed). With cuts: a cue later than the arrangement's end proves the original clock, and every time
+An arrangement with nothing cut has one clock, and when the library gives the recording's range of EVERY section and each equals the range the section plays, that is proven: Playback stops at the end of the last section, so a cue at or after that end can never be reached. Those cues are left out and counted (`4 cues after the end of the arranged song were left out`; the real Holy: the arrangement ends at 309.2 s, the file's last Verse and Ending are cued at 314.7 to 336.2 s and are not in it), and the song is followed with the rest; fewer than 3 cues left is `too few`. The same holds after an opening Click when nothing else is cut. Where the ranges are not known, or the arrangement is cut, repeated or reordered, a cue past the end is not that proof and is handled as below (a cut or a repeat: the original clock; otherwise `cue after the song end` and the song is not followed). With cuts: a cue later than the arrangement's end proves the original clock, and every time
 is mapped through the arrangement's own pieces (a cue inside a cut within 4 s of the next kept start goes that same distance before it;
 any other cue inside a cut is skipped). When no cue is past the end, the section names are compared with the slides' group names for
 both readings and, when they do not say, the tail (the last cue against the end of the song); one reading is used only when it is
 clearly better, otherwise the song is not followed and the status says `cannot tell which clock these cues use`. The status says what
 was done: `Following by Playback cues (the cues were made while this song was not loaded in Playback: times repaired; 1 cue of a cut
 section skipped)`.
+
+**A section that is played twice, or in another order.** When every section is as long as the piece of the recording it plays, both clocks
+are looked at here too. On the recording's clock every play of a piece shows the piece's own cues, so a cue in a section that is played twice
+is shown both times. The first slide of a section, which comes a little before it, is shown before every play of that section, and not at
+the end of a section that something else follows in this arrangement. A list Playback made while the song was loaded is already on the played
+clock and is never moved a second time; Playback gives the cues of a repeated section to one of its plays only (the last one, in the one real
+list there is), so StagePilot shows them in the plays that have none as well. Which clock it is, is told by the first of these that is clear:
+both readings show the same; a cue after the end of the song that a section explains; the section names; two plays of one section with
+different slides (not the played clock), or cues no section plays (not the recording's); the tail. When none is clear, the song is not
+followed and says `cannot tell which clock these cues use`. The same goes for a section that is longer than its piece (a loop), unless the
+names say that the list fits as it is. In Playback, load the song and choose its Lyrics Bus template again: then the list is on the played
+clock.
+
+**Cues that belong to another arrangement.** Before a song is followed, the slides are held against the sections they come in. When more than a
+quarter of them (and at least 3) belong to sections of another name, the list was made for another arrangement, for example in an older
+setlist with a cut. The song is not followed and says `the cues do not fit this arrangement: their slides belong to other sections`. Choose the
+Lyrics Bus template again with this setlist's song loaded. Numbers do not matter here (`Chorus 2` in a `Chorus` is right), nor do names that
+mean the same (`Refrain` and `Chorus`; `Tag`, `Outro` and `Ending`).
 
 **An opening Click and the clock.** Playback puts a click track in front of some songs: a section named `Click`, borrowed from the END
 of the recording (Angels: the recording's 227.8 to 231.9 s played at 0 to 4.1 s). It is not part of the recording; it is time inserted
@@ -790,6 +813,10 @@ lyric slide, and Play still shows slide #1, whatever it is now; after that nothi
   counts.
 - **Check.** A song with added or moved slides says `Following by Playback cues, aligned with extra slides (check the first slide of
   <section>)`. Look at that section's first slide the first time.
+- **A file divided into slides in another way than Playback's cues** (more or fewer slides in three or more places, for example 11 slides in a
+  Chorus where Playback counts 8) is not followed. The sections say which group a cue is in, but nothing says which of its slides is meant.
+  The song says `the song's slides are divided in another way than Playback's cues count them`. Click it by hand; a new import from MultiTracks with
+  Playback's lines per slide may divide it the same way.
 - **Numbers no way of adding slides explains** say `Not available: the cues do not match the file (cues go to slide N, file has M cues)`, name
   the Playback template that fits the file, and the song is not followed. A 2 or 4 Line template against a 1 Line file is not one of these:
   see the next part.
