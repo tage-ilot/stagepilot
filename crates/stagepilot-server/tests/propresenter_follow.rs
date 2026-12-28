@@ -867,6 +867,143 @@ async fn an_arrangement_changed_after_it_was_added_is_not_followed() {
     assert_eq!(w.status().await["state"], "not_followed");
 }
 
+// ---- a song changed shortly before it is played (AG-34) ---------------------------------------------------------------------
+
+/// [`world`] with a second song (Playback's 12) after the first, the switch on and the songs read once. No task runs: a test makes the
+/// follower's and the reader's looks itself.
+async fn two_songs() -> World {
+    let mut w = world(true).await;
+    let mut library = library_plan(true);
+    let mut second = library.songs[0].clone();
+    second.key = "song-2".into();
+    second.title = "Second Song".into();
+    let own = second.library.as_mut().unwrap();
+    (own.setlist_song_id, own.content_id) = (Some(12), Some(778));
+    library.songs.push(second);
+    let host = Arc::new(
+        FakeHost::new()
+            .with_library("Playback")
+            .with_file("Playback", "Test Song.pro", &song_file())
+            .with_file(
+                "Playback",
+                "Second Song.pro",
+                &song_file_for("Second Song", 778, 8),
+            ),
+    );
+    w.rt.propresenter_link.set_local_host_for_test(host.clone());
+    w.api = Arc::new(FakeApi::new(host, Loading::Immediately));
+    let item = |title: &str| {
+        let uuid = entry_uuid("Playback", &format!("{title}.pro"));
+        FakeApi::presentation_item(&uuid, title, "Playback", 0.0)
+    };
+    w.playlist = w
+        .api
+        .add_playlist("Sunday", None, vec![item("Test Song"), item("Second Song")]);
+    w.api.focus_playlist(&w.playlist, 0);
+    let songs = &w.rt.propresenter_add_songs;
+    songs.set_api_for_test(Some(w.api.clone()));
+    songs.set_plan_for_test(Some(library));
+    w.switch_direct(true, 0);
+    w.look().await;
+    w
+}
+
+impl World {
+    async fn look(&self) {
+        let follow = &self.rt.propresenter_follow;
+        follow.read_if_due_for_test(&self.rt).await;
+    }
+
+    async fn tick(&self) {
+        self.rt.propresenter_follow.tick_for_test(&self.rt).await;
+    }
+
+    /// Someone puts a welcome slide after the blank first slide of a song: every lyric slide is one further on.
+    fn add_welcome(&self, title: &str, id: u64, seed: u32) {
+        let song = SyntheticSong::new(title)
+            .id(id)
+            .seed(seed)
+            .group_with_blanks("", &[None, Some("Welcome")])
+            .group("Verse", &["a", "b", "c", "d"])
+            .group("Chorus", &["e", "f", "g"])
+            .arrangement("Playback", &[0, 1, 2, 1, 2])
+            .selected(0)
+            .build();
+        self.api.edit_without_saving("Playback", title, &song);
+    }
+
+    fn at(&self, song: i64, position: f64) {
+        *self.playback.lock().unwrap() = (song, position, true);
+    }
+}
+
+#[tokio::test]
+async fn the_next_song_is_looked_at_again_while_the_current_one_plays() {
+    let w = two_songs().await;
+    w.at(11, 5.0);
+    w.tick().await;
+    w.look().await;
+    w.add_welcome("Second Song", 778, 8);
+    w.rt.propresenter_follow.next_look_is_due_for_test();
+    w.api.clear_calls();
+    w.look().await;
+    // One look at one song: the song that plays is left alone.
+    let asked = |w: &World| {
+        let calls = w.api.calls();
+        calls
+            .iter()
+            .filter(|c| c.starts_with("presentation("))
+            .count()
+    };
+    assert_eq!(asked(&w), 1, "{:?}", w.api.calls());
+    // Not again until it is due.
+    w.look().await;
+    assert_eq!(asked(&w), 1);
+    // The songs run together: the next one starts and its first lyric is due before the reader looks again.
+    w.api.clear_calls();
+    w.at(12, 0.0);
+    w.tick().await;
+    w.at(12, 3.6);
+    w.tick().await;
+    assert_eq!(log(&w), strings(&["item:1", "slide:2"]));
+    assert_eq!(w.api.words_on_screen().as_deref(), Some("a"));
+}
+
+#[tokio::test]
+async fn a_song_is_looked_at_again_as_it_starts_and_its_first_slide_does_not_wait_for_that() {
+    let w = two_songs().await;
+    w.look().await;
+    // Changed after the last look, a moment before Play.
+    w.add_welcome("Test Song", 777, 7);
+    w.api.clear_calls();
+    w.at(11, 0.0);
+    w.tick().await;
+    assert_eq!(log(&w), strings(&["item:0"]));
+    let calls = w.api.calls();
+    assert!(
+        !calls.iter().any(|c| c.starts_with("presentation(")),
+        "the step that shows the first slide asks nothing about the song's slides: {calls:?}"
+    );
+    w.look().await;
+    w.at(11, 3.6);
+    w.tick().await;
+    assert_eq!(log(&w), strings(&["item:0", "slide:2"]));
+    assert_eq!(w.api.words_on_screen().as_deref(), Some("a"));
+}
+
+#[tokio::test]
+async fn a_look_that_propresenter_does_not_answer_keeps_what_was_known() {
+    let w = two_songs().await;
+    w.look().await;
+    w.api.set_down(true);
+    w.at(11, 0.0);
+    w.look().await;
+    w.api.set_down(false);
+    assert_eq!(w.status().await["songs"][0]["code"], "cues");
+    w.tick().await;
+    assert_eq!(log(&w), strings(&["item:0"]));
+}
+
 // ---- the real client ------------------------------------------------------------------------------------------------------
 
 /// The real Playback client, talking to a fake Playback that beats only when told to, and a Runtime that follows it.

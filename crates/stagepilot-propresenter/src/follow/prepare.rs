@@ -7,9 +7,10 @@ use super::binding::{
     bindings_in_playlist, bindings_of_items, playlist_items, Binding, BindingStore, FileCache,
     LookError, PlaylistItem,
 };
+use super::slides::{merge_live, Live, Own, Unsure};
 use super::{
     build_schedule_in, Alignment, CueProblem, LyricCue, Schedule, Section, SongMap, Unfollowable,
-    HASH_VERSION, MIN_CUES,
+    MIN_CUES,
 };
 use crate::link::api::{ApiError, ProPresenterApi};
 use crate::link::ProPresenterHost;
@@ -39,6 +40,10 @@ pub fn template_name(lines: Option<usize>) -> Option<String> {
         .then(|| format!("ProPresenter {} Line Template", lines.unwrap_or(0)))
 }
 pub const ARRANGEMENT_CHANGED: &str = "Arrangement was changed in ProPresenter";
+/// What to do when added slides cannot be told from the lyric slides. The first group works because it never holds a lyric.
+pub const ADDED_TEXT_ADVICE: &str = "In ProPresenter move the slides you added into the song's first group (the blank one before the lyrics) or delete them, and put back lyric slides that were taken out";
+pub const NOT_SAVED_ADVICE: &str =
+    "Save the song in ProPresenter. StagePilot looks at it again by itself";
 pub const NOT_IN_PLAYLIST: &str = "Not in the ProPresenter playlist";
 /// ProPresenter has no active playlist (`GET /v1/playlist/active` says `playlist: null`: at startup and after "clear layers"), so a
 /// song with no remembered binding cannot be looked for. That is not a miss: one click on an item of the service playlist fixes it.
@@ -95,6 +100,12 @@ pub enum Readiness {
     CuesNoted {
         base: Box<Readiness>,
         notes: CueNotes,
+    },
+    /// Followed by cues, but `gone` of the song's slides that have a cue are no longer in the file: they are not shown, the slide before
+    /// stays up. Check.
+    SlidesGone {
+        base: Box<Readiness>,
+        gone: usize,
     },
     /// No usable lyric cues. Keep the file's lines per slide even though there is no schedule.
     CuesUnavailable {
@@ -177,6 +188,11 @@ impl Readiness {
             ),
             Self::CuesBySection => CUES_BY_SECTION.to_string(),
             Self::CuesNoted { base, notes } => format!("{} ({})", base.text(), notes.words()),
+            Self::SlidesGone { base, gone } => format!(
+                "{} ({gone} lyric slide{} no longer in the song: the slide before stays up)",
+                base.text(),
+                if *gone == 1 { " is" } else { "s are" }
+            ),
             Self::CuesUnavailable { problem, .. } => match problem {
                 CueProblem::NoCues => NO_CUES_TEXT.to_string(),
                 CueProblem::TooFew { cues } => format!(
@@ -219,9 +235,11 @@ impl Readiness {
                 CueProblem::TooFew { .. } | CueProblem::Mismatch { .. } => format!(
                     "In Playback choose {} for this song", template_phrase(lines)
                 ),
+                CueProblem::AddedText => ADDED_TEXT_ADVICE.into(),
+                CueProblem::NotSaved => NOT_SAVED_ADVICE.into(),
                 _ => "Open the song in Playback and check its Lyrics Bus cues".into(),
             }),
-            Self::CuesNoted { base, .. } => base.advice_for(lines),
+            Self::CuesNoted { base, .. } | Self::SlidesGone { base, .. } => base.advice_for(lines),
             Self::CuesByLines { .. } | Self::CuesBySection => Some(format!(
                 "Matching the template is still best: in Playback choose {} for this song",
                 template_phrase(lines)
@@ -237,7 +255,8 @@ impl Readiness {
             | Self::CuesAligned { .. }
             | Self::CuesByLines { .. }
             | Self::CuesBySection
-            | Self::CuesNoted { .. } => Some("cues"),
+            | Self::CuesNoted { .. }
+            | Self::SlidesGone { .. } => Some("cues"),
             _ => None,
         }
     }
@@ -250,7 +269,7 @@ impl Readiness {
             Self::CuesByLines { .. } => "cues_by_lines",
             Self::CuesBySection => "cues_by_section",
             Self::CuesNoted { notes, .. } if notes.repaired => "cues_repaired",
-            Self::CuesNoted { .. } => "cues_skipping",
+            Self::CuesNoted { .. } | Self::SlidesGone { .. } => "cues_skipping",
             Self::CuesUnavailable { problem, .. } => match problem {
                 CueProblem::NoCues => "no_cues",
                 CueProblem::TooFew { .. } => "too_few_cues",
@@ -338,17 +357,40 @@ pub struct NotAvailableSong {
 
 /// Judge exactly the same arrangement and cue data, whether preparing the live schedule or previewing an import.
 pub(crate) fn assess(map: &SongMap, song: &SongInput) -> (Readiness, Option<Schedule>) {
-    let schedule = match build_schedule_in(map, &song.sections, &song.original, &song.cues) {
+    let schedule = build_schedule_in(map, &song.sections, &song.original, &song.cues);
+    verdict_of(schedule, map.lines_per_slide(), song)
+}
+
+/// [`assess`] for a file someone may have changed: the song is judged on its own slides, then pointed at where they are now.
+fn assess_own(own: &Own, song: &SongInput) -> (Readiness, Option<Schedule>) {
+    let mut gone = 0;
+    let schedule = build_schedule_in(&own.map, &song.sections, &song.original, &song.cues)
+        .and_then(|schedule| {
+            let (schedule, missing) = own.translate(schedule).map_err(Unfollowable::Cues)?;
+            gone = missing;
+            Ok(schedule)
+        });
+    let (readiness, schedule) = verdict_of(schedule, own.map.lines_per_slide(), song);
+    if gone == 0 {
+        return (readiness, schedule);
+    }
+    let base = Box::new(readiness);
+    (Readiness::SlidesGone { base, gone }, schedule)
+}
+
+fn verdict_of(
+    schedule: Result<Schedule, Unfollowable>,
+    lines: Option<usize>,
+    song: &SongInput,
+) -> (Readiness, Option<Schedule>) {
+    let schedule = match schedule {
         Ok(schedule) => schedule,
         Err(error) => {
             let readiness = match error {
                 Unfollowable::NoSections => Readiness::NoSections,
                 Unfollowable::ArrangementDiffers { .. } => Readiness::SectionsChanged,
                 Unfollowable::File(_) => Readiness::ArrangementChanged,
-                Unfollowable::Cues(problem) => Readiness::CuesUnavailable {
-                    problem,
-                    lines: map.lines_per_slide(),
-                },
+                Unfollowable::Cues(problem) => Readiness::CuesUnavailable { problem, lines },
             };
             return (readiness, None);
         }
@@ -443,12 +485,6 @@ impl SongStatus {
 pub struct Preparer {
     store: Arc<dyn BindingStore>,
     cache: tokio::sync::Mutex<FileCache>,
-    /// What ProPresenter answered about each presentation's authorisation, and when.
-    authorised: std::sync::Mutex<HashMap<String, (std::time::Instant, bool)>>,
-}
-
-fn lock_map<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 /// What one pass has already read, so each playlist is read once however many songs ask.
@@ -474,7 +510,6 @@ impl Preparer {
         Self {
             store,
             cache: tokio::sync::Mutex::new(FileCache::default()),
-            authorised: std::sync::Mutex::new(HashMap::new()),
         }
     }
 
@@ -503,7 +538,9 @@ impl Preparer {
         )
         .await?;
         let mut kept = 0;
+        let stored = self.store.all();
         for binding in found {
+            let binding = knowing(host, &mut cache, binding, &stored).await;
             if self.store.remember(binding).is_ok() {
                 kept += 1;
             }
@@ -593,10 +630,8 @@ impl Preparer {
                     continue;
                 }
             };
-            let uuid = binding.presentation_uuid.clone();
-            match self.judge(host, song, binding, &mut cache).await {
-                Ok((readiness, prepared)) => {
-                    let not_authorised = self.not_authorised(api, &uuid).await;
+            match self.judge(host, api, song, binding, &mut cache).await {
+                Ok((readiness, prepared, not_authorised)) => {
                     out.push(SongStatus {
                         key: song.key.clone(),
                         title: song.title.clone(),
@@ -610,30 +645,6 @@ impl Preparer {
             }
         }
         out
-    }
-
-    /// Whether ProPresenter answers 403 for this presentation (MultiTracks has not authorised the file). Asked at most once in five
-    /// minutes for one presentation: the answer is a big one and does not change by itself. An answer that is not a clear 403 says no.
-    async fn not_authorised(&self, api: &dyn ProPresenterApi, uuid: &str) -> bool {
-        const KEEP: std::time::Duration = std::time::Duration::from_secs(300);
-        // A 403 may be the one MultiTracks answers before it authorises the song: it is looked at again soon.
-        if let Some((at, said)) = lock_map(&self.authorised).get(uuid) {
-            if at.elapsed()
-                < if *said {
-                    std::time::Duration::from_secs(20)
-                } else {
-                    KEEP
-                }
-            {
-                return *said;
-            }
-        }
-        let said = matches!(
-            api.presentation_opened(uuid).await,
-            Err(ApiError::Status(403))
-        );
-        lock_map(&self.authorised).insert(uuid.to_string(), (std::time::Instant::now(), said));
-        said
     }
 
     /// The song's binding: the remembered one while its item is still in its playlist, else the one found in the active playlist
@@ -689,8 +700,10 @@ impl Preparer {
         match looked.active.as_ref() {
             Some(Ok(list)) => match list.iter().find(|b| b.content_id == content_id) {
                 Some(found) => {
+                    let known = remembered.map(|b| (b.content_id, b.clone())).into_iter();
+                    let found = knowing(host, cache, found.clone(), &known.collect()).await;
                     let _ = self.store.remember(found.clone());
-                    Lookup::Found(found.clone())
+                    Lookup::Found(found)
                 }
                 None if looked.no_active_playlist => Lookup::NoActivePlaylist,
                 None => Lookup::Missing,
@@ -700,14 +713,16 @@ impl Preparer {
         }
     }
 
-    /// Reads the song's file and builds its schedule; the file must be the arrangement the binding remembers.
+    /// Reads the song's file and builds its schedule; the file must play the arrangement the binding remembers. The last value says
+    /// that ProPresenter answers 403 for the song (MultiTracks has not authorised it).
     async fn judge(
         &self,
         host: &dyn ProPresenterHost,
+        api: &dyn ProPresenterApi,
         song: &SongInput,
         binding: Binding,
         cache: &mut FileCache,
-    ) -> Result<(Readiness, Option<Prepared>), Readiness> {
+    ) -> Result<(Readiness, Option<Prepared>, bool), Readiness> {
         let parsed = match cache.parsed(host, &binding.file).await {
             Ok(Some(parsed)) => parsed,
             // The copy is gone or is not a song any more.
@@ -721,17 +736,40 @@ impl Preparer {
             return Err(Readiness::ArrangementChanged);
         }
         let mut binding = binding;
-        if binding.hash_version < HASH_VERSION {
-            // Saved when the fingerprint still counted every group's slides: slides added since are no reason to stop. It is
-            // rebuilt from the file as it is now, and remembered.
-            binding.arrangement_hash = map.arrangement_hash();
-            binding.hash_version = HASH_VERSION;
-            binding.group_cues = map.groups().iter().map(|g| g.cues).collect();
+        if binding.bring_up_to_date(map, &parsed.slides) {
             let _ = self.store.remember(binding.clone());
-        } else if map.arrangement_hash() != binding.arrangement_hash {
-            return Err(Readiness::ArrangementChanged);
         }
-        let (readiness, schedule) = assess(map, song);
+        // What ProPresenter has open may be newer than the file (a change that is not saved yet), and it numbers the slides by that.
+        // When it does not say, the file stands.
+        let open = api.presentation_groups(&binding.presentation_uuid).await;
+        let not_authorised = matches!(open, Err(ApiError::Status(403)));
+        let cannot = |problem| {
+            let lines = map.lines_per_slide();
+            Ok((
+                Readiness::CuesUnavailable { problem, lines },
+                None,
+                not_authorised,
+            ))
+        };
+        let live = match open {
+            Ok(Some(open)) => merge_live(map, &parsed.slides, &open),
+            _ => Live::Same,
+        };
+        let own = match &live {
+            Live::Same => binding.own(map, &parsed.slides),
+            Live::Newer(map, slides) => binding.own(map, slides).map(|mut own| {
+                own.check = true;
+                own
+            }),
+            Live::Unknown if song.cues.is_empty() => binding.own(map, &parsed.slides),
+            Live::Unknown => return cannot(CueProblem::NotSaved),
+        };
+        let own = match own {
+            Ok(own) => own,
+            Err(Unsure::Arrangement) => return Err(Readiness::ArrangementChanged),
+            Err(Unsure::Slides) => return cannot(CueProblem::AddedText),
+        };
+        let (readiness, schedule) = assess_own(&own, song);
         let prepared = schedule.map(|schedule| Prepared {
             key: song.key.clone(),
             title: song.title.clone(),
@@ -741,7 +779,26 @@ impl Preparer {
             section_names: song.sections.iter().map(|s| s.name.clone()).collect(),
             lines_per_slide: map.lines_per_slide(),
         });
-        Ok((readiness, prepared))
+        Ok((readiness, prepared, not_authorised))
+    }
+}
+
+/// A binding just made from the file, with what the remembered one knows of the song's own slides.
+async fn knowing(
+    host: &dyn ProPresenterHost,
+    cache: &mut FileCache,
+    binding: Binding,
+    stored: &std::collections::BTreeMap<u64, Binding>,
+) -> Binding {
+    match cache.parsed(host, &binding.file).await {
+        Ok(Some(parsed)) => match parsed.map.as_ref() {
+            Ok(map) => {
+                let old = stored.get(&binding.content_id);
+                binding.knowing(old, map, &parsed.slides)
+            }
+            Err(_) => binding,
+        },
+        _ => binding,
     }
 }
 

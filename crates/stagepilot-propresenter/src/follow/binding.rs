@@ -9,7 +9,8 @@
 //!
 //! The arrangement hash is part of the binding: a file whose arrangement is not the one that was remembered is not followed.
 
-use super::{MapError, SongMap, HASH_VERSION};
+use super::slides::{bound_groups, file_slides, BoundGroup, Own, Slide, Unsure};
+use super::{arrangement_hash_of, MapError, SongMap, HASH_VERSION};
 use crate::link::api::{ApiError, ProPresenterApi};
 use crate::link::{LibraryFile, LinkError, ProPresenterHost, PLAYBACK_LIBRARY};
 use crate::pro_file::Song;
@@ -38,9 +39,88 @@ pub struct Binding {
     /// (0): they are rebuilt from the file as it is, silently, the first time the song is judged.
     #[serde(default)]
     pub hash_version: u8,
-    /// The cue count of each group of the file, in file order, when the song was bound (for information only).
+    /// The cue count of each group of the file, in file order, when the song was bound. All a binding from before `slides` knows of
+    /// them.
     #[serde(default)]
     pub group_cues: Vec<usize>,
+    /// Every slide of every group when the song was bound: what tells the song's own slides from added ones ([`super::slides`]).
+    /// Empty in a binding saved by an older StagePilot, until the file is seen to be as it was then.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub slides: Vec<BoundGroup>,
+}
+
+impl Binding {
+    /// The song's own slides in its file as it is now.
+    pub fn own(&self, map: &SongMap, slides: &[Vec<Slide>]) -> Result<Own, Unsure> {
+        let known = self.hash_version >= HASH_VERSION;
+        if known && !self.slides.is_empty() {
+            Own::from_bound(&self.slides, &self.arrangement_hash, map, slides)
+        } else {
+            let hash = known.then_some(self.arrangement_hash.as_str());
+            Own::from_counts(&self.group_cues, hash, map)
+        }
+    }
+
+    /// Brings a binding saved by an older StagePilot up to date, as far as the file still says what it was: the fingerprint of the
+    /// arrangement, and the slides only when no group has another number of them than it had. A file that was changed since is
+    /// never taken for the original. Says whether anything changed.
+    pub(super) fn bring_up_to_date(&mut self, map: &SongMap, slides: &[Vec<Slide>]) -> bool {
+        if self.hash_version >= HASH_VERSION && !self.slides.is_empty() {
+            return false;
+        }
+        let Ok(own) = self.own(map, slides) else {
+            return false;
+        };
+        let before = (self.hash_version, self.slides.len());
+        if self.hash_version < HASH_VERSION {
+            self.arrangement_hash = own.map.arrangement_hash();
+            self.hash_version = HASH_VERSION;
+        }
+        if own.is_unchanged() && !self.group_cues.is_empty() {
+            self.slides = bound_groups(map, slides);
+        }
+        before != (self.hash_version, self.slides.len())
+    }
+
+    /// This binding, just made from the file as it is now, with what `old` knows of the same presentation: slides added since then
+    /// stay added ones when the song is found again or added again. The arrangement is the one the file has now.
+    pub(super) fn knowing(
+        mut self,
+        old: Option<&Binding>,
+        map: &SongMap,
+        slides: &[Vec<Slide>],
+    ) -> Self {
+        let Some(old) =
+            old.filter(|o| o.file == self.file && o.presentation_uuid == self.presentation_uuid)
+        else {
+            return self;
+        };
+        if old.slides.is_empty() || old.hash_version < HASH_VERSION {
+            let changed = match old.own(map, slides) {
+                Ok(own) => !own.is_unchanged(),
+                Err(unsure) => unsure == Unsure::Slides,
+            };
+            if changed {
+                self.arrangement_hash.clone_from(&old.arrangement_hash);
+                self.hash_version = old.hash_version;
+                self.group_cues.clone_from(&old.group_cues);
+                self.slides = Vec::new();
+            }
+            return self;
+        }
+        let known: Vec<&str> = map
+            .arrangement()
+            .iter()
+            .map(|g| map.groups()[*g].uuid.as_str())
+            .filter(|uuid| old.slides.iter().any(|b| b.uuid.eq_ignore_ascii_case(uuid)))
+            .collect();
+        if !known.is_empty() {
+            self.arrangement_hash = arrangement_hash_of(known.into_iter());
+            self.group_cues.clone_from(&old.group_cues);
+            self.slides.clone_from(&old.slides);
+        }
+        self
+    }
 }
 
 /// What is remembered between runs.
@@ -188,6 +268,8 @@ impl From<LinkError> for LookError {
 pub struct ParsedFile {
     pub multitracks_id: Option<u64>,
     pub map: Result<SongMap, MapError>,
+    /// Every slide of every group, in file order.
+    pub slides: Vec<Vec<Slide>>,
 }
 
 /// The song files already read, by name, valid while the file's size and time stay the same. One cache serves every look.
@@ -233,6 +315,7 @@ impl FileCache {
         let parsed = Arc::new(ParsedFile {
             multitracks_id: song.multitracks_id,
             map: SongMap::from_song(&song),
+            slides: file_slides(&song),
         });
         self.parsed
             .insert(file.to_string(), (size, mtime, parsed.clone()));
@@ -335,6 +418,7 @@ pub async fn bindings_of_items(
             arrangement_hash: map.arrangement_hash(),
             hash_version: HASH_VERSION,
             group_cues: map.groups().iter().map(|g| g.cues).collect(),
+            slides: bound_groups(map, &parsed.slides),
         });
     }
     Ok(out)
@@ -369,6 +453,7 @@ mod tests {
             arrangement_hash: "abc".into(),
             hash_version: HASH_VERSION,
             group_cues: vec![1, 4],
+            slides: Vec::new(),
         }
     }
 

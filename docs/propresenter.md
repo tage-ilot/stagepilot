@@ -770,23 +770,41 @@ wrong section as well (a reading is refused when it has at least 3 of them and t
 
 ### Extra slides in the song file
 
-Playback numbers the slides of the song as it was when the Presenter Link wrote it. Someone may add blank or background slides in
-ProPresenter afterwards: 1 or 2 at the start of the presentation, inside a group, between groups or at the end. The Auto-Presenter still
-shows the right lyric slide.
+Playback numbers the slides of the song as it was when the Presenter Link wrote it. You may add slides in ProPresenter afterwards:
+backgrounds, macro slides, a welcome text, before the song, inside it or in a group of their own. The Auto-Presenter still shows the right
+lyric slide, and Play still shows slide #1, whatever it is now; after that nothing changes until the first lyric.
 
-- **Nothing added** (the highest slide number plus one is the file's slide count): the slide number is the file's slide index, exactly as
-  before.
-- **Up to 8 more slides in the file than Playback numbers** (also the slides Playback's template never cues, like the last chorus
-  lines of a long song): the numbers are matched to the file. Each slide number may sit up to that many slides further on in the file,
-  never earlier than the slide before it; the way that puts the most slides on slides with text wins, then the smallest shifts. Within a
-  group, the slides Playback counts are taken to be the slides that have text: a blank slide is the likely extra one. The slide shown
-  is therefore the lyric slide Playback meant, whatever slides were added around it.
-- **Check.** Such a song is still followed by cues but says `Following by Playback cues, aligned with extra slides (check the first slide of
-  <section>)`. Look at that section's first slide the first time: the section named is where a slide inside a group had to be guessed, else
-  the first section that has a cue.
-- **More than 8 more slides, or numbers no way of adding slides explains** (a slide group longer than its file group, the same slide
-  in two groups) say `Not available: the cues do not match the file (cues go to slide N, file has M cues)`, name the Playback template that fits the file,
-  and the song is not followed. A 2 or 4 Line template against a 1 Line file is no longer one of these: see the next part.
+- **StagePilot remembers the song's own slides** when it adds the song: the id of every slide, its number of lines and a fingerprint of its
+  words (never the words). Every other slide is an added one, wherever it is, whatever is on it and however many there are. The cues are
+  numbered on the song's own slides only and then pointed at where those are in the file now.
+- **A new group** may also be put into the arrangement, for example in front of the song, as long as the song's own groups play as before.
+- **When ProPresenter gives slides new ids**, they are known by their words. A slide with a new id and corrected words is known by its place,
+  unless an added slide with text in the same group leaves two readings.
+- **A lyric slide you take out** is left out: the slide before it stays up, and the song says
+  `(1 lyric slide is no longer in the song: the slide before stays up)`. When more than half are gone the song is not followed.
+- **A lyric slide you double** is not shown twice: the one that was there first is the lyric. **A lyric slide you move** is shown when its words are sung, wherever it is
+  now, also in another group the arrangement plays. **A slide you split in two** (or a group you reflow) is followed by its lines, see the next
+  part.
+- **A song added by an older StagePilot** has only the number of slides per group. Its slides are remembered the first time it is read with
+  no group longer or shorter than it was. When it was changed before that, blank slides, anything in the blank first group and new groups
+  are still told apart; a slide with text added among the lyrics, or a lyric slide taken out, is not. Then the song is not followed and says
+  `Not available: the cues cannot be placed (slides were changed in ProPresenter and StagePilot cannot tell which are the lyrics)`. Move the
+  added slides into the song's first group (the blank one before the lyrics) or delete them.
+- **A song StagePilot finds in the playlist and never saw before** is read as it is. Up to 8 more slides than Playback numbers are matched to
+  the file (also slides Playback's template never cues, like the last chorus lines of a long song): each number may sit up to that many
+  slides further on, never earlier than the slide before it; the way that puts the most slides on slides with text wins, then the smallest
+  shifts. When Playback's sections clearly say otherwise (an added slide with text makes the first cue of nearly every section land in the
+  group before) they decide, and when they leave more than one way the song is refused with the words above.
+- **Changes that are not saved.** Before a song is followed, the file is compared with what ProPresenter has open
+  (`GET /v1/presentation/{uuid}`: every group once, in the file's order, with the text of each slide; no ids and no arrangement). Added, moved
+  or deleted slides are followed as ProPresenter has them. A new group cannot be: ProPresenter does not say whether the arrangement plays it.
+  The song then says `(the song was changed in ProPresenter and is not saved yet)`; save it. When ProPresenter does not answer this, the file
+  counts.
+- **Check.** A song with added or moved slides says `Following by Playback cues, aligned with extra slides (check the first slide of
+  <section>)`. Look at that section's first slide the first time.
+- **Numbers no way of adding slides explains** say `Not available: the cues do not match the file (cues go to slide N, file has M cues)`, name
+  the Playback template that fits the file, and the song is not followed. A 2 or 4 Line template against a 1 Line file is not one of these:
+  see the next part.
 
 The usual lines of text per slide that has text (the commonest count of line breaks plus one; 1, 2 or 4 are Playback's templates) is read
 from the file. It is what the advice names: `In Playback open the song, Lyrics Bus, and choose the ProPresenter 2 Line Template`, and the same
@@ -853,7 +871,9 @@ say), in the status below.
   slide about four times a second (`GET /v1/presentation/slide_index`), and once more right before it changes a slide. When it is another
   slide or another presentation more than 0.6 seconds after ProPresenter answered StagePilot's own trigger, a person clicked: the status says "Paused: someone changed the slide in ProPresenter" and nothing
   more is triggered for that song until its schedule moves into another section (a seek or loop that stays in the same section does not end
-  it), when the song's slide for that moment is shown again. A new song, or turning the switch off and on, also ends it.
+  it), when the song's slide for that moment is shown again. A new song, or turning the switch off and on, also ends it. Before the song's
+  first lyric cue a changed slide holds only until that cue: a macro slide or a timed background in front of the lyrics changes the slide
+  by itself, and StagePilot cannot tell that from a click.
 - **Failures.** A trigger that fails is tried again no sooner than a second later. The first failure and then one a minute are written to the
   log. After five failed triggers in a row following is paused ("Paused: ProPresenter did not take 5 slide changes in a row ...") until the
   next song, a new start of the same song or the **Try again** button (`POST /api/v1/propresenter-follow/try-again`). It never retries
@@ -891,25 +911,28 @@ defaults, so an older StagePilot never meets it):
 
 It is saved with the other settings (`PUT /api/v1/settings`), behind the same PIN and origin rules as every other write route, so a remote
 viewer cannot change it. A save that leaves the key out keeps what was set. The binding of each song (below) is saved beside the settings
-file as `presenter-follow-bindings.json` (ids, file names and slide counts; nothing secret, no words of a song).
+file as `presenter-follow-bindings.json` (ids, file names, group names, line counts and fingerprints of slides; nothing secret, no words of
+a song).
 
 ### Where a song lives in ProPresenter (the binding)
 
 A plan song is tied, by its MultiTracks number, to a playlist, the item in it, its presentation, the song file in the `Playback` library and a
 fingerprint of its arrangement: the ordered ids of the groups the `Playback` arrangement plays (and `Playback` being the selected
-arrangement). Slides added to or taken out of a group, or a group the arrangement does not play, do not change it, and the slide map is
-read from the file as it is now every time. A binding saved by an older StagePilot (whose fingerprint counted every group's slides) is
-rebuilt from the file the first time the song is read, without a word on screen.
+arrangement). Slides added to or taken out of a group, or a group that was added, do not change it, and the slide map is read from the file
+as it is now every time. The binding also holds the song's own slides (see "Extra slides in the song file"). They are kept when the same
+song is found or added again; a file that was changed is never taken for the original.
 
 1. **Remembered** when the Presenter Link adds the song to a playlist (or finds it there already).
 2. **Found on demand** in ProPresenter's ACTIVE playlist (the one last triggered): the item whose file in the `Playback` library carries that
    MultiTracks number and has the `Playback` arrangement selected. The files are read through the Presenter Link's host, directly or through
    the helper.
 
-The fingerprint must equal what the file holds now. Otherwise (another order, another length, another group in the arrangement) the song
+The fingerprint must equal what the file holds now, added groups left out. Otherwise (another order, another length) the song
 is "Arrangement was changed in ProPresenter" and is not followed.
 The songs are worked out again when the plan, the ProPresenter settings or a binding change, when the switch is turned on, and every 15
-seconds while no song plays (never while one plays).
+seconds while no song plays (never while one plays). One song at a time is looked at more often, its file and what ProPresenter has open
+of it: the song that comes next every 5 seconds (the loaded one while nothing plays, the one after it while a song plays), and any song
+once more within half a second of its start. That is done beside the following, so the first slide never waits for it.
 
 ### The status
 
@@ -1002,6 +1025,11 @@ song). Still to measure with a real ProPresenter and Playback: how far Playback'
 repaired clock of a song that was not loaded when its template was chosen, ProPresenter's own answers to `/v1/presentation/active` and `/v1/presentation/slide_index`
 while a song is shown, how long a trigger takes, that `/trigger` really follows the selected arrangement for a repeated group in a Presenter
 Link copy, how it behaves with a real operator clicking, and that the real screen stays unchanged when a song without usable cues starts.
+
+Slides added to a song: that ProPresenter keeps the id of every slide when a song is edited and saved there (a save it made by itself kept
+them, only in capitals; when it does not, the words are used), how soon it writes an edit to the file, and that its API shows an edit
+that is not saved. The API's groups, slide counts and texts were compared with the song files for five saved answers of ProPresenter
+19.0.1 (306 slides) and were all the same, for slides with one text box.
 
 ## VerseVision
 
