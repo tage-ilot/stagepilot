@@ -76,7 +76,7 @@ export function LyricLinesChoice({ follow, busy }: { follow: PresenterFollowCont
       <ActionRow align="center">
         <ActionButton busy={running} busyLabel="Checking…" label="Check now" reason={reason} onClick={follow.checkLyrics} tone="presentation" />
       </ActionRow>
-      <SectionNotice variant="line" tone="info" size="xs">Playback must be stopped for 30 seconds and nobody at its computer for a minute. Check now can run during a service window; use it only when it’s safe.</SectionNotice>
+      <SectionNotice variant="line" tone="info" size="xs">Automatic checks wait until Playback has been stopped for 10 minutes; Check now needs 30 seconds. Nobody may be at its computer for a minute. Check now can run during a service window; use it only when it’s safe.</SectionNotice>
       <LyricLineApproval />
       {follow.lyricError && <SectionNotice variant="line" tone="danger" role="alert">{follow.lyricError}</SectionNotice>}
       {check?.lines === follow.lyricLines && check.lines !== 0 && (

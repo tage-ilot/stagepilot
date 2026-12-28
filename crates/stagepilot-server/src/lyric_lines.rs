@@ -131,15 +131,19 @@ impl LyricLines {
     pub(crate) fn status(&self, rt: &Runtime) -> Status {
         let saved = choice(rt);
         let lines = saved.lyric_lines().unwrap_or(0);
+        // The settings are read before this lock is taken: nothing waits for another lock while it holds this one.
+        let address = base_url(&effective_settings(rt).address);
+        let running = self.flight.try_lock().is_err();
         let inner = self.inner();
         let visible = lines != 0
-            && inner.scope.as_ref().is_some_and(|(base, _, n)| {
-                lines == *n && base_url(&effective_settings(rt).address).as_ref() == Some(base)
-            });
+            && inner
+                .scope
+                .as_ref()
+                .is_some_and(|(base, _, n)| lines == *n && address.as_ref() == Some(base));
         Status {
             lines,
             legacy_import_only: saved.legacy_template_change(),
-            running: self.flight.try_lock().is_err(),
+            running,
             message: if lines == 0 {
                 ""
             } else if visible || inner.scope.is_none() {
@@ -260,7 +264,9 @@ impl LyricLines {
             None
         };
         if waiting.is_none() && failed.is_none() {
-            waiting = crate::propresenter_template::quiet(rt).await.err();
+            waiting = crate::propresenter_template::quiet_for(rt, mode)
+                .await
+                .err();
         }
         for song in &songs {
             let state = match song.lyric_cue_type_id {

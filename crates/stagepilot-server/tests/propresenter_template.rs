@@ -273,7 +273,7 @@ impl Setup {
             allowed: true,
             cue_type: Some(-1),
             kind: Some(26),
-            stopped_for: Some(Some(Duration::from_secs(45))),
+            stopped_for: Some(Some(Duration::from_secs(660))),
         }
     }
 }
@@ -888,6 +888,32 @@ async fn check_now(w: &World) -> Value {
     })
     .await
     .unwrap()
+}
+
+/// A rehearsal is in no plan: a short pause is enough for a person's Check now, never for a check that starts by itself.
+#[tokio::test]
+async fn a_pause_in_a_rehearsal_is_not_enough_for_an_automatic_check_but_is_for_check_now() {
+    let w = world(Setup::standard()).await;
+    w.helper.set(|b| b.open = Some(setlist(314, &[(11, -1)])));
+    preference(&w, 1);
+    service(&w, 121);
+    let stopped = |s: u64| {
+        w.rt.propresenter_add_songs
+            .set_stopped_for_for_test(Some(Some(Duration::from_secs(s))));
+    };
+    for seconds in [45, 599] {
+        stopped(seconds);
+        let report = automatic(&w).await;
+        assert_eq!(report["songs"][0]["state"], "waiting", "{report}");
+        assert!(report["songs"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("10 minutes"));
+    }
+    assert!(w.helper.posts().is_empty());
+    stopped(45);
+    check_now(&w).await;
+    assert_eq!(w.helper.posts().len(), 1);
 }
 
 #[tokio::test]

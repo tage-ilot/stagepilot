@@ -16,6 +16,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub const STOPPED_FOR_S: f64 = 30.0;
+/// Before a change nobody asked for. A rehearsal has no planned time StagePilot knows, and its pauses are longer than 30 seconds.
+pub const AUTOMATIC_STOPPED_FOR_S: f64 = 600.0;
 
 pub(crate) enum Change {
     Set(Vec<LyricCue>),
@@ -61,6 +63,15 @@ pub(crate) async fn quiet(rt: &Runtime) -> Result<f64, &'static str> {
     })
 }
 
+/// [`quiet`], and for a check that starts by itself also the longer time Playback must have been stopped.
+pub(crate) async fn quiet_for(rt: &Runtime, mode: Mode) -> Result<f64, &'static str> {
+    let stopped = quiet(rt).await?;
+    if mode == Mode::Automatic && stopped < AUTOMATIC_STOPPED_FOR_S {
+        return Err("Waiting until Playback has been stopped for 10 minutes, in case someone is rehearsing.");
+    }
+    Ok(stopped)
+}
+
 /// Caller holds the shared pass lock. No awaits between the final guards and starting the helper request.
 pub(crate) async fn change(
     rt: &Runtime,
@@ -75,7 +86,7 @@ pub(crate) async fn change(
     let legacy = mode == Mode::LegacyImport;
     let mut replace = false;
     if !legacy {
-        if let Err(why) = quiet(rt).await {
+        if let Err(why) = quiet_for(rt, mode).await {
             return Change::Stop(RowState::Waiting(why));
         }
         let settings = effective_settings(rt);
@@ -106,7 +117,7 @@ pub(crate) async fn change(
             _ => return Change::Skip(RowState::UnknownChoice),
         }
     }
-    let stopped = match quiet(rt).await {
+    let stopped = match quiet_for(rt, mode).await {
         Ok(seconds) => seconds,
         Err(why) => return Change::Stop(RowState::Waiting(why)),
     };
