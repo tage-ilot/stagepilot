@@ -798,13 +798,12 @@ impl PlaybackPlugin {
         s.tracker.moment(Instant::now())
     }
 
-    /// How long Playback's heartbeats have said it is not playing, for the one change StagePilot makes on Playback's screen (the
-    /// Lyrics Bus template at import): it waits until Playback has been quiet. `None` when there is no fresh heartbeat (StagePilot is not
-    /// connected to Playback, so it cannot tell) or Playback is playing.
+    /// How long Playback's heartbeats have continuously said it is not playing, for Lyrics Bus changes.
+    /// A dropped connection or loading setlist breaks the observation; time spent disconnected does not count as quiet.
     pub fn stopped_for(&self) -> Option<Duration> {
         let s = lock(&self.inner.shared);
         let heartbeat = s.heartbeat?;
-        if heartbeat.playing {
+        if heartbeat.playing || !s.active || !s.connection || s.loading_setlist {
             return None;
         }
         s.not_playing_since
@@ -1875,6 +1874,9 @@ impl Inner {
             }
             if let Some(stop) = self.not_playing_stop(&mut s, hb, !events.is_empty(), &snapshot) {
                 observations.push(stop);
+            }
+            if s.heartbeat.is_none() {
+                s.not_playing_since = None;
             }
             if s.mapper.stale
                 && s.discovery != DiscoveryState::Running

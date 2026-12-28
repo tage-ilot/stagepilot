@@ -25,14 +25,14 @@ vi.mock("../api", async (original) => ({
 const NOW = Date.parse("2026-11-19T08:00:00Z");
 const NO_CUES = { works: false, code: "no_cues", text: "Not available: Playback has no lyric cues for this song", advice: "In Playback open the song, Lyrics Bus, and choose a ProPresenter 1 Line Template." } as const;
 const WILL = "StagePilot will set the Lyrics Bus in Playback to ProPresenter 1 Line Template for this song (Playback must be idle).";
-const COULD = "StagePilot could set the Lyrics Bus in Playback to ProPresenter 1 Line Template for this song during the import. Switch on \"Let StagePilot set the Lyrics Bus template in Playback during the import\", or do it by hand in Playback (the song, Lyrics Bus, ProPresenter 1 Line Template); Playback must be idle.";
+const COULD = "StagePilot could set the Lyrics Bus in Playback to ProPresenter 1 Line Template for this song during the import. Choose the number under Lyric lines per slide, or do it by hand in Playback (the song, Lyrics Bus, ProPresenter 1 Line Template); Playback must be idle.";
 const fixable = (fix_words: string) => ({ ...NO_CUES, fix: "set_template", template: "ProPresenter 1 Line Template", fix_words });
 
 const songs = () => libraryPlan([
   librarySongOf("Holy Forever", 1, { library: librarySong({ title: "Holy Forever", position: 1, setlist_song_id: 30389715, content_id: 43302, key: "G" }) }),
   librarySongOf("Battle Belongs", 2, { library: librarySong({ title: "Battle Belongs", position: 2, setlist_song_id: 30389716, content_id: 23126, key: "Ab" }) }),
 ]);
-const draw = (follow = followController({ allowTemplateChange: false })) => render(
+const draw = (follow = followController()) => render(
   <PresenterLinkSection follow={follow} library={libraryController("ready", { plan: songs() })} link={linkController(helperStatus("ready"))} plan={null} />,
 );
 const ready = async () => { await screen.findByRole("option", { name: "Sunday Morning Service" }); return userEvent.setup({ advanceTimers: vi.advanceTimersByTime }); };
@@ -47,28 +47,44 @@ beforeEach(() => {
 });
 afterEach(() => { vi.clearAllMocks(); vi.useRealTimers(); window.localStorage.clear(); });
 
-describe("the switch that lets StagePilot set the Lyrics Bus template", () => {
-  it("is off at first, says what it does and when, and saves when it is pressed", async () => {
-    const follow = followController({ allowTemplateChange: false });
+describe("Lyric lines per slide", () => {
+  it("starts Off and saves a choice of 1, 2 or 4", async () => {
+    const follow = followController();
     draw(follow);
     const user = await ready();
-    const box = screen.getByRole("switch", { name: "Let StagePilot set the Lyrics Bus template in Playback during the import" });
-    expect(box).not.toBeChecked();
-    expect(box).toHaveAccessibleDescription(/stopped for 30 seconds/);
-    await user.click(box);
-    expect(follow.setAllowTemplateChange).toHaveBeenCalledWith(true);
+    const box = screen.getByLabelText("Lyric lines per slide");
+    expect(box).toHaveValue("0");
+    expect(within(box).getAllByRole("option").map((o) => o.textContent)).toEqual(["Off", "1 line", "2 lines", "4 lines"]);
+    expect(screen.getByRole("button", { name: "Check now" })).toBeDisabled();
+    await user.selectOptions(box, "1");
+    expect(follow.setLyricLines).toHaveBeenCalledWith(1);
   });
 
-  it("shows the saved choice", async () => {
-    draw(followController({ allowTemplateChange: true }));
-    await ready();
-    expect(screen.getByRole("switch", { name: /Lyrics Bus template/ })).toBeChecked();
+  it("shows the saved choice and why a song was left alone, and can check now", async () => {
+    const seed = followController({ lyricLines: 1 });
+    const follow = { ...seed, status: { ...seed.status!, lyric_lines: { lines: 1 as const, legacy_import_only: false, running: false, message: "Checked Playback", songs: [{ id: 1, title: "Test Song", state: "own_cues" as const, text: "Has its own User Cues. Left alone." }] } } };
+    draw(follow);
+    const user = await ready();
+    expect(screen.getByLabelText("Lyric lines per slide")).toHaveValue("1");
+    expect(screen.getByTestId("lyric-lines-status")).toHaveTextContent("Test Song: Has its own User Cues. Left alone.");
+    await user.click(screen.getByRole("button", { name: "Check now" }));
+    expect(follow.checkLyrics).toHaveBeenCalledOnce();
+  });
+
+  it("lets a legacy import-only user expressly choose Off", async () => {
+    const follow = followController({ legacyImportOnly: true });
+    draw(follow);
+    const user = await ready();
+    const box = screen.getByLabelText("Lyric lines per slide");
+    expect(box).toHaveValue("legacy");
+    await user.selectOptions(box, "0");
+    expect(follow.setLyricLines).toHaveBeenCalledWith(0);
   });
 
   it("is not drawn when the settings cannot be saved from here", async () => {
     render(<PresenterLinkSection library={libraryController("ready", { plan: songs() })} link={linkController(helperStatus("ready"))} plan={null} />);
     await ready();
-    expect(screen.queryByRole("switch", { name: /Lyrics Bus template/ })).toBeNull();
+    expect(screen.queryByLabelText("Lyric lines per slide")).toBeNull();
   });
 });
 

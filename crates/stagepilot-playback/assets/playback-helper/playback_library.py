@@ -12,7 +12,8 @@ permission that needs, as a real "Allow" window; 0.5.2: without that permission 
 the script into its timeout; 0.5.3: it walks Playback's window through the accessibility API itself (seconds, not minutes) and reads
 the permission afresh every time, so a grant shows without restarting it; see docs/api.md. 0.6.0: POST /lyrics-bus sets one song's Lyrics Bus
 template (Edit, the song's card, MIDI Out, Lyrics Bus, the template, Update) through Playback's own screen, only while the Mac is idle and
-Playback is stopped, and reads the cue events back from the database; it never writes Playback's data; see docs/playback-api.md. 0.6.1: a connection that sends nothing for 60 s is closed, so a client that went away without closing cannot hold a thread and a file for ever; on the rig 242 such connections had used up the 256 files the helper may open and every request failed with "Too many open files". 0.6.2: it can no longer run out of files: more room at start, a cap on open connections, a watchdog that cleans and, as the last step, restarts it, and a signed POST /restart.)
+Playback is stopped, and reads the cue events back from the database; it never writes Playback's data; see docs/playback-api.md. 0.6.1: a connection that sends nothing for 60 s is closed, so a client that went away without closing cannot hold a thread and a file for ever; on the rig 242 such connections had used up the 256 files the helper may open and every request failed with "Too many open files". 0.6.2: it can no longer run out of files: more room at start, a cap on open connections, a watchdog that cleans and, as the last step, restarts it, and a signed POST /restart. 0.7.0: POST /lyrics-bus can also change a song from one ProPresenter template to another
+(`replace_template`), and never touches User Cues that hold a person's own cues.)
 
 With a key in config.json (0.3.0), every request except the bare /health must be signed with it (docs/api.md, "Key"); any network
 path then works. Without a key it behaves as 0.2.0.
@@ -50,7 +51,7 @@ import urllib.parse
 import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-__version__ = "0.6.2"
+__version__ = "0.7.0"
 
 HOME = os.path.expanduser("~")
 BUNDLE_ID = "com.multitracks.custommixplayer"
@@ -2963,12 +2964,13 @@ REMOTE = RemoteSwitch()
 # Out, the template, Update, Edit off. Everything the accessibility tree names is pressed with AXPress; the one thing it does not name, the
 # card, gets ONE synthesized click at its centre, and only after macOS says that point belongs to Playback. It never presses Play, Stop,
 # Fade, a seek control, "Submit Request", or anything else. Every run ends with the screen put back (Cancel, Edit off).
+# With a setlist longer than the window, the card must be visible and its song name confirmed. Never scroll or guess where to click.
 LB_EDIT, LB_SETLIST, LB_ADD_CELL = "TransportEditButton", "SetlistCollectionView", "SetlistAddSongCell"
 LB_LYRICS_BUTTON, LB_ROW, LB_BACK, LB_DONE = "SongMenuItemLyricCuesPackSelectionTableViewCell", "SongMenuSongDetailsLyricCuesTableViewCell", "BackButton", "SongMenuItemDetailsNavigationItemDone"
 LB_ROLE_POPOVER, LB_ROLE_HEADING, LB_ROLE_GROUP = "AXPopover", "AXHeading", "AXGroup"
 LB_USER_CUES = "User Cues"
 LB_TEMPLATES = {1: "ProPresenter 1 Line Template", 2: "ProPresenter 2 Line Template", 4: "ProPresenter 4 Line Template"}
-LB_TYPE_IDS = {1: 0, 2: 1, 4: 2}                # ZLYRICCUETYPEID per template; only 0 is measured (the others: any id from 0 up counts, and is logged)
+LB_TYPE_IDS = {1: 0, 2: 1, 4: 2}                # ZLYRICCUETYPEID per template; only 0 is measured
 LB_USER_CUES_ID = -1
 LB_MIN_STOPPED_S = 30.0                         # StagePilot says Playback has been stopped at least this long
 LB_PER_SONG_S = 600.0                           # at most one run per song in this time
@@ -2987,17 +2989,20 @@ LB_MESSAGES = {
     "user_busy": "Someone is using this Mac (no keyboard or mouse activity for 60 seconds is needed), so the Library Link does not touch Playback.",
     "song_not_found": "Playback's open setlist does not have this song at that place.",
     "not_user_cues": "This song's Lyrics Bus is not User Cues, or it already has cues: nothing was changed.",
+    "own_cues": "This song is on User Cues and has cues of its own, which a person made: nothing was changed.",
+    "already_set": "This song already has that template in Playback: nothing was changed.",
+    "same_title": "Two songs of this setlist have the same name, and Playback's cards cannot be told apart: choose the template by hand in Playback.",
     "no_window": "Playback has no open window.",
     "not_setlist": "Playback is not showing its setlist window.",
     "popover_open": "A settings window is open in Playback, so the Library Link leaves it alone.",
     "dialog_open": "A window or dialog is open in Playback, so the Library Link leaves it alone.",
     "edit_mode": "Playback is in Edit mode, so the Library Link leaves it alone.",
     "no_edit_button": "The Library Link did not find a usable Edit button in Playback.",
-    "no_card": "The song's card is not on Playback's screen at that place.",
+    "no_card": "This song’s card is not visible in Playback. Choose its template by hand in Playback.",
     "not_frontmost": "Playback could not be brought to the front.",
     "covered": "Something covers the song's card on the screen (a notification?), so it was not clicked.",
     "wrong_song": "The window that opened is not for this song: nothing was changed.",
-    "not_user_cues_on_screen": "Playback shows another Lyrics Bus choice than User Cues for this song: nothing was changed.",
+    "not_user_cues_on_screen": "Playback shows a different Lyrics Bus choice than the Library Link read: nothing was changed.",
     "no_lyrics_bus_row": "The Library Link did not find the Lyrics Bus row in the song's settings.",
     "no_templates_offered": "Playback offers no ProPresenter template for this song (MultiTracks has not made cues for it): nothing was changed.",
     "no_edit_on": "Playback did not go into Edit mode.",
@@ -3013,7 +3018,7 @@ LB_MESSAGES = {
 }
 # What the screen part says when it stopped with nothing changed in Playback, and how that is answered.
 LB_REFUSED = ("no_window", "not_setlist", "popover_open", "dialog_open", "edit_mode", "no_edit_button", "no_card", "not_frontmost", "covered",
-              "wrong_song", "not_user_cues_on_screen", "no_lyrics_bus_row", "no_edit_on", "playback_not_running")
+              "wrong_song", "not_user_cues_on_screen", "no_lyrics_bus_row", "no_edit_on", "playback_not_running", "already_set")
 
 
 class AXLyricsBus:
@@ -3194,14 +3199,14 @@ class AXLyricsBus:
         return button, None
 
     # -- the run
-    def run(self, mode, title="", position=1, lines=1):
+    def run(self, mode, title="", position=1, lines=1, current=LB_USER_CUES):
         outcome = "error"
         try:
             if mode == "restore":
                 outcome = "restore"
                 self.edit_on = self.opened = True                    # after a killed run: the Edit mode and the window that are open are that run's
             else:
-                outcome = self.set_template(title, int(position), int(lines))
+                outcome = self.set_template(title, int(position), int(lines), current)
         except AXOutOfTime as e:
             outcome = "timeout|%s" % e.step
         except AXError as e:
@@ -3218,7 +3223,7 @@ class AXLyricsBus:
         self.end()
         return "%s|%s" % (outcome, screen)
 
-    def set_template(self, title, position, lines):
+    def set_template(self, title, position, lines, expected):
         wanted = LB_TEMPLATES[lines]
         api = self.api
         self.begin("check")
@@ -3247,10 +3252,15 @@ class AXLyricsBus:
             self.changed()
         self.begin("edit_on")
         walk = self.walk()
+        if walk["dialog"] or self.popover(walk) is not None or self.edit_is_on(walk):
+            return "dialog_open" if walk["dialog"] else "popover_open" if self.popover(walk) is not None else "edit_mode"
+        if len(walk["windows"]) != 1 or self.first(walk, ident=LB_SETLIST) is None:
+            return "not_setlist"
         edit = self.edit_button(walk)
-        if edit is None:
+        if edit is None or not api.enabled(self.element(walk, edit)):
             return "no_edit_button"
-        self.press(walk, edit, click_when_refused=False)
+        if not self.press(walk, edit, click_when_refused=False):
+            return "no_edit_on"
         self.edit_on = True                                       # from here the screen is put back
         walk = self.wait(lambda w: w if self.edit_is_on(w) else None, 3.0)
         if walk is None:
@@ -3280,7 +3290,9 @@ class AXLyricsBus:
         button, current = self.lyrics_value(walk, pop)
         if button is None:
             return "no_lyrics_bus_row"
-        if current != LB_USER_CUES:
+        if current == wanted:
+            return "already_set"
+        if current != expected:
             return "not_user_cues_on_screen"
         self.begin("open_picker")
         if not api.press(self.element(walk, button)):
@@ -3299,7 +3311,13 @@ class AXLyricsBus:
         walk = self.walk()
         rows = [at for at in self.find(walk, role=AX_ROLE_TEXT, ident=LB_ROW)]
         if not rows:
-            return "no_templates_offered"                            # only a "Request Production Cues" form: nothing is pressed on it
+            # A half-loaded or different page isn't evidence of no template. Only the request form is.
+            pop = self.popover(walk)
+            request_form = pop is not None and any(
+                "Request Production Cues" in label
+                for at in self.find(walk, under=pop) for label in self.labels(walk, at)
+            )
+            return "no_templates_offered" if request_form else "no_picker"
         named = [at for at in rows if wanted in self.labels(walk, at)]
         if not named:
             return "no_templates_offered" if not any(label.startswith("ProPresenter ") for at in rows for label in self.labels(walk, at)) else "no_template_row"
@@ -3362,9 +3380,8 @@ class AXLyricsBus:
         return "restored"
 
 
-def ax_lyrics_bus(mode, budget, title="", position=1, lines=1):
-    """`playback_library.py ax-lyrics-bus MODE BUDGET TITLE POSITION LINES`: one native run of the screen part, replies on stdout (the last line is
-    the reply). MODE is `set` or `restore` (only puts the screen back)."""
+def ax_lyrics_bus(mode, budget, title="", position=1, lines=1, current=LB_USER_CUES):
+    """One native screen run; the last stdout line is the reply. `current` is the exact Lyrics Bus choice expected on screen."""
     def say(line):
         print(line, flush=True)
     pid = playback_pid()
@@ -3378,7 +3395,7 @@ def ax_lyrics_bus(mode, budget, title="", position=1, lines=1):
         return 0
     try:
         run = AXLyricsBus(api, emit=say, budget=budget)
-        say(run.run(mode, title, position, lines))
+        say(run.run(mode, title, position, lines, current))
     finally:
         api.close()
     return 0
@@ -3393,7 +3410,7 @@ class LyricsBusSwitch:
     def __init__(self, clock=None, sleep=None, runner=None):
         self.clock = clock or time.time
         self.sleep = sleep or time.sleep
-        self.runner = runner or self._spawn          # runner(mode, title, position, lines, timeout) -> (stdout text, returncode, stderr text)
+        self.runner = runner or self._spawn          # runner(mode, title, position, lines, timeout, current) -> (stdout, returncode, stderr)
         self.flight = threading.Lock()               # one run at a time
         self.guard = threading.Lock()                # the fields below
         self.last_by_song = {}                       # setlist song id -> unix seconds of the last run that touched the screen
@@ -3430,9 +3447,23 @@ class LyricsBusSwitch:
                           "from ZSONG s where s.Z_PK = ?", row["z_pk"])
         return (found[0]["t"], found[0]["n"]) if found else (None, 0)
 
-    def _spawn(self, mode, title, position, lines, timeout):
+    def setlist_titles(self):
+        """The names of the open setlist's songs, in order (the same read as `library_song`)."""
+        sheet = LIB.find_setlist("current")
+        return [str(s.get("title") or "") for s in LIB.song_rows("where s.ZSETLIST = ? order by s.ZORDER", sheet["z_pk"])] if sheet else []
+
+    def song_events(self, row):
+        """Count all Lyrics Bus events (even ones that would not be usable as slides) and find the newest slide event."""
+        found = LIB.query("select count(*) as own, max(case when ZNOTE = 19 then Z_PK end) as newest "
+                          "from ZMIDIEVENT where ZSONG = ? and ZBUSID = 1", row["z_pk"])
+        if not found:
+            raise LookupError("no cue reading")
+        return found[0]["own"], found[0]["newest"]
+
+    def _spawn(self, mode, title, position, lines, timeout, current=LB_USER_CUES):
         budget = 5.0 if mode == "restore" else LB_UI_BUDGET_S
-        args = [sys.executable or "/usr/bin/python3", "-u", os.path.abspath(__file__), "ax-lyrics-bus", mode, str(budget), title, str(position), str(lines)]
+        args = [sys.executable or "/usr/bin/python3", "-u", os.path.abspath(__file__), "ax-lyrics-bus", mode,
+                str(budget), title, str(position), str(lines), current]
         done = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
         return done.stdout or "", done.returncode, done.stderr or ""
 
@@ -3458,7 +3489,8 @@ class LyricsBusSwitch:
         with self.guard:
             last = None if self.last_attempt is None else {"state": self.state, "why": self.why, "song": self.last_song, "seconds": self.last_seconds,
                                                            "at_utc": iso_utc(self.last_attempt)}
-        return {"enabled": bool(CFG.get("lyrics_bus", True)), "running": self.flight.locked(), "last": last}
+        # `replace` (0.7.0): this helper takes `replace_template`, a change from one ProPresenter template to another.
+        return {"enabled": bool(CFG.get("lyrics_bus", True)), "running": self.flight.locked(), "last": last, "replace": True}
 
     # -- the request
     @staticmethod
@@ -3471,8 +3503,10 @@ class LyricsBusSwitch:
         if not isinstance(request, dict):
             raise ValueError("the request is not in the expected shape")
         allowed = ("setlist_song_id", "content_id", "title", "position", "template_lines", "playback_stopped_for_s")
-        if set(request) - set(allowed) or any(k not in request for k in allowed):
-            raise ValueError("the request needs exactly: %s" % ", ".join(allowed))
+        if set(request) - set(allowed) - {"replace_template"} or any(k not in request for k in allowed):
+            raise ValueError("the request needs exactly: %s (and may have replace_template)" % ", ".join(allowed))
+        if not isinstance(request.get("replace_template", False), bool):
+            raise ValueError("replace_template must be true or false")
         whole = lambda v: isinstance(v, int) and not isinstance(v, bool)         # noqa: E731
         if not whole(request["setlist_song_id"]) or request["setlist_song_id"] < 1:
             raise ValueError("setlist_song_id must be a whole number")
@@ -3486,7 +3520,7 @@ class LyricsBusSwitch:
         if not isinstance(title, str) or not 1 <= len(title) <= 200 or any(ord(c) < 32 for c in title):
             raise ValueError("title must be plain text of 1 to 200 characters")
         stopped = request["playback_stopped_for_s"]
-        if isinstance(stopped, bool) or not isinstance(stopped, (int, float)) or stopped != stopped or stopped < 0:
+        if isinstance(stopped, bool) or not isinstance(stopped, (int, float)) or not 0 <= stopped < float("inf"):
             raise ValueError("playback_stopped_for_s must be a number of seconds")
         return request
 
@@ -3497,6 +3531,10 @@ class LyricsBusSwitch:
             return 400, {"error": str(e)}
         if not self.flight.acquire(False):
             return 200, self._answer("refused", "busy")
+        # Both controls drive Playback's screen. Hold the Remote Connections flight too, so a GET can't start its AX step mid-run.
+        if not REMOTE.flight.acquire(False):
+            self.flight.release()
+            return 200, self._answer("refused", "busy")
         began = self.clock()
         try:
             return 200, self._note(request, self._attempt(request, began), began)
@@ -3504,6 +3542,7 @@ class LyricsBusSwitch:
             log.exception("lyrics bus")
             return 200, self._note(request, self._answer("failed", "error"), began)
         finally:
+            REMOTE.flight.release()
             self.flight.release()
 
     def _refuse(self, why):
@@ -3527,22 +3566,36 @@ class LyricsBusSwitch:
         if last is not None and 0 <= began - last < LB_PER_SONG_S:
             return self._refuse("recent")
         idle = self.idle_seconds()
-        if idle is None or idle < float(CFG.get("lyrics_bus_idle_s", 60.0)):
+        if idle is None or idle < max(60.0, float(CFG.get("lyrics_bus_idle_s", 60.0))):
             return self._refuse("user_busy")
         try:
             row = self.library_song(sid, request["position"])
             if row is None or (row.get("contentid") is not None and row.get("contentid") != request["content_id"]):
                 return self._refuse("song_not_found")
             type_id, cues = self.song_state(row)
+            own, newest = self.song_events(row)
+            titles = self.setlist_titles()
         except LookupError:
             return self._refuse("song_not_found")
-        if type_id != LB_USER_CUES_ID or cues:
-            return self._refuse("not_user_cues")
+        previous = LB_USER_CUES
+        if type_id == LB_USER_CUES_ID:
+            if own or cues:
+                return self._refuse("own_cues")                   # a person's own work: never overwritten
+        else:
+            previous = next((LB_TEMPLATES[lines] for lines, cue_id in LB_TYPE_IDS.items() if cue_id == type_id), None)
+            if not request.get("replace_template") or previous is None:
+                return self._refuse("not_user_cues")
+            if type_id == LB_TYPE_IDS[request["template_lines"]]:
+                return self._refuse("already_set")
+        if len(titles) < request["position"] or not AXLyricsBus.same_title(titles[request["position"] - 1], request["title"]):
+            return self._refuse("song_not_found")
+        if sum(1 for name in titles if AXLyricsBus.same_title(name, request["title"])) > 1:
+            return self._refuse("same_title")
         with self.guard:
             self.last_by_song[sid] = began                    # from here the screen is used: one run per song per 10 minutes
         lines = request["template_lines"]
         try:
-            out, code, err = self.runner("set", request["title"], request["position"], lines, LB_HARD_S)
+            out, code, err = self.runner("set", request["title"], request["position"], lines, LB_HARD_S, previous)
         except subprocess.TimeoutExpired as stopped:
             steps, running_step = progress_steps(stopped.stdout if stopped.stdout is not None else stopped.output)
             if steps:
@@ -3562,10 +3615,12 @@ class LyricsBusSwitch:
             screen = "unknown"
         if outcome == "ax_unavailable":
             return self._answer("failed", "ax_unavailable", screen=screen)
+        if outcome in ("updated", "no_templates_offered", "no_template_row") and screen != "restored":
+            return self._answer("failed", "error", screen=screen)
         if outcome == "updated":
-            return self._after_update(row, request, screen, began)
-        if outcome == "no_templates_offered":
-            return self._answer("not_offered", "no_templates_offered", screen=screen)
+            return self._after_update(row, request, screen, type_id, newest)
+        if outcome in ("no_templates_offered", "no_template_row"):
+            return self._answer("not_offered", outcome, screen=screen)
         if outcome in LB_REFUSED:
             return self._answer("refused", outcome, screen=screen)
         if outcome == "timeout":
@@ -3586,22 +3641,22 @@ class LyricsBusSwitch:
         word = lines[-1].strip().split("|")[-1] if lines else "unknown"
         return word if word in ("restored", "edit_left_on", "popover_left_open") else "unknown"
 
-    def _after_update(self, row, request, screen, began):
+    def _after_update(self, row, request, screen, old_type, old_newest):
         """Update was pressed. Playback makes the cue events itself, from MultiTracks, in about 12 s: wait for the choice and the events to be
-        in the database copy (a read only)."""
+        in the database copy (a read only). A song that had a template has its old events until then, so the choice must be another one than
+        before and the events must be new ones."""
         wanted = LB_TYPE_IDS[request["template_lines"]]
         until = self.clock() + LB_WAIT_S
         seen = (None, 0)
         while True:
             try:
                 LIB.refresh(force=True)
-                seen = self.song_state(row)
+                seen, newest = self.song_state(row), self.song_events(row)[1]
             except LookupError:
-                pass
+                newest = old_newest
             type_id, cues = seen
-            if cues > 0 and type_id is not None and (type_id == wanted or (request["template_lines"] != 1 and type_id >= 0)):
-                if type_id != wanted:
-                    log.warning("lyrics bus: %d Line Template was saved as id %s (presumed %s)", request["template_lines"], type_id, wanted)
+            fresh = old_type == LB_USER_CUES_ID or (type_id != old_type and newest != old_newest)
+            if fresh and cues > 0 and type_id == wanted:
                 return self._answer("set", cues=cues, type_id=type_id, screen=screen)
             if self.clock() >= until:
                 return self._answer("failed", "cues_not_created", screen=screen)
@@ -3933,7 +3988,7 @@ class Handler(TrackedHandlerMixin, BaseHTTPRequestHandler):
         self._json(answer, code, {"Retry-After": str(answer["retry_after_s"])} if code == 429 else None)
 
     def _lyrics_bus(self):
-        """POST /lyrics-bus {setlist_song_id, content_id, title, position, template_lines, playback_stopped_for_s}: set one song's Lyrics Bus
+        """POST /lyrics-bus {setlist_song_id, content_id, title, position, template_lines, playback_stopped_for_s[, replace_template]}: set one song's Lyrics Bus
         template on Playback's own screen (the class LyricsBusSwitch says when, and how it is checked). Signed like /update (the method, the
         target, the time and the body): a helper with no key, an unsigned request and an address outside the allow-lists are all refused, and
         so is anyone who is not on the local network. The answer comes when the run is over (up to about 90 seconds)."""
@@ -4164,7 +4219,7 @@ def main(argv):
     elif cmd == "ax-switch" and len(argv) > 3:                 # started by the agent itself: one native run of the Remote Connections switch
         return ax_switch(argv[2], float(argv[3]))
     elif cmd == "ax-lyrics-bus" and len(argv) > 6:             # started by the agent itself: one native run of the Lyrics Bus screen part
-        return ax_lyrics_bus(argv[2], float(argv[3]), argv[4], int(argv[5]), int(argv[6]))
+        return ax_lyrics_bus(argv[2], float(argv[3]), argv[4], int(argv[5]), int(argv[6]), argv[7] if len(argv) > 7 else LB_USER_CUES)
     elif cmd in ("-V", "--version", "version"):
         print(__version__)
     else:

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Keep Playback on your preferred lyric lines per slide.** Choose Off, 1, 2 or 4 under Presenter Link. StagePilot keeps the setting for later setlists and fills in the lyric cues when it’s safe, without an import. It leaves your own cues alone, waits around services, and says which songs need a look. **Check now** lets you check the setlist yourself when the Playback computer is quiet.
+
 ### Fixed
 
 - **The header says when StagePilot has stopped answering.** The window kept saying Ready, with every card on Connected, while nothing answered any more. Within about 15 seconds it now says **StagePilot not answering** (**Offline** on a phone), no card says Connected, and Now playing is marked **Last known**. It goes back by itself as soon as StagePilot answers. One slow request, a short restart, or a window that was hidden or asleep does not set it off.

@@ -31,7 +31,7 @@ pub use fallback::{CheckState, Preflight, PreflightCheck};
 pub use plan::{clean_name, copy_file_name, PlanError};
 pub use screen_reason::{LOCKED_WORDS, NO_WINDOW_WORDS};
 pub use template::{
-    could_set_words, will_set_words, TemplateOutcome, TemplateResult, TemplateSetter,
+    could_set_words, template_id, will_set_words, TemplateOutcome, TemplateResult, TemplateSetter,
     TEMPLATE_FAILED, TEMPLATE_NOT_OFFERED, TEMPLATE_REFUSED, TEMPLATE_SET, USER_CUES,
 };
 
@@ -476,6 +476,7 @@ pub struct AddSongs {
     /// Sets a song's Lyrics Bus template in Playback during the apply. `None` (the default): the person has not allowed it, so the plan only
     /// says what could be fixed and nothing is ever asked of Playback.
     pub(crate) templates: Option<Arc<dyn TemplateSetter>>,
+    pub(crate) preferred_template: Option<u8>,
 }
 
 impl AddSongs {
@@ -496,6 +497,7 @@ impl AddSongs {
             now,
             new_uuid,
             templates: None,
+            preferred_template: None,
         }
     }
 
@@ -503,6 +505,13 @@ impl AddSongs {
     #[must_use]
     pub fn with_template_setter(mut self, setter: Arc<dyn TemplateSetter>) -> Self {
         self.templates = Some(setter);
+        self
+    }
+
+    /// The owner's explicit choice takes precedence over the lines in the song file.
+    #[must_use]
+    pub fn with_preferred_template(mut self, lines: u8) -> Self {
+        self.preferred_template = Some(lines);
         self
     }
 

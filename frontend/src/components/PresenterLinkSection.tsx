@@ -8,7 +8,7 @@ import type { ServicePlan } from "../types";
 import { presenterRows } from "./addSongsSongs";
 import { finishedWords } from "./addSongsStatus";
 import { canTryAgain, IMPORT_SONGS, IMPORTING, PLAYING_WORDS, presenterSummary, SKIP_AND_IMPORT, STALE_WORDS, stuckReason } from "./addSongsWording";
-import { PlaylistPicker, PreviewBody, Progress, Reason, Result, TemplateChangeSwitch } from "./AddSongsParts";
+import { LyricLinesChoice, PlaylistPicker, PreviewBody, Progress, Reason, Result } from "./AddSongsParts";
 import { PresenterSongList } from "./PresenterSongList";
 import { PRESENTER_LINK_NAME, PRESENTER_LINK_OPEN_KEY } from "./proPresenterLinkState";
 import { folderNeedsChoice, ProPresenterFolderCard } from "./ProPresenterFolderCard";
@@ -79,9 +79,9 @@ function PresenterLinkBody({ library, link, plan, playing, follow }: { library?:
       <p aria-live="polite" className="sr-only" data-testid="add-songs-live" role="status">{add.announcement}</p>
       <OptionalBand defaultOpen={false} forceOpen={forceOpen} headingId={ids.heading} onOpenChange={(next) => setFoldedAt(next ? null : key)} persistKey={PRESENTER_LINK_OPEN_KEY} summary={summary} summaryTestId="presenter-link-summary" title={PRESENTER_LINK_NAME} tone="presentation">
         <ProPresenterFolderCard link={link} />
+        {follow && <LyricLinesChoice busy={running || working} follow={follow} />}
         <fieldset className={`m-0 min-w-0 space-y-4 border-0 p-0${notReady ? " opacity-60" : ""}`} data-locked={notReady || undefined} disabled={notReady}>
           <PlaylistPicker add={add} />
-          {follow && <TemplateChangeSwitch busy={running || working} follow={follow} />}
           {!add.linkReady && !notReady && <SectionNotice tone="warning"><span data-testid="add-songs-link-gone" title="Nothing was changed.">{`${PRESENTER_LINK_NAME} not ready: nothing changed`}</span></SectionNotice>}
           {/* The one line at the top when a song is playing; once the preview has stopped for it, the same words are the reason above the button. */}
           {playing && !running && !finished && reason !== PLAYING_WORDS && <SectionNotice tone="info"><span data-testid="add-songs-playing">{PLAYING_WORDS}</span></SectionNotice>}

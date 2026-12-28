@@ -463,7 +463,7 @@ async fn put_settings(State(rt): State<Rt>, body: Bytes) -> Json {
         value = now;
     }
     let parsed = Some(value.clone());
-    let requested = match PersistentSettings::from_value(value) {
+    let mut requested = match PersistentSettings::from_value(value) {
         Ok((settings, _migration)) => settings,
         Err(errors) => {
             let detail = errors
@@ -493,6 +493,29 @@ async fn put_settings(State(rt): State<Rt>, body: Bytes) -> Json {
         .and_then(|v| v.get("propresenter"))
         .and_then(|p| p.get("presenter_follow"))
         .is_some();
+    // An older window can send the follow block without the new field. Off is an explicit 0, never an omission.
+    if requested
+        .propresenter
+        .presenter_follow
+        .lyric_lines_per_slide
+        .is_none()
+    {
+        requested
+            .propresenter
+            .presenter_follow
+            .lyric_lines_per_slide = base.propresenter.presenter_follow.lyric_lines_per_slide;
+        if base
+            .propresenter
+            .presenter_follow
+            .lyric_lines_per_slide
+            .is_some()
+        {
+            requested
+                .propresenter
+                .presenter_follow
+                .allow_template_change = false;
+        }
+    }
     apply_settings(
         &rt,
         base,

@@ -6,8 +6,10 @@
  */
 export type PresenterFollowSettings = { enabled: boolean, offset_ms: number, 
 /**
- * Lets StagePilot set a song's Lyrics Bus template in Playback during the add-songs import, when the song has none (User Cues, no
- * cues) and Playback offers the ProPresenter templates. It drives Playback's own screen on the Playback computer, so it is off until
- * a person switches it on, and it is left out of the saved file while off.
+ * Legacy import-only opt-in. Ignored as soon as an explicit choice is saved (including Off).
  */
-allow_template_change?: boolean, };
+allow_template_change?: boolean, 
+/**
+ * 0 (Off), 1, 2 or 4. Absent until the first explicit choice, to preserve import-only behavior for older files.
+ */
+lyric_lines_per_slide?: number, };

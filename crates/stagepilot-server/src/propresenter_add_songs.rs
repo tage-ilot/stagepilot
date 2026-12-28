@@ -1246,14 +1246,22 @@ async fn engine(rt: &Rt, templates: bool) -> Result<AddSongs, Json> {
         Arc::new(|| uuid::Uuid::new_v4().to_string().to_uppercase()),
     )
     .with_timing(timing);
-    let allowed = templates && settings.presenter_follow.allow_template_change;
-    Ok(if allowed {
-        engine.with_template_setter(Arc::new(
-            crate::propresenter_template::LyricsBusTemplates::new(rt.clone()),
-        ))
-    } else {
-        engine
-    })
+    let follow = settings.presenter_follow;
+    let mut engine = engine;
+    if templates {
+        if let Some(lines) = follow.lyric_lines() {
+            engine = engine.with_preferred_template(lines);
+        }
+        if follow.lyric_lines().is_some() || follow.legacy_template_change() {
+            engine = engine.with_template_setter(Arc::new(
+                crate::propresenter_template::LyricsBusTemplates::new(
+                    rt.clone(),
+                    follow.lyric_lines(),
+                ),
+            ));
+        }
+    }
+    Ok(engine)
 }
 
 // ---- the routes -----------------------------------------------------------------------------------------------------

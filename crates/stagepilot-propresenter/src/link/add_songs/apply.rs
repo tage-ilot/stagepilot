@@ -1277,8 +1277,12 @@ impl AddSongs {
                     result.text.clone(),
                 );
                 results[at].template = Some(result);
-                if let TemplateOutcome::Set { wanted: again, .. } = outcome {
-                    refreshed.insert(song.ref_id.clone(), *again);
+                match outcome {
+                    TemplateOutcome::Set { wanted: again, .. } => {
+                        refreshed.insert(song.ref_id.clone(), *again);
+                    }
+                    TemplateOutcome::Failed(_) | TemplateOutcome::Refused(_) => break,
+                    TemplateOutcome::NotOffered => {}
                 }
             }
         }

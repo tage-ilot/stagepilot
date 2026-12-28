@@ -473,6 +473,7 @@ impl FollowService {
         json!({
             "enabled": follow.enabled,
             "offset_ms": follow.offset_ms,
+            "lyric_lines": rt.lyric_lines.status(rt),
             "state": serde_json::to_value(status.state).unwrap_or(Value::Null),
             "message": status.message,
             "song": status.song_key.as_ref().map(|key| json!({"key": key, "title": status.song_title})),
@@ -644,6 +645,10 @@ pub fn routes() -> Router<Rt> {
     Router::new()
         .route("/api/v1/propresenter-follow/status", get(status))
         .route("/api/v1/propresenter-follow/try-again", post(try_again))
+        .route(
+            "/api/v1/propresenter-follow/check-lyrics",
+            post(crate::lyric_lines::check_now),
+        )
 }
 
 #[cfg(test)]

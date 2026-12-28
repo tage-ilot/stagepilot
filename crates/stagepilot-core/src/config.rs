@@ -2335,20 +2335,42 @@ pub struct PresenterFollowSettings {
     pub enabled: bool,
     #[serde(default)]
     pub offset_ms: i32,
-    /// Lets StagePilot set a song's Lyrics Bus template in Playback during the add-songs import, when the song has none (User Cues, no
-    /// cues) and Playback offers the ProPresenter templates. It drives Playback's own screen on the Playback computer, so it is off until
-    /// a person switches it on, and it is left out of the saved file while off.
+    /// Legacy import-only opt-in. Ignored as soon as an explicit choice is saved (including Off).
     #[serde(default, skip_serializing_if = "is_false")]
     #[ts(optional, as = "Option<bool>")]
     pub allow_template_change: bool,
+    /// 0 (Off), 1, 2 or 4. Absent until the first explicit choice, to preserve import-only behavior for older files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, as = "Option<u8>")]
+    pub lyric_lines_per_slide: Option<u8>,
 }
 
 impl PresenterFollowSettings {
+    pub fn lyric_lines(&self) -> Option<u8> {
+        self.lyric_lines_per_slide
+            .filter(|n| matches!(n, 1 | 2 | 4))
+    }
+
+    pub fn legacy_template_change(&self) -> bool {
+        self.lyric_lines_per_slide.is_none() && self.allow_template_change
+    }
+
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }
 
     pub fn validate(&self, path: &[Value], errors: &mut Errors) {
+        if let Some(lines) = self
+            .lyric_lines_per_slide
+            .filter(|n| !matches!(n, 0 | 1 | 2 | 4))
+        {
+            value_error(
+                errors,
+                &path_with(path, "lyric_lines_per_slide"),
+                "Choose Off (0), 1, 2 or 4 lyric lines per slide.",
+                json!(lines),
+            );
+        }
         check_range(
             errors,
             path,
@@ -2471,6 +2493,9 @@ impl Default for ProPresenterSettings {
 impl ProPresenterSettings {
     pub fn normalise(&mut self) {
         self.link.normalise();
+        if self.presenter_follow.lyric_lines_per_slide.is_some() {
+            self.presenter_follow.allow_template_change = false;
+        }
         self.host = self.host.trim().to_string();
         self.timer_name = self.timer_name.trim().to_string();
         self.look_id = trim_or_none(&self.look_id);

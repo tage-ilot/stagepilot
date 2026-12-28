@@ -279,9 +279,8 @@ pub struct AutoPresenterVerdict {
     pub code: String,
     pub text: String,
     pub advice: Option<String>,
-    /// `set_template` when StagePilot could make the song work by setting its Lyrics Bus template in Playback during the import (the song
-    /// has no cues, Playback's choice for it is User Cues, and the file's lines per slide match one of Playback's three templates). Left
-    /// out otherwise.
+    /// `set_template` when the import can set a different Lyrics Bus template in Playback, or fill empty User Cues.
+    /// A saved preference wins over the file’s line count. Left out otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub fix: Option<String>,

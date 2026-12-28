@@ -118,6 +118,8 @@ class FakePlayback:
             for n in list(self.tree.walk()):
                 if n.ident == "SongMenuSongDetailsLyricCuesTableView":
                     n.kids = [k for k in n.kids if k.ident != pl.LB_ROW]
+                    n.kids.append(Node("AXHeading", "", None, "Request Production Cues", None, "", "1", n.box))
+                    n.kids.append(Node("AXButton", "", None, "Submit Request", None, "", "1", n.box))
 
     def windows(self):
         self.spend()
@@ -373,6 +375,28 @@ class ScreenTests(unittest.TestCase):
         self.assertEqual(fake.bus().run("set", "Angels", 2, 1), "no_edit_on|restored")
         self.assertEqual(fake.clicks, [])
 
+    def test_a_song_on_another_template_is_changed_when_the_request_says_so(self):
+        for choice in ("ProPresenter 2 Line Template", "ProPresenter 4 Line Template"):
+            fake = FakePlayback()
+            fake.choice = choice
+            self.assertEqual(fake.bus().run("set", "Angels", 2, 1, current=choice), "updated|restored")
+            self.assertEqual(fake.choice, "ProPresenter 1 Line Template")
+            restored(self, fake)
+
+    def test_what_is_not_a_propresenter_template_is_never_replaced(self):
+        for choice in ("User Cues", "Somebody's Own Pack"):          # User Cues here: it changed since the library was read
+            fake = FakePlayback()
+            fake.choice = choice
+            self.assertEqual(fake.bus().run("set", "Angels", 2, 1, current="ProPresenter 2 Line Template"), "not_user_cues_on_screen|restored")
+            self.assertEqual(fake.choice, choice)
+            self.assertFalse(fake.updated)
+
+    def test_a_song_that_shows_the_template_already_is_left_alone(self):
+        fake = FakePlayback()
+        fake.choice = "ProPresenter 1 Line Template"
+        self.assertEqual(fake.bus().run("set", "Angels", 2, 1, current="ProPresenter 2 Line Template"), "already_set|restored")
+        self.assertFalse(fake.updated)
+
     def test_a_song_that_already_has_another_choice_is_not_touched(self):
         fake = FakePlayback()
         fake.choice = "ProPresenter 2 Line Template"
@@ -403,12 +427,13 @@ class FakeChild:
     def __init__(self, fake, banner=None):
         self.fake, self.calls, self.banner = fake, [], banner
 
-    def __call__(self, mode, title, position, lines, timeout):
+    def __call__(self, mode, title, position, lines, timeout, current=pl.LB_USER_CUES):
         self.calls.append((mode, title, position, lines, timeout))
+        self.previous = current
         if isinstance(self.banner, Exception):
             raise self.banner
         out = []
-        reply = self.fake.bus(emit=out.append).run(mode, title, position, lines)
+        reply = self.fake.bus(emit=out.append).run(mode, title, position, lines, current)
         out.append(reply)
         return "\n".join(out) + "\n", 0, ""
 
@@ -428,6 +453,10 @@ class SwitchBase(unittest.TestCase):
         self.switch.permission_missing = lambda: self.missing
         self.switch.library_song = lambda sid, position: self.row if (self.found and sid == 4411 and position == 2) else None
         self.switch.song_state = self.song_state
+        self.own = 0                                                    # what a person put on the Lyrics Bus
+        self.switch.song_events = lambda row: (self.own, 900 if self.db["at"] is not None and self.now - self.db["at"] >= self.new_after else 100)
+        self.new_after = 12
+        self.switch.setlist_titles = lambda: list(self.fake.titles)
         self.config = dict(pl.CFG)
         pl.CFG["lyrics_bus"] = True
         patcher = mock.patch.object(pl.LIB, "refresh", return_value=False)
@@ -465,6 +494,27 @@ class RunTests(SwitchBase):
         self.assertEqual(self.child.calls, [("set", "Angels", 2, 1, 60.0)])
         self.assertEqual(self.switch.status()["last"]["state"], "set")
 
+    def test_a_song_on_two_lines_is_changed_to_one(self):
+        self.db.update(type=1, cues=40)
+        self.fake.choice = "ProPresenter 2 Line Template"
+        started = self.now
+        answer = self.ask(replace_template=True)
+        self.assertEqual((answer["state"], answer["cues"], answer["type_id"], answer["screen"]), ("set", 55, 0, "restored"), answer)
+        self.assertEqual(self.child.previous, "ProPresenter 2 Line Template")
+        self.assertGreaterEqual(self.now - started, 12, "the cues of the template it had are not taken for the new ones")
+
+    def test_old_events_are_not_taken_for_new_ones(self):
+        self.db.update(type=1, cues=40)
+        self.fake.choice, self.new_after = "ProPresenter 2 Line Template", 10_000
+        answer = self.ask(replace_template=True)
+        self.assertEqual((answer["state"], answer["why"]), ("failed", "cues_not_created"), answer)
+
+    def test_a_template_that_is_kept_as_it_was_is_not_called_set(self):
+        self.db.update(type=0, cues=40)
+        self.fake.choice, self.grows = "ProPresenter 1 Line Template", 0
+        answer = self.ask(template_lines=2, replace_template=True)
+        self.assertEqual((answer["state"], answer["why"]), ("failed", "cues_not_created"), answer)
+
     def test_the_wait_for_the_events_is_at_most_thirty_seconds(self):
         self.grows = 0
         started = self.now
@@ -483,6 +533,7 @@ class RunTests(SwitchBase):
 
     def test_the_wrong_song_is_refused_and_cancelled(self):
         self.fake.titles = ["Holy Forever", "Somebody Else"]
+        self.switch.setlist_titles = lambda: ["Holy Forever", "Angels"]
         answer = self.ask()
         self.assertEqual((answer["state"], answer["why"]), ("refused", "wrong_song"), answer)
         self.assertEqual(self.fake.presses()[-2:], ["press Cancel", "press TransportEditButton"])
@@ -503,7 +554,7 @@ class RunTests(SwitchBase):
         self.fake.log.clear()
         calls = []
 
-        def runner(mode, title, position, lines, timeout):
+        def runner(mode, title, position, lines, timeout, current=pl.LB_USER_CUES):
             calls.append((mode, timeout))
             if mode == "set":
                 raise subprocess.TimeoutExpired("x", timeout, output=b"running open_card\n")
@@ -559,11 +610,41 @@ class RefusalTests(SwitchBase):
         self.found = False
         self.refused("song_not_found")
 
-    def test_a_song_that_has_cues_or_another_choice_is_never_touched(self):
-        self.db.update(cues=12)
-        self.refused("not_user_cues")
+    def test_a_persons_own_cues_are_never_touched(self):
+        for replace in (False, True):
+            self.db.update(cues=12)
+            self.refused("own_cues", replace_template=replace)
+            self.db.update(cues=0)
+            self.own = 1                                                # an event that is not a slide number is a person's work too
+            self.refused("own_cues", replace_template=replace)
+            self.own = 0
+
+    def test_another_choice_is_left_alone_unless_the_request_says_to_change_it(self):
         self.db.update(cues=0, type=0)
         self.refused("not_user_cues")
+        self.db.update(cues=40, type=1)
+        self.refused("not_user_cues")
+        self.refused("not_user_cues", replace_template=False)
+        self.db.update(type=None)
+        self.refused("not_user_cues", replace_template=True)
+
+    def test_a_song_that_has_the_one_line_template_already(self):
+        self.db.update(cues=40, type=0)
+        self.refused("already_set", replace_template=True)
+
+    def test_two_songs_with_one_name_are_never_guessed_at(self):
+        self.fake.titles = ["Angels", "angels ", "Crowns Down"]
+        self.refused("same_title")
+
+    def test_it_does_not_drive_the_screen_during_the_remote_connections_step(self):
+        with pl.REMOTE.flight:
+            self.refused("busy")
+        self.assertEqual(self.ask()["state"], "set")
+
+    def test_a_local_idle_setting_cannot_lower_the_sixty_second_guard(self):
+        pl.CFG["lyrics_bus_idle_s"] = 1.0
+        self.idle = 59
+        self.refused("user_busy")
 
     def test_a_second_request_within_ten_minutes_for_the_same_song(self):
         self.assertEqual(self.ask()["state"], "set")
@@ -596,6 +677,7 @@ class RefusalTests(SwitchBase):
     def test_a_bad_request_is_a_400_and_nothing_else(self):
         for bad in (b"not json", b"[]", self.body(template_lines=3), self.body(template_lines=True), self.body(position=0), self.body(title=""),
                     self.body(title="a\nb"), self.body(setlist_song_id="4411"), self.body(playback_stopped_for_s="45"), self.body(playback_stopped_for_s=True),
+                    self.body(replace_template="yes"), self.body(replace_template=1),
                     json.dumps({"setlist_song_id": 1}).encode(), json.dumps(dict(json.loads(self.body()), extra=1)).encode()):
             code, answer = self.switch.request(bad)
             self.assertEqual(code, 400, bad)
@@ -686,11 +768,38 @@ class WireTests(unittest.TestCase):
         self.assertIn("POST /lyrics-bus", pl.INDEX["endpoints"])
         with mock.patch.object(pl.LIB, "refresh", return_value=False):
             self.assertIn("lyrics_bus", pl.LIB.health())
+            self.assertIs(pl.LIB.health()["lyrics_bus"]["replace"], True)
+
+
+class DatabaseTests(unittest.TestCase):
+    """The two reads on a real SQLite table with Playback's column names."""
+
+    def setUp(self):
+        import sqlite3
+        db = sqlite3.connect(":memory:")
+        db.row_factory = sqlite3.Row
+        db.execute("create table ZMIDIEVENT (Z_PK integer, ZSONG integer, ZBUSID integer, ZNOTE integer)")
+        self.db = db
+        self.addCleanup(db.close)
+        patcher = mock.patch.object(pl.LIB, "query", lambda sql, *args: [dict(r) for r in db.execute(sql, args)])
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def add(self, *rows):
+        self.db.executemany("insert into ZMIDIEVENT values (?, ?, ?, ?)", rows)
+
+    def test_what_a_person_put_on_the_lyrics_bus(self):
+        switch, row = pl.LyricsBusSwitch(), {"z_pk": 7}
+        self.assertEqual(switch.song_events(row), (0, None))
+        self.add((3, 7, 2, 40), (4, 8, 1, 19))                         # another bus, another song
+        self.assertEqual(switch.song_events(row), (0, None))
+        self.add((5, 7, 1, 19), (9, 7, 1, 19), (12, 7, 1, 60))
+        self.assertEqual(switch.song_events(row), (3, 9))
 
 
 class ModuleTests(unittest.TestCase):
     def test_the_version_was_raised_and_the_sums_name_this_file(self):
-        self.assertEqual(pl.__version__, "0.6.2")
+        self.assertEqual(pl.__version__, "0.7.0")
         sums = open(os.path.join(HERE, "..", "..", "crates", "stagepilot-playback", "assets", "playback-helper", "SHA256SUMS")).read()
         source = open(os.path.join(HERE, "..", "..", "crates", "stagepilot-playback", "assets", "playback-helper", "playback_library.py"), "rb").read()
         self.assertIn("%s  playback_library.py" % hashlib.sha256(source).hexdigest(), sums)
