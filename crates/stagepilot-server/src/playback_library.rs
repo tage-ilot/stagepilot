@@ -1055,11 +1055,35 @@ impl PlaybackLibrary {
         ))
     }
 
-    /// The lyric cues of one song as the Library Link serves them now (`/songs/<id>`, the Lyrics bus of its `midi`); `None` when the answer
-    /// cannot be read. Used right after the Lyrics Bus was set, to see the cues arrive. Never cached.
-    pub async fn lyric_cues_of(&self, base: &str, setlist_song_id: i64) -> Option<Vec<LyricCue>> {
-        let detail = self.song_detail(base, setlist_song_id).await?;
-        Some(detail.lyric_cues)
+    /// The next setlist/plan read must get the new cues even if the helper's revision has not caught up yet.
+    pub(crate) async fn lyrics_changed(&self) {
+        let mut inner = self.inner.lock().await;
+        inner.read = None;
+        inner.setlist.asked = None;
+        inner.open_read = None;
+        inner.open.asked = None;
+    }
+
+    /// Read a song without using the plan cache: an unreadable `midi` is not proof of empty User Cues.
+    pub(crate) async fn lyrics_detail(
+        &self,
+        base: &str,
+        id: i64,
+    ) -> Option<(Option<i64>, bool, Vec<LyricCue>)> {
+        let detail = self
+            .get_ok(base, &format!("/songs/{id}"), BODY_CAP)
+            .await
+            .ok()?;
+        let midi = detail.get("midi")?;
+        let manual = midi
+            .as_array()?
+            .iter()
+            .any(|event| event["bus_id"].as_f64() == Some(1.0));
+        Some((
+            detail["lyric_cue_type_id"].as_i64(),
+            manual,
+            stagepilot_playback::library::parse_lyric_cues(midi),
+        ))
     }
 
     /// `GET base+path`, JSON, at most `cap` bytes, 3 s in all. Only a 200 is an answer.

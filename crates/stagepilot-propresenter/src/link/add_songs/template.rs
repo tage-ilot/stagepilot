@@ -17,8 +17,18 @@ use async_trait::async_trait;
 use serde::Serialize;
 use ts_rs::TS;
 
-/// Playback's Lyrics Bus choice that means "no template": the only one the fix is offered for.
+/// Playback's Lyrics Bus choice that means User Cues (which can hold custom cues).
 pub const USER_CUES: i64 = -1;
+
+/// Only 1 Line has been measured; 2 and 4 Line use the presumed ids.
+pub fn template_id(lines: u8) -> Option<i64> {
+    match lines {
+        1 => Some(0),
+        2 => Some(1),
+        4 => Some(2),
+        _ => None,
+    }
+}
 
 /// What the setter answers for one song.
 #[derive(Debug, Clone)]
@@ -112,7 +122,7 @@ pub fn will_set_words(template: &str) -> String {
 /// What the preview says when the setting is off: what could be done, and the two ways to have it done.
 pub fn could_set_words(template: &str) -> String {
     format!(
-        "StagePilot could set the Lyrics Bus in Playback to {template} for this song during the import. Switch on \"Let StagePilot set the Lyrics Bus template in Playback during the import\", or do it by hand in Playback (the song, Lyrics Bus, {template}); Playback must be idle."
+        "StagePilot could set the Lyrics Bus in Playback to {template} for this song during the import. Choose the number under Lyric lines per slide, or do it by hand in Playback (the song, Lyrics Bus, {template}); Playback must be idle."
     )
 }
 
@@ -140,17 +150,32 @@ impl AddSongs {
         ) && !plan.already_in_playlist;
         if !adds
             || wanted.custom.is_some()
-            || plan.auto_presenter.code != "no_cues"
             || wanted
                 .content_type_id
                 .is_none_or(|t| super::not_a_song(Some(t)))
-            || wanted.lyric_cue_type_id != Some(USER_CUES)
         {
             return;
         }
-        let lines = match plan.action {
-            SongAction::ImportThenCopy => Some(usize::from(wanted.lines_per_slide.unwrap_or(1))),
-            _ => plan.auto_presenter.lines,
+        let user_cues = wanted.lyric_cue_type_id == Some(USER_CUES);
+        if user_cues && !wanted.cues.is_empty() {
+            return;
+        }
+        let lines = match self.preferred_template {
+            Some(lines)
+                if wanted
+                    .lyric_cue_type_id
+                    .is_some_and(|id| matches!(id, -1..=2))
+                    && wanted.lyric_cue_type_id != template_id(lines) =>
+            {
+                Some(usize::from(lines))
+            }
+            None if user_cues && plan.auto_presenter.code == "no_cues" => match plan.action {
+                SongAction::ImportThenCopy => {
+                    Some(usize::from(wanted.lines_per_slide.unwrap_or(1)))
+                }
+                _ => plan.auto_presenter.lines,
+            },
+            _ => return,
         };
         let Some(template) = template_name(lines) else {
             return;

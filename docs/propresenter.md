@@ -414,33 +414,15 @@ write route; a remote viewer cannot use them; ids are numbers or plain text, nev
   `playlist_failed`, `backup_failed`, `not_reachable`, `nothing_to_do`, `live_on_screen`, `screen_blocked`), `message`, `version`, `backup`,
   `differences` and one result per song (with its `guesses`, also for a song that was imported first).
 
-### A song with no cues: StagePilot sets the Lyrics Bus template (off until switched on)
+### Lyric lines per slide in Playback
 
-A song that is "Not available: Playback has no lyric cues for this song" is, for one kind of song, one StagePilot can fix: it is a MultiTracks
-song (type 26), its Lyrics Bus in Playback is `User Cues` (`lyric_cue_type_id` -1), the file's lines per slide are 1, 2 or 4 (a song that is
-imported first is made with 1), and nothing else is wrong with it. Then the plan song's `auto_presenter` carries `fix: "set_template"`, the
-`template` (the same name the song's card gives, `ProPresenter 1 Line Template`) and `fix_words`, and, with the switch on, the plan note says:
-`StagePilot will set the Lyrics Bus in Playback to {template} for this song (Playback must be idle).` With the switch off, `fix_words` says
-what could be done, how to switch it on, and how to do it by hand.
+In **Configuration → Presentation → Presenter Link**, set **Lyric lines per slide** to **Off**, **1 line**, **2 lines**, or **4 lines**. StagePilot remembers the choice. When it’s safe, it checks the MultiTracks songs in the setlist Playback has open and sets the chosen template where it differs, even when you aren’t importing songs. Opening another setlist doesn’t change your choice. Off does not undo templates already set in Playback. If you had the old import switch on, StagePilot keeps matching the file during imports until you choose Off or a number.
 
-- **The switch** is `propresenter.presenter_follow.allow_template_change` (default `false`, left out of the saved file while off), in the
-  Presenter Link section as *Let StagePilot set the Lyrics Bus template in Playback during the import*. It is the one setting that lets
-  StagePilot change something in Playback. An import that an AI asked for (the MCP tools) never sets it: the plan the person approves has no
-  screen step on the Playback computer.
-- **The apply job** has a `template` step for those songs, before the song's copy: StagePilot checks Playback has been stopped for at least
-  30 s on its own Playback connection (no connection, or a song playing: refused), and that no service timer, no Auto-Presenter follow and
-  no lights replay is running; it asks the Library Link (`POST /lyrics-bus`, `docs/playback-api.md`); it waits (every 2 s, at most 20 s) for the
-  cues to show in the Library Link data; it reads the song again; and only then makes the copy from the cues, the same path as any song with
-  cues (a stale copy of that song is not reused). A song playing in StagePilot still stops the job at the next song check, as before.
-- **The result** of each song that was tried has `template`: `template_set` (with `cues`), `template_not_offered` (Playback offers only
-  "Request Production Cues", MultiTracks has made no cues yet: Playback was not changed and the song stays "not available"),
-  `template_refused` (with `why`: nothing was touched) or `template_failed` (with `why`: the screen was used and put back). Every result that is
-  not `template_set` leaves the song imported as before, lyrics in ProPresenter and hand control, with Auto-Presenter's own words; it is never a
-  failed job and never a skipped song.
-- **The preview is shown** when a song is stuck, as today: a clean plan is applied in the same press, so what the person agreed to is the
-  switch, which says what it does and when.
-- **Not proven without the rig:** the real accessibility tree of Playback (the helper's tests run on recorded dumps and a fake of its
-  screen), and the ids Playback gives the 2 and 4 Line templates.
+The number you choose wins over the number of lines in a ProPresenter file. Auto-Presenter works the song out again when the new cues show up, and can align the cues by lines even when they count differently. If the song still can’t be followed, its Auto-Presenter row says why. When you import, the preview tells you if it will set a template, the copy uses the new cues when available, and the result says what happened. An import an AI asks for never drives Playback’s screen.
+
+The setting shows songs it changed or couldn’t change, with the reason. Songs on **User Cues** with someone’s own cues are left alone. When MultiTracks doesn’t offer the template, StagePilot remembers that and doesn’t try again on its own. Press **Check now** to ask Playback again. It never asks MultiTracks to produce cues. If a song’s card isn’t on screen, choose its template by hand in Playback. If the Library Link needs an update, the song’s row says so. Older helpers can still set an empty User Cues song; changing an existing ProPresenter template needs version 0.7.0.
+
+**Check now** checks the open setlist without waiting for the normal automatic check. Automatic changes wait from an hour before each planned service until the last item finishes. When StagePilot can’t tell, it waits. Automatic changes also wait until Playback has been stopped for 10 minutes, so a pause in a rehearsal is not enough. You can use **Check now** inside that window when it’s safe. Playback must still be stopped for 30 seconds, nobody can have used its keyboard or mouse for a minute, Edit mode must be off, and no service timer can be running. If a screen change fails, StagePilot stops that pass; look at Playback before trying again.
 
 ### After the add: opening the songs
 
@@ -893,7 +875,7 @@ defaults, so an older StagePilot never meets it):
 |---|---|---|
 | `enabled` | `false` | The master switch. |
 | `offset_ms` | `0` | From -2000 to 2000. Positive shows every slide earlier. Tune it on the rig: Playback's cues come about half a second to a second before the lyric. |
-| `allow_template_change` | `false` | Lets the add-songs import set a song's Lyrics Bus template in Playback (see "A song with no cues: StagePilot sets the Lyrics Bus template"). Left out of the saved file while off. |
+| `lyric_lines_per_slide` | Off | `0` for Off, or `1`, `2`, `4`. A missing value preserves the old import-only switch if it was on. |
 
 It is saved with the other settings (`PUT /api/v1/settings`), behind the same PIN and origin rules as every other write route, so a remote
 viewer cannot change it. A save that leaves the key out keeps what was set. The binding of each song (below) is saved beside the settings
@@ -923,6 +905,7 @@ seconds while no song plays (never while one plays).
 
 ```
 {enabled, offset_ms, state, message, song: {key, title} | null, section: {index, name} | null, slide, hold_reason, can_try_again,
+ lyric_lines: {lines, legacy_import_only, running, message, songs: [{id, title, state, text}]},
  songs: [{key, title, following: "cues" | null, code, text, advice, lines_per_slide, playback_lines, template}],
  summary: {followable, total, not_available: [{key, title, code, text, advice}]},
  recent_triggers: [{seq, song, kind: "item" | "slide", why: "play" | "cue" | "catch_up", slide, ok, late_ms, answer_ms, seen_ms}]}

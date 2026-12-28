@@ -255,7 +255,7 @@ export interface PersistentSettings {
     reconnect_max_seconds: number;
     health_check_interval_seconds: number;
     /** Following Playback with the lyrics in ProPresenter (off by default; left out of the file while it holds the defaults). Mirrors the generated `PresenterFollowSettings`. */
-    presenter_follow?: { enabled: boolean; offset_ms: number; allow_template_change?: boolean };
+    presenter_follow?: { enabled: boolean; offset_ms: number; allow_template_change?: boolean; lyric_lines_per_slide?: import("./presenterFollow").LyricLines };
   };
 }
 

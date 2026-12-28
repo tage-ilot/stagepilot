@@ -1560,7 +1560,7 @@ async fn mcp_instructions_version_six_say_what_on_and_off_mean_and_no_approval_s
     for needed in [
         "propose_setup",
         "Allow MCP actions",
-        "act AT ONCE: nobody approves them first and there is no approval screen",
+        "A request to change Lyric lines per slide always waits for a person",
         "tell the user in the conversation exactly what you will change",
         "make sure it is what they asked for",
         "the right plan and date, the right songs, the right playlist and section",
@@ -1590,7 +1590,7 @@ async fn mcp_instructions_version_six_say_what_on_and_off_mean_and_no_approval_s
     let guide = call("resources/read", json!({"uri": "stagepilot://guide"})).await;
     let guide = guide["contents"][0]["text"].as_str().unwrap();
     assert!(
-        guide.starts_with("# StagePilot Agent Access (instructions v19)"),
+        guide.starts_with("# StagePilot Agent Access (instructions v20)"),
         "{guide}"
     );
     for name in ["prepare_this_sunday", "run_sunday_routine"] {
@@ -2053,4 +2053,37 @@ async fn propose_setups_description_names_every_step_it_accepts_with_its_argumen
         3,
         "into is named for all three import steps"
     );
+}
+
+#[tokio::test]
+async fn lyric_lines_needs_a_person_even_with_allow_mcp_actions_and_is_readable_after_approval() {
+    let env = configured(&NO_CANARY).await;
+    let bearer = env.mint("Claude", "propose").await;
+    let read = |env: &Env| {
+        env.rt
+            .settings_service
+            .with_persistent(|s| s.propresenter.presenter_follow.lyric_lines_per_slide)
+    };
+    let proposal = env
+        .propose(
+            &bearer,
+            one("set_auto_presenter", json!({"lyric_lines_per_slide": 1})),
+        )
+        .await;
+    assert_eq!(proposal["status"], "pending", "{proposal}");
+    assert_eq!(proposal["ran_automatically"], false);
+    assert_eq!(read(&env), None);
+    let (_, before) = env
+        .tool(&bearer, "get_auto_presenter_status", json!({}))
+        .await;
+    assert_eq!(before["lyric_lines"]["lines"], 0, "{before}");
+    let finished = env.approve_and_settle(&proposal, &[]).await;
+    assert_eq!(finished["status"], "done", "{finished}");
+    assert_eq!(read(&env), Some(1));
+    let (_, shown) = env
+        .tool(&bearer, "get_auto_presenter_status", json!({}))
+        .await;
+    assert_eq!(shown["lyric_lines"]["lines"], 1, "{shown}");
+    assert!(shown["lyric_lines"]["songs"].is_array());
+    env.stop().await;
 }

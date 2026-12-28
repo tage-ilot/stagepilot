@@ -128,7 +128,7 @@ try {
   try {
     const { client: writer } = await connect(proposer.secret);
     assert.match(writer.getInstructions(), /Allow MCP actions/);
-    assert.match(writer.getInstructions(), /no approval screen/);
+    assert.match(writer.getInstructions(), /Lyric lines per slide always waits for a person/);
     assert.doesNotMatch(writer.getInstructions(), /AI requests/);
     const { inputSchema: proposeSchema } = (await writer.listTools()).tools.find((tool) => tool.name === 'propose_setup');
     const restoreStep = proposeSchema.properties.steps.items;

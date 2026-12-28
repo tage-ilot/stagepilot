@@ -129,6 +129,10 @@ struct Behaviour {
     song_asks: usize,
     posts: Vec<(Value, HeaderMap)>,
     gets: Vec<String>,
+    open: Option<Value>,
+    version: Option<&'static str>,
+    by_song: std::collections::HashMap<i64, &'static str>,
+    own_cues: Vec<i64>,
 }
 
 #[derive(Clone, Default)]
@@ -167,7 +171,33 @@ async fn helper_answer(
     b.gets.push(format!("{method} {}", uri.path()));
     if method == Method::POST && uri.path() == "/lyrics-bus" {
         let sent: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-        b.posts.push((sent, headers));
+        let id = sent["setlist_song_id"].as_i64().unwrap();
+        b.posts.push((sent.clone(), headers));
+        if b.open.is_some() {
+            let outcome = *b.by_song.get(&id).unwrap_or(&"set");
+            if outcome == "set" {
+                for song in b.open.as_mut().unwrap()["items"].as_array_mut().unwrap() {
+                    if song["setlist_song_id"] == id {
+                        song["lyric_cue_type_id"] =
+                            json!(match sent["template_lines"].as_u64().unwrap() {
+                                1 => 0,
+                                2 => 1,
+                                _ => 2,
+                            });
+                    }
+                }
+            }
+            let why = match outcome {
+                "refused" => "user_busy",
+                "failed" => "timeout",
+                "recent" => "recent",
+                _ => "",
+            };
+            return axum::Json(
+                json!({"state": if outcome == "recent" { "refused" } else { outcome }, "why": why, "text":"CANARY: password=secret007"}),
+            )
+            .into_response();
+        }
         return match b.answer.clone() {
             Some((status, answer)) => (
                 StatusCode::from_u16(status).unwrap(),
@@ -177,6 +207,23 @@ async fn helper_answer(
                 .into_response(),
             None => (StatusCode::METHOD_NOT_ALLOWED, "{\"error\":\"read-only\"}").into_response(),
         };
+    }
+    if let Some(open) = b.open.as_ref() {
+        match uri.path() {
+            "/health" => return axum::Json(json!({"ok": true, "database": "ok", "version": b.version.unwrap_or("0.7.0"), "auth": "key"})).into_response(),
+            "/setlists/current" => return axum::Json(open.clone()).into_response(),
+            path if path.starts_with("/songs/") => {
+                let id = path[7..].parse::<i64>().unwrap();
+                if let Some(song) = open["items"].as_array().unwrap().iter().find(|s| s["setlist_song_id"] == id) {
+                    let kind = song["lyric_cue_type_id"].as_i64().unwrap();
+                    let midi = if b.own_cues.contains(&id) { json!([{"bus_id":1,"note":60,"velocity":1,"time_s":0.2}]) }
+                    else if kind >= 0 { json!([{"bus_id":1,"note":19,"velocity":1,"time_s":0.2}]) }
+                    else { json!([]) };
+                    return axum::Json(json!({"midi": midi, "lyric_cue_type_id": kind})).into_response();
+                }
+            }
+            _ => {}
+        }
     }
     if uri.path() == "/songs/11" {
         b.song_asks += 1;
@@ -212,6 +259,7 @@ struct World {
 }
 
 struct Setup {
+    demo_mode: bool,
     allowed: bool,
     cue_type: Option<i64>,
     kind: Option<u32>,
@@ -221,10 +269,11 @@ struct Setup {
 impl Setup {
     fn standard() -> Self {
         Self {
+            demo_mode: false,
             allowed: true,
             cue_type: Some(-1),
             kind: Some(26),
-            stopped_for: Some(Some(Duration::from_secs(45))),
+            stopped_for: Some(Some(Duration::from_secs(660))),
         }
     }
 }
@@ -237,7 +286,12 @@ async fn world(setup: Setup) -> World {
         b.cues = vec![2, 3, 2, 3, 4];
     });
     let address = helper.serve().await;
-    let settings = SettingsService::ephemeral_persistent(PersistentSettings::default());
+    let mut saved = PersistentSettings::default();
+    if !setup.demo_mode {
+        saved.integration_modes.service_source =
+            stagepilot_core::config::ServiceSource::PlanningCenter;
+    }
+    let settings = SettingsService::ephemeral_persistent(saved);
     let rt = Runtime::with_backends(Arc::new(settings), false, OutputBackends::fake_midi());
     let mut next = rt.settings_service.snapshot();
     next.integration_modes.timer_output = TimerOutput::Propresenter;
@@ -380,10 +434,7 @@ async fn the_preview_says_what_could_be_fixed_and_how_when_the_setting_is_off() 
     assert_eq!(verdict["template"], ONE_LINE);
     let said = verdict["fix_words"].as_str().unwrap();
     assert!(said.contains("could set the Lyrics Bus"), "{said}");
-    assert!(
-        said.contains("Let StagePilot set the Lyrics Bus template in Playback during the import"),
-        "{said}"
-    );
+    assert!(said.contains("Lyric lines per slide"), "{said}");
     assert!(plan["songs"][0]["notes"]
         .as_array()
         .unwrap()
@@ -643,4 +694,330 @@ async fn a_running_service_timer_is_refused_before_any_request() {
         "{body}"
     );
     assert!(w.helper.posts().is_empty());
+}
+
+const STATUS: &str = "/api/v1/propresenter-follow/status";
+const CHECK: &str = "/api/v1/propresenter-follow/check-lyrics";
+
+fn setlist(id: i64, songs: &[(i64, i64)]) -> Value {
+    json!({"setlist_id":id,"title":"Practice", "items":songs.iter().map(|(id, kind)| json!({
+        "setlist_song_id":id, "content_id":id+1000, "title":format!("Song {id}"),
+        "content_type_id":26, "lyric_cue_type_id":kind,
+    })).collect::<Vec<_>>()})
+}
+
+fn preference(w: &World, lines: u8) {
+    w.rt.settings_service
+        .change(|s| {
+            s.propresenter.presenter_follow.lyric_lines_per_slide = Some(lines);
+            s.timezone = "UTC".into();
+        })
+        .unwrap();
+}
+
+fn service(w: &World, ahead: i64) {
+    let start = chrono::Utc::now() + chrono::Duration::minutes(ahead);
+    w.rt.store.mutate(|s| {
+        s.plan = Some(stagepilot_core::state::ServicePlan {
+            id: "planned".into(),
+            title: "Service".into(),
+            date: start.date_naive(),
+            service_type: "Worship".into(),
+            service_type_id: None,
+            service_times: vec![start.format("%H:%M").to_string()],
+            duration_source: "Plan".into(),
+            songs: vec![],
+        });
+        s.service_load.status = stagepilot_core::state::ServiceLoadStatus::Loaded;
+        s.service_load.target_date = Some(start.date_naive());
+    });
+}
+
+async fn automatic(w: &World) -> Value {
+    w.rt.playback_library.advance_clock(Duration::from_secs(61));
+    w.rt.check_lyric_lines_for_test().await;
+    call(&w.app, "GET", STATUS, None).await.1["lyric_lines"].clone()
+}
+
+#[tokio::test]
+async fn the_saved_line_choice_checks_new_setlists_without_an_import_and_protects_own_cues() {
+    let w = world(Setup::standard()).await;
+    service(&w, 121);
+    w.helper.set(|b| {
+        b.open = Some(setlist(
+            314,
+            &[(11, -1), (12, 1), (13, -1), (14, -1), (15, 0)],
+        ));
+        b.own_cues = vec![13];
+        b.by_song.insert(14, "not_offered");
+    });
+    automatic(&w).await;
+    assert!(
+        w.helper.posts().is_empty(),
+        "legacy choice does not run by itself"
+    );
+    preference(&w, 1);
+    let report = automatic(&w).await;
+    let outcomes: Vec<_> = report["songs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["state"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        outcomes,
+        ["set", "set", "own_cues", "not_offered"],
+        "{report}"
+    );
+    let posts = w.helper.posts();
+    assert_eq!(posts.len(), 3);
+    assert_eq!(posts[0].0["setlist_song_id"], 11);
+    assert_eq!(posts[0].0["template_lines"], 1);
+    assert!(posts[0].0.get("replace_template").is_none());
+    assert_eq!(posts[1].0["setlist_song_id"], 12);
+    assert_eq!(posts[1].0["replace_template"], true);
+    assert_eq!(posts[2].0["setlist_song_id"], 14);
+    assert!(w.host.files_of("Playback").is_empty(), "no import happened");
+    automatic(&w).await;
+    assert_eq!(
+        w.helper.posts().len(),
+        3,
+        "never retry unavailable every pass"
+    );
+    w.helper
+        .set(|b| b.open = Some(setlist(315, &[(25, -1), (14, -1)])));
+    let report = automatic(&w).await;
+    assert_eq!(report["songs"][0]["state"], "set", "{report}");
+    assert_eq!(w.helper.posts().len(), 4);
+    assert_eq!(w.helper.posts()[3].0["setlist_song_id"], 25);
+}
+
+#[tokio::test]
+async fn automatic_checks_wait_in_the_service_window_with_no_schedule_or_while_playback_or_a_timer_runs(
+) {
+    let w = world(Setup::standard()).await;
+    w.helper.set(|b| b.open = Some(setlist(314, &[(11, -1)])));
+    preference(&w, 1);
+    let report = automatic(&w).await;
+    assert!(report["songs"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("tell when"));
+    for minutes in [59, 0, -30] {
+        service(&w, minutes);
+        assert_eq!(automatic(&w).await["songs"][0]["state"], "waiting");
+    }
+    service(&w, 121);
+    w.rt.propresenter_add_songs
+        .set_stopped_for_for_test(Some(None));
+    assert!(automatic(&w).await["songs"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("playing"));
+    w.rt.propresenter_add_songs
+        .set_stopped_for_for_test(Some(Some(Duration::from_secs(32))));
+    w.rt.store.mutate(|s| s.timer.status = TimerStatus::Running);
+    assert!(automatic(&w).await["songs"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("service timer"));
+    assert!(w.helper.posts().is_empty());
+    let (_, _) = call(&w.app, "POST", CHECK, None).await;
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if call(&w.app, "GET", STATUS, None).await.1["lyric_lines"]["running"] == false {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        w.helper.posts().is_empty(),
+        "Check now still obeys the timer guard"
+    );
+}
+
+#[tokio::test]
+async fn check_now_can_use_the_window_but_the_keyboard_refusal_stops_the_pass() {
+    let w = world(Setup::standard()).await;
+    preference(&w, 1);
+    service(&w, 30);
+    w.helper.set(|b| {
+        b.open = Some(setlist(314, &[(11, -1), (12, -1)]));
+        b.by_song.insert(11, "refused");
+    });
+    automatic(&w).await;
+    assert!(w.helper.posts().is_empty());
+    assert_eq!(call(&w.app, "POST", CHECK, None).await.0, StatusCode::OK);
+    let done = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let status = call(&w.app, "GET", STATUS, None).await.1["lyric_lines"].clone();
+            if status["running"] == false {
+                break status;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(w.helper.posts().len(), 1, "the next song is not tried");
+    assert!(
+        done["songs"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("keyboard"),
+        "{done}"
+    );
+    assert!(!done.to_string().contains("secret007"));
+    assert_eq!(done["songs"][1]["state"], "waiting");
+}
+
+async fn check_now(w: &World) -> Value {
+    w.rt.playback_library.advance_clock(Duration::from_secs(61));
+    assert_eq!(call(&w.app, "POST", CHECK, None).await.0, StatusCode::OK);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let status = call(&w.app, "GET", STATUS, None).await.1["lyric_lines"].clone();
+            if status["running"] == false {
+                break status;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap()
+}
+
+/// A rehearsal is in no plan: a short pause is enough for a person's Check now, never for a check that starts by itself.
+#[tokio::test]
+async fn a_pause_in_a_rehearsal_is_not_enough_for_an_automatic_check_but_is_for_check_now() {
+    let w = world(Setup::standard()).await;
+    w.helper.set(|b| b.open = Some(setlist(314, &[(11, -1)])));
+    preference(&w, 1);
+    service(&w, 121);
+    let stopped = |s: u64| {
+        w.rt.propresenter_add_songs
+            .set_stopped_for_for_test(Some(Some(Duration::from_secs(s))));
+    };
+    for seconds in [45, 599] {
+        stopped(seconds);
+        let report = automatic(&w).await;
+        assert_eq!(report["songs"][0]["state"], "waiting", "{report}");
+        assert!(report["songs"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("10 minutes"));
+    }
+    assert!(w.helper.posts().is_empty());
+    stopped(45);
+    check_now(&w).await;
+    assert_eq!(w.helper.posts().len(), 1);
+}
+
+#[tokio::test]
+async fn check_now_asks_again_about_a_template_that_was_not_offered_before() {
+    let w = world(Setup::standard()).await;
+    preference(&w, 1);
+    service(&w, 121);
+    w.helper.set(|b| {
+        b.open = Some(setlist(314, &[(14, -1), (15, -1)]));
+        b.by_song.insert(14, "not_offered");
+    });
+    for _ in 0..2 {
+        let report = automatic(&w).await;
+        assert_eq!(report["songs"][0]["state"], "not_offered", "{report}");
+        assert_eq!(w.helper.posts().len(), 2, "asked once for each song");
+    }
+    // MultiTracks made the cues since. Only a person's Check now asks again.
+    w.helper.set(|b| b.by_song.clear());
+    let report = check_now(&w).await;
+    assert_eq!(report["songs"][0]["state"], "set", "{report}");
+    assert_eq!(w.helper.posts().len(), 3);
+}
+
+#[tokio::test]
+async fn a_song_tried_minutes_ago_does_not_hold_up_the_other_songs() {
+    let w = world(Setup::standard()).await;
+    preference(&w, 1);
+    service(&w, 121);
+    w.helper.set(|b| {
+        b.open = Some(setlist(314, &[(11, -1), (12, -1)]));
+        b.by_song.insert(11, "recent");
+    });
+    let report = automatic(&w).await;
+    assert_eq!(report["songs"][0]["state"], "waiting", "{report}");
+    assert!(report["songs"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("10 minutes"));
+    assert_eq!(report["songs"][1]["state"], "set", "{report}");
+}
+
+#[tokio::test]
+async fn a_demo_service_is_not_evidence_that_the_real_playback_computer_is_safe_to_use() {
+    let w = world(Setup {
+        demo_mode: true,
+        ..Setup::standard()
+    })
+    .await;
+    preference(&w, 1);
+    service(&w, 121);
+    w.helper.set(|b| b.open = Some(setlist(314, &[(11, -1)])));
+    let report = automatic(&w).await;
+    assert!(report["songs"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("tell when"));
+    assert!(w.helper.posts().is_empty());
+}
+
+#[tokio::test]
+async fn a_failure_stops_the_pass_and_is_not_retried_in_a_loop() {
+    let w = world(Setup::standard()).await;
+    preference(&w, 1);
+    service(&w, 121);
+    w.helper.set(|b| {
+        b.open = Some(setlist(314, &[(11, -1), (12, -1)]));
+        b.by_song.insert(11, "failed");
+    });
+    for _ in 0..2 {
+        let report = automatic(&w).await;
+        assert_eq!(report["songs"][0]["state"], "failed", "{report}");
+        assert_eq!(report["songs"][1]["state"], "waiting");
+        assert!(!report.to_string().contains("secret007"));
+        assert_eq!(w.helper.posts().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn an_old_helper_handles_user_cues_but_cannot_change_an_existing_template() {
+    let w = world(Setup::standard()).await;
+    preference(&w, 1);
+    service(&w, 121);
+    w.helper.set(|b| {
+        b.open = Some(setlist(314, &[(11, 1), (12, -1)]));
+        b.version = Some("0.6.2");
+    });
+    let report = automatic(&w).await;
+    assert_eq!(report["songs"][0]["state"], "update_helper", "{report}");
+    assert_eq!(report["songs"][1]["state"], "set");
+    let posts = w.helper.posts();
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].0["setlist_song_id"], 12);
+    assert!(posts[0].0.get("replace_template").is_none());
+}
+
+#[tokio::test]
+async fn the_import_uses_the_saved_choice_even_when_the_file_has_one_line() {
+    let w = world(Setup::standard()).await;
+    preference(&w, 4);
+    w.helper.set(|b| b.open = Some(setlist(314, &[(11, -1)])));
+    let job = import(&w).await;
+    assert_eq!(
+        job["report"]["songs"][0]["template"]["template"], "ProPresenter 4 Line Template",
+        "{job}"
+    );
+    assert_eq!(w.helper.posts()[0].0["template_lines"], 4);
 }

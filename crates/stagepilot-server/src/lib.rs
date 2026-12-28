@@ -40,6 +40,7 @@ pub mod helper_install;
 pub mod helper_links;
 pub mod helper_update;
 pub mod launch;
+mod lyric_lines;
 mod mcp_route;
 mod oauth_routes;
 pub mod outputs;

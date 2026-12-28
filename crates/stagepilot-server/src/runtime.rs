@@ -83,6 +83,8 @@ pub struct Runtime {
     pub agent_uploads: Arc<crate::agent_uploads::AgentUploads>,
     /// Following Playback with the song's lyrics in ProPresenter: the switch, the bindings, the follower and its status.
     pub propresenter_follow: Arc<crate::propresenter_follow::FollowService>,
+    pub(crate) lyric_lines: crate::lyric_lines::LyricLines,
+    lyric_lines_watch: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// The network scan for ProPresenter's API (`propresenter_scan`): one at a time, nothing saved.
     pub propresenter_scan: Arc<stagepilot_propresenter::scan::ScanService>,
     link_connect: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -488,6 +490,8 @@ impl Runtime {
             propresenter_follow: Arc::new(crate::propresenter_follow::FollowService::new(
                 follow_bindings,
             )),
+            lyric_lines: crate::lyric_lines::LyricLines::default(),
+            lyric_lines_watch: Mutex::new(None),
             propresenter_scan: Arc::new(stagepilot_propresenter::scan::ScanService::system()),
             link_connect: Mutex::new(None),
             playback_library,
@@ -641,6 +645,12 @@ impl Runtime {
             .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
+    /// One cycle of the Lyrics Bus watcher, without the 30-second wait (loopback tests).
+    #[doc(hidden)]
+    pub async fn check_lyric_lines_for_test(&self) {
+        crate::lyric_lines::check_automatically(self).await;
+    }
+
     pub fn live_service_source(&self) -> ServiceSource {
         self.live_service_source
     }
@@ -689,6 +699,12 @@ impl Runtime {
         // Following Playback: two tasks of their own (the 100 ms follower and the slow reader of ProPresenter), idle while the
         // switch is off. Nothing here is a plugin and nothing here is part of the verdict.
         self.propresenter_follow.spawn(Arc::downgrade(self));
+        self.lyric_lines.set_stopping(false);
+        *self
+            .lyric_lines_watch
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) =
+            Some(crate::lyric_lines::watch(Arc::downgrade(self)));
         // Agent Access: lets requests nobody decided lapse on time (a database that does not exist is not created).
         crate::agent_routes::spawn_maintenance(self);
         self.plugins.start_all().await;
@@ -726,6 +742,7 @@ impl Runtime {
 
     /// Lifespan stop: `application.stopping`, plugins in reverse, state service.
     pub async fn stop(&self) {
+        self.lyric_lines.set_stopping(true);
         self.bus
             .publish(empty_event(EventType::ApplicationStopping, "application"))
             .await;
@@ -740,6 +757,14 @@ impl Runtime {
         }
         let _ = self.oauth_stop.send(true);
         self.propresenter_follow.stop();
+        if let Some(task) = self
+            .lyric_lines_watch
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            task.abort();
+        }
         if let Some(task) = self
             .helper_update_task
             .lock()

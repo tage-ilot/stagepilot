@@ -32,6 +32,7 @@ export interface AgentProposalRow {
   status: string;
   created_at: number;
   summary: string | null;
+  steps?: number;
   /** The routine this request came from, and whether that routine approved it by itself. */
   routine?: string | null;
   auto?: boolean;
@@ -47,12 +48,13 @@ export interface AgentStep {
   idx: number;
   tool: string;
   status: string;
+  args?: Record<string, unknown>;
   why: string;
   preview: { summary: string; changes: string[]; warnings: string[]; writes_external: boolean };
   result: AgentResult | null;
 }
 export interface AgentRoutineNote { id: string; name: string; version: number; auto: boolean; waiting?: string }
-export interface AgentProposal extends Omit<AgentProposalRow, "routine"> {
+export interface AgentProposal extends Omit<AgentProposalRow, "routine" | "steps"> {
   routine?: AgentRoutineNote;
   digest: string;
   reason: string;

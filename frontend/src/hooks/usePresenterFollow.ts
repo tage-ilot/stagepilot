@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { getPresenterFollowStatus, getSettings, presenterFollowTryAgain, updateSettings } from "../api";
+import { checkPlaybackLyrics, getPresenterFollowStatus, getSettings, presenterFollowTryAgain, updateSettings } from "../api";
 import { describeError } from "../errorText";
-import { OFFSET_MAX_MS, OFFSET_MIN_MS, type FollowStatus } from "../presenterFollow";
+import { OFFSET_MAX_MS, OFFSET_MIN_MS, type FollowStatus, type LyricLines } from "../presenterFollow";
 import type { SettingsResponse } from "../types";
 
 /** While the switch is on and the Presentation panel is open the window looks this often; with the switch off it only checks now and then (nothing is happening). */
@@ -17,15 +17,16 @@ export interface PresenterFollowController {
   enabled: boolean;
   /** The timing offset as saved, in ms (positive shows every slide earlier). */
   offsetMs: number;
-  /** Whether StagePilot may set a song's Lyrics Bus template in Playback during the import (`allow_template_change`; off when never set). */
-  allowTemplateChange: boolean;
-  pending: "switch" | "offset" | "template" | "retry" | null;
+  lyricLines: LyricLines;
+  legacyImportOnly: boolean;
+  lyricError: string | null;
+  pending: "switch" | "offset" | "template" | "check" | "retry" | null;
   /** Turns following on or off. Resolves true when it was saved. */
   setEnabled: (on: boolean) => Promise<boolean>;
   /** Saves the timing offset (a whole number from -2000 to 2000). Resolves true when it was saved. */
   setOffset: (ms: number) => Promise<boolean>;
-  /** Saves whether StagePilot may set the Lyrics Bus template during the import. Resolves true when it was saved. */
-  setAllowTemplateChange: (on: boolean) => Promise<boolean>;
+  setLyricLines: (lines: LyricLines) => Promise<boolean>;
+  checkLyrics: () => void;
   /** After following was paused by failures: tries ProPresenter again. */
   tryAgain: () => void;
 }
@@ -49,7 +50,9 @@ export function usePresenterFollow(
   // Settings that are loaded and carry no `presenter_follow` mean off (the file leaves the key out while it holds the defaults).
   const enabled = settings ? (saved?.enabled ?? false) : (status?.enabled ?? false);
   const offsetMs = settings ? (saved?.offset_ms ?? 0) : (status?.offset_ms ?? 0);
-  const allowTemplateChange = saved?.allow_template_change ?? false;
+  const lyricLines = status?.lyric_lines?.lines ?? saved?.lyric_lines_per_slide ?? 0;
+  const legacyImportOnly = status?.lyric_lines?.legacy_import_only ?? (saved?.lyric_lines_per_slide === undefined && !!saved?.allow_template_change);
+  const [lyricError, setLyricError] = useState<string | null>(null);
   const active = canConfigure && wanted;
   // A save that is running. The reading stops looking while it runs (and once after), so an old answer never overwrites a newer one.
   const saving = useRef(false);
@@ -68,7 +71,7 @@ export function usePresenterFollow(
   useEffect(() => {
     const current = ++generation.current;
     if (!active) return undefined;
-    const gap = enabled ? FOLLOW_REFRESH_MS : FOLLOW_IDLE_REFRESH_MS;
+    const gap = enabled || lyricLines !== 0 ? FOLLOW_REFRESH_MS : FOLLOW_IDLE_REFRESH_MS;
     let timer: number | undefined;
     const tick = async () => {
       if (typeof document === "undefined" || document.visibilityState !== "hidden") await read(current);
@@ -79,13 +82,14 @@ export function usePresenterFollow(
       generation.current = current + 1;
       if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [active, enabled, read]);
+  }, [active, enabled, lyricLines, read]);
 
-  const save = useCallback(async (kind: "switch" | "offset" | "template", change: { enabled?: boolean; offset_ms?: number; allow_template_change?: boolean }, failure: string): Promise<boolean> => {
+  const save = useCallback(async (kind: "switch" | "offset" | "template", change: { enabled?: boolean; offset_ms?: number; lyric_lines_per_slide?: LyricLines }, failure: string): Promise<boolean> => {
     if (!canConfigure || saving.current) return false;
     saving.current = true;
     setPending(kind);
     setError(null);
+    if (kind === "template") setLyricError(null);
     try {
       // The settings as they are now, so a page opened a while ago never writes old values back.
       const now = await getSettings();
@@ -95,9 +99,9 @@ export function usePresenterFollow(
         propresenter: {
           ...now.settings.propresenter,
           presenter_follow: {
-            enabled: change.enabled ?? follow.enabled,
-            offset_ms: change.offset_ms ?? follow.offset_ms,
-            allow_template_change: change.allow_template_change ?? follow.allow_template_change ?? false,
+            ...follow,
+            ...change,
+            allow_template_change: change.lyric_lines_per_slide === undefined ? follow.allow_template_change ?? false : false,
           },
         },
       }, now.settings);
@@ -106,7 +110,7 @@ export function usePresenterFollow(
       await read(generation.current);
       return true;
     } catch (cause) {
-      setError(describeError(cause, failure));
+      (kind === "template" ? setLyricError : setError)(describeError(cause, failure));
       return false;
     } finally {
       saving.current = false;
@@ -120,7 +124,18 @@ export function usePresenterFollow(
     return save("offset", { offset_ms: ms }, "The timing offset could not be saved.");
   }, [save]);
 
-  const setAllowTemplateChange = useCallback((on: boolean) => save("template", { allow_template_change: on }, "The setting could not be saved."), [save]);
+  const setLyricLines = useCallback((lines: LyricLines) => save("template", { lyric_lines_per_slide: lines }, "The lyric line choice could not be saved."), [save]);
+
+  const checkLyrics = useCallback(() => {
+    if (!canConfigure || saving.current) return;
+    saving.current = true;
+    setPending("check");
+    setLyricError(null);
+    void checkPlaybackLyrics()
+      .then((lyric_lines) => setStatus((now) => now ? { ...now, lyric_lines } : now))
+      .catch((cause) => setLyricError(describeError(cause, "The Lyrics Bus check could not start.")))
+      .finally(() => { saving.current = false; setPending(null); });
+  }, [canConfigure]);
 
   const tryAgain = useCallback(() => {
     if (!canConfigure) return;
@@ -132,5 +147,5 @@ export function usePresenterFollow(
       .finally(() => setPending(null));
   }, [canConfigure]);
 
-  return { status, error, enabled, offsetMs, allowTemplateChange, pending, setEnabled, setOffset, setAllowTemplateChange, tryAgain };
+  return { status, error, enabled, offsetMs, lyricLines, legacyImportOnly, lyricError, pending, setEnabled, setOffset, setLyricLines, checkLyrics, tryAgain };
 }

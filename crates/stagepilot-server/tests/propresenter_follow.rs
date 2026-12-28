@@ -399,7 +399,8 @@ async fn a_save_that_leaves_it_out_and_the_propresenter_form_keep_what_was_set()
         stagepilot_core::config::PresenterFollowSettings {
             enabled: true,
             offset_ms: -100,
-            allow_template_change: false
+            allow_template_change: false,
+            lyric_lines_per_slide: None,
         }
     );
 }

@@ -119,12 +119,30 @@ struct SelectArgs {
 #[serde(deny_unknown_fields)]
 struct NoArgs {}
 
-/// `set_auto_presenter`: the switch, the timing offset, or both (the two things the Auto-Presenter page saves).
+/// `set_auto_presenter`: the switch, timing offset, and/or the saved Playback lyric line choice.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AutoArgs {
     enabled: Option<bool>,
     offset_ms: Option<i64>,
+    lyric_lines_per_slide: Option<i64>,
+}
+
+fn lyric_lines(a: &AutoArgs) -> Result<Option<u8>, StepError> {
+    match a.lyric_lines_per_slide {
+        None => Ok(None),
+        Some(n @ (0 | 1 | 2 | 4)) => Ok(Some(n as u8)),
+        _ => err("lyric_lines_per_slide must be Off (0), 1, 2 or 4."),
+    }
+}
+
+fn lyric_words(lines: u8) -> &'static str {
+    match lines {
+        1 => "1 line",
+        2 => "2 lines",
+        4 => "4 lines",
+        _ => "Off",
+    }
 }
 
 const OFFSET_RANGE: &str = "offset_ms is a whole number of milliseconds from -2000 to 2000 (positive: the slide comes earlier).";
@@ -328,12 +346,9 @@ impl RuntimeSteps {
         }
         let offset = auto_offset(a)?;
         self.auto_guard()?;
-        let (now_on, now_offset) = rt.settings_service.with_persistent(|p| {
-            (
-                p.propresenter.presenter_follow.enabled,
-                p.propresenter.presenter_follow.offset_ms,
-            )
-        });
+        let lines = lyric_lines(a)?;
+        let saved = crate::lyric_lines::choice(rt);
+        let (now_on, now_offset) = (saved.enabled, saved.offset_ms);
         let name = |on: bool| if on { "on" } else { "off" };
         let mut parts = Vec::new();
         let mut changes = Vec::new();
@@ -357,6 +372,21 @@ impl RuntimeSteps {
                 ));
             }
         }
+        if let Some(lines) = lines {
+            parts.push(format!(
+                "set Lyric lines per slide to {}",
+                lyric_words(lines)
+            ));
+            let before = if saved.legacy_template_change() {
+                "Match the file during import only"
+            } else {
+                lyric_words(saved.lyric_lines_per_slide.unwrap_or(0))
+            };
+            changes.push(format!("Lyric lines per slide is {before} now."));
+            if lines != 0 {
+                warnings.push("When safe, StagePilot will set this template on Playback’s screen for this and later setlists. Songs with their own User Cues are left alone.".into());
+            }
+        }
         let mut summary = parts.join(" and ");
         if let Some(first) = summary.get_mut(0..1) {
             first.make_ascii_uppercase();
@@ -366,9 +396,17 @@ impl RuntimeSteps {
             changes,
             warnings,
             writes_external: false,
-            content_digest: Some(stagepilot_agent::proposals::sha(
-                &json!([a.enabled.map(|_| now_on), offset.map(|_| now_offset)]).to_string(),
-            )),
+            content_digest: Some(stagepilot_agent::proposals::sha(&if lines.is_some() {
+                json!([
+                    a.enabled.map(|_| now_on),
+                    offset.map(|_| now_offset),
+                    saved.lyric_lines_per_slide,
+                    saved.legacy_template_change()
+                ])
+                .to_string()
+            } else {
+                json!([a.enabled.map(|_| now_on), offset.map(|_| now_offset)]).to_string()
+            })),
         })
     }
 
@@ -573,6 +611,10 @@ impl SetupSteps for RuntimeSteps {
         TOOLS
     }
 
+    fn needs_person(&self, tool: &str, args: &Map<String, Value>) -> bool {
+        tool == AUTO_PRESENTER && args.contains_key("lyric_lines_per_slide")
+    }
+
     fn prepare(
         &self,
         tool: &str,
@@ -616,8 +658,9 @@ impl SetupSteps for RuntimeSteps {
             }
             AUTO_PRESENTER => {
                 let a: AutoArgs = strict(args)?;
-                if a.enabled.is_none() && a.offset_ms.is_none() {
-                    return err("Give enabled (true or false), offset_ms (a whole number from -2000 to 2000), or both.");
+                let lines = lyric_lines(&a)?;
+                if a.enabled.is_none() && a.offset_ms.is_none() && lines.is_none() {
+                    return err("Give enabled (true or false), offset_ms (a whole number from -2000 to 2000) or lyric_lines_per_slide (0, 1, 2 or 4).");
                 }
                 let mut out = Map::new();
                 if let Some(on) = a.enabled {
@@ -625,6 +668,9 @@ impl SetupSteps for RuntimeSteps {
                 }
                 if let Some(ms) = auto_offset(&a)? {
                     out.insert("offset_ms".into(), json!(ms));
+                }
+                if let Some(lines) = lines {
+                    out.insert("lyric_lines_per_slide".into(), json!(lines));
                 }
                 return Ok(out);
             }
@@ -815,6 +861,11 @@ impl SetupSteps for RuntimeSteps {
                     if let Some(ms) = offset {
                         requested.propresenter.presenter_follow.offset_ms = ms;
                     }
+                    if let Some(lines) = lyric_lines(&a)? {
+                        let follow = &mut requested.propresenter.presenter_follow;
+                        follow.lyric_lines_per_slide = Some(lines);
+                        follow.allow_template_change = false;
+                    }
                     let answer =
                         apply_settings(rt, base, requested, true, true, Source::AgentProposal)
                             .await;
@@ -832,6 +883,7 @@ impl SetupSteps for RuntimeSteps {
                         ),
                         "enabled": now.enabled,
                         "offset_ms": now.offset_ms,
+                        "lyric_lines_per_slide": now.lyric_lines_per_slide.unwrap_or(0),
                     })))
                 }
                 UNPIN_PLAN => {

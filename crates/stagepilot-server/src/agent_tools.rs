@@ -133,7 +133,7 @@ tools! {
     get_planning_center_lengths_status: "Planning Center lengths", "Preview which saved lengths would change, or see why the update is not available. Never writes.";
     get_propresenter_status: "ProPresenter status", "Read the connection, available timers and looks.";
     list_propresenter_playlists: "ProPresenter playlists", "Read playlists and headers on the configured ProPresenter computer.";
-    get_auto_presenter_status: "Auto-Presenter status", "Read live Auto-Presenter state and position, plus per-song readiness, fix advice and what Lyrics Bus template fits.";
+    get_auto_presenter_status: "Auto-Presenter status", "Read live Auto-Presenter state and position, plus per-song readiness, fix advice, the saved lyric line choice and the Playback setlist check.";
     get_lights_status: "Lighting status", "Read lighting output and Lightkey replay status.";
     get_midi_status: "MIDI status", "Read the MIDI input selection and recent notes.";
     get_settings_summary: "Settings summary", "Read a limited set of StagePilot settings and credential-presence flags.";
@@ -1113,23 +1113,50 @@ struct AutoPresenter {
     section: Option<String>,
     slide: Option<usize>,
 }
+#[derive(Serialize)]
+struct LyricCheckRow {
+    title: String,
+    state: &'static str,
+    text: String,
+}
+
+#[derive(Serialize)]
+struct LyricCheck {
+    lines: u8,
+    legacy_import_only: bool,
+    running: bool,
+    message: String,
+    songs: Vec<LyricCheckRow>,
+}
+
 async fn get_auto_presenter_status(rt: &Runtime, b: &mut Bounds) -> Answer {
     let settings = rt.settings_service.effective_snapshot_propresenter();
-    if !settings.enabled || !settings.presenter_follow.enabled {
+    let mut answer = if !settings.enabled || !settings.presenter_follow.enabled {
         let mut answer = absent(NO_FOLLOW)?;
         answer["offset_ms"] = json!(settings.presenter_follow.offset_ms);
-        answer["per_song"] = agent_parity::auto_presenter_songs(rt, b);
-        return Ok(answer);
-    }
-    let s = rt.propresenter_follow.current_status();
-    let mut answer = present(AutoPresenter {
-        state: s.state,
-        offset_ms: settings.presenter_follow.offset_ms,
-        song_title: s.song_title.as_deref().map(|s| b.text(s)),
-        section: s.section.as_ref().map(|s| b.text(&s.name)),
-        slide: s.slide,
-    })?;
-    // Song by song: whether each is followed and why not (the same list the Auto-Presenter page shows).
+        answer
+    } else {
+        let s = rt.propresenter_follow.current_status();
+        present(AutoPresenter {
+            state: s.state,
+            offset_ms: settings.presenter_follow.offset_ms,
+            song_title: s.song_title.as_deref().map(|s| b.text(s)),
+            section: s.section.as_ref().map(|s| b.text(&s.name)),
+            slide: s.slide,
+        })?
+    };
+    let check = rt.lyric_lines.status(rt);
+    answer["lyric_lines"] = json!(LyricCheck {
+        lines: check.lines,
+        legacy_import_only: check.legacy_import_only,
+        running: check.running,
+        message: b.text(check.message),
+        songs: b.list_with_limit(&check.songs, 20, |b, row| LyricCheckRow {
+            title: b.text(&row.title),
+            state: row.state,
+            text: b.text(row.text),
+        }),
+    });
     answer["per_song"] = agent_parity::auto_presenter_songs(rt, b);
     Ok(answer)
 }

@@ -13,6 +13,14 @@ const press: Step = { press: "Import songs to ProPresenter" };
 export const presenterLinkStates: SampleState[] = [
   // The section is a fold that STARTS FOLDED; the header line says whether the songs can be imported. Every state below these (they need the body) starts from the remembered flag
   // set to open (`Sample` seeds it, as Song order's states do); these start from a new install's closed one, or say so.
+  { id: "lyric-lines-off", label: "Lyric lines per slide: Off", look: "Off until chosen; Check now needs a choice.", render: () => <Sample playback lyricCheck={{ lines: 0, legacy_import_only: false, running: false, message: "", songs: [] }} /> },
+  { id: "lyric-lines-check", label: "Lyric lines per slide: checked", look: "One short line per song that needs attention, with the saved choice and Check now.", render: () => <Sample playback lyricCheck={{ lines: 1, legacy_import_only: false, running: false, message: "Waiting to set lyric templates.", songs: [
+    { id: 1, title: "First Song", state: "set", text: "Set to 1 line." },
+    { id: 2, title: "Second Song", state: "waiting", text: "Waiting until the service is over." },
+    { id: 3, title: "Third Song", state: "not_offered", text: "MultiTracks doesn’t offer this template for the song." },
+    { id: 4, title: "Fourth Song", state: "own_cues", text: "Has its own User Cues. Left alone." },
+    { id: 5, title: "Fifth Song", state: "failed", text: "This song’s card isn’t visible. Choose its template by hand in Playback." },
+  ] }} /> },
   { id: "closed-ready", label: "Folded: songs ready to import", look: "How the section starts: the heading Presenter Link is the toggle (chevron, tinted band) and ONE short line beside it says the songs can be imported: 4 songs ready to import. No playlist is mentioned. The body is folded away and not tabbable.", render: () => <Sample open={false} playback /> },
   { id: "closed-some", label: "Folded: some songs cannot be imported", look: "3 of 4 songs can be imported: the rest are the grey dashed Can't import cards inside (here Firm Foundation, which ProPresenter does not have).", render: () => <Sample open={false} scenario={{ titles: NAMES_IN_PROPRESENTER }} /> },
   { id: "closed-none", label: "Folded: no song can be imported", look: "No songs can be imported: every card inside is the grey dashed kind.", render: () => <Sample open={false} scenario={{ titles: NONE_IN_PROPRESENTER }} /> },

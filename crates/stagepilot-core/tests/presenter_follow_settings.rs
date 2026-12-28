@@ -25,7 +25,8 @@ fn an_older_file_without_it_reads_as_off_and_saves_back_without_it() {
         PresenterFollowSettings {
             enabled: false,
             offset_ms: 0,
-            allow_template_change: false
+            allow_template_change: false,
+            lyric_lines_per_slide: None,
         }
     );
     let saved = settings.to_file_value();
@@ -129,6 +130,7 @@ fn it_is_saved_with_the_settings_and_holds_nothing_secret() {
         enabled: true,
         offset_ms: 120,
         allow_template_change: false,
+        lyric_lines_per_slide: None,
     };
     let saved = settings.to_file_value();
     assert_eq!(
@@ -158,4 +160,45 @@ fn letting_stagepilot_set_the_lyrics_bus_is_off_unless_asked_and_saved_only_when
     );
     assert_eq!(load(saved).unwrap(), on);
     assert!(load(json!({"schema_version": 2, "propresenter": {"presenter_follow": {"allow_template_change": "yes"}}})).is_err());
+}
+
+#[test]
+fn lyric_line_choice_survives_restart_and_an_explicit_off_ends_legacy_imports() {
+    use stagepilot_core::settings::{MemoryCredentialStore, SettingsFileStore, SettingsService};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    std::fs::write(&path, r#"{"schema_version":2,"propresenter":{"presenter_follow":{"allow_template_change":true}}}"#).unwrap();
+    let restart = || {
+        let svc = SettingsService::new(
+            Box::new(SettingsFileStore::new(&path)),
+            Box::new(MemoryCredentialStore::default()),
+            Default::default(),
+        );
+        svc.load();
+        svc
+    };
+    let setting =
+        |svc: &SettingsService| svc.with_persistent(|p| p.propresenter.presenter_follow.clone());
+    let old = restart();
+    assert!(setting(&old).legacy_template_change());
+    assert_eq!(setting(&old).lyric_lines(), None);
+    old.change(|p| p.propresenter.presenter_follow.lyric_lines_per_slide = Some(1))
+        .unwrap();
+    let saved = restart();
+    assert_eq!(setting(&saved).lyric_lines(), Some(1));
+    assert!(!setting(&saved).legacy_template_change());
+    saved
+        .change(|p| p.propresenter.presenter_follow.lyric_lines_per_slide = Some(0))
+        .unwrap();
+    let off = setting(&restart());
+    assert_eq!(off.lyric_lines_per_slide, Some(0));
+    assert!(!off.legacy_template_change());
+    assert_eq!(off.lyric_lines(), None);
+}
+
+#[test]
+fn invalid_lyric_line_choices_are_refused() {
+    for bad in [json!(3), json!(-1), json!(99), json!(true), json!("2")] {
+        assert!(load(json!({"schema_version": 2, "propresenter": {"presenter_follow": {"lyric_lines_per_slide": bad}}})).is_err());
+    }
 }

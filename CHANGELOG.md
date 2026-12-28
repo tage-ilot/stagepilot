@@ -5,6 +5,7 @@
 ### Added
 
 - **Song timeline on the dashboard.** See the sections, waveform, slide changes and light activity together for the song playing or up next. Look ahead at another song without changing the show. The card starts below the other cards and keeps your existing dashboard layout.
+- **Keep Playback on your preferred lyric lines per slide.** Choose Off, 1, 2 or 4 under Presenter Link. StagePilot keeps the setting for later setlists and fills in the lyric cues when it’s safe, without an import. It leaves your own cues alone, waits around services, and says which songs need a look. **Check now** lets you check the setlist yourself when the Playback computer is quiet.
 
 ### Fixed
 

@@ -27,6 +27,7 @@ use stagepilot_core::state::TimerStatus;
 use stagepilot_lights::lightkey_link::{HttpFailure, LightkeyHttp};
 use stagepilot_osc::fake::FakeOscBackend;
 use stagepilot_osc::OscBackend;
+use stagepilot_playback::helper_assets::BUNDLED_HELPER_VERSION as LIBRARY_BUNDLED;
 use stagepilot_propresenter::link::helper::sign as ppl_sign;
 use stagepilot_server::helper_update::HelperKind;
 use stagepilot_server::playback_library::{sign, sign_post};
@@ -637,7 +638,7 @@ fn why_not(entry: &Value, step: &str) -> String {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn diagnose_answers_for_every_connection_and_the_library_link_in_each_state() {
-    let fake = Fake::new(HelperKind::LibraryLink, "0.6.2");
+    let fake = Fake::new(HelperKind::LibraryLink, LIBRARY_BUNDLED);
     let r = library(&fake).await;
 
     // Every connection is named, with a state; the ones that are not set up say so.
@@ -680,7 +681,7 @@ async fn diagnose_answers_for_every_connection_and_the_library_link_in_each_stat
     let ok = r.diagnosis("library_link").await;
     assert_eq!(ok["state"], "ok", "{ok}");
     assert_eq!(ok["problem"], Value::Null);
-    assert_eq!(ok["helper"]["running_version"], "0.6.2");
+    assert_eq!(ok["helper"]["running_version"], LIBRARY_BUNDLED);
     assert_eq!(ok["helper"]["restart_supported"], true);
     assert_eq!(ok["helper"]["resources"]["open_files"], 40);
     assert_eq!(accepted(&ok), [RESTART]);
@@ -786,7 +787,7 @@ async fn diagnose_answers_for_every_connection_and_the_library_link_in_each_stat
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restart_is_previewed_signed_sent_once_and_waited_for_and_the_answer_says_so() {
-    let fake = Fake::new(HelperKind::LibraryLink, "0.6.2");
+    let fake = Fake::new(HelperKind::LibraryLink, LIBRARY_BUNDLED);
     let r = library(&fake).await;
     fake.set(|h| h.open_files = 2600);
     library_status(&r).await;
@@ -800,7 +801,7 @@ async fn a_restart_is_previewed_signed_sent_once_and_waited_for_and_the_answer_s
     let words = human(&view);
     for want in [
         "Restart the Library Link",
-        "0.6.2",
+        LIBRARY_BUNDLED,
         "because its open files are high",
         "There is no restore",
     ] {
@@ -812,7 +813,7 @@ async fn a_restart_is_previewed_signed_sent_once_and_waited_for_and_the_answer_s
     let result = result_of(&view);
     assert_eq!(result["restarted"], true, "{result}");
     assert_eq!(result["back"], true);
-    assert_eq!(result["version"], "0.6.2");
+    assert_eq!(result["version"], LIBRARY_BUNDLED);
     assert!(
         result["uptime_s"].as_u64().unwrap() < 60,
         "a fresh uptime: {result}"

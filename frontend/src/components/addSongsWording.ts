@@ -113,8 +113,6 @@ export function autoPresenterWords(verdict: AddSongsSong["auto_presenter"]): str
 }
 
 /** The words of the Lyrics Bus template checkbox: the one setting that lets StagePilot change something in Playback during the import. */
-export const ALLOW_TEMPLATE_CHANGE = "Let StagePilot set the Lyrics Bus template in Playback during the import";
-export const ALLOW_TEMPLATE_CHANGE_HELP = "Only for a song that has no cues while Playback offers its ProPresenter templates, and only when Playback has been stopped for 30 seconds and nobody is using the Playback computer. Off: the preview only says what could be fixed and how to do it by hand.";
 
 /** What the preview says before it happens about a song StagePilot could fix by setting its Lyrics Bus template (empty when there is nothing to fix). */
 export function templateFixWords(verdict: AddSongsSong["auto_presenter"]): string | null {
