@@ -22,7 +22,7 @@ export const linkButton = "min-h-ds-touch-target touch-manipulation text-integra
 /**
  * The Section box: the playlist's section (header) names in the playlist's order; End of Playlist only for a playlist with no header (then
  * it is the one option). A section is every item after its header up to the next header; the songs go at the END of the chosen section
- * (right before the next header, or at the end of the playlist for the last one, which is why the last section is the default).
+ * (right before the next header, or at the end of the playlist for the last one, which is why the last section is the default when no section has a usual song name).
  * Two headers with the same name are both listed; choosing that name shows the engine's line under the box.
  */
 export function PlaylistPicker({ add, title }: { add: AddSongsController; title?: string }) {

@@ -386,6 +386,11 @@ than an error. A demo plan is labeled separately and does not satisfy production
 service-plan readiness; ProPresenter API connectivity and discovery of the
 configured timer are separate readiness checks.
 
+When StagePilot itself stops answering, the header says **Error: StagePilot not
+answering** within about 15 seconds, no card keeps the word Connected, and Now
+playing is marked **Last known**. The window keeps asking and goes back by itself
+when StagePilot answers.
+
 The production dashboard also polls `GET /api/v1/midi/messages` for a bounded
 live note monitor. It displays the selected input, note-on or note-off type,
 one-based channel, note name and number, velocity, and whether StagePilot

@@ -577,8 +577,9 @@ The section **starts folded**, and its header says whether the songs can be impo
    else: **End of Playlist** is offered **only when the playlist has no section header at all** (then it is the one option). A section is
    every item after its header up to the next header; the songs go at the **end** of the chosen section, right before the next header (for
    the last section, at the end of the playlist, so the last section is the same place as the end). The default is the section that was
-   last **used for an import** in that playlist (choosing one is not enough), while the playlist still has it; else the **last section**.
-   A remembered *End of Playlist* in a playlist that now has sections falls back to its last section. The last playlist and these
+   last **used for an import** in that playlist (choosing one is not enough), while the playlist still has it; else the section with a
+   usual song name (**Worship**, **Songs**, **Praise** or **Music**, as a whole word in any case) when **exactly one** has such a name; else
+   the **last section**. A remembered *End of Playlist* in a playlist that now has sections is ignored in the same way. The last playlist and these
    sections are kept in this browser only. When a playlist has two headers with the same name both are listed; choosing that name (it is
    the default when it is the last section) shows ProPresenter Link's own line under the box (*More than one header in this playlist is
    named "Worship". Pick another place.*) and the button stays off: StagePilot does not guess.

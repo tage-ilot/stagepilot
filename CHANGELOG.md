@@ -4,6 +4,10 @@
 
 ### Fixed
 
+- **The header says when StagePilot has stopped answering.** The window kept saying Ready, with every card on Connected, while nothing answered any more. Within about 15 seconds it now says **StagePilot not answering** (**Offline** on a phone), no card says Connected, and Now playing is marked **Last known**. It goes back by itself as soon as StagePilot answers. One slow request, a short restart, or a window that was hidden or asleep does not set it off.
+- **After StagePilot restarts, an open window shows what is true now**, instead of holding on to what it knew before the restart.
+- **Song order uses the new song times right after Update Services.** A row kept saying "Check length" with the old plan time, although both columns already showed the same new time. The rows, their count and the cards above them now follow at once.
+- **Presenter Link picks the section for songs.** For a playlist you have not used before, it now starts at the section named Worship, Songs, Praise or Music, instead of the last one (often the sermon). The section you used last time in that playlist still comes first. When no section has such a name, or more than one does, it starts at the last one as before.
 - **Lyrics come back when you start the same song again.** When ProPresenter was away for a few seconds, Auto-Presenter stopped following and stayed stopped for the whole song, even after you started the song again. A new start now always follows again.
 - **Auto-Presenter leaves the screen alone when you open something else.** A lyric that was due a moment after your click could bring the song back on screen. Your choice now stays until the next section of the song.
 - **A slow ProPresenter is no longer taken for a click**, which stopped the lyrics until the next section. And after you turn Auto-Presenter off, nothing more appears on screen, also when ProPresenter was still busy with the last request.

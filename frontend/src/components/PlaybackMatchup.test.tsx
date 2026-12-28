@@ -113,9 +113,28 @@ describe("the matchup with the library", () => {
 
   it("uses the existing wording for a length more than 15 s apart", () => {
     const lib = libraryPlan([librarySongOf("One Thing Remains", 1, { plan_seconds: 408, library: pb("One Thing Remains", 1, { countdown_length_s: 442 }) })]);
-    render(<Host initial={{ song_order: [2000001], plan_songs: [PLAN[0]!], plan_song_count: 1, song_count: 1, song_lengths: [442] }} library={withLibrary(lib)} />);
+    render(<Host initial={{ song_order: [2000001], plan_songs: [{ ...PLAN[0]!, duration_seconds: 408 }], plan_song_count: 1, song_count: 1, song_lengths: [442] }} library={withLibrary(lib)} />);
     expect(rows()[0]).toHaveTextContent("Playback counts this song down to 7:22; the plan says 6:48.");
     expect(rows()[0]!.querySelector("[data-stamp]")).toHaveTextContent("Check length");
+  });
+
+  it("uses a plan length at once when Update Services has written it, while the library still holds the old one", () => {
+    // Update Services answers with the new plan lengths; the library is asked again only every 30 s, so it still says 4:37.
+    const held = libraryPlan([librarySongOf("One Thing Remains", 1, { plan_seconds: 277, library: pb("One Thing Remains", 1, { countdown_length_s: 304 }) })]);
+    const written = { song_order: [2000001], plan_songs: [{ ...PLAN[0]!, duration_seconds: 304 }], plan_song_count: 1, song_count: 1, song_lengths: [304] };
+    render(<Host initial={written} library={withLibrary(held)} />);
+    expect(rows()[0]!.querySelector("[data-stamp]")).toHaveTextContent("Matched");
+    expect(rows()[0]).not.toHaveTextContent("4:37");
+    expect(rows()[0]!.querySelector(".arr-plan")).toHaveTextContent("5:04");
+    expect(rows()[0]!.querySelector(".arr-pb")).toHaveTextContent("5:04");
+    expect(screen.getByTestId("arrangement-badge")).toHaveTextContent("Lines up");
+  });
+
+  it("and says a new difference at once too, when the library's old copy still agrees", () => {
+    const held = libraryPlan([librarySongOf("One Thing Remains", 1, { plan_seconds: 304, library: pb("One Thing Remains", 1, { countdown_length_s: 304 }) })]);
+    render(<Host initial={{ song_order: [2000001], plan_songs: [{ ...PLAN[0]!, duration_seconds: 277 }], plan_song_count: 1, song_count: 1, song_lengths: [304] }} library={withLibrary(held)} />);
+    expect(rows()[0]).toHaveTextContent("Playback counts this song down to 5:04; the plan says 4:37.");
+    expect(screen.getByTestId("arrangement-badge")).toHaveTextContent("1 to check");
   });
 
   it("explains an order difference with the saved scan, and a skip on the song only Playback has fixes it", async () => {

@@ -46,7 +46,11 @@ import { BackendSetupPanel } from "./BackendSetupPanel";
 import { ReasonButton } from "./sections";
 import { DashboardGrid } from "./dashboard/DashboardGrid";
 import { latestActiveError } from "./dashboard/dashboardActiveError";
+import { useLastKnown } from "./dashboard/useLastKnown";
 import {
+  NOT_ANSWERING_DETAIL,
+  NOT_ANSWERING_LABEL,
+  NOT_ANSWERING_SHORT,
   buildConnectionCardViews,
   buildReadinessChecks,
   readinessWarnings,
@@ -447,6 +451,7 @@ export function Dashboard({
   state,
   health,
   live,
+  silent = false,
   error,
   actionMessage,
   pendingAction,
@@ -512,6 +517,8 @@ export function Dashboard({
   state: ApplicationState;
   health: HealthResponse | null;
   live: boolean;
+  /** StagePilot has stopped answering: everything held is only the last known state. */
+  silent?: boolean;
   error: string | null;
   actionMessage: string | null;
   pendingAction: ActionName | null;
@@ -798,7 +805,9 @@ export function Dashboard({
     midi,
     propresenter,
     lights,
+    silent,
   });
+  const lastKnown = useLastKnown(silent, { state, planningCenterStatus, propresenter, playback });
   const remoteOffline = useRemoteOffline(canConfigure);
   // What has been seen of the plan being played, so "Scan Playback again" stays quiet while it is going (planProgress.ts).
   const [planRun, setPlanRun] = useState<PlanRunMemory | null>(null);
@@ -817,6 +826,7 @@ export function Dashboard({
     settings,
     propresenter,
     live,
+    silent,
     views: connectionViews,
     remoteOffline,
     playback: playback?.status,
@@ -968,7 +978,7 @@ export function Dashboard({
           </div>
           )}
           statusClass={ready && !warning ? "border-success-soft text-success-text" : "border-danger-edge text-danger-pill"}
-          statusLabel={!canConfigure ? "Live status" : warning ? warning.label : ready ? "Ready" : systemError ? `Error: ${readinessErrorCauses(checks)[0]?.label}` : "Check system"}
+          statusLabel={silent && statusCompact ? NOT_ANSWERING_SHORT : !canConfigure && !silent ? "Live status" : warning ? warning.label : ready ? "Ready" : systemError ? `Error: ${readinessErrorCauses(checks)[0]?.label}` : "Check system"}
           title={systemError ? `Error: ${readinessErrorCauses(checks).map((check) => check.detail ?? check.label).join("; ")}` : warning ? warning.detail : undefined}
           wrapProps={readinessHover.hoverProps}
           wrapRef={readinessHover.containerRef}
@@ -1087,7 +1097,7 @@ export function Dashboard({
           accessibleTitle="StagePilot"
           active={activeConnection === "backend"}
           controls="backend-configuration"
-          detail={health ? `v${health.version} · state revision ${state.revision}` : "Connecting to StagePilot\u2026"}
+          detail={silent ? NOT_ANSWERING_LABEL : health ? `v${health.version} · state revision ${state.revision}` : "Connecting to StagePilot\u2026"}
           icon={connectionIcon(stagepilotIcon, "stagepilot", true)}
           onClick={() => toggleConnection("backend")}
           status={backendStatus}
@@ -1119,13 +1129,13 @@ export function Dashboard({
             pendingPlanId={pendingPlanId}
             serviceTypes={planningCenterServiceTypes}
             settings={settings}
-            state={state}
-            status={planningCenterStatus}
+            state={lastKnown.state}
+            status={lastKnown.planningCenterStatus}
           />
         )}
           {shown === "midi" && (
           <MidiSetupPanel
-            playback={playback}
+            playback={lastKnown.playback}
             library={library}
             plan={state.plan}
             error={midiError}
@@ -1162,7 +1172,7 @@ export function Dashboard({
             onSave={saveProPresenter}
             onTest={runProPresenterTest}
             pendingOperation={pendingProPresenterOperation}
-            propresenter={propresenter}
+            propresenter={lastKnown.propresenter}
           />
         )}
           {shown === "lights" && (
@@ -1277,6 +1287,7 @@ export function Dashboard({
           <Panel ref={nowPlayingRail} variant="live" data-timer={state.timer.status} className="now-playing-panel widget-autosize-target h-full min-h-0 overflow-hidden !p-5 [container-type:inline-size] sm:!p-6">
             <div className="flex items-center justify-between gap-3">
               <p className="font-type-kicker text-type-kicker uppercase now-playing-tint text-live-back-text">Now playing</p>
+              {silent && <p className="text-xs font-medium text-warning-text" title={NOT_ANSWERING_DETAIL}>Last known</p>}
             </div>
             <h2 className="live-title-transition mt-7 min-h-9 text-[clamp(2rem,3.2vw,3.65rem)] font-black leading-[0.96] tracking-[-0.045em] text-ink" key={state.playing_song?.id ?? "idle"}>{state.playing_song?.title ?? "Waiting for first cue"}</h2>
             <div className="mt-2 flex items-end justify-between gap-5">

@@ -1019,6 +1019,65 @@ const viewerAccess: DashboardAccess = {
 const viewerWrapper = ({ children }: { children: React.ReactNode }) =>
   <AccessContext.Provider value={viewerAccess}>{children}</AccessContext.Provider>;
 
+describe("a StagePilot that stops answering (header said Ready for an hour, 2026-12-27)", () => {
+  const down = () => new Promise<never>(() => undefined);
+  const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  const socketAt = (index: number) => MockWebSocket.instances.at(index)!;
+  const start = async () => {
+    vi.useFakeTimers();
+    const view = renderHook(() => useStagePilot());
+    await pass(0);
+    await act(async () => { socketAt(-1).onopen?.(); socketAt(-1).sendState(applicationState(5)); });
+    mockedGetState.mockResolvedValue(applicationState(5));
+    return view.result;
+  };
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("is not live within 15 s although the connection never closed, and is live again by itself", async () => {
+    const result = await start();
+    await pass(30_000);
+    expect(result.current.live).toBe(true);
+    expect(result.current.silent).toBe(false);
+    expect(MockWebSocket.instances).toHaveLength(1); // a quiet connection is a healthy one
+    mockedGetState.mockImplementation(down);
+    await pass(15_000);
+    expect(result.current.live).toBe(false);
+    expect(result.current.silent).toBe(true);
+    expect(result.current.state?.revision).toBe(5);
+    mockedGetState.mockResolvedValue(applicationState(8));
+    await pass(6_000);
+    expect(result.current.live).toBe(true);
+    expect(result.current.silent).toBe(false);
+    expect(result.current.state?.revision).toBe(8);
+  });
+
+  it("replaces a live connection that is silent while StagePilot answers with newer state", async () => {
+    const result = await start();
+    mockedGetState.mockResolvedValue(applicationState(9));
+    await pass(5_000);
+    expect(result.current.state?.revision).toBe(9); // what it said is shown at once
+    expect(MockWebSocket.instances).toHaveLength(1);
+    await pass(5_000);
+    expect(MockWebSocket.instances).toHaveLength(2);
+    expect(socketAt(0).close).toHaveBeenCalled();
+    // The old one closing late changes nothing.
+    await act(async () => { await socketAt(0).onclose?.({ code: 1006 }); socketAt(1).onopen?.(); socketAt(1).sendState(applicationState(9)); });
+    await pass(30_000);
+    expect(MockWebSocket.instances).toHaveLength(2);
+    expect(result.current.live).toBe(true);
+  });
+
+  it("shows the state of a restarted StagePilot, which counts from 0 again", async () => {
+    const result = await start();
+    mockedGetState.mockResolvedValue({ ...applicationState(1), midi_status: "disconnected" });
+    await act(async () => { await socketAt(0).onclose?.({ code: 1001 }); });
+    await pass(1_000);
+    await act(async () => { socketAt(1).onopen?.(); socketAt(1).sendState({ ...applicationState(1), midi_status: "disconnected" }); });
+    expect(result.current.state?.revision).toBe(1);
+    expect(result.current.state?.midi_status).toBe("disconnected");
+  });
+});
+
 describe("remote capability-aware state access", () => {
   afterEach(() => { setApiAccess(null); });
 

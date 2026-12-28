@@ -9,7 +9,7 @@ describe("the design-audit follow-up states in the gallery", () => {
   it("lists every new state", () => {
     render(<Frame only={["template-audit"]} />);
     const ids = Array.from(document.querySelectorAll('[data-group="template-audit"] [data-sample]')).map((n) => n.getAttribute("data-sample")?.replace("template-audit-", ""));
-    expect(ids).toEqual(["reasons-services", "reasons-midi", "event-stream", "check-list", "save-bar-held", "save-bar-auto", "song-order-learning"]);
+    expect(ids).toEqual(["reasons-services", "reasons-midi", "event-stream", "check-list", "check-list-silent", "save-bar-held", "save-bar-auto", "song-order-learning"]);
   });
 
   it("switched-off buttons carry their reason as a title and as a described-by copy", () => {
