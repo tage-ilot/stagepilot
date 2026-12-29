@@ -20,6 +20,7 @@ use std::time::Duration;
 
 const EVERY: Duration = Duration::from_secs(30);
 const HELD: usize = 512;
+const STOPPED_AT_ANOTHER: &str = "This check stopped at another song. Press Check now when ready.";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mode {
@@ -33,6 +34,8 @@ pub(crate) enum Mode {
 pub(crate) enum RowState {
     Set,
     Waiting(&'static str),
+    /// Tried a few minutes ago; the words say how long to wait.
+    Recent(&'static str),
     NotOffered,
     OwnCues,
     UnknownSong,
@@ -46,7 +49,7 @@ impl RowState {
     fn code(self) -> &'static str {
         match self {
             Self::Set => "set",
-            Self::Waiting(_) => "waiting",
+            Self::Waiting(_) | Self::Recent(_) => "waiting",
             Self::NotOffered => "not_offered",
             Self::OwnCues => "own_cues",
             Self::OldHelper | Self::UpdateHelper => "update_helper",
@@ -61,7 +64,7 @@ impl RowState {
                 2 => "Set to 2 lines.",
                 _ => "Set to 4 lines.",
             },
-            Self::Waiting(why) | Self::Failed(why) => why,
+            Self::Waiting(why) | Self::Recent(why) | Self::Failed(why) => why,
             Self::NotOffered => "MultiTracks doesn’t offer this template for the song.",
             Self::OwnCues => "Has its own User Cues. Left alone.",
             Self::UnknownSong => "Playback didn’t give this song an ID. Left alone.",
@@ -276,9 +279,7 @@ impl LyricLines {
                 _ if failed.is_some_and(|(id, _)| id == song.position) => {
                     RowState::Failed(failed.unwrap().1)
                 }
-                _ if failed.is_some() => RowState::Waiting(
-                    "This check stopped at another song. Press Check now when ready.",
-                ),
+                _ if failed.is_some() => RowState::Waiting(STOPPED_AT_ANOTHER),
                 _ if waiting.is_some() => RowState::Waiting(waiting.unwrap()),
                 None | Some(i64::MIN..=-2 | 3..=i64::MAX) => RowState::UnknownChoice,
                 _ => {
@@ -300,7 +301,10 @@ impl LyricLines {
                             RowState::Failed(why)
                         }
                         Change::Stop(state) => {
-                            waiting = Some(state.words(lines));
+                            waiting = Some(match state {
+                                RowState::Recent(_) => STOPPED_AT_ANOTHER,
+                                _ => state.words(lines),
+                            });
                             state
                         }
                     }

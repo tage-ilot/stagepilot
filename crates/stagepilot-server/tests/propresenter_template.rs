@@ -187,16 +187,25 @@ async fn helper_answer(
                     }
                 }
             }
-            let why = match outcome {
-                "refused" => "user_busy",
-                "failed" => "timeout",
-                "recent" => "recent",
-                _ => "",
+            // `refused:<reason>` or `failed:<reason>`; "recent" is a song that was set or had no template, "recent:<state>" says how it ended.
+            let (state, why, last) = match outcome {
+                "refused" => ("refused", "user_busy", None),
+                "failed" => ("failed", "timeout", None),
+                "recent" => ("refused", "recent", Some("set")),
+                other => match other.split_once(':') {
+                    Some(("recent", last)) => ("refused", "recent", Some(last)),
+                    Some((state, why)) => (state, why, None),
+                    None => (other, "", None),
+                },
             };
-            return axum::Json(
-                json!({"state": if outcome == "recent" { "refused" } else { outcome }, "why": why, "text":"CANARY: password=secret007"}),
-            )
-            .into_response();
+            let mut said = json!({"state": state, "why": why, "text":"CANARY: password=secret007"});
+            if let Some(last) = last {
+                said["last"] = json!(last);
+            }
+            if last.is_some_and(|l| l != "set") {
+                said["retry_after_s"] = json!(415);
+            }
+            return axum::Json(said).into_response();
         }
         return match b.answer.clone() {
             Some((status, answer)) => (
@@ -1020,4 +1029,83 @@ async fn the_import_uses_the_saved_choice_even_when_the_file_has_one_line() {
         "{job}"
     );
     assert_eq!(w.helper.posts()[0].0["template_lines"], 4);
+}
+
+#[tokio::test]
+async fn a_song_that_was_stopped_moments_ago_does_not_send_the_pass_to_the_next_song() {
+    let w = world(Setup::standard()).await;
+    preference(&w, 1);
+    service(&w, 121);
+    w.helper.set(|b| {
+        b.open = Some(setlist(314, &[(11, -1), (12, -1)]));
+        b.by_song.insert(11, "recent:refused");
+    });
+    let by_itself = automatic(&w).await;
+    let by_a_person = check_now(&w).await;
+    for report in [by_itself, by_a_person] {
+        assert_eq!(report["songs"][0]["state"], "waiting", "{report}");
+        let said = report["songs"][0]["text"].as_str().unwrap();
+        assert!(said.contains("in 7 minutes"), "{said}");
+        assert_eq!(report["songs"][1]["state"], "waiting", "{report}");
+        let other = report["songs"][1]["text"].as_str().unwrap();
+        assert!(other.contains("another song"), "{other}");
+    }
+    let posts = w.helper.posts();
+    assert_eq!(posts.len(), 2);
+    assert!(posts.iter().all(|p| p.0["setlist_song_id"] == 11));
+}
+
+#[tokio::test]
+async fn check_now_asks_the_library_link_to_try_the_same_song_again() {
+    let w = world(Setup::standard()).await;
+    preference(&w, 1);
+    service(&w, 121);
+    w.helper.set(|b| {
+        b.open = Some(setlist(314, &[(11, -1), (12, -1)]));
+        b.by_song.insert(11, "refused:no_lyrics_bus_row");
+        b.version = Some("0.7.1");
+    });
+    automatic(&w).await;
+    check_now(&w).await;
+    let posts = w.helper.posts();
+    assert_eq!(posts.len(), 2);
+    assert!(
+        posts[0].0.get("check_now").is_none(),
+        "only a person's press says so"
+    );
+    assert_eq!(posts[1].0["check_now"], true);
+    assert_eq!(posts[1].0["setlist_song_id"], 11);
+    // An older helper refuses a field it does not know.
+    w.helper.set(|b| b.version = Some("0.7.0"));
+    check_now(&w).await;
+    assert!(w.helper.posts()[2].0.get("check_now").is_none());
+}
+
+#[tokio::test]
+async fn each_reason_is_said_in_words_that_help() {
+    for (answer, words) in [
+        ("refused:no_lyrics_bus_row", "didn’t find Lyrics Bus"),
+        (
+            "refused:user_busy",
+            "keyboard and mouse alone for a full minute",
+        ),
+        ("refused:wrong_song", "doesn’t match this song"),
+        ("refused:needs_permission", "Accessibility"),
+        ("refused:playback_not_running", "isn’t open"),
+        ("failed:no_update", "Nothing was saved"),
+        ("refused:something_new", "Look at Playback’s screen"),
+    ] {
+        let w = world(Setup::standard()).await;
+        preference(&w, 1);
+        service(&w, 121);
+        w.helper.set(|b| {
+            b.open = Some(setlist(314, &[(11, -1), (12, -1)]));
+            b.by_song.insert(11, answer);
+        });
+        let report = automatic(&w).await;
+        let said = report["songs"][0]["text"].as_str().unwrap();
+        assert!(said.contains(words), "{answer}: {said}");
+        assert!(!report.to_string().contains("secret007"));
+        assert_eq!(w.helper.posts().len(), 1, "the next song is not tried");
+    }
 }
