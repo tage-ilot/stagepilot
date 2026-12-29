@@ -21,6 +21,18 @@ const mount = (plan: LibraryPlan | null, over: Partial<PlaybackLibraryController
 const chips = () => within(screen.getByTestId("library-songs")).getAllByRole("listitem").filter((item) => item.dataset.song !== undefined);
 
 describe("the song chips in the Playback config", () => {
+  it("compares with the plan's length as it is now, not the library's older copy (right after Update Services)", () => {
+    const held = planOf([planSong("Song One", 1, { plan_seconds: 277, library: library({ countdown_length_s: 304 }) })]);
+    const withPlan = (seconds: number) => (
+      <PlaybackLibrarySongs library={libraryController("ready", { plan: held })} plan={{ date: "2026-11-22", service_times: ["10:00"], songs: [{ id: "p1", title: "Song One", duration_seconds: seconds }] } as never} timeZone="America/Los_Angeles" />
+    );
+    const { rerender } = render(withPlan(277));
+    expect(screen.getByTestId("library-notices")).toHaveTextContent("the plan says 4:37");
+    rerender(withPlan(304));
+    expect(screen.queryByTestId("library-notices")).toBeNull();
+    expect(chips()[0]).not.toHaveAttribute("title", expect.stringContaining("4:37"));
+  });
+
   it("shows one chip per plan song, in plan order, with the title and just the key and length under it (no BPM)", () => {
     mount(planOf([planSong("Song Two", 1), planSong("Song One", 2, { library: library({ key: "G", key_original: "G", bpm: 72.4, countdown_length_s: 300 }) })]));
     const [first, second] = chips();

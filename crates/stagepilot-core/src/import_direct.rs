@@ -115,11 +115,18 @@ fn read_limited(path: &Path) -> Result<Vec<u8>, ImportError> {
 }
 
 /// The settings bytes to write: as read, except that a bookmark (an App Store edition's own, never portable) is taken out.
-fn checked_settings(bytes: Vec<u8>) -> Result<Vec<u8>, ImportError> {
+fn checked_settings(source: &Path, bytes: Vec<u8>) -> Result<Vec<u8>, ImportError> {
     let mut value: Value = serde_json::from_slice(&bytes)
         .map_err(|_| ImportError::Invalid("it is not valid JSON.".into()))?;
     if !value.is_object() {
         return Err(ImportError::Invalid("it is not a settings file.".into()));
+    }
+    use crate::settings::SettingsFileStore;
+    let split = SettingsFileStore::cue_generation(&value).is_some();
+    if split {
+        value = SettingsFileStore::new(source).inline_split(value).map_err(|_| {
+            ImportError::Invalid("its lighting maps could not be read. Choose the whole settings folder and check that the maps are there.".into())
+        })?;
     }
     if value
         .get("schema_version")
@@ -150,7 +157,7 @@ fn checked_settings(bytes: Vec<u8>) -> Result<Vec<u8>, ImportError> {
         .iter()
         .try_fold(&value, |at, key| at.get(key))
         .is_some();
-    if !has_bookmark {
+    if !has_bookmark && !split {
         return Ok(bytes);
     }
     if let Some(link) = value
@@ -173,11 +180,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
 
 fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(path)?;
+    let mut file = crate::settings_file::cue_files::new_private(path)?;
     file.write_all(bytes)?;
     file.sync_all()
 }
@@ -198,7 +201,7 @@ pub fn import(chosen: &Path, destination: &Path) -> Result<ImportReport, ImportE
     // 1. Read and check everything.
     let mut staged: Vec<(String, Vec<u8>)> = vec![(
         SETTINGS_FILE.to_string(),
-        checked_settings(read_limited(&source)?)?,
+        checked_settings(&source, read_limited(&source)?)?,
     )];
     for name in COMPANION_FILES {
         // Beside a chosen file the sandbox may allow only that one file: the others are simply not there to read.
@@ -213,7 +216,8 @@ pub fn import(chosen: &Path, destination: &Path) -> Result<ImportReport, ImportE
     // 2. Write each to a temporary name beside its place.
     std::fs::create_dir_all(&destination_dir)
         .map_err(|e| ImportError::Write(e.kind().to_string()))?;
-    let temp_name = |name: &str| destination_dir.join(format!(".{name}.import-tmp"));
+    let import_id = uuid::Uuid::new_v4().simple();
+    let temp_name = |name: &str| destination_dir.join(format!(".{name}.{import_id}.import-tmp"));
     for (name, bytes) in &staged {
         if let Err(e) = write_new(&temp_name(name), bytes) {
             for (name, _) in &staged {
@@ -243,6 +247,17 @@ pub fn import(chosen: &Path, destination: &Path) -> Result<ImportReport, ImportE
             n += 1;
         }
         let made = std::fs::create_dir_all(&dir).and_then(|()| {
+            if let Ok(bytes) = std::fs::read(destination) {
+                if let Ok(value) = serde_json::from_slice(&bytes) {
+                    use crate::settings::SettingsFileStore;
+                    if let Some(id) = SettingsFileStore::cue_generation(&value) {
+                        SettingsFileStore::new(destination).copy_cue_backup(
+                            &SettingsFileStore::new(dir.join(SETTINGS_FILE)),
+                            id,
+                        )?;
+                    }
+                }
+            }
             replaced.iter().try_for_each(|name| {
                 std::fs::rename(destination_dir.join(name.as_str()), dir.join(name.as_str()))
             })

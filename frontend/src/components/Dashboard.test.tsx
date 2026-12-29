@@ -226,6 +226,7 @@ function dashboardElement(
     actionMessage = null,
     error = null,
     live = true,
+    silent,
     pendingPlanId = null,
     selectPlan = vi.fn(),
     dispatch = vi.fn(),
@@ -243,6 +244,7 @@ function dashboardElement(
     actionMessage?: string | null;
     error?: string | null;
     live?: boolean;
+    silent?: boolean;
     pendingPlanId?: string | null;
     selectPlan?: (planId: string) => void;
     dispatch?: () => void;
@@ -261,6 +263,7 @@ function dashboardElement(
       error={error}
       health={null}
       live={live}
+      silent={silent}
       midi={midi}
       midiMessages={[]}
       midiError={null}
@@ -1806,7 +1809,7 @@ describe("Dashboard widget layout", () => {
     await user.click(screen.getByRole("button", { name: "Reset layout" }));
     expect(screen.queryByRole("dialog", { name: "Reset dashboard layout?" })).not.toBeInTheDocument();
     const reset = JSON.parse(window.localStorage.getItem("stagepilot.dashboard-layout.v2")!);
-    expect(reset.desktop.map((item: { id: string }) => item.id).sort()).toEqual(["events", "manual-controls", "now-playing", "service-plan"]);
+    expect(reset.desktop.map((item: { id: string }) => item.id).sort()).toEqual(["events", "manual-controls", "now-playing", "service-plan", "song-timeline"]);
   });
 
   it("switches responsive modes without replacing the saved desktop geometry", async () => {
@@ -2096,6 +2099,51 @@ describe("Dashboard connection configuration panels", () => {
   });
 });
 
+
+describe("StagePilot has stopped answering", () => {
+  const viewer: AccessCapabilities = { canRead: true, canOperate: false, canConfigure: false, canActivateServices: false } as AccessCapabilities;
+
+  it("says so in the header and shows no card as connected, then goes back by itself", () => {
+    const { rerender, container } = renderDashboard(loadedServiceState, { live: false, silent: true });
+    const chip = screen.getByTestId("header-chip");
+    expect(chip.querySelector(".header-chip-status")).toHaveTextContent("Error: StagePilot not answering");
+    expect(chip).toHaveAttribute("title", expect.stringContaining("What you see is the last known state."));
+    // One row: the others would be the last known state.
+    const list = within(screen.getByRole("tooltip", { hidden: true }));
+    expect(list.getAllByRole("listitem", { hidden: true }).map((row) => row.textContent)).toEqual(["×StagePilot not answering"]);
+    const cards = () => [...container.querySelectorAll<HTMLElement>(".status-card")].map((card) => card.dataset.status);
+    expect(cards()).toEqual(Array(5).fill("disconnected"));
+    expect(screen.getByText("Last known")).toBeInTheDocument();
+    rerender(dashboardElement(loadedServiceState, { live: true, silent: false }));
+    expect(cards().slice(0, 1)).toEqual(["connected"]);
+    expect(cards()[4]).toBe("connected");
+    expect(screen.queryByText("Last known")).toBeNull();
+  });
+
+  it("says it in one word on a phone, where the logo leaves room for only a few letters", () => {
+    const wide = window.innerWidth;
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 375, writable: true });
+    try {
+      renderDashboard(loadedServiceState, { live: false, silent: true });
+      expect(screen.getByTestId("header-chip").querySelector(".header-chip-status")).toHaveTextContent(/^Offline$/);
+    } finally { Object.defineProperty(window, "innerWidth", { configurable: true, value: wide, writable: true }); }
+  });
+
+  it("says so on the read-only view too, instead of Live status", () => {
+    renderDashboard(loadedServiceState, { live: false, silent: true, capabilities: viewer });
+    expect(screen.getByTestId("header-chip").querySelector(".header-chip-status")).toHaveTextContent("StagePilot not answering");
+  });
+
+  it("an open configuration page does not keep the word Connected either", async () => {
+    const user = userEvent.setup();
+    const { rerender } = renderDashboard(loadedServiceState);
+    await user.click(screen.getByRole("button", { name: /^Presentation/ }));
+    const page = () => within(document.getElementById("propresenter-configuration")!);
+    expect(page().getAllByText("Connected").length).toBeGreaterThan(0);
+    rerender(dashboardElement(loadedServiceState, { live: false, silent: true }));
+    expect(page().queryByText("Connected")).toBeNull();
+  });
+});
 
 describe("Long content and empty lists", () => {
   const LONG = "W".repeat(200);

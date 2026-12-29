@@ -270,6 +270,56 @@ async fn settings_round_trip_survives_a_get_and_rejects_bad_bodies() {
 }
 
 #[tokio::test]
+async fn an_old_settings_page_changes_only_what_the_person_changed_on_it() {
+    let (router, rt) = app(false).await;
+    let page = |body: Value| {
+        let router = router.clone();
+        async move {
+            let (code, _, body) = call(&router, "PUT", "/api/v1/settings", Some(body), &[]).await;
+            assert_eq!(code, StatusCode::OK, "{body}");
+            body["settings"].clone()
+        }
+    };
+    let (_, _, opened) = call(&router, "GET", "/api/v1/settings", None, &[]).await;
+    let old = opened["settings"].clone();
+    // Meanwhile another device changes the log level and the MIDI note, and turns Auto-Presenter on.
+    let mut other = old.clone();
+    other["log_level"] = json!("DEBUG");
+    other["midi"]["note"] = json!(99);
+    other["propresenter"]["presenter_follow"] = json!({"enabled": true, "offset_ms": 40});
+    other["loaded"] = old.clone();
+    page(other).await;
+    // The person at the old page changes the time zone and the MIDI channel.
+    let mut mine = old.clone();
+    mine["timezone"] = json!("Europe/Berlin");
+    mine["midi"]["channel"] = json!(7);
+    mine["loaded"] = old.clone();
+    let saved = page(mine.clone()).await;
+    assert_eq!(saved["timezone"], "Europe/Berlin");
+    assert_eq!(saved["midi"]["channel"], 7);
+    assert_eq!(saved["log_level"], "DEBUG");
+    assert_eq!(saved["midi"]["note"], 99);
+    assert_eq!(
+        saved["propresenter"]["presenter_follow"],
+        json!({"enabled": true, "offset_ms": 40})
+    );
+    assert_eq!(rt.settings_service.snapshot().midi.note, 99);
+
+    // The value both changed is the later wish.
+    let mut both = old.clone();
+    both["log_level"] = json!("ERROR");
+    both["loaded"] = old.clone();
+    assert_eq!(page(both).await["log_level"], "ERROR");
+
+    // A page that does not say what it loaded saves everything as it sends it, as before.
+    let mut older = mine;
+    older.as_object_mut().unwrap().remove("loaded");
+    let saved = page(older).await;
+    assert_eq!(saved["log_level"], old["log_level"]);
+    assert_eq!(saved["midi"]["note"], old["midi"]["note"]);
+}
+
+#[tokio::test]
 async fn a_service_source_change_is_refused_while_the_timer_runs() {
     let (router, _rt) = app(false).await;
     call(&router, "POST", "/api/v1/actions/start_next", None, &[]).await;
@@ -286,6 +336,38 @@ async fn a_service_source_change_is_refused_while_the_timer_runs() {
         body["detail"],
         "Stop the timer before switching between Demo and Planning Center."
     );
+}
+
+#[tokio::test]
+async fn start_next_for_a_song_that_has_started_changes_nothing_and_callers_that_name_none_work_as_before(
+) {
+    let (router, rt) = app(false).await;
+    let press = |body: Option<Value>| {
+        let router = router.clone();
+        async move { call(&router, "POST", "/api/v1/actions/start_next", body, &[]).await }
+    };
+    let first = rt.store.snapshot().up_next_song.unwrap();
+    let named = json!({"song_id": first.id});
+    // The same song from two devices.
+    let (_, _, one) = press(Some(named.clone())).await;
+    let (code, _, two) = press(Some(named)).await;
+    assert_eq!((code, &two["accepted"]), (StatusCode::OK, &json!(true)));
+    assert_eq!(one["state"]["playing_song"], two["state"]["playing_song"]);
+    assert_eq!(one["state"]["timer"], two["state"]["timer"]);
+    assert_eq!(two["state"]["playing_song"]["id"], json!(first.id));
+    assert_eq!(
+        two["message"],
+        json!(format!("\"{}\" has already started.", first.title))
+    );
+    // No body, an empty object and a body that is no JSON object name no song: the next song starts, each time.
+    let mut playing = first.id;
+    for body in [None, Some(json!({})), Some(json!("x"))] {
+        let next = rt.store.snapshot().up_next_song.unwrap().id;
+        assert_ne!(next, playing);
+        let (_, _, started) = press(body).await;
+        assert_eq!(started["state"]["playing_song"]["id"], json!(next));
+        playing = next;
+    }
 }
 
 #[tokio::test]

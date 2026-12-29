@@ -1,7 +1,7 @@
 //! Persistent settings, the on-disk store and the settings service: port of `core/settings.py`.
 //!
-//! The settings file is the same JSON file the Python app writes (`settings.json`, schema 2). A
-//! file this code writes is read by the Python app and the reverse. Behaviour kept from Python:
+//! Inline settings and the settings API use the original schema 2. The file store also supports
+//! a disk-only schema in which Lighting maps live beside `settings.json`. Behaviour kept from Python:
 //!
 //! * path logic (`STAGEPILOT_SETTINGS_PATH`, `%APPDATA%`, `$XDG_CONFIG_HOME`);
 //! * unknown keys are rejected on the top level and in `planning_center`, `onboarding` and
@@ -455,6 +455,14 @@ impl PersistentSettings {
         }
         value
     }
+
+    /// The settings document without the independently persisted song data.
+    pub fn without_cue_data(&self) -> Self {
+        let mut out = self.clone();
+        out.lights.cue_maps.clear();
+        out.lights.cue_revisions.clear();
+        out
+    }
 }
 
 // ---- runtime settings (the part of Python `Settings` this phase needs) ------------------------
@@ -715,9 +723,11 @@ fn apply_output_environment(runtime: &mut RuntimeSettings, environ: &BTreeMap<St
     if let Some(v) = environ.get("STAGEPILOT_LIGHTS_ENABLED") {
         lights.enabled = truthy(v);
     }
-    lights.normalise();
+    // These overrides cannot change a song's data. The loader/lighting writer has already
+    // checked the maps; don't make a deep copy of all their rows on every settings save.
+    lights.normalise_controls();
     let mut errors = Vec::new();
-    lights.validate(&[], &mut errors);
+    lights.validate_controls(&[], &mut errors);
     if errors.is_empty() {
         runtime.lights = lights;
     }
@@ -1111,12 +1121,14 @@ pub struct SettingsService {
     credentials: Box<dyn CredentialStore>,
     environ: BTreeMap<String, String>,
     state: Mutex<ServiceState>,
+    /// Held for every read-change-write, so two saves that overlap keep both changes. Only synchronous work happens under it:
+    /// never a keychain question, a network call or a plugin.
+    write: Mutex<()>,
     /// How many saves this process has made (0 at start). Bumped in the one place every save passes
     /// through, so a recording, a loudness take, a cue-map save and a settings save all count.
     revision: AtomicU64,
-    /// How many whole copies of the settings have been handed out (`snapshot`, `effective_snapshot`,
-    /// `effective_runtime_settings`). A copy is a copy of every song's rows, so a loop that makes one per tick is a
-    /// cost; tests read this to prove none does.
+    /// How many full settings snapshots have been handed out (`snapshot`, `effective_snapshot`,
+    /// `effective_runtime_settings`). Song rows are shared, but polling should still only read the fields it needs.
     copies: AtomicU64,
 }
 
@@ -1138,6 +1150,7 @@ impl SettingsService {
                 credential_saved: false,
                 secret_unread: false,
             }),
+            write: Mutex::new(()),
             revision: AtomicU64::new(0),
             copies: AtomicU64::new(0),
         }
@@ -1364,6 +1377,31 @@ impl SettingsService {
         self.lock().persistent.clone()
     }
 
+    /// Everything but Lighting (its section is empty here): what the general settings page and the connections change. A small
+    /// copy, however many songs are recorded.
+    pub fn general_snapshot(&self) -> PersistentSettings {
+        self.with_persistent(|p| PersistentSettings {
+            planning_center_length_undo: p.planning_center_length_undo.clone(),
+            schema_version: p.schema_version,
+            onboarding: p.onboarding.clone(),
+            integration_modes: p.integration_modes.clone(),
+            timezone: p.timezone.clone(),
+            log_level: p.log_level,
+            server_port: p.server_port,
+            lan_access: p.lan_access,
+            web_dashboard_pin_enabled: p.web_dashboard_pin_enabled,
+            web_dashboard_pin_hash: p.web_dashboard_pin_hash.clone(),
+            planning_center: p.planning_center.clone(),
+            midi: p.midi.clone(),
+            playback_api: p.playback_api.clone(),
+            playback_library: p.playback_library.clone(),
+            helper_auto_update: p.helper_auto_update,
+            network_midi: p.network_midi.clone(),
+            lights: LightsSettings::default(),
+            propresenter: p.propresenter.clone(),
+        })
+    }
+
     /// How many whole copies of the settings have been made since the process started (see the field).
     pub fn copies(&self) -> u64 {
         self.copies.load(Ordering::Relaxed)
@@ -1461,7 +1499,38 @@ impl SettingsService {
         s.runtime.clone().unwrap_or_else(RuntimeSettings::demo)
     }
 
+    /// The one way to change saved settings: `change` gets them as they are now, and what it leaves is saved. Changes run one
+    /// after the other, so none is lost. It must be quick and must not save through the service itself (it would wait for
+    /// itself). When it fails, nothing is saved.
+    pub fn update<R, E: From<SettingsFileError>>(
+        &self,
+        change: impl FnOnce(&mut PersistentSettings) -> Result<R, E>,
+    ) -> Result<R, E> {
+        let _one_at_a_time = self.write.lock().unwrap_or_else(|p| p.into_inner());
+        let mut settings = self.snapshot();
+        let answer = change(&mut settings)?;
+        self.save_locked(settings)?;
+        Ok(answer)
+    }
+
+    /// [`Self::update`] for a change that cannot fail.
+    pub fn change(
+        &self,
+        change: impl FnOnce(&mut PersistentSettings),
+    ) -> Result<(), SettingsFileError> {
+        self.update(|settings| {
+            change(settings);
+            Ok(())
+        })
+    }
+
+    /// Replaces ALL settings, whatever was saved since `settings` was read. To change something, use [`Self::change`].
     pub fn save(&self, settings: PersistentSettings) -> Result<(), SettingsFileError> {
+        let _one_at_a_time = self.write.lock().unwrap_or_else(|p| p.into_inner());
+        self.save_locked(settings)
+    }
+
+    fn save_locked(&self, settings: PersistentSettings) -> Result<(), SettingsFileError> {
         let mut settings = settings;
         // Only what is carried over is copied (a whole snapshot is a copy of every song's rows).
         let (pin_hash, onboarding) = {
@@ -1483,11 +1552,30 @@ impl SettingsService {
         // the app throw the song away).
         {
             let current = self.lock();
-            for (key, map) in settings.lights.cue_maps.iter_mut() {
-                if current.persistent.lights.cue_maps.get(key) == Some(map) {
-                    continue;
-                }
+            let keys: Vec<_> = settings
+                .lights
+                .cue_maps
+                .keys()
+                .filter(|key| {
+                    !settings
+                        .lights
+                        .cue_maps
+                        .same_song(&current.persistent.lights.cue_maps, key)
+                })
+                .cloned()
+                .collect();
+            for key in keys {
+                let map = settings
+                    .lights
+                    .cue_maps
+                    .get_mut(&key)
+                    .expect("collected song key");
                 prepare_cue_map_for_save(map).map_err(SettingsFileError)?;
+                if map.song_key != key {
+                    return Err(SettingsFileError(
+                        "A lighting map must match its song ID.".into(),
+                    ));
+                }
             }
         }
         self.store.save(&settings)?;
@@ -1502,43 +1590,42 @@ impl SettingsService {
     }
 
     pub fn persist_midi_input(&self, input_name: Option<String>) -> Result<(), SettingsFileError> {
-        let mut updated = self.snapshot();
-        updated.midi.input_name = input_name;
-        self.save(updated)
+        self.change(|s| s.midi.input_name = input_name)
     }
 
     pub fn persist_propresenter(
         &self,
         settings: ProPresenterSettings,
     ) -> Result<(), SettingsFileError> {
-        let mut updated = self.snapshot();
-        updated.propresenter = settings;
-        self.save(updated)
+        self.change(|s| s.propresenter = settings)
     }
 
     pub fn persist_lights(&self, mut settings: LightsSettings) -> Result<(), SettingsFileError> {
-        let mut updated = self.snapshot();
-        // Cue-map revisions (U-01): count every save that changes a song's rows.
-        let mut revisions = updated.lights.cue_revisions.clone();
-        for (key, map) in &settings.cue_maps {
-            let before = updated.lights.cue_maps.get(key);
-            let changed = before.is_none_or(|b| {
-                b.cues != map.cues
-                    || b.osc_cues != map.osc_cues
-                    || b.captured_edited != map.captured_edited
-            });
-            if changed {
-                *revisions.entry(key.clone()).or_insert(0) += 1;
+        self.change(|saved| {
+            // Cue-map revisions (U-01): count every save that changes a song's rows.
+            let mut revisions = saved.lights.cue_revisions.clone();
+            for (key, map) in settings.cue_maps.iter() {
+                if settings.cue_maps.same_song(&saved.lights.cue_maps, key) {
+                    continue;
+                }
+                let before = saved.lights.cue_maps.get(key);
+                let changed = before.is_none_or(|b| {
+                    b.cues != map.cues
+                        || b.osc_cues != map.osc_cues
+                        || b.captured_edited != map.captured_edited
+                });
+                if changed {
+                    *revisions.entry(key.clone()).or_insert(0) += 1;
+                }
             }
-        }
-        for key in updated.lights.cue_maps.keys() {
-            if !settings.cue_maps.contains_key(key) {
-                *revisions.entry(key.clone()).or_insert(0) += 1; // removed
+            for key in saved.lights.cue_maps.keys() {
+                if !settings.cue_maps.contains_key(key) {
+                    *revisions.entry(key.clone()).or_insert(0) += 1; // removed
+                }
             }
-        }
-        settings.cue_revisions = revisions;
-        updated.lights = settings;
-        self.save(updated)
+            settings.cue_revisions = revisions;
+            saved.lights = settings;
+        })
     }
 
     pub fn update_dashboard_access(
@@ -1546,26 +1633,26 @@ impl SettingsService {
         enabled: bool,
         pin_hash: Option<String>,
     ) -> Result<(), SettingsFileError> {
-        let mut updated = self.snapshot();
-        updated.web_dashboard_pin_enabled = enabled;
-        if pin_hash.is_some() {
-            updated.web_dashboard_pin_hash = pin_hash;
-        }
-        self.save(updated)
+        self.change(|s| {
+            s.web_dashboard_pin_enabled = enabled;
+            if pin_hash.is_some() {
+                s.web_dashboard_pin_hash = pin_hash;
+            }
+        })
     }
 
     /// Replace/remove the Planning Center secret together with the non-secret settings. If the
     /// credential backend fails the previous public settings are restored (as Python does).
+    /// The keychain may wait for a person, so it is asked between two changes, never inside one.
     pub fn update_planning_center(
         &self,
         settings: PersistentPlanningCenterSettings,
         secret: Option<&str>,
         remove_secret: bool,
     ) -> Result<(), UpdateError> {
-        let previous = self.snapshot();
-        let mut updated = previous.clone();
-        updated.planning_center = settings;
-        self.store.save(&updated).map_err(UpdateError::File)?;
+        let previous = self
+            .update(|s| Ok(std::mem::replace(&mut s.planning_center, settings.clone())))
+            .map_err(UpdateError::File)?;
         let credential = if remove_secret {
             self.credentials.remove_secret().map(|_| Some(None))
         } else if let Some(secret) = secret {
@@ -1577,24 +1664,66 @@ impl SettingsService {
         };
         match credential {
             Err(e) => {
-                let _ = self.store.save(&previous);
+                let _ = self.change(|s| {
+                    // Unless somebody changed them again meanwhile.
+                    if s.planning_center == settings {
+                        s.planning_center = previous;
+                    }
+                });
                 Err(UpdateError::Credential(e))
             }
             Ok(change) => {
-                let runtime = self.resolve(&updated);
-                let mut s = self.lock();
                 if let Some(new_secret) = change {
+                    let mut s = self.lock();
                     s.credential_saved = new_secret.is_some();
                     s.secret = new_secret;
                 }
-                s.persistent = updated;
-                s.runtime = Some(runtime);
-                drop(s);
-                self.saved();
                 Ok(())
             }
         }
     }
+}
+
+/// `mine` was made from `base`, and `current` may have changed since: `current` with what `mine` changed, and nothing else.
+/// A value both changed is `mine` (the later wish). Objects are compared key by key, everything else as a whole.
+pub fn keep_changes(base: &Value, mine: &Value, current: &mut Value) {
+    if base == mine {
+        return;
+    }
+    let (Value::Object(base), Value::Object(mine), Value::Object(now)) =
+        (base, mine, &mut *current)
+    else {
+        *current = mine.clone();
+        return;
+    };
+    for key in base.keys().filter(|key| !mine.contains_key(*key)) {
+        now.remove(key);
+    }
+    for (key, value) in mine {
+        match (base.get(key), now.get_mut(key)) {
+            (Some(was), _) if was == value => {}
+            (Some(was), Some(slot)) => keep_changes(was, value, slot),
+            _ => {
+                now.insert(key.clone(), value.clone());
+            }
+        }
+    }
+}
+
+/// [`keep_changes`] for one type of settings.
+pub fn with_changes<T: Serialize + serde::de::DeserializeOwned + Clone + PartialEq>(
+    base: &T,
+    mine: &T,
+    current: &T,
+) -> T {
+    if base == current {
+        return mine.clone();
+    }
+    let value = |settings: &T| serde_json::to_value(settings).unwrap_or(Value::Null);
+    let mut merged = value(current);
+    keep_changes(&value(base), &value(mine), &mut merged);
+    // A mixture of valid settings always reads back; if it ever did not, the newest wish is saved as it is.
+    serde_json::from_value(merged).unwrap_or_else(|_| mine.clone())
 }
 
 #[derive(Debug, thiserror::Error)]

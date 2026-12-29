@@ -133,6 +133,14 @@ pub struct SlidePosition {
     pub index: usize,
 }
 
+/// One group of a presentation as ProPresenter has it open (`GET /v1/presentation/{uuid}`), saved or not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveGroup {
+    pub name: String,
+    /// The text of each slide, in order (empty for a blank one).
+    pub slides: Vec<String>,
+}
+
 /// What ProPresenter says is on its outputs (`GET /v1/status/layers`).
 ///
 /// On the real rig the answer is `{"video_input":true,"media":false,"slide":false,"announcements":false,"props":false,
@@ -230,6 +238,9 @@ pub trait ProPresenterApi: Send + Sync {
     /// `GET /v1/presentation/{uuid}`: whether ProPresenter has opened this presentation. A file that is listed in a library but
     /// that ProPresenter has not opened yet answers 404 (`false`); a playlist that holds it is then refused as a whole.
     async fn presentation_opened(&self, uuid: &str) -> Result<bool, ApiError>;
+    /// The groups in that same answer: every group of the presentation once, in the file's order (never the arrangement's), with the
+    /// text of its slides. No ids and no arrangement are given. `None` when it is not opened or the answer has no groups.
+    async fn presentation_groups(&self, uuid: &str) -> Result<Option<Vec<LiveGroup>>, ApiError>;
 }
 
 fn text(value: &Value, name: &str) -> Option<String> {
@@ -355,6 +366,26 @@ fn parse_active_presentation_identity(value: &Value) -> Option<ActivePresentatio
         uuid: text(id, "uuid").filter(|u| !u.is_empty())?,
         name: text(id, "name").unwrap_or_default(),
     })
+}
+
+/// Reads the groups of `GET /v1/presentation/{uuid}`: `{presentation: {id, groups: [{name, color, slides: [{enabled, notes, text,
+/// label, size}]}], ...}}`. `None` when a part is missing: half an answer must not look like slides that are gone.
+pub fn parse_presentation_groups(value: &Value) -> Option<Vec<LiveGroup>> {
+    let groups = value.get("presentation")?.get("groups")?.as_array()?;
+    groups
+        .iter()
+        .map(|group| {
+            let slides = group.get("slides")?.as_array()?;
+            Some(LiveGroup {
+                name: text(group, "name").unwrap_or_default(),
+                slides: slides
+                    .iter()
+                    .map(|s| text(s, "text"))
+                    .collect::<Option<_>>()?,
+            })
+        })
+        .collect::<Option<Vec<_>>>()
+        .filter(|groups| !groups.is_empty())
 }
 
 /// Reads `GET /v1/presentation/slide_index`: `{presentation_index: {index, presentation_id: {uuid, name, index}} | null}`.
@@ -561,6 +592,17 @@ impl ProPresenterApi for HttpApi {
         }
     }
 
+    async fn presentation_groups(&self, uuid: &str) -> Result<Option<Vec<LiveGroup>>, ApiError> {
+        match self
+            .get(&format!("/v1/presentation/{}", plain_id(uuid)?))
+            .await
+        {
+            Ok(value) => Ok(parse_presentation_groups(&value)),
+            Err(ApiError::NotFound) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     async fn slide_position(&self) -> Result<Option<SlidePosition>, ApiError> {
         match self.get("/v1/presentation/slide_index").await {
             Ok(value) => Ok(parse_slide_position(&value)),
@@ -707,6 +749,33 @@ mod tests {
             json!({"media": false, "slide": null, "announcements": false, "props": false, "messages": false}),
         ] {
             assert_eq!(parse_layers(&bad), None, "{bad}");
+        }
+    }
+
+    /// The shape ProPresenter 19.0.1 really answers (made-up words).
+    #[test]
+    fn the_groups_of_a_presentation_are_read_whole_or_not_at_all() {
+        let slide = |text: &str| json!({"enabled": true, "notes": "", "text": text, "label": "", "size": {"width": 1920, "height": 1080}});
+        let answer = json!({"presentation": {
+            "id": {"uuid": "P-1", "name": "Song", "index": 0},
+            "groups": [
+                {"name": "", "color": null, "slides": [slide("")]},
+                {"name": "Verse 1", "color": null, "slides": [slide("one\ntwo"), slide("three")]}
+            ],
+            "has_timeline": false, "presentation_path": "Song.pro", "destination": "presentation"}});
+        let groups = parse_presentation_groups(&answer).unwrap();
+        assert_eq!(groups[0].slides, [""]);
+        assert_eq!(groups[1].name, "Verse 1");
+        assert_eq!(groups[1].slides, ["one\ntwo", "three"]);
+        let mut half = answer.clone();
+        half["presentation"]["groups"][1]["slides"][0] = json!({"label": ""});
+        for none in [
+            half,
+            json!({"presentation": {}}),
+            json!({"presentation": {"groups": []}}),
+            json!({"presentation": {"groups": [{"name": "Verse 1"}]}}),
+        ] {
+            assert_eq!(parse_presentation_groups(&none), None, "{none}");
         }
     }
 

@@ -1,0 +1,61 @@
+# Looks up the locked dependencies in the public advisory lists (RustSec and npm), every week and by hand.
+# It never runs for a pull request, so it cannot be a required check: a new advisory about an old package must not
+# stop unrelated work. A red area names the package and the release that fixes it.
+name: advisories
+
+on:
+  schedule:
+    - cron: "17 13 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: advisories
+  cancel-in-progress: true
+
+jobs:
+  rust:
+    name: Rust (${{ matrix.lockfile }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        lockfile: [Cargo.lock, desktop/src-tauri/Cargo.lock]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install cargo-audit
+        run: cargo install --locked --version 0.23.0 cargo-audit
+
+      - name: Check the locked crates
+        run: cargo audit --file "${{ matrix.lockfile }}"
+
+  npm:
+    name: npm (${{ matrix.folder }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        folder: [".", frontend, desktop, control-plane, tools/multitracks-cues]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 22
+
+      # Nothing is installed: only the lock file is read.
+      - name: Check the locked packages
+        working-directory: ${{ matrix.folder }}
+        run: npm audit --package-lock-only --audit-level=moderate

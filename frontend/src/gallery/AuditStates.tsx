@@ -1,5 +1,6 @@
 import { EventRow } from "../components/dashboard/EventRow";
 import { ReadinessRows } from "../components/dashboard/ReadinessRows";
+import { notAnsweringCheck } from "../components/dashboard/dashboardReadiness";
 import type { ReadinessCheck } from "../components/dashboard/dashboardReadiness";
 import { ActionButton, ActionRow } from "../components/sections";
 import { Panel } from "../components/ui/Panel";
@@ -80,6 +81,7 @@ export const auditStates: SampleState[] = [
   ...reasoned,
   { id: "event-stream", label: "Event stream in plain words", look: "Playback connected, Presentation connected, Service plan loaded, Timer stopped, Song started; no plugin.status_changed row; an event nobody named reads as plain words (Some new kind of event). Hover a row: the raw name is its hover text.", render: eventStream },
   { id: "check-list", label: "The header's check list", look: "A check that blocks a service and is not ready: red, with a ×. An optional one that is not ready: grey, with a !. One that is fine: green, with a ✓. The mark says it, not only the colour.", render: () => <div className="max-w-sm"><ReadinessRows checks={CHECKS} /></div> },
+  { id: "check-list-silent", label: "The header's check list: StagePilot not answering", look: "One red row with a ×: StagePilot not answering. Nothing else is listed, because the rest is only the last known state. The pill reads Error: StagePilot not answering.", render: () => <div className="max-w-sm"><ReadinessRows checks={[notAnsweringCheck]} /></div> },
   { id: "save-bar-held", label: "Save bar with held changes (look at 360 px)", look: "A held change already has a solid fill. The tinted states (below) are the ones that were see-through on a phone.", render: () => bar("held") },
   { id: "save-bar-auto", label: "Save bar after an automatic save (look at 360 px)", look: "Below 1024 px the bar is the opaque panel colour with a heavier top border, so cards that scroll under it never show through; from 1024 px up it keeps its tint. Switch the width to compare.", render: () => bar("auto") },
   { id: "song-order-learning", label: "Song order: learning", look: "The Song order header says it once, with a neutral chip: Learning order (1 of 4). No red sentence under the songs.", render: () => <PlaybackApiPanel playback={playbackController(playbackOf({ order_mode: "learned", order_source: "learned", song_order: [], song_count: 4, plan_song_count: 4, learned_songs: [{ song_id: 101, plan_position: 1, confirmed: true, doubtful: false }] }))} /> },

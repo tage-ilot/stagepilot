@@ -948,7 +948,7 @@ async fn settings(State(rt): State<Rt>, body: Bytes) -> Json {
     if let Err(error) = options.validate() {
         return http_error(422, &error.to_string());
     }
-    let previous = rt.settings_service.snapshot();
+    let previous = rt.settings_service.general_snapshot();
     let mut updated: PlaybackApiSettings = previous.playback_api.clone();
     updated.enabled = request.enabled;
     updated.host = request.host.clone();
@@ -965,7 +965,7 @@ async fn settings(State(rt): State<Rt>, body: Bytes) -> Json {
     if request.enabled && next.integration_modes.midi_source != MidiSource::PlaybackApi {
         next.integration_modes.midi_source = MidiSource::PlaybackApi;
     }
-    match rt.playback.save_settings(next).await {
+    match rt.playback.change_settings(previous, next).await {
         Ok(()) => ok(status_json(&rt)),
         Err(error) => failure(error, 409),
     }

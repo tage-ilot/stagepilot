@@ -339,7 +339,7 @@ fn looks_sink(
             stagepilot_core::settings::prepare_cue_map_for_save(&mut map)
                 .map_err(LooksError::Failed)?;
             lights.cue_maps.insert(looks.song_key.clone(), map);
-            lights.normalise();
+            lights.normalise_controls();
             let merged = lights.cue_maps.get(&looks.song_key).cloned();
             settings_service
                 .persist_lights(lights)
@@ -366,7 +366,7 @@ fn discovery_persist(
             let _guard = cue_lock.lock().await;
             let mut lights = settings_service.effective_runtime_settings().lights;
             let applied = apply_change(&mut lights, &change);
-            lights.normalise();
+            lights.normalise_controls();
             settings_service
                 .persist_lights(lights.clone())
                 .map_err(|error| error.0)?;
@@ -410,7 +410,7 @@ fn loudness_sink(
             stagepilot_core::settings::prepare_cue_map_for_save(&mut map)
                 .map_err(LooksError::Failed)?;
             lights.cue_maps.insert(take.song_key.clone(), map);
-            lights.normalise();
+            lights.normalise_controls();
             let merged = lights.cue_maps.get(&take.song_key).cloned();
             settings_service
                 .persist_lights(lights)
@@ -473,6 +473,9 @@ impl Outputs {
         if let Some(path) = settings_service.settings_path() {
             lights_options.lightkey.recordings_dir =
                 Some(path.with_file_name(stagepilot_lights::lightkey_recording::FOLDER));
+            // So are the names of the fixtures it holds, for the start after a crash.
+            lights_options.held_file =
+                Some(path.with_file_name(stagepilot_lights::lightkey_held::FILE_NAME));
         }
         let loudness = loudness_sink(
             cue_lock.clone(),

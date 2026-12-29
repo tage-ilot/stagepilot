@@ -1483,6 +1483,109 @@ async fn registration_refuses_bad_redirects_confidential_clients_and_big_bodies_
     }
 }
 
+/// The web version of an app StagePilot does not know: refused with words a person can act on, connected once a person
+/// added its exact address, refused again once it is removed.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unknown_web_app_is_told_where_its_address_is_added_and_connects_only_while_it_is_listed(
+) {
+    const WEB_APP: &str = "https://app.example.com/mcp/oauth/callback";
+    const REFUSED: &str = "This app's return address is not allowed. A person can add it in the StagePilot dashboard on the computer or local network: StagePilot configuration > Model context protocol access > Webpage AI Plugin > Other app addresses.";
+    let env = Env::on().await;
+    let refused = |answer: Answer| {
+        assert_eq!(answer.status, 400, "{}", answer.text);
+        assert_eq!(
+            answer.json(),
+            json!({"error": "invalid_redirect_uri", "error_description": REFUSED})
+        );
+    };
+    refused(env.register(&[WEB_APP]).await);
+    // Nothing the app sent comes back, whatever it sent.
+    refused(
+        env.register(&["https://evil.example.com/<b>spa_canary</b>\u{7}"])
+            .await,
+    );
+
+    let (code, saved) = env
+        .lan("PUT", "/oauth/redirect-allow", json!({"uris": [WEB_APP]}))
+        .await;
+    assert_eq!((code, saved), (200, json!({"redirect_allow": [WEB_APP]})));
+    let (_, summary) = env.lan("GET", "/oauth", Value::Null).await;
+    assert_eq!(summary["redirect_allow"], json!([WEB_APP]));
+    // Exactly that address: not a neighbour of it.
+    refused(
+        env.register(&["https://app.example.com/mcp/oauth/callback2"])
+            .await,
+    );
+    let made = env.register(&[WEB_APP]).await;
+    assert_eq!(made.status, 201, "{}", made.text);
+    assert_eq!(made.json()["redirect_uris"], json!([WEB_APP]));
+    let client = made.json()["client_id"].as_str().unwrap().to_string();
+
+    let encoded =
+        |uri: &str| -> String { url::form_urlencoded::byte_serialize(uri.as_bytes()).collect() };
+    let query = Env::query(&client, &[]).replace(&encoded(LOOPBACK_APP), &encoded(WEB_APP));
+    let asked = env.authorize(&query).await;
+    assert_eq!(asked.status, 302, "{}", asked.text);
+    let id = asked
+        .header("location")
+        .strip_prefix("/?connect=")
+        .expect("the consent address")
+        .to_string();
+    // The Allow screen does not vouch for it: no known name, and the host in plain view.
+    let view = env
+        .operator("GET", &format!("{ADMIN}/oauth/requests/{id}"), Body::None)
+        .await
+        .json();
+    assert_eq!(
+        (
+            view["known_app"].clone(),
+            view["unfamiliar"].clone(),
+            view["redirect_host"].clone()
+        ),
+        (Value::Null, json!(true), json!("app.example.com"))
+    );
+    let decided = env
+        .decide(&id, json!({"allow": true, "scope": "read"}))
+        .await;
+    assert_eq!(decided.status, 200, "{}", decided.text);
+    let back = decided.json()["redirect"].as_str().unwrap().to_string();
+    assert!(back.starts_with(&format!("{WEB_APP}?")), "{back}");
+    let (_, pairs) = query_of(&back);
+    let issued = env
+        .token(&[
+            ("grant_type", "authorization_code"),
+            ("client_id", &client),
+            ("code", &pairs["code"]),
+            ("redirect_uri", WEB_APP),
+            ("code_verifier", VERIFIER),
+            ("resource", &format!("{ORIGIN}/mcp")),
+        ])
+        .await;
+    assert_eq!(issued.status, 200, "{}", issued.text);
+    let issued = issued.json();
+    let names = env
+        .tool_names(issued["access_token"].as_str().unwrap())
+        .await;
+    assert!(names.contains(&"get_overview".to_string()), "{names:?}");
+
+    let (code, saved) = env
+        .lan("PUT", "/oauth/redirect-allow", json!({"uris": []}))
+        .await;
+    assert_eq!((code, saved), (200, json!({"redirect_allow": []})));
+    refused(env.register(&[WEB_APP]).await);
+    // The app that registered before cannot start another sign-in either, and is not sent anywhere.
+    let again = env.authorize(&query).await;
+    assert_eq!(
+        (again.status, again.header("location")),
+        (400, String::new())
+    );
+    // The connection a person already allowed is not cut by this (the dashboard says so): Revoke MCP Access does that.
+    let renewed = env
+        .refresh(&client, issued["refresh_token"].as_str().unwrap())
+        .await;
+    assert_eq!(renewed.status, 200, "{}", renewed.text);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn registration_is_throttled_and_the_table_is_bounded_and_purged() {
     let env = Env::on().await;
@@ -1493,21 +1596,24 @@ async fn registration_is_throttled_and_the_table_is_bounded_and_purged() {
     assert_eq!(eleventh.status, 429, "10 per minute");
     assert_eq!(eleventh.json()["error"], "temporarily_unavailable");
     assert_eq!(eleventh.header("retry-after"), "60");
-    // The table: fifty, then a 503; old unused ones are purged first; one with a grant is never evicted.
+    // The table: fifty; then the oldest app nobody approved gives way; one with a grant is never evicted.
     let env = Env::on().await;
     let granted = env.connect("read").await;
     let t = now();
-    for _ in 0..49 {
-        env.db
-            .oauth_register("filler", &[LOOPBACK_APP.to_string()], t)
-            .unwrap();
-    }
-    assert_eq!(env.register(&[LOOPBACK_APP]).await.status, 503, "the 51st");
-    for _ in 0..49 {
-        // (the fillers were just made: not purged yet)
-    }
-    let aged = env.db.oauth_register("old", &[LOOPBACK_APP.to_string()], t);
-    assert!(aged.is_err(), "full");
+    let fillers: Vec<String> = (0..49)
+        .map(|_| {
+            env.db
+                .oauth_register("filler", &[LOOPBACK_APP.to_string()], t)
+                .unwrap()
+                .client_id
+        })
+        .collect();
+    let added = env.register(&[LOOPBACK_APP]).await;
+    assert_eq!(added.status, 201, "the 51st: {}", added.text);
+    let known = |id: &str| env.db.oauth_client(id).unwrap().is_some();
+    assert!(!known(&fillers[0]) && known(&fillers[1]) && known(&fillers[48]));
+    assert!(known(added.json()["client_id"].as_str().unwrap()));
+    assert_eq!(env.db.oauth_summary(t).unwrap().clients, 50);
     // Make room by age: fillers created more than a day ago are never-used and go.
     let env2 = Env::on().await;
     let granted2 = env2.connect("read").await;
@@ -1772,11 +1878,10 @@ async fn decisions_are_once_bounded_by_scope_by_time_by_count_and_never_by_a_vie
         .db
         .oauth_register("Old", &[LOOPBACK_APP.to_string()], now() - 700)
         .unwrap();
-    let pk = env.db.oauth_client(&c.client_id).unwrap().unwrap().pk;
     let old = env
         .db
         .oauth_start(
-            pk,
+            &c.client_id,
             LOOPBACK_APP,
             CHALLENGE,
             None,
@@ -1794,7 +1899,7 @@ async fn decisions_are_once_bounded_by_scope_by_time_by_count_and_never_by_a_vie
     let gone = env
         .db
         .oauth_start(
-            pk,
+            &c.client_id,
             LOOPBACK_APP,
             CHALLENGE,
             None,
@@ -2061,7 +2166,7 @@ async fn expiry_codes_after_a_minute_access_after_an_hour_refresh_after_thirty_d
     let id = env
         .db
         .oauth_start(
-            client.pk,
+            &client.client_id,
             LOOPBACK_APP,
             CHALLENGE,
             None,
@@ -2087,7 +2192,7 @@ async fn expiry_codes_after_a_minute_access_after_an_hour_refresh_after_thirty_d
         let id = env
             .db
             .oauth_start(
-                client.pk,
+                &client.client_id,
                 LOOPBACK_APP,
                 CHALLENGE,
                 None,
@@ -2350,7 +2455,7 @@ async fn the_remote_mcp_challenge_is_exact_and_identical_for_missing_bad_expired
     let id = env
         .db
         .oauth_start(
-            client.pk,
+            &client.client_id,
             LOOPBACK_APP,
             CHALLENGE,
             None,

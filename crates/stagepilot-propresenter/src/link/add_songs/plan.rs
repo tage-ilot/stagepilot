@@ -9,7 +9,7 @@ use crate::follow::{CueProblem, SongMap};
 use crate::link::api::{ApiError, LibraryEntry, PlaylistRef};
 use crate::link::{HostInfo, IndexEntry, LibraryFile, LinkError, PLAYBACK_LIBRARY, SONGS_LIBRARY};
 use crate::pro_file::{
-    build_copy_for_cues, parse_key, resolve_for, unmapped_names, CopyRequest, How, Mapped, Song,
+    build_copy_cued, parse_key, resolve_cued, unmapped_names, CopyRequest, How, Mapped, Song,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -734,7 +734,7 @@ impl AddSongs {
         });
         for copy in copies.iter().take(MAX_COPIES_LOOKED_AT) {
             if let Some(song) = self.song_of(&copy.library, &copy.file).await {
-                if song.already_plays_with(&sections, wanted.copy_cues(), wanted.key.as_deref())
+                if song.already_plays_cued(&sections, wanted.copy_cued(), wanted.key.as_deref())
                     && wanted.custom.as_ref().is_none_or(|c| {
                         song.selected_arrangement()
                             .is_some_and(|a| a.name == c.name)
@@ -892,7 +892,7 @@ impl AddSongs {
         for entry in candidates {
             if let Some((song, bytes)) = self.song_with_bytes(&entry.library, &entry.file).await {
                 let (mapping, from_cues) =
-                    resolve_for(&song, &wanted.copy_sections(), wanted.copy_cues());
+                    resolve_cued(&song, &wanted.copy_sections(), wanted.copy_cued());
                 // AG-24 item 3b rule 3: a group of a similar name stands in for a missing one only when the file IS the right song (it
                 // has Playback's MultiTracks number, or a person picked it). A custom arrangement's group names stay exact.
                 let right = wanted.content_id.is_some()
@@ -1191,7 +1191,7 @@ pub(super) fn preview_follow_copy(
         return follow_before_copy(wanted);
     }
     let mut id = 0u64;
-    let copy = build_copy_for_cues(
+    let copy = build_copy_cued(
         source,
         &CopyRequest {
             sections: &wanted.copy_sections(),
@@ -1201,7 +1201,7 @@ pub(super) fn preview_follow_copy(
             metadata: None,
         },
         licence,
-        wanted.copy_cues(),
+        wanted.copy_cued(),
         &mut || {
             id += 1;
             format!("00000000-0000-4000-8000-{id:012X}")

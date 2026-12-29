@@ -12,6 +12,8 @@ pub struct SyntheticSong {
     groups: Vec<(String, Vec<Option<String>>)>,
     /// The number the uuid of each group is made from (its position unless `group_with_key` said otherwise).
     group_keys: Vec<Option<u32>>,
+    /// The number the uuid of each slide of a group is made from (its position in the song unless `group_with_cues` said otherwise).
+    cue_keys: Vec<(usize, Vec<u32>)>,
     /// (arrangement name, indexes into `groups`)
     arrangements: Vec<(String, Vec<usize>)>,
     selected: Option<usize>,
@@ -49,6 +51,7 @@ impl SyntheticSong {
             multitracks: None,
             groups: Vec::new(),
             group_keys: Vec::new(),
+            cue_keys: Vec::new(),
             arrangements: Vec::new(),
             selected: None,
             key: None,
@@ -104,6 +107,16 @@ impl SyntheticSong {
         if let Some(last) = self.group_keys.last_mut() {
             *last = Some(key);
         }
+        self
+    }
+
+    /// Like `group_with_key`, with a number for each slide's uuid too: the slides of a song someone edits keep their ids.
+    #[must_use]
+    pub fn group_with_cues(mut self, key: u32, name: &str, slides: &[(u32, Option<&str>)]) -> Self {
+        let texts: Vec<Option<&str>> = slides.iter().map(|(_, text)| *text).collect();
+        self = self.group_with_key(key, name, &texts);
+        let keys = slides.iter().map(|(cue, _)| *cue).collect();
+        self.cue_keys.push((self.groups.len() - 1, keys));
         self
     }
 
@@ -210,9 +223,11 @@ impl SyntheticSong {
                 &uuid_message(&fake_uuid(self.seed, 900 + g as u32)),
             ));
             let mut body = len_record(1, &group);
-            for text in slides {
+            let keys = self.cue_keys.iter().find(|(at, _)| *at == g);
+            for (s, text) in slides.iter().enumerate() {
                 cue_number += 1;
-                let cue_uuid = fake_uuid(self.seed, 1000 + cue_number);
+                let number = keys.map_or(1000 + cue_number, |(_, keys)| 100_000 + keys[s]);
+                let cue_uuid = fake_uuid(self.seed, number);
                 body.extend(len_record(2, &uuid_message(&cue_uuid)));
                 let mut cue = len_record(1, &uuid_message(&cue_uuid));
                 cue.extend(len_record(2, format!("cue {cue_number}").as_bytes()));

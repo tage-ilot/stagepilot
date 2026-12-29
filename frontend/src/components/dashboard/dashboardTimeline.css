@@ -1,0 +1,37 @@
+.song-timeline-card {
+  container-type: inline-size;
+}
+
+.song-timeline-wave {
+  display: block;
+  height: 5.75rem;
+}
+
+@container (max-width: 35rem) {
+  .song-timeline-wave { height: 4.5rem; }
+  .song-timeline-controls { width: 100%; }
+}
+
+.song-timeline-track {
+  --played: 0%;
+  position: relative;
+  touch-action: pan-y;
+}
+
+.song-timeline-track .song-timeline-section { min-width: 0; }
+.song-timeline-track [data-playing] { background-color: color-mix(in srgb, var(--c) 55%, var(--ds-surface-panel)); }
+.song-timeline-played { clip-path: inset(0 calc(100% - var(--played)) 0 0); }
+
+.song-timeline-cursor {
+  position: absolute;
+  top: 0;
+  bottom: 1.375rem; /* end at the ruler */
+  width: 1px;
+  pointer-events: none;
+  transform: translateX(-50%);
+}
+
+.song-timeline-playhead {
+  left: var(--played);
+  width: 2px;
+}

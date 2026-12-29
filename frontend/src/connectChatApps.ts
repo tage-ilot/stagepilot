@@ -62,6 +62,14 @@ export const GEMINI_STEPS: ChatAppSteps = {
 
 export const CHAT_APPS_AFTER = "What your AI may change is decided by Allow MCP actions below. If a connection stops working, remove StagePilot in the app and add it again. Revoke MCP Access in MCP Preferences ends these connections too.";
 
+/** Return addresses a person adds for an app StagePilot does not know. The server's refusal names this title (`REDIRECT_REFUSED`): keep them in step. */
+export const OTHER_APPS_TITLE = "Other app addresses";
+export const OTHER_APPS_HINT = "For an app StagePilot refuses because of its return address. Only add an address the app itself shows you.";
+export const OTHER_APPS_FULL = "Five addresses is the most. Remove one to add another.";
+export const OTHER_APPS_REMOVED = "Removed. The app can't sign in again. If it is already connected it stays connected until you use Revoke MCP Access.";
+/** The server's own limit (`MAX_EXTRA_REDIRECTS`). */
+export const OTHER_APPS_MOST = 5;
+
 export const HARNESS_TITLE = "Agentic Harness Connection";
 export const HARNESS_STEPS: readonly string[] = [
   "Press Copy prompt.",

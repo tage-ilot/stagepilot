@@ -113,8 +113,6 @@ export function autoPresenterWords(verdict: AddSongsSong["auto_presenter"]): str
 }
 
 /** The words of the Lyrics Bus template checkbox: the one setting that lets StagePilot change something in Playback during the import. */
-export const ALLOW_TEMPLATE_CHANGE = "Let StagePilot set the Lyrics Bus template in Playback during the import";
-export const ALLOW_TEMPLATE_CHANGE_HELP = "Only for a song that has no cues while Playback offers its ProPresenter templates, and only when Playback has been stopped for 30 seconds and nobody is using the Playback computer. Off: the preview only says what could be fixed and how to do it by hand.";
 
 /** What the preview says before it happens about a song StagePilot could fix by setting its Lyrics Bus template (empty when there is nothing to fix). */
 export function templateFixWords(verdict: AddSongsSong["auto_presenter"]): string | null {
@@ -366,6 +364,10 @@ export const VIA_PHRASE: Record<"same_title" | "pick", string> = { same_title: "
 /** The row of a Playback item that is not a song (a soundbed, a click track): nothing to import, no pick, no failure. The backend says the same. */
 export const NOT_A_SONG_ROW = "Playback item, not a song: nothing to import";
 export const NOT_AUTHORISED_WORD = "Not authorised";
+/** The chip on a song that went in but still needs one click in ProPresenter's playlist (output was live, so StagePilot did not click). */
+export const NEEDS_CLICK_WORD = "Click it once";
+/** The chip on a song whose step came with something going live in ProPresenter. */
+export const CHECK_SCREEN_WORD = "Check the screen";
 export const NOT_AUTHORISED_WORDS = "ProPresenter says this song is not authorised by MultiTracks; it may refuse to show.";
 /** Codes of a result that come from the import on screen: their alternative is `Try the import again`. */
 export const IMPORT_CODES: ReadonlySet<string> = new Set(["no_access", "screen_locked", "no_window", "live_on_screen", "not_running", "search_closed", "not_in_front", "login_needed", "search_empty", "import_timeout", "import_failed", "wrong_song", "no_import", "unmapped"]);

@@ -133,6 +133,12 @@ fn oauth_error(status: u16, error: &str, description: &str) -> Response {
     )
 }
 
+/// What an app hears when none of its return addresses is allowed. Many apps show this to the person, so it says where
+/// one is added (`ReturnAddresses` in the dashboard: keep the names in step). The address itself is never repeated.
+const REDIRECT_REFUSED: &str = "This app's return address is not allowed. A person can add it in the StagePilot \
+    dashboard on the computer or local network: StagePilot configuration > Model context protocol access > \
+    Webpage AI Plugin > Other app addresses.";
+
 fn too_many() -> Response {
     let mut response = oauth_error(
         429,
@@ -369,11 +375,7 @@ async fn register(rt: &Rt, request: Request) -> Response {
     // ones and tell the app which they are (RFC 7591 lets a server replace values); refuse only when none is left.
     uris.retain(|uri| oauth::allowed_redirect(uri, &extras));
     if uris.is_empty() {
-        return oauth_error(
-            400,
-            "invalid_redirect_uri",
-            "That redirect address is not allowed.",
-        );
+        return oauth_error(400, "invalid_redirect_uri", REDIRECT_REFUSED);
     }
     let saved = {
         let uris = uris.clone();
@@ -508,8 +510,8 @@ async fn authorize(rt: &Rt, origin: &str, request: Request) -> Response {
         Some(_) => return fail("invalid_scope"),
     };
     let resource = query.get("resource").cloned();
-    let (pk, challenge, state_text, uri, issuer) = (
-        client.pk,
+    let (client_id, challenge, state_text, uri, issuer) = (
+        client.client_id,
         challenge.to_string(),
         state.cloned(),
         requested.clone(),
@@ -517,7 +519,7 @@ async fn authorize(rt: &Rt, origin: &str, request: Request) -> Response {
     );
     let started = store(rt, move |db| {
         Ok(db.oauth_start(
-            pk,
+            &client_id,
             &uri,
             &challenge,
             resource.as_deref(),
@@ -534,6 +536,7 @@ async fn authorize(rt: &Rt, origin: &str, request: Request) -> Response {
             redirect_response(&format!("/?connect={id}"))
         }
         Ok(Err(StartError::Busy)) => fail("temporarily_unavailable"),
+        Ok(Err(StartError::UnknownClient)) => unknown_app_page(),
         Ok(Err(StartError::Store)) | Err(_) => fail("server_error"),
     }
 }

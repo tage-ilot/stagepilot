@@ -419,3 +419,23 @@ test("VerseVision follows the newest VerseVision release, and both lockfiles hol
   assert.ok(commit("Cargo.lock"), "Cargo.lock pins a VerseVision commit");
   assert.equal(commit("desktop/src-tauri/Cargo.lock"), commit("Cargo.lock"));
 });
+
+test("the advisory check is scheduled, read-only, pinned, and never runs for a pull request", () => {
+  const workflow = read(".github/workflows/advisories.yml");
+  const triggers = workflow.slice(workflow.indexOf("\non:"), workflow.indexOf("\npermissions:"));
+  assert.match(triggers, /schedule:\n\s+- cron: "\d+ \d+ \* \* \d"/);
+  assert.match(triggers, /workflow_dispatch:/);
+  assert.doesNotMatch(triggers, /pull_request|push/);
+  assert.match(workflow, /\npermissions:\n  contents: read\n\n/);
+  assert.equal(workflow.match(/permissions:/g).length, 1);
+  assert.doesNotMatch(workflow, /secrets\./);
+  const actions = [...workflow.matchAll(/uses: (\S+)/g)].map((match) => match[1]);
+  assert.ok(actions.length > 0);
+  for (const action of actions) assert.match(action, /^actions\/[a-z-]+@[0-9a-f]{40}$/);
+  // Every lock file of the repository is looked at.
+  const locks = execFileSync("git", ["ls-files", "*Cargo.lock", "*package-lock.json"], { cwd: root, encoding: "utf8" })
+    .trim().split("\n");
+  const list = (name) => workflow.match(new RegExp(`${name}: \\[(.*)\\]`))[1].split(", ").map((entry) => entry.replaceAll('"', ""));
+  const checked = [...list("lockfile"), ...list("folder").map((folder) => path.posix.join(folder, "package-lock.json"))];
+  assert.deepEqual(checked.sort(), locks.sort());
+});

@@ -154,7 +154,7 @@ export function usePlaybackInput(canConfigure: boolean, onSettings: (settings: S
       if (generation.current !== current) return;
       const next = await updateSettings({ ...saved.settings,
         integration_modes: { ...saved.settings.integration_modes, midi_source: source },
-      });
+      }, saved.settings);
       if (generation.current !== current) return;
       onSettings(next);
       const connection = await getPlaybackStatus();

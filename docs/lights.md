@@ -123,8 +123,11 @@ The strip has these controls:
   fade-out after the last cue is kept; the ProPresenter timer deliberately keeps
   counting into overrun, so no stop event is needed or expected), when Record is turned
   off mid-song, when a new song starts, on a stop within 2 s of the song's length, or
-  when StagePilot shuts down (saved as incomplete; the wait is capped at 3 s so
-  quitting is never held up). The changes are fitted with ramps and effects (see
+  when StagePilot shuts down (saved as incomplete; the wait is capped at 3 s, for this song and
+  any that are still being saved, so quitting is never held up; what was not saved by then is
+  still in the raw recordings folder). Nothing waits for a save: the next song is recorded from
+  its own start while the one before it is fitted and saved, and finished songs are saved one at
+  a time in the order they were played. The changes are fitted with ramps and effects (see
   Smooth capture), saved into the song's lighting cue map with the normal, serialized save, and the raw
   changes are discarded. **Every capture with at least one fixture change is saved,
   however short;** one with no change is not (`Not saved: no fixture changes ...`), and
@@ -241,8 +244,9 @@ cannot be read (nothing was reported at the start) the capture is saved exactly 
 the status says `Saved N looks to <song>'s timeline. The starting look of the other lights could
 not be read.` (`capture.start_lights` is then 0). A capture is never blocked or discarded
 because of this. If the recorder begins late (the stream was not live at the start of the song)
-the starting look is taken when recording begins and stamped at that song position; the capture
-stays incomplete as before.
+the starting look is taken when recording begins and stamped at that song position. The same goes
+for a countdown that starts more than 2 s into the song. The seconds before it are not counted as
+recorded, so a capture that misses more than 10 s stays incomplete.
 
 **Songs captured before this change** have no starting look (`capture.start_lights` absent).
 With Record off they replay exactly as before and are never touched or re-recorded; the
@@ -263,7 +267,9 @@ to a minute. The recording is not lost." When it ends the field is gone and the 
 is already up: `Saved N looks to <song>'s timeline.` on success, and on failure the same
 `Could not save the looks to the timeline. ...` as before. A recording that is thrown away before
 any fit (`Not saved: no fixture changes were recorded for <song>.`, too short, discarded) never
-says "Saving". The mark is cleared by a guard, so it cannot be left on after an early return.
+says "Saving". While another song plays, `saving` still names the song being saved and
+`recording_song` the one being recorded; a message that has no song in it then starts with the
+title of its song (`<song>: Could not save the looks to the timeline. ...`). The mark is cleared by a guard, so it cannot be left on after an early return.
 
 ### Smooth capture: ramps and effects
 
@@ -810,14 +816,10 @@ An older StagePilot that does not know `messages` would send that placeholder, w
 no rig listens to, instead of a fixture address without its value; still, do not
 downgrade with look rows saved.
 
-Captured looks live in the one settings file, which is rewritten (pretty-printed) on every save and sent to
-the browser with every settings read. Measured with 40 dense songs (148 rows of 40
-fixture messages each, 236,800 messages): `settings.json` 60.5 MiB on disk, 22.4 MiB as
-the settings payload, and about 2.2 s per save in a debug build (the test is
-`forty_dense_songs_settings_file_size_and_save_latency`). That is above what a real
-service needs (real takes are 3 to 6 thousand messages a song, so roughly a quarter of
-this for 40 songs), and the storage layout is unchanged; moving looks out of the
-settings file is a separate design (see the report's open items).
+Captured looks and the rest of a song's lighting map live in that song's file in
+`settings.json.cue-maps/`. A normal settings save does not rewrite the maps. Saving one song's
+lighting data updates that song's file. The browser still receives the maps with settings reads.
+See [back up settings or return to 2.48.2](configuration.md#back-up-settings-or-return-to-2482).
 
 ### Edited captured looks
 
@@ -1000,9 +1002,11 @@ lights** first.
 
 **Release lights** (button in the Lightkey strip, `POST /api/v1/lights/lightkey/release`)
 sends the double `overrides/clear` to every fixture held right now **and** every
-fixture any saved look can override, then empties the held set. The held set lives
-in memory only, so after a crash or restart Lightkey may still hold overrides that
-StagePilot has forgotten; naming every known fixture is what clears them. The
+fixture any saved look can override, then empties the held set. The names of the held
+fixtures are also kept in `lightkey-held-fixtures.json` next to `settings.json` (written
+when the set changes, not per cue; a normal quit removes it). A start that finds the file
+after a crash releases exactly those fixtures, once, as soon as the helper says that
+Lightkey runs; fixtures a new song or the operator has by then are left alone. The
 button is disabled only when nothing is held and no saved look names a fixture.
 Fixtures already yielded to the operator are not cleared. **While a song is
 playing the release is momentary**: the running timeline picks a fixture up again at
@@ -1330,13 +1334,13 @@ before it is saved, and again when the settings file is read.
   that is wrong is not repaired: the song is **not saved**, the message says which song and why,
   your other settings are left as they were, and the raw recording is kept (see above) so the
   song can be fitted again.
-- **Loading.** If the only problem in the settings file is inside one song's lighting data, the
-  same repair is tried first. If it cannot be repaired, only that song is taken out: its data is
-  copied to `settings.json.song-<song key>-<UTC time>.json` next to the settings file (the newest
-  5 are kept), the log says `settings_song_set_aside`, and everything else (Planning Center,
-  MIDI, ProPresenter, Playback, the other songs, the PIN) loads as usual. `GET /api/v1/settings`
-  then has `settings_notice`: `The lighting data for <song> was damaged and set aside; record it
-  again.` The next save does not bring the song back; arm Record and play the song once.
+- **Loading.** If a song's map file is missing or damaged, StagePilot leaves it alone and loads
+  everything else, including the other songs. The log and the Lighting page each show one line
+  for that song. With StagePilot stopped, restore the map from a backup, or record the song again;
+  on re-recording a damaged file is kept as `damaged-….json` beside the new map. For lighting
+  data still inside an old settings file, StagePilot first tries the lossless phase repair above.
+  If it cannot repair a map, the original is kept in the pre-move backup as well as in a separate
+  `settings.json.song-<song key>-<UTC time>.json` copy (the newest five of those copies are kept).
 - A problem anywhere else in the file still behaves as before: the whole file is kept as
   `settings.json.corrupt-*` and StagePilot starts on the defaults (`settings_degraded`).
 - **On screen.** The operator is told in the header status pill, like every other problem (no

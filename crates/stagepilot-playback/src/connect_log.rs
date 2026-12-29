@@ -1,12 +1,15 @@
 //! What the connection retry says in the log. The retry itself (every `reconnect_delay`, one second) is not touched here.
 //!
-//! A Playback computer that is off the network fails the same way every second. One WARN line per attempt filled the
-//! rotating `stagepilot-backend.log` files with the same line (489 lines in a few minutes). So, for one streak of failed
-//! attempts (no valid heartbeat in between):
+//! A Playback computer that is off fails every second, and not always with the same words: "no answer" and "no route" take
+//! turns, and so can two addresses. One WARN line per attempt or per change of words filled the rotating
+//! `stagepilot-backend.log` files. So, for one streak of failed attempts (no valid heartbeat in between), each address has:
 //!
-//! * the first failure, and every change of reason (the address, the port or the error class), is a WARN line as before;
-//! * a repeat of the same reason is a WARN line at most once a minute, with the number of attempts so far;
-//! * the first valid heartbeat after a streak is one INFO line saying how many attempts it took.
+//! * a WARN line for its first failure;
+//! * a WARN line when the state really changes ([`Fault`]): at once for a state this streak has not seen, and for one it has seen
+//!   when it has lasted [`SETTLED`] without a break, so two states that take turns are not a change each time;
+//! * otherwise a reminder at most every [`REPEAT_EVERY`], with the number of attempts so far.
+//!
+//! The first valid heartbeat after a streak is one INFO line saying how many attempts it took.
 //!
 //! The time in "since 12:01:04" is the clock the log's own timestamps use (UTC).
 
@@ -14,8 +17,12 @@ use crate::find::ErrorClass;
 use std::time::Duration;
 use tokio::time::Instant;
 
-/// A repeat of the same reason is logged at most this often.
-pub(crate) const REPEAT_EVERY: Duration = Duration::from_secs(60);
+/// An address that keeps failing the same way is logged at most this often.
+pub(crate) const REPEAT_EVERY: Duration = Duration::from_secs(600);
+/// A state that comes back counts as a change once it has lasted this long.
+const SETTLED: Duration = Duration::from_secs(30);
+/// The most addresses remembered in one streak (the one that failed longest ago is forgotten first).
+const MAX_ADDRESSES: usize = 16;
 
 /// One failed attempt, as the log says it.
 pub(crate) struct Attempt<'a> {
@@ -27,14 +34,43 @@ pub(crate) struct Attempt<'a> {
     pub detail: &'a str,
 }
 
-struct Streak {
+/// What is wrong, as far as a person can act on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fault {
+    /// The computer is off or not on the network. The system says so as "no answer" or as "no route", as it likes.
+    Unreachable,
+    Other(ErrorClass),
+}
+
+impl Fault {
+    fn of(class: ErrorClass) -> Self {
+        match class {
+            ErrorClass::TimedOut | ErrorClass::NoRoute => Self::Unreachable,
+            other => Self::Other(other),
+        }
+    }
+}
+
+/// The failed attempts at one address.
+struct Address {
     host: String,
     port: u16,
-    class: ErrorClass,
+    attempts: u64,
+    last_attempt: Instant,
+    last_logged: Instant,
+    /// The state the log said last, and the ones it has said in this streak.
+    said: Fault,
+    seen: Vec<Fault>,
+    /// The state of the last attempt and since when without a break.
+    now: Fault,
+    now_since: Instant,
+}
+
+struct Streak {
     /// Time of day of the first failure of the streak.
     since: String,
     attempts: u64,
-    last_logged: Instant,
+    addresses: Vec<Address>,
 }
 
 /// The failed attempts since the last valid heartbeat.
@@ -67,14 +103,36 @@ impl ConnectLog {
             retry_in_ms,
             detail,
         } = *attempt;
-        if let Some(streak) = self
-            .streak
-            .as_mut()
-            .filter(|s| s.host == host && s.port == port && s.class == class)
-        {
-            streak.attempts += 1;
-            if now.saturating_duration_since(streak.last_logged) >= REPEAT_EVERY {
-                streak.last_logged = now;
+        let fault = Fault::of(class);
+        let streak = self.streak.get_or_insert_with(|| Streak {
+            since: clock(),
+            attempts: 0,
+            addresses: Vec::new(),
+        });
+        streak.attempts += 1;
+        let known = streak
+            .addresses
+            .iter_mut()
+            .find(|a| a.host == host && a.port == port);
+        if let Some(address) = known {
+            address.attempts += 1;
+            address.last_attempt = now;
+            if address.now != fault {
+                address.now = fault;
+                address.now_since = now;
+            }
+            let changed = address.said != fault
+                && (!address.seen.contains(&fault)
+                    || now.saturating_duration_since(address.now_since) >= SETTLED);
+            if !changed && now.saturating_duration_since(address.last_logged) < REPEAT_EVERY {
+                return;
+            }
+            address.last_logged = now;
+            address.said = fault;
+            if !address.seen.contains(&fault) {
+                address.seen.push(fault);
+            }
+            if !changed {
                 tracing::warn!(
                     target: "playback",
                     host = %host,
@@ -82,21 +140,34 @@ impl ConnectLog {
                     class = ?class,
                     step = ?step,
                     retry_in_ms = retry_in_ms,
-                    "playback_connect_failed: {detail} - still failing ({} attempts since {}, same reason)",
-                    streak.attempts,
+                    "playback_connect_failed: {detail} - still failing ({} attempts since {})",
+                    address.attempts,
                     streak.since
                 );
+                return;
             }
-            return;
+        } else {
+            if streak.addresses.len() >= MAX_ADDRESSES {
+                let oldest = streak
+                    .addresses
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|(_, a)| a.last_attempt)
+                    .map_or(0, |(i, _)| i);
+                streak.addresses.remove(oldest);
+            }
+            streak.addresses.push(Address {
+                host: host.to_string(),
+                port,
+                attempts: 1,
+                last_attempt: now,
+                last_logged: now,
+                said: fault,
+                seen: vec![fault],
+                now: fault,
+                now_since: now,
+            });
         }
-        self.streak = Some(Streak {
-            host: host.to_string(),
-            port,
-            class,
-            since: clock(),
-            attempts: 1,
-            last_logged: now,
-        });
         tracing::warn!(
             target: "playback",
             host = %host,
@@ -200,14 +271,13 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn two_minutes_of_the_same_failure_are_two_or_three_lines_not_one_hundred_and_twenty() {
+    async fn twenty_minutes_of_the_same_failure_are_one_line_and_a_reminder_every_ten_minutes() {
         let lines = Lines::default();
         let _guard = tracing::subscriber::set_default(lines.clone());
         let mut log = ConnectLog::default();
-        attempts(&mut log, 120, ErrorClass::TimedOut).await;
+        attempts(&mut log, 1199, ErrorClass::TimedOut).await;
         let warns = lines.of(Level::WARN);
-        assert!(warns.len() <= 3, "{} lines: {warns:#?}", warns.len());
-        assert!(warns.len() >= 2, "a long streak still says it is going on");
+        assert_eq!(warns.len(), 2, "{warns:#?}");
         // The first line is the one of today, with the same fields.
         assert!(warns[0].starts_with("playback_connect_failed: No answer before the time limit"));
         assert!(
@@ -224,15 +294,63 @@ mod tests {
         assert!(!warns[0].contains("still failing"));
         // The repeat counts the attempts and says since when.
         assert!(
-            warns[1].contains("still failing (61 attempts since 12:01:04, same reason)"),
+            warns[1].contains("still failing (601 attempts since 12:01:04)"),
             "{}",
             warns[1]
         );
         assert!(warns[1].contains("class=TimedOut"), "{}", warns[1]);
     }
 
+    /// The rig: Playback's computer was off, "no answer" and "no route" took turns, and there was a line for each.
     #[tokio::test(start_paused = true)]
-    async fn a_new_reason_is_said_at_once_and_starts_its_own_count() {
+    async fn reasons_and_addresses_that_take_turns_are_not_a_change_each_time() {
+        let lines = Lines::default();
+        let _guard = tracing::subscriber::set_default(lines.clone());
+        let mut log = ConnectLog::default();
+        for i in 0..1190 {
+            let class = if i % 2 == 0 {
+                ErrorClass::TimedOut
+            } else {
+                ErrorClass::NoRoute
+            };
+            for host in ["10.30.0.141", "10.30.0.142"] {
+                let failed = Attempt {
+                    host,
+                    ..attempt(class)
+                };
+                log.failed(Instant::now(), &failed);
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        let warns = lines.of(Level::WARN);
+        assert_eq!(
+            warns.len(),
+            4,
+            "a first line and a reminder for each address: {warns:#?}"
+        );
+        log.connected("10.30.0.141", 8080);
+        let info = lines.of(Level::INFO);
+        assert_eq!(info.len(), 1);
+        assert!(
+            info[0].contains("after 2380 failed attempts"),
+            "{}",
+            info[0]
+        );
+
+        // Also when the two are really different states.
+        for i in 0..590 {
+            let class = if i % 2 == 0 {
+                ErrorClass::TimedOut
+            } else {
+                ErrorClass::Refused
+            };
+            attempts(&mut log, 1, class).await;
+        }
+        assert_eq!(lines.of(Level::WARN).len(), 4 + 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_new_state_is_said_at_once_and_one_that_comes_back_when_it_lasts() {
         let lines = Lines::default();
         let _guard = tracing::subscriber::set_default(lines.clone());
         let mut log = ConnectLog::default();
@@ -242,10 +360,12 @@ mod tests {
         let warns = lines.of(Level::WARN);
         assert_eq!(warns.len(), 2, "{warns:#?}");
         assert!(warns[1].contains("class=Refused"), "{}", warns[1]);
-        // Back to the first reason: that is a change too.
-        attempts(&mut log, 1, ErrorClass::NoRoute).await;
+        // Back to the first state: a change too, once it has lasted half a minute.
+        attempts(&mut log, 30, ErrorClass::NoRoute).await;
+        assert_eq!(lines.of(Level::WARN).len(), 2);
+        attempts(&mut log, 60, ErrorClass::NoRoute).await;
         assert_eq!(lines.of(Level::WARN).len(), 3);
-        // Another address with the same class is another reason.
+        // Another address has a line of its own.
         let other = Attempt {
             host: "10.30.0.142",
             ..attempt(ErrorClass::NoRoute)

@@ -84,6 +84,8 @@ pub struct NewStep {
 pub enum Approval {
     Wait,
     Setting,
+    /// Live proposal with the MCP switch check, but still requires a person's approval.
+    Person,
 }
 
 pub struct NewProposal {
@@ -715,7 +717,7 @@ impl Store {
         let mut db = self.db();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         expire(&tx, now)?;
-        if approval == Approval::Setting {
+        if approval != Approval::Wait {
             if !mcp_actions_on(&tx)? {
                 return Err(CreateError::Off);
             }
@@ -729,7 +731,7 @@ impl Store {
         // A request that runs at once is the same as one already queued or running; one that waits is the same
         // as one already waiting. An old waiting request is never approved by the switch.
         let live = match approval {
-            Approval::Wait => "status='pending'",
+            Approval::Wait | Approval::Person => "status='pending'",
             Approval::Setting => "status IN ('approved','running')",
         };
         let same: Option<(String, String, i64)> = tx

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { addPlan, addSong, guess, report, result } from "../test/propresenterLinkFixtures";
 import type { AddSongsSong } from "../propresenterLink";
-import { differenceLine, finishedWords, guessesPhrase, guessPhrase, isToAdd, placeHeading, resultHeading, resultWord, songDetail, songStatus, STATUS, stoppedAt, summaryLine, type StatusKey } from "./addSongsStatus";
+import { differenceLine, finishedWords, guessesPhrase, guessPhrase, isToAdd, placeHeading, resultHeading, resultWord, songDetail, songStatus, STATUS, stoppedAt, summaryLine, warningChip, type StatusKey } from "./addSongsStatus";
 
 const song = (over: Partial<AddSongsSong> = {}) => addSong({ ref_id: "1", title: "Holy Forever", ...over });
 const MISSING = [{ section: "Bridge 2", group: null, how: "missing", line: "No group called Bridge 2." }, { section: "Bridge 2", group: null, how: "missing", line: null }];
@@ -218,5 +218,18 @@ describe("the result says what was done and what waits for a choice", () => {
   it("the chip of a song that waits says so, and a failure keeps its own word", () => {
     expect(resultWord({ status: "needs_choice", code: "search_empty" })).toBe("Needs your choice");
     expect(resultWord({ status: "failed", code: "unmapped" })).toBe("Can't map");
+  });
+});
+
+describe("the chip of a song's warning", () => {
+  it("says to click only when one click is the whole advice, never when something went live", () => {
+    const click = "ProPresenter may refuse to show Holy Forever until you click it once in the playlist, or restart ProPresenter.";
+    const refused = "ProPresenter says this song is not authorised by MultiTracks; it may refuse to show.";
+    const live = "ProPresenter put something on the output while StagePilot was adding songs (slides), at \"Holy Forever\". StagePilot stopped and cleared nothing, because someone may be live. Look at ProPresenter's outputs, then press Try again.";
+    expect(warningChip(click).word).toBe("Click it once");
+    expect(warningChip(refused).word).toBe("Not authorised");
+    expect(warningChip(`${refused} ${click}`).word).toBe("Not authorised");
+    expect(warningChip(live).word).toBe("Check the screen");
+    expect(warningChip(`${click} ${live}`).word).toBe("Check the screen");
   });
 });

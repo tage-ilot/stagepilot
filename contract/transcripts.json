@@ -19896,6 +19896,7 @@
    "name": "ingress throttle miss 1",
    "request": {
     "headers": {
+     "CF-Connecting-IP": "203.0.113.7",
      "Origin": "https://remote.contract.test",
      "X-StagePilot-Remote": "1"
     },
@@ -19922,6 +19923,7 @@
    "name": "ingress throttle miss 2",
    "request": {
     "headers": {
+     "CF-Connecting-IP": "203.0.113.7",
      "Origin": "https://remote.contract.test",
      "X-StagePilot-Remote": "1"
     },
@@ -19948,6 +19950,7 @@
    "name": "ingress throttle miss 3",
    "request": {
     "headers": {
+     "CF-Connecting-IP": "203.0.113.7",
      "Origin": "https://remote.contract.test",
      "X-StagePilot-Remote": "1"
     },
@@ -19974,6 +19977,7 @@
    "name": "ingress throttle miss 4",
    "request": {
     "headers": {
+     "CF-Connecting-IP": "203.0.113.7",
      "Origin": "https://remote.contract.test",
      "X-StagePilot-Remote": "1"
     },
@@ -20000,6 +20004,7 @@
    "name": "ingress throttle miss 5",
    "request": {
     "headers": {
+     "CF-Connecting-IP": "203.0.113.7",
      "Origin": "https://remote.contract.test",
      "X-StagePilot-Remote": "1"
     },
@@ -20026,6 +20031,7 @@
    "name": "ingress throttled",
    "request": {
     "headers": {
+     "CF-Connecting-IP": "203.0.113.7",
      "Origin": "https://remote.contract.test",
      "X-StagePilot-Remote": "1"
     },

@@ -33,6 +33,15 @@ pub const ALL_SERVICE_TYPES_ID: &str = "stagepilot:all-service-types";
 
 pub type TodayProvider = Arc<dyn Fn(Tz) -> NaiveDate + Send + Sync>;
 
+/// Whether Playback is playing a song right now.
+pub type PlayingProbe = Arc<dyn Fn() -> bool + Send + Sync>;
+/// The time now (tests give their own).
+pub type NowProvider = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
+
+/// A picked service whose date passes at midnight is kept this long after its last song: a sermon with communion or a New Year
+/// countdown between two songs stays well under 90 minutes, and nobody opens the next day's service that soon.
+const SERVICE_PAUSE_MINUTES: i64 = 90;
+
 pub fn local_today(timezone: Tz) -> NaiveDate {
     Utc::now().with_timezone(&timezone).date_naive()
 }
@@ -114,6 +123,12 @@ struct Inner {
     /// How often a held pin is checked against the date (the midnight rollover).
     expiry_interval_ms: AtomicU64,
     expiry_watch: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Whether Playback plays a song (`None`: only the timer says that a service is running).
+    playing: Mutex<Option<PlayingProbe>>,
+    now: Mutex<NowProvider>,
+    /// When a song last played or the timer last ran. Wall-clock time, so a computer that slept overnight does not count the
+    /// evening before as a moment ago.
+    last_song_at: Mutex<Option<DateTime<Utc>>>,
 }
 
 struct CachedPlanList {
@@ -196,6 +211,9 @@ impl PcoPlugin {
                 plan_list_ttl_ms: AtomicU64::new(PICKER_CACHE_SECONDS * 1000),
                 expiry_interval_ms: AtomicU64::new(30_000),
                 expiry_watch: Mutex::new(None),
+                playing: Mutex::new(None),
+                now: Mutex::new(Arc::new(Utc::now)),
+                last_song_at: Mutex::new(None),
             }),
         })
     }
@@ -203,6 +221,16 @@ impl PcoPlugin {
     /// Where the pin lives (the server gives the plugin its `service-pin.json`).
     pub fn set_pin_keeper(&self, keeper: Arc<PinKeeper>) {
         *lock(&self.inner.pins) = keeper;
+    }
+
+    /// Says whether Playback is playing (a picked service is not dropped at midnight while it does).
+    pub fn set_playing_probe(&self, probe: Option<PlayingProbe>) {
+        *lock(&self.inner.playing) = probe;
+    }
+
+    /// Tests: the time now (the date comes from the `TodayProvider`).
+    pub fn set_now_provider(&self, now: NowProvider) {
+        *lock(&self.inner.now) = now;
     }
 
     /// Tests: how long a plan list is kept (zero keeps nothing).
@@ -331,12 +359,55 @@ impl Inner {
         lock(&self.pins).clone()
     }
 
-    /// The pin that still counts today. A pin whose date has passed (in the configured time
-    /// zone) is removed here, once, with a one-time notice.
+    /// Notes whether a song plays or the timer runs, and gives back when that last was.
+    fn note_songs(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        let playing = lock(&self.playing).clone().is_some_and(|probe| probe());
+        let at = if playing {
+            Some(now)
+        } else {
+            // A timer that has run out still says Running: it counts until its last second only.
+            self.store.with_state(|s| {
+                (s.timer.status == TimerStatus::Running).then(|| {
+                    s.timer.started_at.zip(s.timer.duration_seconds).map_or(
+                        now,
+                        |(started, seconds)| {
+                            now.min(started + Duration::seconds(i64::from(seconds)))
+                        },
+                    )
+                })
+            })
+        };
+        let mut last = lock(&self.last_song_at);
+        *last = (*last).max(at);
+        *last
+    }
+
+    /// Whether the pin's day has passed AND its service is over. Midnight does not take the plan away from a service that is
+    /// still going on: while its songs play, and for [`SERVICE_PAUSE_MINUTES`] after the last one. Never longer than the day
+    /// after, whatever plays.
+    fn pin_ended(&self, pin: &ServicePin) -> bool {
+        let today = self.today();
+        if !pin.is_expired(today) {
+            return false;
+        }
+        let day_after = today.pred_opt().is_some_and(|day| !pin.is_expired(day));
+        let loaded = self
+            .store
+            .with_state(|s| s.plan.as_ref().is_some_and(|p| p.id == pin.plan_id));
+        let now = lock(&self.now).clone()();
+        !(day_after
+            && loaded
+            && self
+                .note_songs(now)
+                .is_some_and(|at| now - at < Duration::minutes(SERVICE_PAUSE_MINUTES)))
+    }
+
+    /// The pin that still counts. A pin whose date has passed (in the configured time
+    /// zone, see [`Self::pin_ended`]) is removed here, once, with a one-time notice.
     fn active_pin(&self) -> Option<ServicePin> {
         let keeper = self.keeper();
         let pin = keeper.get(SOURCE_PLANNING_CENTER)?;
-        if !pin.is_expired(self.today()) {
+        if !self.pin_ended(&pin) {
             return Some(pin);
         }
         if let Err(error) = keeper.clear() {
@@ -352,7 +423,10 @@ impl Inner {
     /// state without `selection` means "not picked", which keeps every older state unchanged.
     fn publish_selection(&self, hint: Option<SelectionHint>, plan: Option<&ServicePlan>) {
         let notice = lock(&self.notice).clone();
-        let pin = self.keeper().get(SOURCE_PLANNING_CENTER);
+        let pin = self
+            .keeper()
+            .get(SOURCE_PLANNING_CENTER)
+            .filter(|pin| !self.pin_ended(pin));
         let today = self.today();
         self.store.mutate(|s| {
             let Some(plan) = plan.or(s.plan.as_ref()).cloned() else {
@@ -369,11 +443,7 @@ impl Inner {
                     let is_upcoming = h.upcoming.as_ref().is_some_and(|u| u.plan_id == plan.id);
                     (h.pinned && !is_upcoming, h.upcoming)
                 }
-                None => (
-                    pin.as_ref()
-                        .is_some_and(|k| k.plan_id == plan.id && !k.is_expired(today)),
-                    None,
-                ),
+                None => (pin.as_ref().is_some_and(|k| k.plan_id == plan.id), None),
             };
             s.selection = (pinned || notice.is_some()).then(|| ServiceSelection {
                 pinned,
@@ -501,14 +571,16 @@ impl Inner {
         Ok(plans)
     }
 
-    /// The midnight rollover: a held pin whose date has passed is dropped by a refresh, which
+    /// The midnight rollover: a held pin whose date has passed (and whose service is over) is dropped by a refresh, which
     /// then loads the upcoming plan.
     async fn check_pin_expiry(self: &Arc<Self>) {
-        let expired = self
+        // Every look also notes the songs that play, so the pause after the last one is known at midnight.
+        self.note_songs(lock(&self.now).clone()());
+        let ended = self
             .keeper()
             .get(SOURCE_PLANNING_CENTER)
-            .is_some_and(|p| p.is_expired(self.today()));
-        if expired && !self.stopping.load(Ordering::SeqCst) {
+            .is_some_and(|p| self.pin_ended(&p));
+        if ended && !self.stopping.load(Ordering::SeqCst) {
             self.request_regular_refresh(false).await;
         }
     }
@@ -745,7 +817,7 @@ impl Inner {
         let held = self
             .keeper()
             .get(SOURCE_PLANNING_CENTER)
-            .filter(|pin| !pin.is_expired(search_date));
+            .filter(|pin| !self.pin_ended(pin));
         state
             .plan
             .as_ref()
@@ -1567,6 +1639,10 @@ impl PlanPicker for PcoPlugin {
 
     fn pin(&self) -> Option<ServicePin> {
         self.inner.keeper().get(SOURCE_PLANNING_CENTER)
+    }
+
+    fn held_pin(&self) -> Option<ServicePin> {
+        self.pin().filter(|pin| !self.inner.pin_ended(pin))
     }
 
     fn set_pin(&self, plan: &UpcomingPlan) -> Result<(), String> {

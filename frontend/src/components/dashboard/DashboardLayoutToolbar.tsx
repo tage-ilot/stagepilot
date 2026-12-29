@@ -6,6 +6,8 @@ export function DashboardLayoutToolbar({
   onEdit,
   onReset,
   onToggleEventsHidden,
+  onToggleTimelineHidden,
+  timelineHidden,
 }: {
   editing: boolean;
   eventsHidden: boolean;
@@ -14,6 +16,8 @@ export function DashboardLayoutToolbar({
   onEdit: () => void;
   onReset: () => void;
   onToggleEventsHidden: () => void;
+  onToggleTimelineHidden: () => void;
+  timelineHidden: boolean;
 }) {
   if (!editing) {
     return (
@@ -40,6 +44,9 @@ export function DashboardLayoutToolbar({
       </span>
       <button className="touch-manipulation rounded-ds-lg border border-edge-medium bg-surface-950 px-3 py-2 text-xs font-semibold text-ink-body transition-colors duration-[140ms] motion-reduce:transition-none can-hover:bg-surface-900 coarse:min-h-ds-touch-target" onClick={onToggleEventsHidden} type="button">
         {eventsHidden ? "Show event stream" : "Hide event stream"}
+      </button>
+      <button className="touch-manipulation rounded-ds-lg border border-edge-medium bg-surface-950 px-3 py-2 text-xs font-semibold text-ink-body transition-colors duration-[140ms] motion-reduce:transition-none can-hover:bg-surface-900 coarse:min-h-ds-touch-target" onClick={onToggleTimelineHidden} type="button">
+        {timelineHidden ? "Show song timeline" : "Hide song timeline"}
       </button>
       <button className="touch-manipulation rounded-ds-lg border border-edge-medium bg-surface-950 px-3 py-2 text-xs font-semibold text-ink-body transition-colors duration-[140ms] motion-reduce:transition-none can-hover:bg-surface-900 coarse:min-h-ds-touch-target" onClick={onCompact} type="button">
         Compact layout

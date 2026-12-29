@@ -194,6 +194,12 @@ export function libraryMatchesPlan(library: LibraryPlan | null | undefined, plan
     && library.songs.every((song, index) => song.plan_position === index + 1 && song.title === plan[index]!.title);
 }
 
+/** The library's answer with the plan's lengths as they are now: its own copy of them is up to a refresh (30 s) old, for example right after Update Services. */
+export function withPlanLengths(library: LibraryPlan | null, plan: readonly PlanSongInfo[]): LibraryPlan | null {
+  if (!libraryMatchesPlan(library, plan)) return library;
+  return { ...library, songs: library.songs.map((song, index) => ({ ...song, plan_seconds: plan[index]!.duration_seconds })) };
+}
+
 /** Every song of the chosen setlist, in Playback's order: the paired ones, the uncertain candidates and the ones only Playback has. */
 export function setlistSongs(library: LibraryPlan): LibrarySong[] {
   const all = [
@@ -252,8 +258,10 @@ export interface LibraryView {
  * The library matchup. `scan` is the saved scan when it is usable (there and not out of date), else null. With a scan that cannot
  * be joined to the setlist this returns null: the caller shows the scan-only view instead of guessing.
  */
-export function libraryRows(input: MatchupInput, library: LibraryPlan, scan: boolean): LibraryView | null {
+export function libraryRows(input: MatchupInput, answer: LibraryPlan, scan: boolean): LibraryView | null {
   const { plan, order, planSkips, playbackSkips, paired: byHand } = input;
+  // A row compares the length it shows, not the library's own older copy of it.
+  const library = withPlanLengths(answer, plan)!;
   const songs = setlistSongs(library);
   const join = scan ? joinScan(order, songs) : null;
   if (scan && !join) return null;

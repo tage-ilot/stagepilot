@@ -10,6 +10,7 @@ const widgets = {
   "now-playing": <div className="widget-autosize-target">Now Playing content</div>,
   "manual-controls": <div className="widget-autosize-target">Manual Controls content</div>,
   events: <div>Events content</div>,
+  "song-timeline": <div className="widget-autosize-target">Song timeline content</div>,
 };
 
 // jsdom's localStorage is not usable under this runner; this one also counts the writes.

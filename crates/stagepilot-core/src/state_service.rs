@@ -74,6 +74,8 @@ struct Inner {
     pending_start_index: Mutex<usize>,
     action_lock: tokio::sync::Mutex<()>,
     action_results: Mutex<HashMap<Uuid, ActionOutcome>>,
+    /// The song (its id in the plan) a waiting Start next means, for the callers that say it.
+    meant_songs: Mutex<HashMap<Uuid, String>>,
     active: AtomicBool,
     /// Newest `connection.changed` entry in `recent_events` per (source, connected?) so a new
     /// one replaces it instead of flooding the list.
@@ -111,6 +113,7 @@ impl StateService {
                 pending_start_index: Mutex::new(0),
                 action_lock: tokio::sync::Mutex::new(()),
                 action_results: Mutex::new(HashMap::new()),
+                meant_songs: Mutex::new(HashMap::new()),
                 active: AtomicBool::new(false),
                 connection_entries: Mutex::new(HashMap::new()),
             }),
@@ -266,7 +269,34 @@ impl StateService {
     }
 
     pub async fn dispatch(&self, action: ActionName, source: &str) -> ActionOutcome {
+        self.dispatch_request(action, source, Uuid::new_v4()).await
+    }
+
+    /// Start next for the song the person saw as Up next (`song_id`, its id in the plan). Two people can press for the same song:
+    /// the second press then finds it started and changes nothing, instead of starting the song after it.
+    pub async fn dispatch_start_of(&self, song_id: &str, source: &str) -> ActionOutcome {
         let request_id = Uuid::new_v4();
+        let meant = &self.inner.meant_songs;
+        meant
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(request_id, song_id.to_string());
+        let outcome = self
+            .dispatch_request(ActionName::StartNext, source, request_id)
+            .await;
+        meant
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&request_id);
+        outcome
+    }
+
+    async fn dispatch_request(
+        &self,
+        action: ActionName,
+        source: &str,
+        request_id: Uuid,
+    ) -> ActionOutcome {
         let report = self
             .inner
             .bus
@@ -448,7 +478,15 @@ impl StateService {
             ActionOutcome::rejected("Reload the plan when the timer is idle.")
         } else {
             match action {
-                ActionName::StartNext => self.start_next().await,
+                ActionName::StartNext => {
+                    let meant = self
+                        .inner
+                        .meant_songs
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .remove(request_id);
+                    self.start_next(meant.as_deref()).await
+                }
                 ActionName::RestartCurrent => self.restart_current().await,
                 ActionName::Previous => self.previous().await,
                 ActionName::Next => self.next().await,
@@ -465,7 +503,8 @@ impl StateService {
         Ok(())
     }
 
-    async fn start_next(&self) -> ActionOutcome {
+    /// Starts the song that is up next. `meant` is the song the caller saw there (`None`: a caller that does not say).
+    async fn start_next(&self, meant: Option<&str>) -> ActionOutcome {
         let state = self.inner.store.snapshot();
         let songs = state
             .plan
@@ -476,6 +515,20 @@ impl StateService {
             return ActionOutcome::rejected("No songs are loaded.");
         }
         let target = self.pending();
+        let up_next = songs.get(target);
+        if let Some(meant) = meant.filter(|id| up_next.is_none_or(|song| song.id != *id)) {
+            // Up next is another song by now: nothing is started that the person did not see.
+            return match (&state.playing_song, up_next) {
+                (Some(playing), _) if playing.id == meant => {
+                    ActionOutcome::ok(format!("\"{}\" has already started.", playing.title))
+                }
+                (_, Some(song)) => ActionOutcome::rejected(format!(
+                    "Up next is now \"{}\". Press Start next again to play it.",
+                    song.title
+                )),
+                (_, None) => ActionOutcome::rejected("Already at the final song."),
+            };
+        }
         if target >= songs.len() {
             return ActionOutcome::rejected("Already at the final song.");
         }

@@ -12,7 +12,7 @@ use super::{
 use crate::follow::prepare::{AutoPresenterVerdict, Readiness};
 use crate::link::api::{retry_while_unauthorised, ApiError, LibraryEntry};
 use crate::link::{ImportRequest, LinkError, SelectOutcome, PLAYBACK_LIBRARY, SONGS_LIBRARY};
-use crate::pro_file::{build_copy_for_cues, CopyRequest, KeyOutcome, ProError};
+use crate::pro_file::{build_copy_cued, CopyRequest, KeyOutcome, ProError};
 use serde::Serialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -1277,8 +1277,12 @@ impl AddSongs {
                     result.text.clone(),
                 );
                 results[at].template = Some(result);
-                if let TemplateOutcome::Set { wanted: again, .. } = outcome {
-                    refreshed.insert(song.ref_id.clone(), *again);
+                match outcome {
+                    TemplateOutcome::Set { wanted: again, .. } => {
+                        refreshed.insert(song.ref_id.clone(), *again);
+                    }
+                    TemplateOutcome::Failed(_) | TemplateOutcome::Refused(_) => break,
+                    TemplateOutcome::NotOffered => {}
                 }
             }
         }
@@ -2295,7 +2299,7 @@ impl AddSongs {
                 .map_err(|e| link_failure("Reading the song", &e))?;
             // A copy made by a way out carries Playback's number, so the Auto-Presenter finds it by the exact Playback song.
             let licence = song.via.and(id);
-            let copy = build_copy_for_cues(
+            let copy = build_copy_cued(
                 &source,
                 &CopyRequest {
                     sections: &wanted.copy_sections(),
@@ -2305,7 +2309,7 @@ impl AddSongs {
                     metadata: Some(&wanted.metadata),
                 },
                 licence,
-                wanted.copy_cues(),
+                wanted.copy_cued(),
                 &mut next,
             )
             .map_err(|e| match e {
@@ -2672,9 +2676,9 @@ impl AddSongs {
             .song_of(PLAYBACK_LIBRARY, &format!("{stem}.pro"))
             .await?;
         (song.multitracks_id == Some(id)
-            && song.already_plays_with(
+            && song.already_plays_cued(
                 &wanted.copy_sections(),
-                wanted.copy_cues(),
+                wanted.copy_cued(),
                 wanted.key.as_deref(),
             )
             && song

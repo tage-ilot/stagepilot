@@ -22,8 +22,8 @@
 //! Everything can be made to fail on purpose (`set_down`, `fail_put`, `corrupt_reads`, `fail_triggers`, `set_delay`).
 
 use super::{
-    ActivePlaylist, ApiError, FocusedItem, Layers, LibraryEntry, LibraryRef, PlaylistRef,
-    ProPresenterApi, SlidePosition,
+    ActivePlaylist, ApiError, FocusedItem, Layers, LibraryEntry, LibraryRef, LiveGroup,
+    PlaylistRef, ProPresenterApi, SlidePosition,
 };
 use crate::link::fake::{FakeHost, RowStep};
 use crate::link::{LinkError, RowSide, ScreenAdd};
@@ -102,6 +102,10 @@ struct State {
     switch_delay: Duration,
     /// The switch that is on its way: when it happens and what is on screen then.
     switching: Option<(std::time::Instant, Active)>,
+    /// A slide trigger is answered at once but the slide is shown this long after (zero: at once).
+    slide_delay: Duration,
+    /// Slide triggers are taken, but their answer never comes.
+    lose_slide_answers: bool,
     delay: Duration,
     /// ProPresenter has not opened any file that was not there when the API started, until a person adds it by hand
     /// ([`FakeApi::add_by_hand`]) or opens it ([`FakeApi::open_in_library`]).
@@ -124,6 +128,8 @@ struct State {
     forbidden: BTreeMap<(String, String), u32>,
     /// The next triggers that answer 403 (MultiTracks has not authorised the song yet).
     forbid_triggers: u32,
+    /// Songs changed in ProPresenter and not saved: what it has open, as (library, file) -> the bytes a save would write.
+    unsaved: BTreeMap<(String, String), Vec<u8>>,
 }
 
 pub struct FakeApi {
@@ -180,11 +186,14 @@ impl FakeApi {
                 ignore_items: false,
                 switch_delay: Duration::ZERO,
                 switching: None,
+                slide_delay: Duration::ZERO,
+                lose_slide_answers: false,
                 delay: Duration::ZERO,
                 unopened_copies: false,
                 no_id_copies: false,
                 forbidden: BTreeMap::new(),
                 forbid_triggers: 0,
+                unsaved: BTreeMap::new(),
                 opened: BTreeSet::new(),
                 unopened_files: BTreeSet::new(),
                 refuse_unauthorised: false,
@@ -444,6 +453,16 @@ impl FakeApi {
     /// ProPresenter does: about 100 ms).
     pub fn switch_items_after(&self, delay: Duration) {
         self.lock().switch_delay = delay;
+    }
+
+    /// ... and the same for a slide trigger.
+    pub fn switch_slides_after(&self, delay: Duration) {
+        self.lock().slide_delay = delay;
+    }
+
+    /// Slide triggers show their slide, but the answer is lost on the way (a time-out).
+    pub fn lose_slide_answers(&self, on: bool) {
+        self.lock().lose_slide_answers = on;
     }
 
     /// Every following call waits this long before it answers (a slow ProPresenter).
@@ -819,8 +838,17 @@ impl FakeApi {
     pub fn raw_on_screen(&self) -> Option<usize> {
         let s = self.lock();
         let active = s.active.as_ref()?;
-        let flat = self.flat_raws(&active.library, &active.file)?;
-        flat.get(active.slide).copied()
+        let song = self.open_song(&s, &active.library, &active.file)?;
+        self.flat_raws(&song).get(active.slide).copied()
+    }
+
+    /// The words of the slide on screen (letters and digits only, lower case).
+    pub fn words_on_screen(&self) -> Option<String> {
+        let raw = self.raw_on_screen()?;
+        let s = self.lock();
+        let active = s.active.as_ref()?;
+        let song = self.open_song(&s, &active.library, &active.file)?;
+        song.groups.iter().flat_map(|g| g.cue_words()).nth(raw)
     }
 
     /// Makes `item_index` of the playlist the playlist ProPresenter last triggered (as if a person had clicked it), without
@@ -847,14 +875,7 @@ impl FakeApi {
 
     /// The slide numbers ProPresenter has for a file in the arrangement the FILE has selected: for each, the raw cue index.
     /// With no arrangement selected, the groups once each in file order.
-    fn flat_raws(&self, library: &str, file: &str) -> Option<Vec<usize>> {
-        let bytes = self
-            .host
-            .files_of(library)
-            .into_iter()
-            .find(|(f, _)| f == file)
-            .map(|(_, bytes)| bytes)?;
-        let song = Song::read(&bytes).ok()?;
+    fn flat_raws(&self, song: &Song) -> Vec<usize> {
         let mut starts = Vec::new();
         let mut total = 0;
         for group in &song.groups {
@@ -873,12 +894,27 @@ impl FakeApi {
                 .collect(),
             None => (0..song.groups.len()).collect(),
         };
-        Some(
-            order
-                .into_iter()
-                .flat_map(|g| starts[g]..starts[g] + song.groups[g].cue_ids.len())
-                .collect(),
-        )
+        order
+            .into_iter()
+            .flat_map(|g| starts[g]..starts[g] + song.groups[g].cue_ids.len())
+            .collect()
+    }
+
+    /// A person changes a song in ProPresenter and does not save it: the file stays as it is, ProPresenter shows and numbers this.
+    pub fn edit_without_saving(&self, library: &str, stem: &str, bytes: &[u8]) {
+        self.lock()
+            .unsaved
+            .insert((library.into(), format!("{stem}.pro")), bytes.to_vec());
+    }
+
+    /// The song as ProPresenter has it open.
+    fn open_song(&self, s: &State, library: &str, file: &str) -> Option<Song> {
+        let open = s.unsaved.get(&(library.to_string(), file.to_string()));
+        let bytes = open.cloned().or_else(|| {
+            let files = self.host.files_of(library);
+            files.into_iter().find(|(f, _)| f == file).map(|f| f.1)
+        })?;
+        Song::read(&bytes).ok()
     }
 
     async fn pause(&self) {
@@ -1193,12 +1229,22 @@ impl ProPresenterApi for FakeApi {
             Some(a) => (a.library.clone(), a.file.clone()),
             None => return Err(ApiError::NotFound),
         };
-        let total = self.flat_raws(&library, &file).map_or(0, |f| f.len());
+        let total = self
+            .open_song(&s, &library, &file)
+            .map_or(0, |song| self.flat_raws(&song).len());
         if index >= total {
             return Err(ApiError::NotFound);
         }
-        if let Some(active) = s.active.as_mut() {
-            active.slide = index;
+        if s.slide_delay.is_zero() {
+            if let Some(active) = s.active.as_mut() {
+                active.slide = index;
+            }
+        } else if let Some(mut shown) = s.active.clone() {
+            shown.slide = index;
+            s.switching = Some((std::time::Instant::now() + s.slide_delay, shown));
+        }
+        if s.lose_slide_answers {
+            return Err(ApiError::NoAnswer("no answer in time".into()));
         }
         Ok(())
     }
@@ -1235,6 +1281,25 @@ impl ProPresenterApi for FakeApi {
             }
             None => false,
         })
+    }
+
+    async fn presentation_groups(&self, uuid: &str) -> Result<Option<Vec<LiveGroup>>, ApiError> {
+        if !self.presentation_opened(uuid).await? {
+            return Ok(None);
+        }
+        let s = self.lock();
+        let song = self
+            .song_by_uuid(&s, uuid)
+            .and_then(|(library, file)| self.open_song(&s, &library, &file));
+        Ok(song.map(|song| {
+            song.groups
+                .iter()
+                .map(|g| LiveGroup {
+                    name: g.name.clone(),
+                    slides: g.cue_words(),
+                })
+                .collect()
+        }))
     }
 
     async fn slide_position(&self) -> Result<Option<SlidePosition>, ApiError> {

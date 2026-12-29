@@ -936,6 +936,9 @@ describe("Model context protocol access in the Backend page", () => {
     await screen.findByLabelText("Status");
     expect(screen.queryByTestId("connect-ai-line")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Copy prompt" })).not.toBeInTheDocument();
+    // The return addresses of other apps live in Webpage AI Plugin: a phone gets neither the fold nor the list.
+    expect(screen.queryByRole("button", { name: /Webpage AI Plugin/ })).not.toBeInTheDocument();
+    expect(screen.queryByTestId("return-addresses")).not.toBeInTheDocument();
     view.unmount();
     renderPanel({ settings: settingsResponse });
     await screen.findByLabelText("Status");

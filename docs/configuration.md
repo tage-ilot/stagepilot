@@ -16,13 +16,44 @@ The active configuration order, from lowest to highest priority, is:
 
 The settings file is versioned, validated on read, and atomically replaced on
 write. A corrupt or invalid file is left untouched and StagePilot starts from
-safe defaults with a warning. The exception is a song's lighting data: if only that is
-invalid it is repaired when it can be repaired losslessly, otherwise only that song is set aside
-(`settings.json.song-<key>-<UTC>.json`) and the rest loads; see "A damaged song never costs you the
-settings" in `docs/lights.md`. Either way the dashboard says so in the header status pill and its
-list (`Error: Saved settings could not be read`, or `Record <song> again`), never in a banner.
+safe defaults with a warning in the dashboard's status pill. A missing or damaged lighting map
+only affects that song; see [A damaged song never costs you the settings](lights.md#a-damaged-song-never-costs-you-the-settings).
 `STAGEPILOT_SETTINGS_PATH` may point development
 and test processes at a different file.
+
+### Back up settings or return to 2.48.2
+
+StagePilot keeps each lighting map next to `settings.json`, in `settings.json.cue-maps/`.
+The first start with inline maps writes, syncs and reads back the new files before it replaces
+`settings.json`. The exact original is kept as `settings.json.pre-cue-maps.bak`. If a different
+inline file is migrated later, its backup has a `pre-cue-maps-…` suffix instead of replacing the
+first backup. StagePilot never deletes these backups or changes existing older backups.
+If the move cannot finish, the original settings (including the maps) stay in use for that run.
+Settings saves are refused until you free disk space or fix permissions and restart StagePilot.
+
+For a current backup or to move to another machine, **quit StagePilot and copy `settings.json`
+and `settings.json.cue-maps/` together**, as well as any other settings-folder files you want to
+keep. A split `settings.json` alone does not contain any lighting maps. When importing into the
+App Store edition, choose the whole settings folder so the importer can read the song files.
+On macOS and Linux, new settings and cue files are readable and writable only by their owner
+(`0600`).
+
+To go back to **2.48.2**:
+
+1. Quit StagePilot. Save a copy of the current `settings.json` and leave `settings.json.cue-maps/`
+   in place. Keep that pair if you want to return to your newer settings later.
+2. Copy `settings.json.pre-cue-maps.bak` (or the preserved `pre-cue-maps-….bak` for the migration
+   you are rolling back) to `settings.json` in the same folder. Do not rename or delete the backup.
+3. Start 2.48.2. It sees the settings and cue maps as they were before the move, not edits made
+   since then. If you start 2.48.2 with the small file instead, it recognizes the newer **disk
+   format**, uses defaults, may save a `settings.json.corrupt-*` copy, and refuses to overwrite
+   `settings.json`. It does not read, overwrite or delete `settings.json.cue-maps/`.
+
+To return to the newer build with your newer edits, quit 2.48.2 and put the split `settings.json`
+back with its matching cue-map folder before launching the newer build. If you instead leave the
+inline file in place, the newer build moves its maps into a separate set of files.
+
+## Service cache
 
 The most recently loaded Planning Center service is cached separately at
 `%APPDATA%\StagePilot\last-known-good-service.json`. It contains only the plan,
@@ -33,7 +64,9 @@ warning; expired or mismatched service-type caches are not loaded.
 `GET /api/v1/settings` returns ordinary settings and whether a Planning Center
 secret has been saved. `PUT /api/v1/settings` validates and persists ordinary
 settings. It never accepts or returns the PAT secret. Input-source, MIDI filter,
-and Playback connection changes apply live. Other settings that affect plugin
+and Playback connection changes apply live. A page may also send `loaded`, the
+settings it was showing before the change: then only the difference is saved, so a
+page that was opened a while ago does not undo newer changes made elsewhere. Other settings that affect plugin
 registration still take effect after the backend restarts.
 
 ## General variables
@@ -41,6 +74,7 @@ registration still take effect after the backend restarts.
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `STAGEPILOT_HOST` | `127.0.0.1` | API bind address. Keep loopback-only by default. |
+| `STAGEPILOT_ALLOWED_HOSTS` | unset | Extra names the dashboard may be opened by, separated by commas (`stage.example.org,100.64.0.10`). Only needed for a name in your own DNS, a VPN address or a public address used inside your network; see "Opening the dashboard by name" below. |
 | `STAGEPILOT_PORT` | `8765` | Local server port, from 1 through 65535. |
 | `STAGEPILOT_LOG_LEVEL` | `INFO` | Structured-log threshold. |
 | `STAGEPILOT_SERVICE_SOURCE` | `demo` | `demo` or `planning_center`. |
@@ -168,7 +202,9 @@ today on (from a past service, next goes to the first service from today on).
 
 The pick is kept in `service-pin.json` beside `settings.json` (`STAGEPILOT_SERVICE_PIN_PATH` moves it); it is
 not a settings key, so older builds are unaffected. It is written atomically; a damaged file is logged once
-and ignored. It holds across reloads and restarts. It ends at the end of its date in the configured time zone
+and ignored. It holds across reloads and restarts. It ends at the end of its date in the configured time zone,
+but midnight never takes it away from a service that is still going on: it is held while Playback plays or the countdown runs, and for
+90 minutes after the last song (never longer than the day after)
 (a pick of a past service, a review, is held through the day it was picked and ends at the next midnight;
 `service-pin.json` then has one more optional key, `held_until`, the day it was picked, and a file without it
 reads as before; the next reload, or the clock check that runs every 30 seconds, loads the upcoming plan and the state says
@@ -351,6 +387,11 @@ than an error. A demo plan is labeled separately and does not satisfy production
 service-plan readiness; ProPresenter API connectivity and discovery of the
 configured timer are separate readiness checks.
 
+When StagePilot itself stops answering, the header says **Error: StagePilot not
+answering** within about 15 seconds, no card keeps the word Connected, and Now
+playing is marked **Last known**. The window keeps asking and goes back by itself
+when StagePilot answers.
+
 The production dashboard also polls `GET /api/v1/midi/messages` for a bounded
 live note monitor. It displays the selected input, note-on or note-off type,
 one-based channel, note name and number, velocity, and whether StagePilot
@@ -384,6 +425,16 @@ The PIN gate appears before the browser loading screen and protects both API
 and WebSocket access. The desktop application bypasses this browser-only gate.
 The saved PIN is stored as a salted password hash, not as readable text.
 Disabling **Require a PIN for web dashboards** removes the gate.
+
+### Opening the dashboard by name
+
+The dashboard opens by this computer's IP address, its name (`http://stage-mac:8765`), its `.local` name
+(`http://stage-mac.local:8765`) and, on this computer, `localhost`. Under any other name it answers `403` with "StagePilot
+does not answer to this name." If you gave the computer a name in your own DNS, reach it over a VPN, or put a reverse proxy
+in front of it, list the exact names in `STAGEPILOT_ALLOWED_HOSTS` (no `http://`, no wildcard, the port does not matter) and restart
+StagePilot. For the desktop app the variable must be in the environment it starts with: `setx
+STAGEPILOT_ALLOWED_HOSTS stage.example.org` on Windows, `launchctl setenv STAGEPILOT_ALLOWED_HOSTS stage.example.org` on
+a Mac (until the next restart of the Mac).
 
 LAN mode does not provide TLS, so PIN protection is an access barrier for a
 trusted private network rather than permission to expose StagePilot to the
@@ -437,9 +488,9 @@ values are persisted to the local settings file and reused after restart.
 ## Lighting MIDI output
 
 The dashboard **Lighting** panel is the normal configuration path. Its output
-port, channel, Note On/Off pulse length, and per-song cue maps are stored in the
-ordinary StagePilot settings file. Cue maps use the stable Planning Center
-source song ID when one is available.
+port, channel and Note On/Off pulse length are stored in the ordinary StagePilot settings
+file. Per-song maps live beside it and use the stable Planning Center source song ID when one
+is available. The settings API still returns them under `lights.cue_maps`.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |

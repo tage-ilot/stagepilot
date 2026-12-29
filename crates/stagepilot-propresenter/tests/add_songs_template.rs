@@ -272,10 +272,7 @@ async fn the_plan_offers_the_fix_for_a_song_with_no_cues_a_user_cues_lyrics_bus_
     // The setting is off here: the plan says what could be done and how, and does not promise it.
     let said = song.auto_presenter.fix_words.clone().unwrap();
     assert!(said.contains("could set the Lyrics Bus"), "{said}");
-    assert!(
-        said.contains("Let StagePilot set the Lyrics Bus template in Playback during the import"),
-        "{said}"
-    );
+    assert!(said.contains("Lyric lines per slide"), "{said}");
     assert!(
         song.notes
             .iter()

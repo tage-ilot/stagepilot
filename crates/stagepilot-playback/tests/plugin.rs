@@ -1017,6 +1017,34 @@ async fn save_settings_reconfigures_the_connection() {
 }
 
 #[tokio::test]
+async fn a_save_that_lands_while_settings_are_being_changed_is_kept() {
+    let fake = FakePlayback::start().await;
+    let r = rig(&fake).await;
+    let base = r.settings.general_snapshot();
+    let mut edited = base.clone();
+    edited.playback_api.auto_scan = !base.playback_api.auto_scan;
+    // Before that is saved, another screen saves something, and a scan's note is written.
+    r.settings.persist_midi_input(Some("Keys".into())).unwrap();
+    r.settings.change(|s| s.lights.channel = 9).unwrap();
+    r.plugin.set_update_service_type("42").unwrap();
+    r.plugin
+        .change_settings(base, edited.clone())
+        .await
+        .unwrap();
+    let saved = r.settings.snapshot();
+    assert_eq!(saved.playback_api.auto_scan, edited.playback_api.auto_scan);
+    assert_eq!(saved.midi.input_name.as_deref(), Some("Keys"));
+    assert_eq!(saved.lights.channel, 9);
+    assert_eq!(
+        saved
+            .playback_api
+            .planning_center_update_service_type_id
+            .as_deref(),
+        Some("42")
+    );
+}
+
+#[tokio::test]
 async fn save_settings_validates_the_connection_options() {
     let fake = FakePlayback::start().await;
     let r = rig(&fake).await;

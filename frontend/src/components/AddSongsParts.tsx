@@ -5,12 +5,13 @@ import type { PresenterFollowController } from "../hooks/usePresenterFollow";
 import { hasSections, PLACE_END } from "../hooks/useAddSongs";
 import type { AddSongsPlan } from "../propresenterLink";
 import { placeHeading, songStatus, summaryParts } from "./addSongsStatus";
-import { ALLOW_TEMPLATE_CHANGE, ALLOW_TEMPLATE_CHANGE_HELP, autoPresenterWords, END_OF_PLAYLIST, isStuck, neighbours, playlistLabel, PREFLIGHT_GOES_ON, PREFLIGHT_STATE, PREFLIGHT_TITLE, PREFLIGHT_TITLES, STALE_WORDS, templateFixWords, twoHeadersLine } from "./addSongsWording";
+import { autoPresenterWords, END_OF_PLAYLIST, isStuck, neighbours, playlistLabel, PREFLIGHT_GOES_ON, PREFLIGHT_STATE, PREFLIGHT_TITLE, PREFLIGHT_TITLES, STALE_WORDS, templateFixWords, twoHeadersLine } from "./addSongsWording";
 import { StatusChip, StatusRow } from "./StatusChips";
-import { ReasonPill, SectionNotice, SettingsSection } from "./sections";
+import { ActionButton, ActionRow, ReasonPill, SectionNotice, SettingsSection } from "./sections";
 import { Field } from "./ui/Field";
 import { Select } from "./ui/Select";
-import { Switch } from "./ui/Switch";
+import type { LyricLines } from "../presenterFollow";
+import { LyricLineApproval } from "./LyricLineApproval";
 import { cx } from "./ui/cx";
 
 export { GuessNote, Progress, Result } from "./AddSongsJobParts";
@@ -22,7 +23,7 @@ export const linkButton = "min-h-ds-touch-target touch-manipulation text-integra
 /**
  * The Section box: the playlist's section (header) names in the playlist's order; End of Playlist only for a playlist with no header (then
  * it is the one option). A section is every item after its header up to the next header; the songs go at the END of the chosen section
- * (right before the next header, or at the end of the playlist for the last one, which is why the last section is the default).
+ * (right before the next header, or at the end of the playlist for the last one, which is why the last section is the default when no section has a usual song name).
  * Two headers with the same name are both listed; choosing that name shows the engine's line under the box.
  */
 export function PlaylistPicker({ add, title }: { add: AddSongsController; title?: string }) {
@@ -54,15 +55,42 @@ export function PlaylistPicker({ add, title }: { add: AddSongsController; title?
   );
 }
 
-/**
- * The one setting that lets StagePilot change something in Playback during the import (the Lyrics Bus template of a song that has no cues).
- * Off by default. Drawn only when the settings can be saved from this window.
- */
-export function TemplateChangeSwitch({ follow, busy }: { follow: PresenterFollowController; busy: boolean }) {
+/** The saved Playback choice and its check results. It also works when the Presenter Link cannot import. */
+export function LyricLinesChoice({ follow, busy }: { follow: PresenterFollowController; busy: boolean }) {
+  const check = follow.status?.lyric_lines;
+  const running = follow.pending === "check" || !!check?.running;
+  const reason = busy ? "Wait for the import to finish." : follow.pending === "template" ? "Saving the lyric line choice." : follow.lyricLines === 0 ? "Choose how many lyric lines to use first." : undefined;
   return (
-    <div className="space-y-0.5" data-testid="add-songs-template-change">
-      <Switch aria-describedby="add-songs-template-change-help" checked={follow.allowTemplateChange} disabled={busy || follow.pending === "template"} label={ALLOW_TEMPLATE_CHANGE} onChange={(event) => void follow.setAllowTemplateChange(event.target.checked)} />
-      <p className="text-xs text-ink-muted" id="add-songs-template-change-help">{ALLOW_TEMPLATE_CHANGE_HELP}</p>
+    <div className="min-w-0 space-y-2" data-testid="lyric-lines">
+      <SettingsSection busy={busy || follow.pending === "template"} columns="single" testId="lyric-lines-setting" width="narrow">
+        <Field label="Lyric lines per slide" hint={follow.legacyImportOnly ? "Matches the song file on import until you choose a setting below." : "Keeps Playback’s loaded setlist on this choice when it’s safe to change its screen. Your own cues are left alone."}>
+          <Select value={follow.legacyImportOnly ? "legacy" : String(follow.lyricLines)} onChange={(event) => void follow.setLyricLines(Number(event.target.value) as LyricLines)}>
+            {follow.legacyImportOnly && <option disabled value="legacy">Match file on import</option>}
+            <option value="0">Off</option>
+            <option value="1">1 line</option>
+            <option value="2">2 lines</option>
+            <option value="4">4 lines</option>
+          </Select>
+        </Field>
+      </SettingsSection>
+      <ActionRow align="center">
+        <ActionButton busy={running} busyLabel="Checking…" label="Check now" reason={reason} onClick={follow.checkLyrics} tone="presentation" />
+      </ActionRow>
+      <SectionNotice variant="line" tone="info" size="xs">Automatic checks wait until Playback has been stopped for 10 minutes; Check now needs 30 seconds. Nobody may be at its computer for a minute. Check now can run during a service window; use it only when it’s safe.</SectionNotice>
+      <LyricLineApproval />
+      {follow.lyricError && <SectionNotice variant="line" tone="danger" role="alert">{follow.lyricError}</SectionNotice>}
+      {check?.lines === follow.lyricLines && check.lines !== 0 && (
+        <div aria-live="polite" data-testid="lyric-lines-status">
+          <SectionNotice variant="line" tone="info" size="xs">{check.message}</SectionNotice>
+          <ul aria-label="Playback lyric templates" className="space-y-1">
+            {check.songs.map((song) => (
+              <li data-state={song.state} key={song.id} className="break-words">
+                <SectionNotice size="xs" tone={song.state === "failed" ? "danger" : song.state === "update_helper" ? "warning" : "info"} variant="line"><strong>{song.title}:</strong> {song.text}</SectionNotice>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </div>
   );
 }

@@ -16,6 +16,15 @@ const toggle = (id: string) => within(sample(id)).getAllByRole("button").find((b
 const ids = (group: string) => Array.from(document.querySelectorAll(`[data-group="${group}"] [data-sample]`)).map((node) => node.getAttribute("data-sample")?.replace(`${group}-`, ""));
 
 describe("the section gallery page", () => {
+  it("shows the five Song timeline samples with no empty strips", () => {
+    render(<Frame only={["song-timeline"]} />);
+    expect(ids("song-timeline")).toEqual(["playing", "idle", "no-slides", "no-lights", "no-waveform"]);
+    expect(within(sample("song-timeline-playing")).getByTestId("timeline-waveform")).toBeInTheDocument();
+    expect(within(sample("song-timeline-no-slides")).queryByTestId("timeline-slides")).not.toBeInTheDocument();
+    expect(within(sample("song-timeline-no-lights")).queryByTestId("timeline-lights")).not.toBeInTheDocument();
+    expect(within(sample("song-timeline-no-waveform")).queryByTestId("timeline-waveform")).not.toBeInTheDocument();
+  });
+
   it("shows every state the review asked for, for Presentation", () => {
     render(<Frame />);
     expect(ids("presentation")).toEqual(["ready", "checking", "not-connected", "scanning", "found-one", "found-many", "not-found", "blocked", "address-list", "connecting", "host-error", "held", "not-installed", "update-by-hand", "update-by-itself", "needs-command", "not-answering", "waiting-for-macos", "import-blocked", "this-computer", "no-link"]);

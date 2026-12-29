@@ -399,7 +399,8 @@ async fn a_save_that_leaves_it_out_and_the_propresenter_form_keep_what_was_set()
         stagepilot_core::config::PresenterFollowSettings {
             enabled: true,
             offset_ms: -100,
-            allow_template_change: false
+            allow_template_change: false,
+            lyric_lines_per_slide: None,
         }
     );
 }
@@ -735,6 +736,44 @@ async fn five_failed_triggers_pause_following_and_try_again_starts_it() {
 }
 
 #[tokio::test]
+async fn nothing_is_shown_after_the_switch_is_turned_off_while_propresenter_is_being_asked() {
+    // Between two tries of a trigger that got 403.
+    let w = world(true).await;
+    w.rt.propresenter_follow
+        .set_timing_for_test(stagepilot_propresenter::follow::engine::Timing {
+            authorise_wait_s: 0.5,
+            ..Default::default()
+        })
+        .await;
+    w.start();
+    w.switch(true, 0).await;
+    loop_status(&w, |s| s["songs"][0]["code"] == "cues").await;
+    w.api.forbid_triggers(1);
+    w.play(5.0);
+    until("the first try", || !w.api.triggers().is_empty()).await;
+    w.switch(false, 0).await;
+    // The status says so at once: the follower is not stuck in the wait.
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert_eq!(w.status().await["state"], json!("off"));
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert_eq!(log(&w), strings(&["item:1"]));
+
+    // While a slow ProPresenter is still answering what is asked before a trigger.
+    let w = world(true).await;
+    w.start();
+    w.switch(true, 0).await;
+    loop_status(&w, |s| s["songs"][0]["code"] == "cues").await;
+    w.api.clear_calls();
+    w.api.set_delay(Duration::from_millis(400));
+    w.play(5.0);
+    // The song's item is shown; the switch goes off before the slide of the cue is asked for.
+    until("the item", || !w.api.triggers().is_empty()).await;
+    w.switch(false, 0).await;
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert_eq!(log(&w), strings(&["item:1"]));
+}
+
+#[tokio::test]
 async fn a_slow_propresenter_delays_neither_the_status_nor_anything_else() {
     let w = world(true).await;
     w.start();
@@ -827,6 +866,143 @@ async fn an_arrangement_changed_after_it_was_added_is_not_followed() {
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(w.api.triggers().is_empty());
     assert_eq!(w.status().await["state"], "not_followed");
+}
+
+// ---- a song changed shortly before it is played (AG-34) ---------------------------------------------------------------------
+
+/// [`world`] with a second song (Playback's 12) after the first, the switch on and the songs read once. No task runs: a test makes the
+/// follower's and the reader's looks itself.
+async fn two_songs() -> World {
+    let mut w = world(true).await;
+    let mut library = library_plan(true);
+    let mut second = library.songs[0].clone();
+    second.key = "song-2".into();
+    second.title = "Second Song".into();
+    let own = second.library.as_mut().unwrap();
+    (own.setlist_song_id, own.content_id) = (Some(12), Some(778));
+    library.songs.push(second);
+    let host = Arc::new(
+        FakeHost::new()
+            .with_library("Playback")
+            .with_file("Playback", "Test Song.pro", &song_file())
+            .with_file(
+                "Playback",
+                "Second Song.pro",
+                &song_file_for("Second Song", 778, 8),
+            ),
+    );
+    w.rt.propresenter_link.set_local_host_for_test(host.clone());
+    w.api = Arc::new(FakeApi::new(host, Loading::Immediately));
+    let item = |title: &str| {
+        let uuid = entry_uuid("Playback", &format!("{title}.pro"));
+        FakeApi::presentation_item(&uuid, title, "Playback", 0.0)
+    };
+    w.playlist = w
+        .api
+        .add_playlist("Sunday", None, vec![item("Test Song"), item("Second Song")]);
+    w.api.focus_playlist(&w.playlist, 0);
+    let songs = &w.rt.propresenter_add_songs;
+    songs.set_api_for_test(Some(w.api.clone()));
+    songs.set_plan_for_test(Some(library));
+    w.switch_direct(true, 0);
+    w.look().await;
+    w
+}
+
+impl World {
+    async fn look(&self) {
+        let follow = &self.rt.propresenter_follow;
+        follow.read_if_due_for_test(&self.rt).await;
+    }
+
+    async fn tick(&self) {
+        self.rt.propresenter_follow.tick_for_test(&self.rt).await;
+    }
+
+    /// Someone puts a welcome slide after the blank first slide of a song: every lyric slide is one further on.
+    fn add_welcome(&self, title: &str, id: u64, seed: u32) {
+        let song = SyntheticSong::new(title)
+            .id(id)
+            .seed(seed)
+            .group_with_blanks("", &[None, Some("Welcome")])
+            .group("Verse", &["a", "b", "c", "d"])
+            .group("Chorus", &["e", "f", "g"])
+            .arrangement("Playback", &[0, 1, 2, 1, 2])
+            .selected(0)
+            .build();
+        self.api.edit_without_saving("Playback", title, &song);
+    }
+
+    fn at(&self, song: i64, position: f64) {
+        *self.playback.lock().unwrap() = (song, position, true);
+    }
+}
+
+#[tokio::test]
+async fn the_next_song_is_looked_at_again_while_the_current_one_plays() {
+    let w = two_songs().await;
+    w.at(11, 5.0);
+    w.tick().await;
+    w.look().await;
+    w.add_welcome("Second Song", 778, 8);
+    w.rt.propresenter_follow.next_look_is_due_for_test();
+    w.api.clear_calls();
+    w.look().await;
+    // One look at one song: the song that plays is left alone.
+    let asked = |w: &World| {
+        let calls = w.api.calls();
+        calls
+            .iter()
+            .filter(|c| c.starts_with("presentation("))
+            .count()
+    };
+    assert_eq!(asked(&w), 1, "{:?}", w.api.calls());
+    // Not again until it is due.
+    w.look().await;
+    assert_eq!(asked(&w), 1);
+    // The songs run together: the next one starts and its first lyric is due before the reader looks again.
+    w.api.clear_calls();
+    w.at(12, 0.0);
+    w.tick().await;
+    w.at(12, 3.6);
+    w.tick().await;
+    assert_eq!(log(&w), strings(&["item:1", "slide:2"]));
+    assert_eq!(w.api.words_on_screen().as_deref(), Some("a"));
+}
+
+#[tokio::test]
+async fn a_song_is_looked_at_again_as_it_starts_and_its_first_slide_does_not_wait_for_that() {
+    let w = two_songs().await;
+    w.look().await;
+    // Changed after the last look, a moment before Play.
+    w.add_welcome("Test Song", 777, 7);
+    w.api.clear_calls();
+    w.at(11, 0.0);
+    w.tick().await;
+    assert_eq!(log(&w), strings(&["item:0"]));
+    let calls = w.api.calls();
+    assert!(
+        !calls.iter().any(|c| c.starts_with("presentation(")),
+        "the step that shows the first slide asks nothing about the song's slides: {calls:?}"
+    );
+    w.look().await;
+    w.at(11, 3.6);
+    w.tick().await;
+    assert_eq!(log(&w), strings(&["item:0", "slide:2"]));
+    assert_eq!(w.api.words_on_screen().as_deref(), Some("a"));
+}
+
+#[tokio::test]
+async fn a_look_that_propresenter_does_not_answer_keeps_what_was_known() {
+    let w = two_songs().await;
+    w.look().await;
+    w.api.set_down(true);
+    w.at(11, 0.0);
+    w.look().await;
+    w.api.set_down(false);
+    assert_eq!(w.status().await["songs"][0]["code"], "cues");
+    w.tick().await;
+    assert_eq!(log(&w), strings(&["item:0"]));
 }
 
 // ---- the real client ------------------------------------------------------------------------------------------------------
@@ -1138,4 +1314,238 @@ async fn agent_status_projects_song_readiness_and_fix_words_without_lyrics_or_wr
     );
     assert!(w.api.triggers().is_empty() && w.api.puts().is_empty());
     w.rt.propresenter_follow.stop();
+}
+
+const SONG_TIMELINE: &str = "/api/v1/song-timeline?song_id=entry-one";
+
+fn timeline_plan(w: &World, length: u32) {
+    use stagepilot_core::state::{ServicePlan, Song};
+    let mut song = Song::new("entry-one", "Test Song", Some(length), 1);
+    song.source_song_id = Some("song-1".into());
+    song.description = Some("private lyric text, never in a timeline".into());
+    w.rt.store.mutate(|s| {
+        s.plan = Some(ServicePlan {
+            id: "timeline-plan".into(),
+            title: "Testing".into(),
+            date: chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+            service_type: "Testing".into(),
+            service_type_id: None,
+            service_times: vec![],
+            duration_source: "test".into(),
+            songs: vec![song],
+        })
+    });
+}
+
+#[tokio::test]
+async fn song_timeline_shows_the_followers_repaired_cut_times_not_the_raw_cues() {
+    let w = world(true).await;
+    // The first verse of a song got shorter when Playback cut ten seconds off the front of it. The raw lyric cues
+    // still use the recording's clock; the later sections and all of their cues are shifted ten seconds earlier.
+    let mut library = library_plan(true);
+    let song = library.songs[0].library.as_mut().unwrap();
+    for (i, s) in song.sections.iter_mut().enumerate() {
+        let original_start = s.start + if i == 1 { 10.0 } else { 0.0 };
+        s.original = Some((original_start, s.end));
+        if i >= 2 {
+            s.start -= 10.0;
+        }
+        if i >= 1 {
+            s.end -= 10.0;
+        }
+    }
+    // All four slides of the first verse survive the cut, one old cue in the cut is skipped.
+    let raw = [
+        (3.5, 1),
+        (9.0, 1),
+        (14.0, 1),
+        (15.5, 2),
+        (17.0, 3),
+        (18.5, 4),
+    ]
+    .into_iter()
+    .chain(CUES.iter().copied().skip(4))
+    .map(|(time_s, slide)| LyricCue { time_s, slide })
+    .collect();
+    song.set_lyric_cues(raw);
+    w.rt.propresenter_add_songs.set_plan_for_test(Some(library));
+    timeline_plan(&w, 45); // countdown finishes before the arranged song ends
+    w.switch_direct(true, 0);
+    w.rt.propresenter_follow.read_if_due_for_test(&w.rt).await;
+    let status = w.status().await;
+    assert_eq!(status["songs"][0]["code"], "cues_repaired", "{status}");
+    let before = w.rt.settings_service.copies();
+    w.api.clear_calls();
+    let (code, summary) = call(&w.app, "GET", SONG_TIMELINE, None).await;
+    assert_eq!(code, StatusCode::OK, "{summary}");
+    assert_eq!(summary["length_seconds"], 50.0);
+    assert_eq!(summary["sections"][2]["start"], 10.0);
+    assert_eq!(summary["waveform_song_id"], 11);
+    assert_eq!(
+        summary["slides"].as_array().unwrap().last().unwrap(),
+        &json!({"at_seconds":46.0,"number":15})
+    );
+    assert!(
+        summary["slides"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["at_seconds"] == 18.0 && s["number"] == 8),
+        "{summary}"
+    );
+    assert_eq!(summary["slides_reason"], Value::Null);
+    assert_eq!(summary["lights"], Value::Null);
+    assert!(!summary.to_string().contains("private lyric text"));
+    assert_eq!(w.rt.settings_service.copies(), before);
+    assert!(w.api.triggers().is_empty() && w.api.puts().is_empty());
+}
+
+#[tokio::test]
+async fn song_timeline_says_the_existing_reason_when_auto_presenter_cannot_follow() {
+    let w = world(false).await;
+    timeline_plan(&w, 60);
+    w.switch_direct(true, 0);
+    w.rt.propresenter_follow.read_if_due_for_test(&w.rt).await;
+    let followed = w.status().await;
+    let (status, body) = call(&w.app, "GET", SONG_TIMELINE, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["slides"], json!([]));
+    assert_eq!(body["slides_reason"], followed["songs"][0]["text"]);
+    assert_eq!(
+        body["lights_reason"],
+        "No light recording or cues for this song."
+    );
+    assert_eq!(
+        call(
+            &w.app,
+            "GET",
+            "/api/v1/song-timeline?song_id=another-plan",
+            None
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn song_timeline_is_small_and_fast_for_a_forty_three_thousand_row_song() {
+    use stagepilot_core::config::{OscArgument, OscCueSource, OscLightingCue, OscMessage};
+    use std::time::Instant;
+    let mut base = PersistentSettings::default();
+    let canary = "private-address-or-argument-do-not-show";
+    let row = OscLightingCue {
+        id: uuid::Uuid::nil(),
+        at_seconds: 0.0,
+        address: String::new(),
+        args: vec![],
+        label: canary.into(),
+        color: None,
+        messages: (0..6)
+            .map(|i| OscMessage {
+                address: format!("/fixture/Test {i}/overrides/dimmer"),
+                args: vec![OscArgument::String(canary.into())],
+            })
+            .collect(),
+        source: OscCueSource::Captured,
+        edited: false,
+        fade_seconds: 0.0,
+    };
+    let osc_cues: Vec<_> = (0..43_000)
+        .map(|i| OscLightingCue {
+            id: uuid::Uuid::from_u128(i + 1),
+            at_seconds: i as f64 / 160.0,
+            fade_seconds: if i % 3 == 0 { 2.5 } else { 0.0 },
+            ..row.clone()
+        })
+        .collect();
+    base.lights.cue_maps.insert(
+        "song-1".into(),
+        stagepilot_core::config::SongLightingCueMap {
+            song_key: "song-1".into(),
+            song_title: "Test Song".into(),
+            cues: vec![],
+            osc_cues,
+            loudness: None,
+            captured_edited: false,
+            capture: None,
+            effects: vec![],
+        },
+    );
+    let w = world_from(false, true, base).await;
+    w.rt.propresenter_add_songs.set_plan_for_test(None);
+    timeline_plan(&w, 280);
+    let before = w.rt.settings_service.copies();
+    let began = Instant::now();
+    let (status, body) = call(&w.app, "GET", SONG_TIMELINE, None).await;
+    let took = began.elapsed();
+    let bytes = body.to_string();
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["lights"]["heat"].as_array().unwrap().len(), 560);
+    assert!(body["lights"]["heat"][60].as_u64().unwrap() > 0);
+    assert_eq!(body["lights"]["heat"][555], 0);
+    assert!(
+        !bytes.contains(canary) && !bytes.contains("/fixture") && !bytes.contains("lyric text")
+    );
+    assert!(bytes.len() < 3_000, "{} bytes", bytes.len());
+    assert!(took < Duration::from_secs(1), "{took:?}");
+    assert_eq!(w.rt.settings_service.copies(), before);
+    println!(
+        "43,000 rows: {} response bytes, {took:?} for GET (+ parse), no settings copies",
+        bytes.len()
+    );
+}
+
+#[tokio::test]
+async fn song_timeline_changes_invalidate_the_state_stream_without_a_poll() {
+    let w = world(false).await;
+    timeline_plan(&w, 60);
+    w.start();
+    let mut changes = w.rt.store.subscribe();
+    let initial = changes
+        .borrow_and_update()
+        .song_timeline_revision
+        .unwrap_or(0);
+    w.switch_direct(true, 0);
+    tokio::time::timeout(
+        Duration::from_secs(4),
+        changes.wait_for(|s| s.song_timeline_revision.unwrap_or(0) > initial),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    w.rt.propresenter_follow.stop();
+}
+
+#[tokio::test]
+async fn song_timeline_agent_projection_matches_the_dashboard_and_cleans_text() {
+    let w = world(false).await;
+    timeline_plan(&w, 60);
+    let canary = "fake-secret-not-for-the-answer";
+    w.rt.store
+        .mutate(|s| s.plan.as_mut().unwrap().songs[0].title = format!("Song password={canary}"));
+    let (_, reader) = agent::token(&w.app, &w.rt, "read").await;
+    let (code, person) = call(&w.app, "GET", SONG_TIMELINE, None).await;
+    assert_eq!(code, StatusCode::OK);
+    let (code, tool) = agent::tool(
+        &w.app,
+        &reader,
+        "get_lights_cue_map",
+        json!({"song":"entry-one","timeline":true}),
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{tool}");
+    assert_eq!(tool, person);
+    assert!(!tool.to_string().contains(canary));
+    assert_eq!(
+        agent::tool(
+            &w.app,
+            &reader,
+            "get_lights_cue_map",
+            json!({"song":"unloaded","timeline":true})
+        )
+        .await
+        .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
 }

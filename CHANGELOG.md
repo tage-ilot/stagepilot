@@ -2,6 +2,46 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Song timeline on the dashboard.** See the sections, waveform, slide changes and light activity together for the song playing or up next. Look ahead at another song without changing the show. The card starts below the other cards and keeps your existing dashboard layout.
+- **Keep Playback on your preferred lyric lines per slide.** Choose Off, 1, 2 or 4 under Presenter Link. StagePilot keeps the setting for later setlists and fills in the lyric cues when it’s safe, without an import. It leaves your own cues alone, waits around services, and says which songs need a look. **Check now** lets you check the setlist yourself when the Playback computer is quiet.
+- **You can connect the web or mobile version of other AI apps, such as Hermes.** If StagePilot refuses an app because of its return address, add that address in StagePilot configuration > Model context protocol access > Webpage AI Plugin > Other app addresses, on the computer or your local network. The refused app is now told this too. Only add an address the app itself shows you.
+
+### Fixed
+
+- **Auto-Presenter shows the right lyrics after you add slides to a song.** A slide with text (a welcome, a title) added in ProPresenter before the lyrics made every lyric of the song come one slide early, and more than 8 added slides, or a new group in front, switched the song off. StagePilot now remembers which slides are the song's own, so you can add as many backgrounds, macro slides and texts as you like, where you like. Slide #1 still shows when the track starts. Songs you added with an earlier version learn this by themselves, if they were not changed yet; when StagePilot cannot tell your slides from the lyrics it says so and what to do.
+- **Lyrics stay in time after a repeated section.** When an arrangement plays a section twice, or in another order, and the song was not loaded when its Lyrics Bus template was chosen, every lyric after the repeat came early by the length of that section, with no warning. Auto-Presenter now follows such songs through every repeat and shows the repeated lyrics both times. When it cannot tell how the cues were made, it does not follow the song and says so.
+- **Auto-Presenter no longer follows a song it would show wrong.** Two kinds of songs were followed on wrong slides without a word: a song whose slides are divided differently in ProPresenter than in Playback, and a song whose cues were made for another arrangement. They now say **Not available**, with the reason and what to do. A song that seemed to work before can be one of these, so look at your setlist before the service.
+- **The ProPresenter arrangement of a new copy matches the song again.** When the song file has a slide Playback does not count, the arrangement StagePilot made could have a stray slide in the middle and wrong sections at the end, without the Ending. Copies you already have keep working. To get the better arrangement, add the song again under Presenter Link and take the old item out of the playlist.
+- **A lyric slide you delete, double or move in ProPresenter never puts the wrong words on screen.** A deleted one is left out, and the song says so.
+- **A song changed shortly before it is played is noticed.** StagePilot looks at the next song every 5 seconds, also while another one plays, and once more when it starts. It also sees changes you have not saved yet, or asks you to save the song.
+- **A macro slide or a timed background before the lyrics no longer stops them.** When it changed the slide by itself, StagePilot took that for a click and could wait until the next section.
+- **Some songs were one slide off from the start.** That could happen when the arrangement ends before the last slides of the song and a blank slide has a cue of its own. Every lyric now comes at its own time.
+- **Hiding the event stream no longer resets the dashboard.** With the event stream hidden, the next time the dashboard opened every card could jump back to the default arrangement. Your arrangement now stays, and the event stream stays hidden.
+- **The header says when StagePilot has stopped answering.** The window kept saying Ready, with every card on Connected, while nothing answered any more. Within about 15 seconds it now says **StagePilot not answering** (**Offline** on a phone), no card says Connected, and Now playing is marked **Last known**. It goes back by itself as soon as StagePilot answers. One slow request, a short restart, or a window that was hidden or asleep does not set it off.
+- **After StagePilot restarts, an open window shows what is true now**, instead of holding on to what it knew before the restart.
+- **Song order uses the new song times right after Update Services.** A row kept saying "Check length" with the old plan time, although both columns already showed the same new time. The rows, their count and the cards above them now follow at once.
+- **Presenter Link picks the section for songs.** For a playlist you have not used before, it now starts at the section named Worship, Songs, Praise or Music, instead of the last one (often the sermon). The section you used last time in that playlist still comes first. When no section has such a name, or more than one does, it starts at the last one as before.
+- **Lyrics come back when you start the same song again.** When ProPresenter was away for a few seconds, Auto-Presenter stopped following and stayed stopped for the whole song, even after you started the song again. A new start now always follows again.
+- **Auto-Presenter leaves the screen alone when you open something else.** A lyric that was due a moment after your click could bring the song back on screen. Your choice now stays until the next section of the song.
+- **A slow ProPresenter is no longer taken for a click**, which stopped the lyrics until the next section. And after you turn Auto-Presenter off, nothing more appears on screen, also when ProPresenter was still busy with the last request.
+- **Midnight no longer takes your service away.** A service you picked by hand stays loaded while a song plays or the timer runs, and for 90 minutes after the last song. The next day opens on the upcoming service as before.
+- **Start next pressed on two devices starts one song.** The second press used to skip a song. It now only says that the song has already started.
+- **Lights no longer stay stuck after a crash.** When StagePilot or its computer stopped in the middle of a song, the lights it was controlling stayed held in Lightkey. StagePilot now lets go of exactly those lights at the next start.
+- **Songs played back to back are recorded from their first second.** While the lights of one song were being saved, the first 20 seconds or so of the next song were missing from its recording, with a wrong starting look, and the song was still marked as fully captured. The next song is now recorded from its start, and a stop, pause or next song no longer waits for the save. A save that takes longer than 30 seconds is no longer lost. Songs recorded right after another one with an earlier version are worth recording again.
+- **Settings changed on two devices are both kept.** A page that was opened a while ago no longer undoes what was changed somewhere else, and two saves at the same moment no longer lose one of them.
+- **The log stays readable when the Playback computer is off.** It now has one line when the connection fails, one when the reason really changes, a reminder every 10 minutes and one line when it is back. StagePilot still tries again every second.
+- **New songs that still need one click in ProPresenter now say so.** When songs are added on ProPresenter's screen while something is live (a slide, a background), StagePilot rightly does not click anything, so ProPresenter may refuse to show the new songs until you click each one once in the playlist. The page showed only "Done: 4 added". Each song that was not selected now carries the line "ProPresenter may refuse to show *song* until you click it once in the playlist, or restart ProPresenter.", on the page and in what an AI is told. The songs are still added: this is a hint, not an error. Songs that were already selected get no line.
+- **Lighting maps are saved one song at a time**, so changing a setting no longer rewrites every song. The first start keeps a copy of your original settings.
+
+### Security
+
+- **StagePilot answers only to its own names.** The dashboard opens by this computer's IP address, its name, its `.local` name and `localhost`; under any other name it refuses. If you gave the computer a name in your own DNS or reach it over a VPN, list that name in `STAGEPILOT_ALLOWED_HOSTS` (see the configuration guide).
+- **Somebody guessing passwords can no longer lock everybody out of Remote Access.** Wrong passwords are counted for each caller and each account, a right one is not counted, and a sign-in that is sent too slowly is ended.
+- **A new AI app can always be added.** When the list of AI apps is full, the oldest one that nobody ever approved makes room.
+- **Libraries with known security fixes are updated**, and a weekly check now looks for new ones.
+
 ## [2.48.3-rc.4] - 2026-12-27
 
 ### Fixed

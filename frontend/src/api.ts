@@ -1,3 +1,4 @@
+import type { SongTimelineSummary } from "./types";
 import { desktopAgentCredential, isDesktopShell } from "./desktop";
 import { accessGeneration, apiAccess, invalidateAccess } from "./access/accessState";
 import { OPEN_ON_COMPUTER, remoteAdminAllowed } from "./access/remoteAdmin";
@@ -126,7 +127,7 @@ const accessEndpoints = new Set([
 ]);
 const ownMutations = new Set(["/api/v1/remote-auth/logout", "/api/v1/remote-auth/revoke-sessions"]);
 const viewerReads = new Set([
-  "/api/v1/state", "/api/v1/health", "/api/v1/health/live", "/api/v1/health/ready",
+  "/api/v1/state", "/api/v1/song-timeline", "/api/v1/health", "/api/v1/health/live", "/api/v1/health/ready",
 ]);
 
 const AGENT_ADMIN = "/api/v1/agent-admin/";
@@ -138,7 +139,7 @@ async function request(path: string, init?: RequestInit): Promise<Response> {
   if (access && !accessEndpoints.has(path)) {
     if (!access.authenticated) throw new ApiError("Please sign in to continue.", 401);
     if ((!access.capabilities.canOperate && mutation && !ownMutations.has(path))
-      || (!access.capabilities.canConfigure && !mutation && !viewerReads.has(path))) {
+      || (!access.capabilities.canConfigure && !mutation && !viewerReads.has(path.split("?")[0]!) && !/^\/api\/v1\/playback-library\/songs\/\d+\/waveform$/.test(path))) {
       throw new ApiError("This session has read-only access.", 403);
     }
   }
@@ -320,9 +321,12 @@ export const updateDashboardAccess = (enabled: boolean, pin?: string) =>
   });
 
 export const getHealth = () => requestJson<HealthResponse>("/api/v1/health");
-export const getState = () => requestJson<ApplicationState>("/api/v1/state");
-export const performAction = (action: ActionName) =>
-  requestJson<ActionResponse>(`/api/v1/actions/${action}`, { method: "POST" });
+export const getState = (signal?: AbortSignal) => requestJson<ApplicationState>("/api/v1/state", { signal });
+/** `songId`: the song Start next means (the Up next song on screen), so a second press for a song that has started changes nothing. */
+export const performAction = (action: ActionName, songId?: string) =>
+  requestJson<ActionResponse>(`/api/v1/actions/${action}`, songId === undefined ? { method: "POST" } : {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ song_id: songId }),
+  });
 export const selectPlanningCenterPlan = (planId: string) =>
   requestJson<PlanSelectionResponse>("/api/v1/planning-center/plans/select", {
     method: "POST",
@@ -343,9 +347,15 @@ export const unpinServicePlan = () =>
 export const getSettings = () => requestJson<SettingsResponse>("/api/v1/settings");
 // Lighting (captures, cue maps, Lightkey options) is saved by its own routes and by the server
 // itself, so the general settings save never sends it back: a page opened earlier would erase it.
-export const updateSettings = (settings: PersistentSettings) => {
-  const body: Partial<PersistentSettings> = { ...settings };
-  delete body.lights;
+// `loaded` is the settings this page was showing when the person changed something: StagePilot saves only the difference, so a
+// page that was opened a while ago never undoes what was changed somewhere else.
+export const updateSettings = (settings: PersistentSettings, loaded: PersistentSettings) => {
+  const general = (all: PersistentSettings) => {
+    const rest: Partial<PersistentSettings> = { ...all };
+    delete rest.lights;
+    return rest;
+  };
+  const body = { ...general(settings), loaded: general(loaded) };
   return requestJson<SettingsResponse>("/api/v1/settings", {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
@@ -593,6 +603,10 @@ const libraryAsk = (path: string, check: boolean) => `/api/v1/playback-library/$
 /** Where the window gets a song's cover (the backend serves it; the window never calls the helper). `?v=` is the picture's etag, so a changed picture is fetched again. */
 export const playbackLibraryArtworkUrl = (setlistSongId: number, etag: string) =>
   `${apiOrigin}/api/v1/playback-library/songs/${setlistSongId}/artwork?v=${encodeURIComponent(etag)}`;
+/** Bounded dashboard read. The card only asks on a song or data change. */
+export const getSongTimeline = (songId: string, signal?: AbortSignal) =>
+  requestJson<SongTimelineSummary>(`/api/v1/song-timeline?${new URLSearchParams({ song_id: songId })}`, { signal, cache: "no-store" });
+
 /** A song's waveform (the backend asks the helper only when this is called; 404 when the song has none). */
 export const getPlaybackLibraryWaveform = (setlistSongId: number) =>
   requestJson<SongWaveform>(`/api/v1/playback-library/songs/${setlistSongId}/waveform`);
@@ -680,6 +694,7 @@ export const pairProPresenterCompanion = (code: string) =>
 export const forgetProPresenterCompanion = () => requestJson<{ paired: boolean }>("/api/v1/propresenter-link/companion", { method: "DELETE" });
 // Following Playback with the lyrics in ProPresenter (the switch itself is `propresenter.presenter_follow` in the settings). The status never feeds the header's verdict.
 export const getPresenterFollowStatus = () => requestJson<FollowStatus>("/api/v1/propresenter-follow/status", { cache: "no-store" });
+export const checkPlaybackLyrics = () => requestJson<NonNullable<FollowStatus["lyric_lines"]>>("/api/v1/propresenter-follow/check-lyrics", { method: "POST" });
 export const presenterFollowTryAgain = () => requestJson<FollowStatus>("/api/v1/propresenter-follow/try-again", { method: "POST" });
 export const getProPresenterPlaylists = () =>
   requestJson<{ playlists: ProPresenterPlaylist[] }>("/api/v1/propresenter-link/playlists");

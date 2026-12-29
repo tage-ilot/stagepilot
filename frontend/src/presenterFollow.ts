@@ -33,7 +33,18 @@ export interface FollowSong {
   template: string | null;
 }
 
+export type LyricLines = 0 | 1 | 2 | 4;
+
+export interface LyricCheck {
+  lines: LyricLines;
+  legacy_import_only: boolean;
+  running: boolean;
+  message: string;
+  songs: { id: number; title: string; state: "set" | "waiting" | "own_cues" | "not_offered" | "update_helper" | "failed"; text: string }[];
+}
+
 export interface FollowStatus {
+  lyric_lines?: LyricCheck;
   enabled: boolean;
   offset_ms: number;
   state: FollowState;

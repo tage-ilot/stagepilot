@@ -5,6 +5,7 @@
 //! pulses, the inactive method's cues stay saved but are never scheduled and the two are never
 //! sent together. Every output sits behind a trait, so all of it is tested without hardware.
 
+pub mod activity;
 pub mod audio;
 #[cfg(feature = "cpal-backend")]
 pub mod audio_cpal;
@@ -15,6 +16,7 @@ pub mod lightkey_discovery;
 pub mod lightkey_effects;
 pub mod lightkey_fit;
 pub mod lightkey_fixtures;
+pub mod lightkey_held;
 pub mod lightkey_helper_assets;
 pub mod lightkey_link;
 pub mod lightkey_looks;

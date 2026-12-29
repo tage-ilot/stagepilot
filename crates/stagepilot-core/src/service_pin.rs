@@ -308,6 +308,11 @@ pub trait PlanPicker: Send + Sync {
     fn today(&self) -> NaiveDate;
     /// The pin this source holds (expired or not).
     fn pin(&self) -> Option<ServicePin>;
+    /// The pin that still counts.
+    fn held_pin(&self) -> Option<ServicePin> {
+        let today = self.today();
+        self.pin().filter(|p| !p.is_expired(today))
+    }
     fn set_pin(&self, plan: &UpcomingPlan) -> Result<(), String>;
     fn clear_pin(&self) -> Result<(), String>;
     fn restore_pin(&self, previous: Option<ServicePin>) -> Result<(), String>;

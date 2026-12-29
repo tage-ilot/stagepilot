@@ -178,6 +178,116 @@ pub fn shifts(map: &SongMap, slides: &[u32], extras: usize) -> Option<BTreeMap<u
     Some(shift_of)
 }
 
+/// The sections a cue may belong to by its time: the one it falls in, and the next one when that starts within the time Playback sends
+/// a first slide ahead (then the time says nothing).
+pub(super) fn by_time(sections: &[Section], time_s: f64) -> std::ops::RangeInclusive<usize> {
+    let k = playback_section(sections, time_s);
+    let next = sections
+        .get(k + 1)
+        .is_some_and(|s| s.start - super::SECTION_LEAD_MAX_S <= time_s);
+    k..=k + usize::from(next)
+}
+
+/// See [`settle`].
+const MAX_PLACES: usize = 2;
+
+/// The shift of every slide number: ONE place for it, so the follower and the arrangement the import builds cannot disagree. They are
+/// the ones [`shifts`] gives, or the ones the sections speak for when those do not fit them: a slide someone added WITH text makes every
+/// later cue land one slide early, so the first cue of nearly every section lands in the group before. Counted per slide: one point for
+/// a slide with text, one for a group that plays in the section its cues fall in. When something is clearly better, but in more than one
+/// way, it is [`CueProblem::AddedText`].
+///
+/// * Nothing added and some slides at the end never cued is the plainest reading: it is taken whenever it is among the best ones (a
+///   real song with a blank slide that HAS a cue, and slides at its end that have none, was one slide off from there on).
+/// * Slides that seem added in more than [`MAX_PLACES`] places are not added slides but a file divided into slides in another way than
+///   Playback's cues (a real song: 11 slides in a Chorus where the cues count 8, 5 in a Bridge where they count 6). The sections say
+///   which group a cue is in, but nothing says which of the group's slides it means: [`CueProblem::Divided`].
+pub(crate) fn settle(
+    map: &SongMap,
+    sections: &[Section],
+    sorted: &[LyricCue],
+    extras: usize,
+) -> Result<BTreeMap<u32, usize>, CueProblem> {
+    let mut slides: Vec<u32> = sorted.iter().map(|c| c.slide).collect();
+    slides.sort_unstable();
+    slides.dedup();
+    let plain = shifts(map, &slides, extras).ok_or(CueProblem::Mismatch {
+        max_slide: slides.last().copied().unwrap_or(0),
+        file_cues: map.cue_total(),
+    })?;
+    let normal = crate::pro_file::normalise;
+    // One entry per section, unless the names say that the two lists only happen to be of one length.
+    let known = |k: usize| {
+        let name = normal(&sections[k].name);
+        map.groups().iter().any(|g| normal(&g.name) == name)
+    };
+    let one_each = map.arrangement().len() == sections.len()
+        && (0..sections.len())
+            .filter(|k| known(*k))
+            .all(|k| normal(&sections[k].name) == normal(&map.groups()[map.arrangement()[k]].name));
+    let plays = |k: usize, g: usize| {
+        if one_each {
+            map.arrangement()[k] == g
+        } else {
+            normal(&sections[k].name) == normal(&map.groups()[g].name)
+        }
+    };
+    let worth = |slide: u32, d: usize| -> Option<usize> {
+        let raw = slide as usize + d;
+        let g = map.group_of_raw(raw)?;
+        let text = map.groups()[g].has_text[raw - map.group_start[g]];
+        let (mut cues, mut fit) = (0, 0);
+        for cue in sorted.iter().filter(|c| c.slide == slide) {
+            cues += 1;
+            fit += usize::from(by_time(sections, cue.time_s).any(|k| plays(k, g)));
+        }
+        Some(usize::from(text) + usize::from(fit * 2 > cues))
+    };
+    // `best[i][d]`: the most points of slides i.. when slide i has shift d and shifts never decrease.
+    let table: Vec<Vec<Option<usize>>> = slides
+        .iter()
+        .map(|s| (0..=extras).map(|d| worth(*s, d)).collect())
+        .collect();
+    let mut best = table.clone();
+    for i in (0..slides.len().saturating_sub(1)).rev() {
+        for d in 0..=extras {
+            let after = (d..=extras).filter_map(|e| best[i + 1][e]).max();
+            best[i][d] = table[i][d].zip(after).map(|(own, after)| own + after);
+        }
+    }
+    let path = |last: bool| -> Option<Vec<usize>> {
+        let mut from = 0;
+        best.iter()
+            .map(|row| {
+                let most = (from..=extras).filter_map(|d| row[d]).max()?;
+                let mut ways = (from..=extras).filter(|d| row[*d] == Some(most));
+                from = if last { ways.next_back() } else { ways.next() }?;
+                Some(from)
+            })
+            .collect()
+    };
+    let (Some(low), Some(high)) = (path(false), path(true)) else {
+        return Ok(plain);
+    };
+    let points = |ds: &mut dyn Iterator<Item = usize>| -> usize {
+        ds.enumerate().filter_map(|(i, d)| table[i][d]).sum()
+    };
+    let have = points(&mut slides.iter().map(|s| plain[s]));
+    if points(&mut low.iter().copied()) < have + 2 {
+        return Ok(plain);
+    }
+    let places = |ds: &[usize]| {
+        usize::from(ds[0] > 0) + ds.windows(2).filter(|pair| pair[1] > pair[0]).count()
+    };
+    if places(&low) > MAX_PLACES {
+        return Err(CueProblem::Divided);
+    }
+    if low != high && places(&low) > 0 {
+        return Err(CueProblem::AddedText);
+    }
+    Ok(slides.iter().copied().zip(low).collect())
+}
+
 /// The cues of one song when the file has extra slides: Playback numbers the ORIGINAL layout, in file-group order, with no extras;
 /// the file has `extras` more cues. A slide `s` is the file's cue `s + d(s)`, where `d(s)` is the number of extra cues in front of
 /// it, so `d` never decreases from one slide to the next.
@@ -188,6 +298,8 @@ pub fn shifts(map: &SongMap, slides: &[u32], extras: usize) -> Option<BTreeMap<u
 /// 3. A group with no cue (never sampled, like the Count Off) takes the previous shift; a group before the first one that has cues
 ///    takes that one's shift when the groups in between hold only blank slides, else 0.
 ///
+/// When that does not fit the sections (an added slide with text) the sections decide, or the song is refused ([`settle`]).
+///
 /// `Err(mismatch)` when more than half of the cues are strays; the song is then not followed by cues.
 pub fn align(
     map: &SongMap,
@@ -196,10 +308,7 @@ pub fn align(
     extras: usize,
     mismatch: CueProblem,
 ) -> Result<CuePlan, CueProblem> {
-    let mut slides: Vec<u32> = sorted.iter().map(|c| c.slide).collect();
-    slides.sort_unstable();
-    slides.dedup();
-    let shift_of = shifts(map, &slides, extras).ok_or(mismatch.clone())?;
+    let shift_of = settle(map, sections, sorted, extras)?;
     let raw_of = |c: &LyricCue| c.slide as usize + shift_of.get(&c.slide).copied().unwrap_or(0);
     let entries = walk(map, sorted, &|c| map.group_of_raw(raw_of(c)));
     let (steps, skipped) = steps_of(map, sections, sorted, &entries, &raw_of);

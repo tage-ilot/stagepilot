@@ -24,8 +24,9 @@ use tokio::sync::Semaphore;
 use tokio::time::timeout;
 use url::Url;
 
-const VIEWER_READ_PATHS: [&str; 5] = [
+const VIEWER_READ_PATHS: [&str; 6] = [
     "/api/v1/state",
+    "/api/v1/song-timeline",
     "/api/v1/health",
     "/api/v1/health/live",
     "/api/v1/health/ready",
@@ -37,6 +38,8 @@ const OWN_MUTATIONS: [&str; 2] = [
 ];
 /// Bound auth payloads before JSON parsing / Argon2 allocation.
 const MAX_AUTH_BODY: usize = 16_384;
+/// A login needs no session, so a body that trickles in must not keep its connection slot for long.
+const AUTH_BODY_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_CONNECTIONS: usize = 32;
 
 pub struct RemoteIngress {
@@ -289,7 +292,7 @@ async fn authorise(
             }
         }
         let allowed = (websocket && path == "/ws")
-            || (read && VIEWER_READ_PATHS.contains(&path.as_str()))
+            || (read && (VIEWER_READ_PATHS.contains(&path.as_str()) || waveform_read(&path)))
             || (method == Method::POST && OWN_MUTATIONS.contains(&path.as_str()));
         if session.role == RemoteRole::Viewer && !allowed {
             return Err(denial(403, "Viewer access is read-only."));
@@ -299,12 +302,21 @@ async fn authorise(
     request.extensions_mut().insert(context(token, session));
     if path.starts_with(AUTH_PREFIX) && mutation {
         let (parts, body) = request.into_parts();
-        let bytes = axum::body::to_bytes(body, MAX_AUTH_BODY)
+        let bytes = timeout(AUTH_BODY_TIMEOUT, axum::body::to_bytes(body, MAX_AUTH_BODY))
             .await
+            .map_err(|_| denial(408, "Request timed out."))?
             .map_err(|_| denial(413, "Remote authentication payload is too large."))?;
         return Ok(Request::from_parts(parts, Body::from(bytes)));
     }
     Ok(request)
+}
+
+// The waveform handler still checks that the number is a paired song of the current plan. No other Library Link
+// path is exposed to viewers (in particular not the plan, health or helper actions).
+fn waveform_read(path: &str) -> bool {
+    path.strip_prefix("/api/v1/playback-library/songs/")
+        .and_then(|path| path.strip_suffix("/waveform"))
+        .is_some_and(|id| !id.is_empty() && id.bytes().all(|ch| ch.is_ascii_digit()))
 }
 
 async fn lookup(

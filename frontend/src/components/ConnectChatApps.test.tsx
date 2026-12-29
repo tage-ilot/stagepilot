@@ -8,7 +8,7 @@ const ADDRESS = "https://stagepilot-demo.example.test/mcp";
 const oauth = (over: Partial<OauthSummary> = {}): OauthSummary => ({ enabled: true, remote_enabled: true, redirect_allow: [], clients: 0, pending_requests: 0, connections: 0, ...over });
 const webApi = (web: Partial<OauthSummary> = {}) => {
   let enabled = web.enabled ?? true;
-  return { oauth: vi.fn(async () => oauth({ ...web, enabled })), setOauthSwitch: vi.fn(async (next: boolean) => { enabled = next; return { enabled: next }; }) };
+  return { oauth: vi.fn(async () => oauth({ ...web, enabled })), setOauthSwitch: vi.fn(async (next: boolean) => { enabled = next; return { enabled: next }; }), setRedirectAllow: vi.fn(async (uris: string[]) => ({ redirect_allow: uris })) };
 };
 const open = () => fireEvent.click(screen.getByRole("button", { name: /Webpage AI Plugin/ }));
 afterEach(cleanup);

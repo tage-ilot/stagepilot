@@ -1300,3 +1300,20 @@ fn a_reused_group_is_worded_with_check_the_words_for_a_verse_and_the_copy_is_the
     let made = Song::read(&copy.bytes).unwrap();
     assert!(made.already_plays(&sections, None));
 }
+
+#[test]
+fn the_words_of_a_slide_are_the_same_from_rtf_and_from_plain_text() {
+    let words = |text: &str| words_of(text.as_bytes());
+    let plain = words("Señor, you\u{2019}re HOLY\nforever 7");
+    assert_eq!(plain, "señoryoureholyforever7");
+    // As the Mac writes it: no stand-in character after `\uc0`.
+    let mac = r"{\rtf1\ansi\ansicpg1252{\fonttbl\f0 Arial;}\f0\fs96 \cf0 Se\'f1or, you\'92re HOLY\\
+forever 7}";
+    assert_eq!(words(mac), plain);
+    let no_stand_in = r"{\rtf1\ansi\uc0 Se\u241 or, you\u8217 re HOLY\line forever 7}";
+    assert_eq!(words(no_stand_in), plain);
+    let stand_in = r"{\rtf1\ansi Se\u241?or, you\u8217\'92re HOLY\par forever 7}";
+    assert_eq!(words(stand_in), plain);
+    // Only invisible characters, as an instrumental slide has: no words.
+    assert_eq!(words(r"{\rtf1\ansi\uc0 \u8203 \u8193 \u8203 }"), "");
+}

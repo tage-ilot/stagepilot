@@ -5,9 +5,11 @@
 //! * Holy Forever: arrangement not edited, 67 cues, all placed by walking the copy's arrangement in order.
 //! * The Christ And Cornerstone: Intro cut (27.04 s), cues on the arranged clock; slides 1 2 1 2 are the cut Intro's.
 //! * Jesus Be The Name, same 133 cues twice: made while the song was loaded in Playback (arranged clock) and while it was not
-//!   (the original recording's clock, 533.06 s on a 514.3 s arrangement).
+//!   (the original recording's clock, 533.06 s on a 514.3 s arrangement). Its clock is read right, but its file is divided into slides in
+//!   another way than the cues count them, so it is not followed (AG-35).
 
 use serde_json::Value;
+use stagepilot_propresenter::follow::clock::repair_for;
 use stagepilot_propresenter::follow::{
     build_schedule_in, CueProblem, FileGroup, LyricCue, Schedule, Section, SongMap, Source,
     Unfollowable,
@@ -212,59 +214,59 @@ fn christ_and_cornerstone_shows_93_of_97_and_skips_exactly_the_four_intro_cues()
     );
 }
 
-#[test]
-fn jesus_be_the_name_made_while_loaded_shows_132_of_133_and_skips_exactly_slide_1() {
-    let song = song("jesus-file-structure.txt", "jesus-song-loaded.json");
-    assert_eq!(song.cues.len(), 133);
-    let schedule = follow(&song);
-    assert_never_a_wrong_slide(&song, &schedule);
-    assert_eq!(schedule.steps.len(), 132);
-    assert_eq!(schedule.skipped_cues, 1);
-    assert_eq!(left_out(&song, &schedule), [1]);
-    // The section names say nothing for this song; the tail (the last cue 11.2 s before the end, against 41 s the other way) does.
-    assert!(!schedule.clock_repaired);
-    // Playback numbers 85 slides of the file's 92 (the last chorus lines are never cued): that stays accepted.
-    assert!(schedule.alignment.is_some());
+/// Why Jesus Be The Name is not followed (AG-35; until then these tests asked for 132 and 131 steps). The cues count 8 slides for each
+/// Chorus 1, 5 for Bridge 2, 6 for Bridge 3 and 4 for Bridge 4; the file has 11, 6, 5 and 5. So the sections say which group a cue is
+/// in, but nothing says which of its slides it means (Bridge 3 even has fewer than are cued), and read by their numbers only 26 of the
+/// 84 cued slides are in a group that plays at that moment: the steps the tests asked for were wrong lyrics.
+fn assert_divided_in_another_way(song: &Song) {
+    assert_eq!(
+        build_schedule_in(&song.map, &song.sections, &song.original, &song.cues),
+        Err(Unfollowable::Cues(CueProblem::Divided))
+    );
 }
 
 #[test]
-fn jesus_be_the_name_made_while_not_loaded_is_repaired_to_the_loaded_list() {
-    let loaded = song("jesus-file-structure.txt", "jesus-song-loaded.json");
-    let unloaded = song("jesus-file-structure.txt", "jesus-song.json");
-    assert_eq!(unloaded.cues.len(), 133);
-    assert!(unloaded.cues.last().unwrap().time_s > unloaded.sections.last().unwrap().end);
-    let want = follow(&loaded);
-    let got = follow(&unloaded);
-    assert_never_a_wrong_slide(&unloaded, &got);
-    assert!(got.clock_repaired, "the original clock was recognised");
-    // Two cues are left out: the Intro's slide 1 (as in the loaded list) and the one slide 34 cue that lies inside the second cut,
-    // 15 s before the next kept start: Playback left that one at its original second (172.5 s, where another section starts);
-    // a cue that far inside a cut has no place, so it is a stray here. The loaded list also has slide 34 at 157.5 s.
-    assert_eq!(got.steps.len(), 131);
-    assert_eq!(got.skipped_cues, 2);
-    assert_eq!(left_out(&unloaded, &got), [1, 34]);
-    // The same entries and slides as the list Playback made while the song was loaded, apart from that one cue.
-    let shape = |s: &Schedule, skip_at: Option<f64>| {
-        s.steps
-            .iter()
-            .filter(|x| skip_at.is_none_or(|t| x.time_s != t))
-            .map(|x| (x.raw, x.flat_index, x.section_index))
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(shape(&got, None), shape(&want, Some(172.5)));
-    // And the same times (within 10 ms): the 131 cues inside kept ranges and the one Playback anchored 1.3 s before the first
-    // verse inside the first cut.
-    let times: Vec<f64> = want
-        .steps
-        .iter()
-        .filter(|x| x.time_s != 172.5)
-        .map(|x| x.time_s)
-        .collect();
-    assert_eq!(times.len(), got.steps.len());
-    for (a, b) in got.steps.iter().zip(&times) {
-        assert!((a.time_s - b).abs() < 0.010, "{a:?} against {b}");
+fn jesus_be_the_name_is_not_followed_its_slides_are_divided_in_another_way() {
+    for json in ["jesus-song-loaded.json", "jesus-song.json"] {
+        let song = song("jesus-file-structure.txt", json);
+        assert_eq!(song.cues.len(), 133);
+        assert_divided_in_another_way(&song);
     }
-    assert!(got.steps.windows(2).all(|w| w[0].time_s <= w[1].time_s));
+}
+
+#[test]
+fn the_jesus_list_made_while_not_loaded_is_repaired_to_the_loaded_list() {
+    let read = |song: &Song| {
+        repair_for(
+            Some(&song.map),
+            &song.sections,
+            &song.original,
+            &song.cues,
+            0,
+        )
+        .unwrap()
+    };
+    let loaded = read(&song("jesus-file-structure.txt", "jesus-song-loaded.json"));
+    let unloaded = song("jesus-file-structure.txt", "jesus-song.json");
+    assert!(unloaded.cues.last().unwrap().time_s > unloaded.sections.last().unwrap().end);
+    let got = read(&unloaded);
+    // The section names say nothing for this song; the tail (the last cue 11.2 s before the end, against 41 s the other way) does.
+    assert!(!loaded.repaired);
+    assert!(got.repaired, "the original clock was recognised");
+    // One slide 34 cue lies inside the second cut, 15 s before the next kept start: Playback left that one at its original second
+    // (172.5 s, where another section starts); a cue that far inside a cut has no place, so it is a stray here.
+    assert_eq!((got.cues.len(), got.strays), (132, 1));
+    // The same slides at the same times (within 10 ms) as the list Playback made while the song was loaded, apart from that one cue.
+    let want: Vec<&LyricCue> = loaded
+        .cues
+        .iter()
+        .filter(|c| (c.time_s, c.slide) != (172.5, 34))
+        .collect();
+    assert_eq!(want.len(), got.cues.len());
+    for (a, b) in got.cues.iter().zip(want) {
+        assert_eq!(a.slide, b.slide);
+        assert!((a.time_s - b.time_s).abs() < 0.010, "{a:?} against {b:?}");
+    }
 }
 
 #[test]
@@ -364,21 +366,14 @@ fn the_copy_of_holy_forever_from_the_cues_is_the_copy_the_names_gave() {
 }
 
 #[test]
-fn the_copy_of_jesus_from_the_cues_has_a_play_for_every_repeat() {
+fn a_copy_of_jesus_built_from_the_cue_numbers_is_not_followed_either() {
     for json in ["jesus-song-loaded.json", "jesus-song.json"] {
         let (entries, map, mut real) = from_cues("jesus-file-structure.txt", json);
-        // No Intro (group 1, a cut section's), and each cued repeat of a Chorus or Refrain is an entry of its own.
+        // No Intro (group 1, a cut section's).
         assert!(!entries.contains(&1), "{json}: {entries:?}");
         assert_eq!(entries[0], 0);
         real.map = map;
-        let schedule = follow(&real);
-        assert_never_a_wrong_slide(&real, &schedule);
-        assert_eq!(
-            schedule.skipped_cues,
-            if json.ends_with("loaded.json") { 1 } else { 2 },
-            "{json}"
-        );
-        assert_eq!(backward_jumps(&schedule), 0, "{json}");
+        assert_divided_in_another_way(&real);
     }
 }
 

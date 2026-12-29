@@ -73,6 +73,11 @@ pub struct Planned {
 pub trait SetupSteps: Send + Sync {
     fn tools(&self) -> &'static [&'static str];
 
+    /// Settings that authorize future screen changes cannot be auto-approved, even by a routine.
+    fn needs_person(&self, _tool: &str, _args: &Map<String, Value>) -> bool {
+        false
+    }
+
     /// Strict argument check; returns the normalised arguments that are stored and digested.
     fn prepare(
         &self,
@@ -332,6 +337,19 @@ pub async fn propose_with(
             args: normalised,
         });
     }
+    let needs_person = planned
+        .iter()
+        .any(|step| steps.needs_person(&step.tool, &step.args));
+    if needs_person && (routine.is_some() || planned.len() != 1 || planned[0].args.len() != 1) {
+        return Err(invalid(
+            "Lyric lines per slide needs a person’s approval. Propose only that setting in its own request, not in a routine.",
+        ));
+    }
+    let approval = if needs_person && approval == Approval::Setting {
+        Approval::Person
+    } else {
+        approval
+    };
     let context = steps.context(&planned).await;
     let created = store
         .create_proposal_with(

@@ -1042,7 +1042,7 @@ mod notice {
             method: LightingMethod::Osc,
             osc_host: "127.0.0.1".into(),
             osc_port: 9000,
-            cue_maps,
+            cue_maps: cue_maps.into(),
             lightkey: LightkeySettings {
                 api_url: format!("http://127.0.0.1:{http_port}"),
                 replay: true,

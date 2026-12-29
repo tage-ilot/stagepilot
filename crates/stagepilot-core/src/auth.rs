@@ -5,8 +5,8 @@
 //!   with the Python app. An unset hash means the default PIN `1234`.
 //! * Remote passwords are Argon2id PHC strings (`m=65536,t=3,p=1`), verified against hashes written
 //!   by `argon2-cffi` and vice versa.
-//! * Every secret comparison is constant time (`subtle`). The Python dashboard PIN has **no**
-//!   lockout; the only lockout in the app is the remote login throttle ([`RemoteStore`]).
+//! * Every secret comparison is constant time (`subtle`). The dashboard PIN's lockout is in the server
+//!   (`security::LoginThrottle`); the remote login throttle is here ([`RemoteStore`]).
 
 use argon2::password_hash::{PasswordHasher, PasswordVerifier};
 use argon2::{Algorithm, Argon2, Params, PasswordHash, Version};
@@ -18,6 +18,7 @@ use rusqlite::{params, Connection, TransactionBehavior};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::net::{IpAddr, Ipv6Addr};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -269,6 +270,29 @@ pub fn needs_rehash(encoded: &str) -> bool {
 }
 
 pub type Clock = Box<dyn Fn() -> f64 + Send + Sync>;
+
+/// Wrong remote passwords are counted for five minutes from the first one (`attempts`).
+const ATTEMPT_WINDOW: f64 = 300.0;
+/// Wrong passwords one caller may send in that time.
+const CALLER_ATTEMPTS: i64 = 5;
+/// Wrong passwords for one account from all callers together. More than one caller's share, so no single caller can lock an
+/// account, and few enough that guessing one account from many addresses stays slow.
+const ACCOUNT_ATTEMPTS: i64 = 20;
+/// Wrong passwords for all accounts from all callers. It also bounds the table: a row exists only for a counted attempt.
+const ALL_ATTEMPTS: i64 = 600;
+
+/// The key a caller is counted under. An IPv6 caller owns a whole /64, so that is one caller; unknown callers share one key.
+fn caller_key(caller: Option<IpAddr>) -> String {
+    let network = match caller.map(|ip| ip.to_canonical()) {
+        None => "unknown".to_string(),
+        Some(IpAddr::V4(ip)) => ip.to_string(),
+        Some(IpAddr::V6(ip)) => {
+            let [a, b, c, d, ..] = ip.segments();
+            Ipv6Addr::new(a, b, c, d, 0, 0, 0, 0).to_string()
+        }
+    };
+    format!("caller:{}", digest(&network))
+}
 
 pub fn system_clock() -> Clock {
     Box::new(|| {
@@ -538,16 +562,17 @@ impl RemoteStore {
         })
     }
 
-    /// Persist an attempt before verification (unknown users included). 5 per email and 30 global
-    /// per 300 s window; both counters are incremented together.
-    fn throttle(&self, email: &str) -> Result<(), RemoteAuthError> {
+    /// Persist an attempt before verification (unknown users included): per caller, per account and in all. A caller that is
+    /// out of attempts is refused before any counter moves, so it cannot use up anybody else's.
+    fn throttle(&self, counted: &[(String, i64); 3]) -> Result<(), RemoteAuthError> {
         let now = self.now();
         self.with_tx(|db| {
-            db.execute("DELETE FROM attempts WHERE start<=?", params![now - 300.0])
-                .map_err(RemoteAuthError::storage)?;
-            let email_key = format!("email:{}", digest(email));
-            let keys = [("global".to_string(), 30i64), (email_key, 5i64)];
-            for (key, limit) in &keys {
+            db.execute(
+                "DELETE FROM attempts WHERE start<=?",
+                params![now - ATTEMPT_WINDOW],
+            )
+            .map_err(RemoteAuthError::storage)?;
+            for (key, limit) in counted {
                 let count: Option<i64> = db
                     .query_row("SELECT count FROM attempts WHERE key=?", params![key], |r| r.get(0))
                     .ok();
@@ -558,7 +583,7 @@ impl RemoteStore {
                     ));
                 }
             }
-            for (key, _) in &keys {
+            for (key, _) in counted {
                 db.execute(
                     "INSERT INTO attempts VALUES (?, ?, 1) ON CONFLICT(key) DO UPDATE SET count=count+1",
                     params![key, now],
@@ -569,15 +594,32 @@ impl RemoteStore {
         })
     }
 
+    /// [`Self::login_from`] for a caller whose address is not known.
     pub fn login(
         &self,
         email: &str,
         password: &str,
         previous: Option<&str>,
     ) -> Result<String, RemoteAuthError> {
+        self.login_from(None, email, password, previous)
+    }
+
+    /// Sign in. `caller` is only a fairness key for the limit on wrong passwords; it is stored hashed, for that limit's window.
+    pub fn login_from(
+        &self,
+        caller: Option<IpAddr>,
+        email: &str,
+        password: &str,
+        previous: Option<&str>,
+    ) -> Result<String, RemoteAuthError> {
         let email = email.trim().to_lowercase();
+        let counted = [
+            (caller_key(caller), CALLER_ATTEMPTS),
+            (format!("email:{}", digest(&email)), ACCOUNT_ATTEMPTS),
+            ("global".to_string(), ALL_ATTEMPTS),
+        ];
         // The throttle commits on its own, so a failed password still counts.
-        self.throttle(&email)?;
+        self.throttle(&counted)?;
         let incorrect = || RemoteAuthError::new(401, "Incorrect email or password.");
         // The binding keeps the connection's borrow from outliving it.
         #[allow(clippy::let_and_return)]
@@ -611,6 +653,16 @@ impl RemoteStore {
         let now = self.now();
         let token = token_urlsafe(32);
         self.with_tx(|db| {
+            // Only wrong passwords count: this attempt is taken back.
+            for (key, _) in &counted {
+                db.execute(
+                    "UPDATE attempts SET count=count-1 WHERE key=?",
+                    params![key],
+                )
+                .map_err(RemoteAuthError::storage)?;
+            }
+            db.execute("DELETE FROM attempts WHERE count<=0", [])
+                .map_err(RemoteAuthError::storage)?;
             if let Some(new_hash) = &rehash {
                 db.execute(
                     "UPDATE users SET password=? WHERE id=?",
@@ -769,5 +821,21 @@ impl RemoteStore {
             .map_err(RemoteAuthError::storage)?;
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_ipv6_network_is_one_caller_and_a_mapped_address_is_its_ipv4_one() {
+        let key = |ip: &str| caller_key(Some(ip.parse().unwrap()));
+        assert_eq!(key("2001:db8:1:2::1"), key("2001:db8:1:2:ffff:1:2:3"));
+        assert_ne!(key("2001:db8:1:2::1"), key("2001:db8:1:3::1"));
+        assert_eq!(key("::ffff:203.0.113.9"), key("203.0.113.9"));
+        assert_ne!(key("203.0.113.9"), key("203.0.113.10"));
+        assert_ne!(key("203.0.113.9"), caller_key(None));
+        assert!(!key("203.0.113.9").contains("203"), "stored hashed");
     }
 }

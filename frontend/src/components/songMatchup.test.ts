@@ -186,7 +186,7 @@ describe("the library rows", () => {
 
   it("says a length difference with the existing wording", () => {
     const lib = libraryPlan([paired("Song", 1, song("Song", 1, { countdown_length_s: 442 }), { plan_seconds: 408 })]);
-    const row = libraryRows(input(["Song"]), lib, false)!.rows[0]!;
+    const row = libraryRows(input(["Song"], { plan: [{ id: "p1", title: "Song", duration_seconds: 408 }] }), lib, false)!.rows[0]!;
     expect(row.stamp).toBe("check-length");
     expect(row.notes).toEqual(["Playback counts this song down to 7:22; the plan says 6:48."]);
     expect(row.sentence).toBe("Plan song 1, Song goes with Playback song 1, Song. Check length. Playback counts this song down to 7:22; the plan says 6:48.");

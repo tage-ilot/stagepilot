@@ -9,19 +9,20 @@ import { Panel } from "../components/ui/Panel";
 import { PresenterApiContext, type PresenterApi } from "../hooks/presenterApi";
 import type { Song } from "../types";
 import { linkController, linkOf } from "./fixtures";
-import { useMadeUpFollow } from "./followData";
+import { FOLLOW_STATUS, useMadeUpFollow } from "./followData";
 import { AUTO_PRESENTER_OPEN_KEY, type FollowStatus } from "../presenterFollow";
 import { madeUpPresenterApi, NAMES_IN_PROPRESENTER, PLAN_NAMES, type Scenario, withoutPlayback, withPlayback } from "./presenterLinkData";
 import { Fresh, Scripted, type Step } from "./Scripted";
 
 /** The Presenter Link as it sits in the Presentation panel (the real panel frame, in the Presentation colour), asked of a made-up StagePilot. */
-export function Sample({ scenario, steps = [], playback = false, songs, playing = false, link = linkController(linkOf("ready")), gap, open = true, plan = PLAN_NAMES, library }: { scenario?: Scenario; steps?: Step[]; playback?: boolean; /** How many of Playback's songs (four by default). */ songs?: number; playing?: boolean; link?: ReturnType<typeof linkController>; gap?: number; /** The remembered open flag the sample starts from: open (the body is what the state shows) or folded, as a new install is. */ open?: boolean; /** The loaded plan's Planning Center songs. */ plan?: { songs: Song[] }; /** The Library Link, when the state is about it (otherwise Playback's songs come from `playback`). */ library?: ReturnType<typeof withPlayback> }) {
+export function Sample({ scenario, steps = [], playback = false, songs, playing = false, link = linkController(linkOf("ready")), gap, open = true, plan = PLAN_NAMES, library, lyricCheck }: { scenario?: Scenario; steps?: Step[]; playback?: boolean; /** How many of Playback's songs (four by default). */ songs?: number; playing?: boolean; link?: ReturnType<typeof linkController>; gap?: number; /** The remembered open flag the sample starts from: open (the body is what the state shows) or folded, as a new install is. */ open?: boolean; /** The loaded plan's Planning Center songs. */ plan?: { songs: Song[] }; /** The Library Link, when the state is about it (otherwise Playback's songs come from `playback`). */ library?: ReturnType<typeof withPlayback>; lyricCheck?: FollowStatus["lyric_lines"] }) {
   const [api] = useState<PresenterApi>(() => madeUpPresenterApi(scenario));
+  const follow = useMadeUpFollow({ on: { ...FOLLOW_STATUS.off, lyric_lines: lyricCheck }, enabled: true });
   return (
     <Fresh flags={{ [PRESENTER_LINK_OPEN_KEY]: open }}>
       <PresenterApiContext.Provider value={api}>
         <Scripted gap={gap} patient steps={steps}>
-          <Panel tone="presentation" variant="setup"><PresenterLinkSection library={library ?? (playback ? withPlayback(songs) : withoutPlayback())} link={link} plan={plan} playing={playing} /></Panel>
+          <Panel tone="presentation" variant="setup"><PresenterLinkSection follow={lyricCheck ? follow : undefined} library={library ?? (playback ? withPlayback(songs) : withoutPlayback())} link={link} plan={plan} playing={playing} /></Panel>
         </Scripted>
       </PresenterApiContext.Provider>
     </Fresh>

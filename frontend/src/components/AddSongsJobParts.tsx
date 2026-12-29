@@ -1,6 +1,6 @@
 import type { AddSongsController } from "../hooks/useAddSongs";
 import type { AddSongsGuess, AddSongsJob, AddSongsJobStep, AddSongsPlan, AddSongsReport } from "../propresenterLink";
-import { differenceLine, guessPhrase, NOT_AUTHORISED, resultHeading, resultWord, STATUS } from "./addSongsStatus";
+import { differenceLine, guessPhrase, resultHeading, resultWord, STATUS, warningChip } from "./addSongsStatus";
 import { autoPresenterWords, backupName, guessLine, guessNote, isStuck, OPEN_LIBRARY_ONCE, resultCounts, SONG_STATUS, STEP_STATE, STEP_WORDS, TEMPLATE_STATE_WORDS, VIA_PHRASE } from "./addSongsWording";
 import { SongChoice, SongSkipped } from "./SongChoice";
 import { StatusChip, StatusRow } from "./StatusChips";
@@ -112,8 +112,8 @@ export function Result({ add, headingId }: { add: AddSongsController; headingId:
           const parts = [
             choosing && !skipped ? <SongChoice busy={add.phase !== "finished"} key="choice" loadFiles={add.songFiles} onContinue={(how) => void add.continueSong(song.ref_id, how)} onRetry={add.retrySong} onSkip={() => add.skipSong(song.ref_id)} result={song} /> : null,
             skipped ? <SongSkipped key="skipped" /> : null,
-            // ProPresenter says MultiTracks has not authorised the file: a warning beside the song, never a reason it was not added.
-            song.warning ? <div className="flex flex-wrap items-start gap-x-3 gap-y-1" data-testid="add-songs-warning" key="warning"><StatusChip {...NOT_AUTHORISED} title={song.warning} /><span className="min-w-0 break-words text-sm text-ink-body">{song.warning}</span></div> : null,
+            // A warning beside the song (MultiTracks has not authorised the file, or it still needs one click in ProPresenter): never a reason it was not added.
+            song.warning ? <div className="flex flex-wrap items-start gap-x-3 gap-y-1" data-testid="add-songs-warning" key="warning"><StatusChip {...warningChip(song.warning)} title={song.warning} /><span className="min-w-0 break-words text-sm text-ink-body">{song.warning}</span></div> : null,
             song.guesses.length > 0 ? <GuessNote guesses={song.guesses} key="guesses" title={song.title} /> : null,
             song.template ? <p className="break-words text-xs text-ink" data-state={song.template.state} data-testid="add-songs-template-result" key="template"><span className="font-semibold">{TEMPLATE_STATE_WORDS[song.template.state] ?? song.template.state}.</span> {song.template.text}</p> : null,
             <p className="break-words text-xs text-ink-muted" data-testid="add-songs-auto-presenter" key="auto-presenter">{autoPresenterWords(song.auto_presenter)}</p>,

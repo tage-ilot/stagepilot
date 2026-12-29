@@ -72,7 +72,7 @@ describe("usePlaybackInput", () => {
     await tick();
     expect(api.updateSettings).toHaveBeenCalledWith({ ...playbackSettings.settings,
       integration_modes: { ...playbackSettings.settings.integration_modes, midi_source: "real" },
-    });
+    }, playbackSettings.settings);
   });
 
   it("holds the scan pending until the backend says it finished, not on MIDI fallback; a lost backend is bounded", async () => {

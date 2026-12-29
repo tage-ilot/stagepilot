@@ -43,6 +43,7 @@ export const CONTENT_FIT: Partial<Record<DashboardItemId, "exact" | "min">> = {
   "now-playing": "exact",
   "manual-controls": "exact",
   "service-plan": "min",
+  "song-timeline": "min",
 };
 
 /** Applies the content-fit rule to one grid item. Returns true when the grid changed. */

@@ -3,7 +3,7 @@
 import { useState } from "react";
 
 import type { PresenterFollowController } from "../hooks/usePresenterFollow";
-import type { FollowSong, FollowStatus } from "../presenterFollow";
+import type { FollowSong, FollowStatus, LyricLines } from "../presenterFollow";
 
 const TITLES = ["Holy Forever", "Battle Belongs", "Gratitude", "Firm Foundation"] as const;
 const CUES_OFF: FollowSong["code"] = "switch_off";
@@ -68,11 +68,12 @@ export const FOLLOW_STATUS = {
 export function useMadeUpFollow({ on, off = FOLLOW_STATUS.off, enabled, offsetMs = 0, error = null }: { on: FollowStatus; off?: FollowStatus; enabled: boolean; offsetMs?: number; error?: string | null }): PresenterFollowController {
   const [isOn, setOn] = useState(enabled);
   const [offset, setOffsetMs] = useState(offsetMs);
-  const [allowed, setAllowed] = useState(false);
+  const [lines, setLines] = useState<LyricLines>(on.lyric_lines?.lines ?? 0);
   const now = isOn ? on : off;
   return {
     status: { ...now, enabled: isOn, offset_ms: offset }, error, enabled: isOn, offsetMs: offset, pending: null,
-    allowTemplateChange: allowed, setAllowTemplateChange: async (next) => { setAllowed(next); return true; },
+    lyricLines: lines, legacyImportOnly: false, lyricError: null,
+    setLyricLines: async (next) => { setLines(next); return true; }, checkLyrics: () => undefined,
     setEnabled: async (next) => { setOn(next); return true; },
     setOffset: async (ms) => { setOffsetMs(ms); return true; },
     tryAgain: () => undefined,

@@ -46,11 +46,18 @@ function remember(change: Partial<Remembered>) {
 }
 /** A playlist with no section header has one place, the end; with headers the songs go in a section (never "the end" as a separate place). */
 export const hasSections = (playlist: Pick<ProPresenterPlaylist, "headers"> | null | undefined): boolean => Boolean(playlist?.headers.length);
-/** The section the songs went to last time in this playlist while it still has it, else its LAST section (the same place as the end); End of Playlist only when it has no section. */
+/** The names a section for songs usually has, as a whole word in any case ("Worship Set", not "Songstress"). */
+const SONG_SECTION = /\b(worship|songs|praise|music)\b/i;
+/**
+ * The section the songs went to last time in this playlist while it still has it, else the ONE section with a usual song name, else (none, or
+ * more than one) its LAST section (the same place as the end); End of Playlist only when it has no section.
+ */
 export function defaultPlace(playlist: ProPresenterPlaylist | null | undefined): string {
   if (!playlist || !hasSections(playlist)) return PLACE_END;
   const place = remembered().places[playlist.id];
-  return place && playlist.headers.includes(place) ? place : playlist.headers[playlist.headers.length - 1]!;
+  if (place && playlist.headers.includes(place)) return place;
+  const forSongs = playlist.headers.filter((header) => SONG_SECTION.test(header));
+  return forSongs.length === 1 ? forSongs[0]! : playlist.headers[playlist.headers.length - 1]!;
 }
 
 export interface AddSongsProblem { message: string; code: string | null }
@@ -124,8 +131,8 @@ export function useAddSongs({ rows, link, playing }: { rows: AddSongsRow[]; link
   const selected = useMemo(() => new Set(picked.map((row) => row.id)), [picked]);
   const fromPlayback = rows.some((row) => row.source === "playback");
   const playlist = playlists?.find((candidate) => candidate.id === playlistId) ?? null;
-  // The section the box shows: the pick while the playlist still has that header, else the playlist's default (the section last used for an import, else the last one).
-  // A playlist with no header has one place, the end. A remembered End of Playlist in a playlist that now has sections falls back to the last section.
+  // The section the box shows: the pick while the playlist still has that header, else the playlist's default (`defaultPlace`).
+  // A playlist with no header has one place, the end. A remembered End of Playlist in a playlist that now has sections falls back to `defaultPlace` too.
   const place = useMemo(() => (pickedPlace !== null && playlist?.headers.includes(pickedPlace) ? pickedPlace : defaultPlace(playlist)), [pickedPlace, playlist]);
   const placeOk = !playlist || (hasSections(playlist) ? playlist.headers.includes(place) : place === PLACE_END);
   const signature = `${fromPlayback ? "playback" : "names"}|${picked.map((row) => row.id).join(",")}|${playlistId}|${place}`;

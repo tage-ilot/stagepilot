@@ -13,11 +13,13 @@
 //!   index of that group)`. Time only says WHEN to fire. This keeps repeated groups, same-named groups and background slides right
 //!   and needs no section boundary and no lead rule.
 //! * The cue list's clock is checked first ([`clock`]): a list made while the song was not loaded in Playback is on the original
-//!   recording's clock and is mapped through the arrangement's cuts.
+//!   recording's clock and is mapped through the arrangement's cuts and repeats ([`pieces`]).
 //! * Cues are used only when at least three are placed. When the highest slide number is the file's cue total minus one (nothing was
 //!   added to the file) the global raw index is used as it is. When the file has up to [`MAX_EXTRA_CUES`] more cues than Playback
 //!   numbers (background or blank slides someone added, or slides the template never cues), the numbers are aligned (see
-//!   [`walk::align`], design `SPEC.md`, "Revision 2"). Anything else is a `CueProblem`, said in plain words, and the song is
+//!   [`walk::align`], design `SPEC.md`, "Revision 2"). Slides a person added after StagePilot wrote the song are known and taken out
+//!   before all this ([`slides`]). A song whose steps would come in sections of another name is refused ([`CueProblem::Elsewhere`]), and
+//!   so is a file divided into slides in another way ([`CueProblem::Divided`]). Anything else is a `CueProblem`, said in plain words, and the song is
 //!   not followed.
 
 pub mod binding;
@@ -26,7 +28,9 @@ pub mod by_time;
 pub mod clock;
 pub mod engine;
 pub mod lines;
+pub(crate) mod pieces;
 pub mod prepare;
+pub mod slides;
 pub mod walk;
 
 pub use lines::LineFit;
@@ -291,15 +295,21 @@ impl SongMap {
     /// arrangement does not play, do not change it (the map is read again from the file every time); another order, another length
     /// or another group do. Version [`HASH_VERSION`].
     pub fn arrangement_hash(&self) -> String {
-        let mut text = String::from("stagepilot-follow-arrangement-2\nselected Playback\n");
-        for g in &self.arrangement {
-            text.push_str(&format!(
-                "a {}\n",
-                self.groups[*g].uuid.to_ascii_lowercase()
-            ));
-        }
-        hex::encode(Sha256::digest(text.as_bytes()))
+        arrangement_hash_of(
+            self.arrangement
+                .iter()
+                .map(|g| self.groups[*g].uuid.as_str()),
+        )
     }
+}
+
+/// [`SongMap::arrangement_hash`] of the groups with these ids, in playing order.
+pub(crate) fn arrangement_hash_of<'a>(groups: impl Iterator<Item = &'a str>) -> String {
+    let mut text = String::from("stagepilot-follow-arrangement-2\nselected Playback\n");
+    for uuid in groups {
+        text.push_str(&format!("a {}\n", uuid.to_ascii_lowercase()));
+    }
+    hex::encode(Sha256::digest(text.as_bytes()))
 }
 
 /// Where a schedule entry came from.
@@ -350,6 +360,14 @@ pub enum CueProblem {
     /// The arrangement has cuts, no cue is past its end, and neither the cues as they are nor mapped through the cuts clearly fit
     /// the section names: the list's clock is not known.
     ClockUnknown,
+    /// Slides were added to (or taken out of) the song and nothing says which ones are the lyric slides Playback counts.
+    AddedText,
+    /// The file divides the words into slides in another way than Playback's cues count them, section by section.
+    Divided,
+    /// The slides the cues name belong to other sections than the ones that play at their times.
+    Elsewhere,
+    /// ProPresenter has the song open with other groups than its file: a change that is not saved yet.
+    NotSaved,
 }
 
 impl CueProblem {
@@ -369,6 +387,21 @@ impl CueProblem {
             Self::NoSection { .. } => "a cue is in no section".to_string(),
             Self::ClickNotLeadIn => "Click is not part of the opening count-in or has lyric cues".into(),
             Self::ClockUnknown => "cannot tell which clock these cues use".to_string(),
+            Self::AddedText => {
+                "slides were changed in ProPresenter and StagePilot cannot tell which are the lyrics"
+                    .to_string()
+            }
+            Self::NotSaved => {
+                "the song was changed in ProPresenter and is not saved yet".to_string()
+            }
+            Self::Divided => {
+                "the song's slides are divided in another way than Playback's cues count them"
+                    .to_string()
+            }
+            Self::Elsewhere => {
+                "the cues do not fit this arrangement: their slides belong to other sections"
+                    .to_string()
+            }
         }
     }
 }
@@ -509,6 +542,101 @@ fn sorted_cues(cues: &[LyricCue]) -> Result<Vec<LyricCue>, CueProblem> {
     Ok(sorted)
 }
 
+/// A cue list as it is read: on the played clock, with the sections as the copy's arrangement has them.
+struct Read {
+    clocked: clock::Clocked,
+    /// The opening Click and Count Off are one section, as they are one blank entry of the arrangement.
+    sections: Vec<Section>,
+    lead_in: usize,
+}
+
+fn read_cues(
+    map: &SongMap,
+    sections: &[Section],
+    original: &[Option<(f64, f64)>],
+    cues: &[LyricCue],
+) -> Result<Read, CueProblem> {
+    let sorted = sorted_cues(cues)?;
+    let lead_in = click_lead_in(sections.iter().map(|s| s.name.as_str()))?;
+    // One function reads the clock and checks the opening Click, for the preview as well (BUILD-25A).
+    let clocked = clock::repair_for(Some(map), sections, original, &sorted, lead_in)?;
+    if clocked.cues.len() < MIN_CUES {
+        return Err(CueProblem::TooFew {
+            cues: clocked.cues.len(),
+        });
+    }
+    let sections = if lead_in > 0 {
+        let mut combined = vec![Section {
+            name: "Count Off".into(),
+            start: sections[0].start,
+            end: sections[lead_in - 1].end,
+        }];
+        combined.extend_from_slice(&sections[lead_in..]);
+        combined
+    } else {
+        sections.to_vec()
+    };
+    Ok(Read {
+        clocked,
+        sections,
+        lead_in,
+    })
+}
+
+/// A song's cues with their times and the sections of its arrangement, as the library gives them.
+#[derive(Debug, Clone, Copy)]
+pub struct TimedCues<'a> {
+    pub sections: &'a [Section],
+    pub original: &'a [Option<(f64, f64)>],
+    pub cues: &'a [LyricCue],
+}
+
+/// The file slides (raw cue indexes) a song shows, in playing order, as the follower reads its cues: what the import builds the
+/// arrangement from. `map` needs no arrangement.
+pub(crate) fn slides_played(map: &SongMap, song: TimedCues<'_>) -> Result<Vec<usize>, CueProblem> {
+    let read = read_cues(map, song.sections, song.original, song.cues)?;
+    let cues = &read.clocked.cues;
+    let max_slide = cues.iter().map(|c| c.slide).max().unwrap_or(0);
+    let total = map.cue_total();
+    let extras = total
+        .checked_sub(max_slide as usize + 1)
+        .filter(|extras| *extras <= MAX_EXTRA_CUES)
+        .ok_or(CueProblem::Mismatch {
+            max_slide,
+            file_cues: total,
+        })?;
+    let shift = if extras > 0 {
+        walk::settle(map, &read.sections, cues, extras)?
+    } else {
+        Default::default()
+    };
+    Ok(cues
+        .iter()
+        .map(|c| c.slide as usize + shift.get(&c.slide).copied().unwrap_or(0))
+        .collect())
+}
+
+/// Whether the steps are in the sections their slides belong to, by name (a step just before a section may be that section's). A
+/// `Chorus 2` in a section `Chorus` is right (the file may have one Chorus only), and a group no section is named after says nothing.
+/// A song that is followed right has nearly every step in its section (97 to 100 % on nine real songs, the wrong ones 26 to 67 %).
+fn in_their_sections(map: &SongMap, sections: &[Section], steps: &[Step]) -> bool {
+    let word = crate::pro_file::base_word;
+    let names: Vec<String> = sections.iter().map(|s| word(&s.name)).collect();
+    let (mut counted, mut wrong) = (0, 0);
+    for step in steps {
+        let Some(group) = map.group_of_raw(step.raw) else {
+            continue;
+        };
+        let name = word(&map.groups()[group].name);
+        if name.is_empty() || !names.contains(&name) {
+            continue;
+        }
+        counted += 1;
+        wrong += usize::from(!walk::by_time(sections, step.time_s).any(|k| names[k] == name));
+    }
+    wrong < MIN_CUES || wrong * 4 <= counted
+}
+
 /// [`cue_steps`] with how the numbers were matched to the file.
 ///
 /// `original` holds, per section, the original recording's `(from, to)` seconds (empty when not known): with it the cue list's
@@ -522,34 +650,21 @@ pub fn cue_plan_in(
     original: &[Option<(f64, f64)>],
     cues: &[LyricCue],
 ) -> Result<CuePlan, CueProblem> {
-    let sorted = sorted_cues(cues)?;
-    let lead_in = click_lead_in(sections.iter().map(|s| s.name.as_str()))?;
-    // One function reads the clock and checks the opening Click, for the preview as well (BUILD-25A).
-    let clocked = clock::repair_for(Some(map), sections, original, &sorted, lead_in)?;
-    if clocked.cues.len() < MIN_CUES {
-        return Err(CueProblem::TooFew {
-            cues: clocked.cues.len(),
-        });
-    }
+    // Keep the actual section timing for clock repair and for the status/hold indices, but let the
+    // cue mapper see the same single blank entry as the copy's ProPresenter arrangement.
+    let playback_sections = sections;
+    let Read {
+        clocked,
+        sections,
+        lead_in,
+    } = read_cues(map, sections, original, cues)?;
+    let sections = sections.as_slice();
     let (sorted, repaired, cut_strays, after_end) = (
         clocked.cues,
         clocked.repaired,
         clocked.strays,
         clocked.after_end,
     );
-    // Keep the actual section timing for clock repair and for the status/hold indices, but let the
-    // cue mapper see the same single blank entry as the copy's ProPresenter arrangement.
-    let collapsed = (lead_in > 0).then(|| {
-        let mut combined = vec![Section {
-            name: "Count Off".into(),
-            start: sections[0].start,
-            end: sections[lead_in - 1].end,
-        }];
-        combined.extend_from_slice(&sections[lead_in..]);
-        combined
-    });
-    let playback_sections = sections;
-    let sections = collapsed.as_deref().unwrap_or(sections);
     let total = map.cue_total();
     let max_slide = sorted.iter().map(|c| c.slide).max().unwrap_or(0);
     let mismatch = CueProblem::Mismatch {
@@ -580,13 +695,22 @@ pub fn cue_plan_in(
     let planned =
         planned.unwrap_or_else(|| exact_or_aligned(map, sections, &sorted, mismatch.clone()));
     // Last try: a series that is no whole number of lines per slide (a real 4 Line series) is followed section by section when
-    // every section fits; else the first refusal stands and the song is not followed.
+    // every section fits; else the first refusal stands and the song is not followed. A file that is divided in another way is not such
+    // a series: which of a section's slides a cue means is not known.
     let planned = match planned {
+        Err(CueProblem::Divided) => Err(CueProblem::Divided),
         Err(problem) => {
             by_section::by_sections(map, sections, &sorted, mismatch).map_err(|_| problem)
         }
         done => done,
     };
+    let planned = planned.and_then(|plan| {
+        if in_their_sections(map, sections, &plan.steps) {
+            Ok(plan)
+        } else {
+            Err(CueProblem::Elsewhere)
+        }
+    });
     planned.map(|mut plan| {
         if lead_in > 1 {
             for step in &mut plan.steps {
@@ -632,13 +756,24 @@ fn exact_or_aligned(
     walk::exact(map, sections, sorted, mismatch)
 }
 
-/// How many entries the add makes for the copy of these sections and cues ([`crate::pro_file::resolve_by_cues`], else one per section
-/// with the opening Click and Count Off sharing the blank one): the number the copy had when nothing changed in Playback.
+/// How many entries the add made before AG-35 for the copy of these sections and cues ([`crate::pro_file::resolve_by_cues`], else one
+/// per section with the opening Click and Count Off sharing the blank one): the number an older copy had when nothing changed in Playback.
 fn entries_made_for(
     map: &SongMap,
     sections: &[Section],
     cues: &[LyricCue],
     lead_in: usize,
+) -> usize {
+    entries_made(map, sections, cues, lead_in, None)
+}
+
+/// [`entries_made_for`] for a copy made now: the cues are read with their times (`timed`).
+fn entries_made(
+    map: &SongMap,
+    sections: &[Section],
+    cues: &[LyricCue],
+    lead_in: usize,
+    timed: Option<TimedCues<'_>>,
 ) -> usize {
     let names: Vec<String> = if lead_in > 0 {
         std::iter::once("Count Off".to_string())
@@ -660,7 +795,11 @@ fn entries_made_for(
     else {
         return by_names;
     };
-    crate::pro_file::cue_entries(map.groups(), blank, &names, &slides)
+    let cues = crate::pro_file::CopyCues {
+        slides: &slides,
+        timed,
+    };
+    crate::pro_file::cue_entries(map.groups(), blank, &names, cues)
         .map_or(by_names, |entries| entries.len())
 }
 
@@ -700,7 +839,14 @@ pub fn build_schedule_in(
             CueProblem::Mismatch { .. } | CueProblem::NoSection { .. }
         ) {
             let entries = map.arrangement.len();
-            if entries != entries_made_for(map, sections, cues, lead_in) {
+            let timed = Some(TimedCues {
+                sections,
+                original,
+                cues,
+            });
+            if entries != entries_made_for(map, sections, cues, lead_in)
+                && entries != entries_made(map, sections, cues, lead_in, timed)
+            {
                 return Unfollowable::ArrangementDiffers {
                     entries,
                     sections: sections.len(),

@@ -107,6 +107,16 @@ export function settingsSetAsideChecks(settings: SettingsResponse | null | undef
   });
 }
 
+/** StagePilot has stopped answering: the one thing known now. What the dashboard holds is the last known state, so nothing else is listed beside it. */
+export const NOT_ANSWERING_LABEL = "StagePilot not answering";
+/** The pill's words where the logo leaves room for only a few letters: the whole sentence stays in its tooltip and the list. */
+export const NOT_ANSWERING_SHORT = "Offline";
+export const NOT_ANSWERING_DETAIL = "StagePilot has stopped answering. What you see is the last known state. This page keeps trying and goes on by itself when StagePilot is back.";
+const UNKNOWN_DETAIL = "Not known right now";
+export const notAnsweringCheck: ReadinessCheck = {
+  id: "backend", label: NOT_ANSWERING_LABEL, passed: false, required: true, severity: "blocking", status: "error", detail: NOT_ANSWERING_DETAIL,
+};
+
 const statusDetail = (status: ConnectionStatus, detail: string | null | undefined) => {
   if (detail) return detail;
   if (status === "connecting") return "Connecting";
@@ -125,6 +135,7 @@ export function buildConnectionCardViews({
   propresenter,
   lights,
   stateOnly = false,
+  silent = false,
 }: {
   state: ApplicationState;
   stateOnly?: boolean;
@@ -134,7 +145,14 @@ export function buildConnectionCardViews({
   playback?: PlaybackStatusResponse | null;
   propresenter: ProPresenterStatusResponse | null;
   lights: LightsStatusResponse | null;
+  /** StagePilot has stopped answering (`watchServer`): no card may keep its last word as if it were true now. */
+  silent?: boolean;
 }): DashboardIntegrationViews {
+  if (silent) {
+    const views = buildConnectionCardViews({ state, settings, planningCenterStatus, midi, playback, propresenter, lights, stateOnly });
+    const unknown = (view: ConnectionCardView): ConnectionCardView => ({ ...view, status: "disconnected", detail: UNKNOWN_DETAIL, actionNotice: null });
+    return { planningCenter: unknown(views.planningCenter), midi: unknown(views.midi), propresenter: unknown(views.propresenter), lights: unknown(views.lights) };
+  }
   if (stateOnly) {
     // No configuration inference: Viewers see only the backend's live projection.
     const reported = (status: ConnectionStatus): ConnectionCardView => ({
@@ -285,6 +303,7 @@ export function buildReadinessChecks({
   propresenter,
   live,
   views,
+  silent = false,
   stateOnly = false,
   remoteOffline = false,
   playback = null,
@@ -298,6 +317,8 @@ export function buildReadinessChecks({
   propresenter: ProPresenterStatusResponse | null;
   live: boolean;
   views: DashboardIntegrationViews;
+  /** StagePilot has stopped answering: the list says that and nothing else. */
+  silent?: boolean;
   /** Playback's status, for the "Scan Playback again" reminder (see scanReminder.ts). */
   playback?: PlaybackStatusResponse | null;
   /** The dashboard's clock in ms, which the reminder's hour window is counted on. Tests pass a fake one. */
@@ -309,6 +330,7 @@ export function buildReadinessChecks({
   /** The Playback library's one line for the pill (see playbackLibrary.ts `libraryPillLine`); null when everything agrees or it is off. */
   libraryLine?: { label: string; detail: string } | null;
 }): ReadinessCheck[] {
+  if (silent) return [notAnsweringCheck];
   if (stateOnly) {
     return [
       // Lighting is optional and has its own card; it is not part of the system check (owner, 2026-10-15).
