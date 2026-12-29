@@ -153,6 +153,10 @@ APPROVED_DIVERGENCES = [
     (r"^lightkey: [^.]*\.response\.body\.state\.recent_events",
      "rc.8: the Lighting card changes from Ready to Connected when the Lightkey helper link comes up, "
      "which adds one lights connection.changed entry to recent_events"),
+    (r"^outputs: ProPresenter calls (for start_next \(stop, define, verify, start\)|after the selection tests)\.mock_requests\[\d+\]: "
+     r"'GET /v1/timer/timer-uuid-1/start' != 'PUT /v1/timer/timer-uuid-1/start \{",
+     "2.48.4: the countdown starts with its time in the request; a start alone runs from the time ProPresenter has stored, "
+     "which can be an older one"),
 ]
 _APPROVED = [(re.compile(pattern), reason) for pattern, reason in APPROVED_DIVERGENCES]
 

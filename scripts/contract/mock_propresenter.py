@@ -123,6 +123,10 @@ class Handler(BaseHTTPRequestHandler):
                 STATE.timer = dict(body)
                 STATE.run_state = "stopped"
                 self._send(204)
+            elif method == "PUT" and path == f"/v1/timer/{TIMER['uuid']}/start":
+                STATE.timer = dict(body)
+                STATE.run_state = "running"
+                self._send(204)
             elif method == "GET" and path == f"/v1/timer/{TIMER['uuid']}/start":
                 STATE.run_state = "running"
                 self._send(204)
