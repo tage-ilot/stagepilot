@@ -19,7 +19,7 @@ describe("Lighting wording guard", () => {
     const hits: string[] = [];
     for (const [file, text] of Object.entries(sources)) {
       if (file.endsWith("lightingWording.test.ts")) continue;
-      strip(text).split("\n").forEach((line, index) => {
+      strip(text).split(/\r?\n/).forEach((line, index) => {
         // Capitalised word only: identifiers (lights, lights_status) are lower-case contract names.
         if (file === "./components/dashboard/songTimelineWords.ts" && line === 'export const LIGHT_LANE_LABEL = "Lights";') return;
         if (/\bLights\b/.test(line)) hits.push(`${file}:${index + 1}: ${line.trim().slice(0, 100)}`);
