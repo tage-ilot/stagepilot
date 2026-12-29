@@ -25,8 +25,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use subtle::ConstantTimeEq;
 
 pub const DEFAULT_DASHBOARD_PIN: &str = "1234";
-/// The shortest PIN that can be chosen now. A shorter one that was saved before goes on working.
-pub const MIN_NEW_PIN: usize = 6;
 pub const PIN_ITERATIONS: u32 = 210_000;
 pub const SESSION_TTL: Duration = Duration::from_secs(12 * 60 * 60);
 pub const SESSION_SECONDS: f64 = 12.0 * 60.0 * 60.0;
@@ -89,33 +87,6 @@ pub fn verify_dashboard_pin(pin: &str, encoded: Option<&str>) -> bool {
     }
     let digest = URL_SAFE.encode(pbkdf2_digest(pin, &salt, iterations));
     constant_time_eq(&digest, expected)
-}
-
-/// Is the dashboard PIN still the factory one: never set, or set to the same digits? The last answer is remembered, because
-/// checking a saved hash takes a noticeable moment and the settings are read often.
-pub fn pin_is_factory(encoded: Option<&str>) -> bool {
-    static LAST: Mutex<Option<(String, bool)>> = Mutex::new(None);
-    let Some(encoded) = encoded else {
-        return true;
-    };
-    let mut last = LAST.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some((_, answer)) = last.as_ref().filter(|(hash, _)| hash == encoded) {
-        return *answer;
-    }
-    let answer = verify_dashboard_pin(DEFAULT_DASHBOARD_PIN, Some(encoded));
-    *last = Some((encoded.to_string(), answer));
-    answer
-}
-
-/// A PIN anybody would try first: the factory one, one character repeated, or a plain run up or down (`123456`, `987654`,
-/// `567890`, `abcdef`).
-pub fn pin_is_trivial(pin: &str) -> bool {
-    let chars: Vec<char> = pin.chars().collect();
-    let every = |next: fn(char, char) -> bool| chars.windows(2).all(|pair| next(pair[0], pair[1]));
-    fn up(a: char, b: char) -> bool {
-        b as u32 == a as u32 + 1 || (a, b) == ('9', '0')
-    }
-    pin == DEFAULT_DASHBOARD_PIN || every(|a, b| a == b) || every(up) || every(|a, b| up(b, a))
 }
 
 /// Short-lived browser sessions, in memory. Tokens are 32 random bytes (urlsafe base64).

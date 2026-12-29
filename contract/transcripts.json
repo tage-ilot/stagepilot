@@ -24042,7 +24042,7 @@
    "request": {
     "json": {
      "enabled": true,
-     "pin": "864213"
+     "pin": "8642"
     },
     "method": "POST",
     "path": "/api/v1/dashboard-auth/settings"
@@ -24192,7 +24192,7 @@
    "name": "PIN login, new PIN",
    "request": {
     "json": {
-     "pin": "864213"
+     "pin": "8642"
     },
     "method": "POST",
     "path": "/api/v1/dashboard-auth/login"
@@ -24247,7 +24247,7 @@
    "name": "PIN set, missing enabled is a 422",
    "request": {
     "json": {
-     "pin": "864213"
+     "pin": "8642"
     },
     "method": "POST",
     "path": "/api/v1/dashboard-auth/settings"
@@ -24257,7 +24257,7 @@
      "detail": [
       {
        "input": {
-        "pin": "864213"
+        "pin": "8642"
        },
        "loc": [
         "body",
@@ -24543,7 +24543,7 @@
    "name": "PIN login, kept PIN",
    "request": {
     "json": {
-     "pin": "864213"
+     "pin": "8642"
     },
     "method": "POST",
     "path": "/api/v1/dashboard-auth/login"

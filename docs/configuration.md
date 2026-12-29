@@ -420,9 +420,7 @@ StagePilot to all network interfaces after StagePilot restarts. Other
 devices can then open `http://<stagepilot-computer-ip>:<server-port>`.
 
 Browser dashboard PIN protection is enabled by default with the initial PIN
-`1234`. LAN access can be switched on only after that PIN was replaced in
-**StagePilot**; a new PIN has at least 6 characters and is not a plain run or one
-repeated character. A PIN that was set earlier goes on working.
+`1234`. Replace that PIN in **StagePilot** before enabling LAN access.
 The PIN gate appears before the browser loading screen and protects both API
 and WebSocket access. The desktop application bypasses this browser-only gate.
 The saved PIN is stored as a salted password hash, not as readable text.

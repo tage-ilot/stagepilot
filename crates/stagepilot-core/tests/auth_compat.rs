@@ -352,28 +352,3 @@ fn guessing_one_account_from_many_addresses_stays_slow() {
     now.fetch_add(301, Ordering::SeqCst);
     assert_eq!(attempt(51, "op@example.test", PASSPHRASE), 200);
 }
-
-// ---- the dashboard PIN --------------------------------------------------------------------------
-
-#[test]
-fn the_factory_pin_is_recognised_also_when_it_was_saved_again() {
-    assert!(pin_is_factory(None));
-    let again = hash_dashboard_pin(DEFAULT_DASHBOARD_PIN);
-    let other = hash_dashboard_pin("8642");
-    for _ in 0..2 {
-        assert!(pin_is_factory(Some(&again)));
-        assert!(!pin_is_factory(Some(&other)));
-    }
-}
-
-#[test]
-fn pins_anybody_would_try_first_are_trivial() {
-    for pin in [
-        "1234", "000000", "aaaaaaa", "123456", "456789", "654321", "567890", "098765", "abcdef",
-    ] {
-        assert!(pin_is_trivial(pin), "{pin}");
-    }
-    for pin in ["864213", "123457", "112233", "135790", "stage-left"] {
-        assert!(!pin_is_trivial(pin), "{pin}");
-    }
-}

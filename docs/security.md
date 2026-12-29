@@ -7,8 +7,8 @@ completed a production security review.
 ## Current defaults
 
 - The server binds to `127.0.0.1:8765` unless LAN dashboard access is explicitly enabled.
-- Browser dashboard access requires a PIN by default. LAN access cannot be switched
-  on while the PIN is still the factory one (`1234`).
+- Browser dashboard access requires a PIN by default; replace the initial
+  `1234` PIN before enabling LAN access.
 - The server answers only to names that are this computer's own (see "The name in the
   address").
 - Demo mode is enabled and needs no external credentials.
@@ -46,12 +46,7 @@ app, and replaces none of them. The remote listener is separate: it listens on l
 
 ## The dashboard PIN
 
-- A new PIN has at least 6 characters and is not the factory one, one repeated character or a plain run (`123456`,
-  `987654`).
-- LAN access cannot be switched **on** while the PIN is the factory one, whether or not a PIN is asked for at that moment
-  (`409` with the reason; the settings page asks for a new PIN first).
-- Nothing changes by an update: a shorter or factory PIN that is in use goes on working, and LAN access that is on stays on.
-  While it is on with the factory PIN, the header status and its list say **Choose a new dashboard PIN** until there is one.
+- The PIN is your choice: any 4 to 64 characters.
 - Five wrong PINs from one address lock that address for 30 seconds, then longer; 30 from anywhere in ten minutes lock
   everybody for five minutes. The desktop window is never locked.
 
