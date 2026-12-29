@@ -3,6 +3,8 @@
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde_json::{json, Value};
+use stagepilot_core::auth::{pin_is_factory, pin_is_trivial, MIN_NEW_PIN};
+use stagepilot_core::settings::PersistentSettings;
 
 pub struct Json(pub StatusCode, pub Value);
 
@@ -99,9 +101,24 @@ pub struct DashboardAccess {
     pub pin: Option<String>,
 }
 
-/// `{"enabled": bool, "pin": SecretStr | None (4..=64)}`. FastAPI rejects a short `SecretStr`
+const TRIVIAL_PIN: &str =
+    "Choose a PIN that is harder to guess: not one repeated character and not a plain run such as 123456.";
+const FACTORY_PIN: &str =
+    "Choose a new dashboard PIN before you let other devices connect. The factory PIN is still in use.";
+
+/// Why these settings cannot be saved: they switch network access ON while the dashboard PIN is the factory one. Network
+/// access that is already on stays as it is, so an update or a save of something else never cuts anybody off.
+pub fn network_access_problem(
+    requested: &PersistentSettings,
+    lan_is_on: bool,
+    saved_pin: Option<&str>,
+) -> Option<&'static str> {
+    (requested.lan_access && !lan_is_on && pin_is_factory(saved_pin)).then_some(FACTORY_PIN)
+}
+
+/// `{"enabled": bool, "pin": SecretStr | None (6..=64, not trivial)}`: a NEW PIN. FastAPI rejects a short `SecretStr`
 /// with a `too_short` error (length checked after validation), so the messages differ from the
-/// plain string case above.
+/// plain string case above, which takes the shorter PINs of earlier versions.
 pub fn dashboard_access(raw: &[u8]) -> Result<DashboardAccess, Vec<Value>> {
     let parsed: Option<Value> = serde_json::from_slice(raw).ok();
     let Some(Value::Object(map)) = &parsed else {
@@ -125,11 +142,16 @@ pub fn dashboard_access(raw: &[u8]) -> Result<DashboardAccess, Vec<Value>> {
         None | Some(Value::Null) => None,
         Some(Value::String(pin)) => {
             let chars = pin.chars().count();
-            if chars < 4 {
+            if chars < MIN_NEW_PIN {
                 errors.push(json!({"type": "too_short", "loc": ["body", "pin"],
-                    "msg": format!("Value should have at least 4 items after validation, not {chars}"),
+                    "msg": format!("Value should have at least {MIN_NEW_PIN} items after validation, not {chars}"),
                     "input": pin,
-                    "ctx": {"field_type": "Value", "min_length": 4, "actual_length": chars}}));
+                    "ctx": {"field_type": "Value", "min_length": MIN_NEW_PIN, "actual_length": chars}}));
+                None
+            } else if pin_is_trivial(pin) {
+                errors.push(
+                    json!({"type": "value_error", "loc": ["body", "pin"], "msg": TRIVIAL_PIN}),
+                );
                 None
             } else if chars > 64 {
                 errors.push(json!({"type": "too_long", "loc": ["body", "pin"],

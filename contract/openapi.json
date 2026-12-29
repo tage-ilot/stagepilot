@@ -315,7 +315,7 @@
        {
         "format": "password",
         "maxLength": 64,
-        "minLength": 4,
+        "minLength": 6,
         "type": "string",
         "writeOnly": true
        },

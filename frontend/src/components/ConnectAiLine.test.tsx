@@ -19,6 +19,7 @@ function fakes(web: Partial<OauthSummary> = {}) {
   const webApi = {
     oauth: vi.fn(async () => oauth({ ...web, enabled })),
     setOauthSwitch: vi.fn(async (next: boolean) => { calls.push("switch:" + next); enabled = next; return { enabled: next }; }),
+    setRedirectAllow: vi.fn(async (uris: string[]) => ({ redirect_allow: uris })),
   };
   return { webApi, calls };
 }

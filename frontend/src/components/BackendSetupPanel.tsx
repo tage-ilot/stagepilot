@@ -22,6 +22,7 @@ import { PanelAlert } from "./PanelAlert";
 import { OptionalSection, PanelLayout, SectionNotice, SettingsSection, StatusSummary } from "./sections";
 import { SaveBar, type SaveBarState } from "./ui/SaveBar";
 import { useSaveAttempt } from "../hooks/useSaveAttempt";
+import { MIN_NEW_PIN, newPinProblem } from "../lib/pinRules";
 import { Select } from "./ui/Select";
 
 /** Client-side cooldown (seconds) between manual "send all logs" clicks. */
@@ -217,7 +218,7 @@ export function BackendSetupPanel({
   const portValid = Number.isInteger(Number(serverPort)) && Number(serverPort) >= 1 && Number(serverPort) <= 65535;
   const errTimezone = attempt.attempted && !timezone.trim() ? "Enter a timezone." : undefined;
   const errPort = attempt.attempted && !portValid ? "Enter a port from 1 to 65535." : undefined;
-  const pinTooShort = dashboardPin !== "" && dashboardPin.length < 4;
+  const pinProblem = newPinProblem(dashboardPin);
   // A problem or a waiting change inside Advanced must never hide behind the closed row.
   const advancedHeld = [heldTimezone, heldPort, heldLogLevel].filter(Boolean).length;
   useEffect(() => { if (errPort || errTimezone) setAdvancedOpen(true); }, [errPort, errTimezone]);
@@ -313,16 +314,23 @@ export function BackendSetupPanel({
       afterRemote.current = null; // the disable confirmation was cancelled
     }
   });
+  // Other devices are let in only behind a PIN somebody chose: with the factory PIN the choice asks for a new one and saves nothing
+  // (the backend refuses it too). Network access that is already on stays on.
+  const factoryPin = settings?.pin_is_default === true;
+  const [askedForPin, setAskedForPin] = useState(false);
+  const pinFirst = askedForPin && factoryPin && !savedLan;
   const chooseAccess = (next: AccessChoice) => {
     if (next === access || pending || remote.checkboxBusy) return;
+    if (next !== "host" && factoryPin && !savedLan) { setAskedForPin(true); return; }
+    setAskedForPin(false);
     if (next === "internet") { afterRemote.current = { when: "enabled", lan: true }; remote.requestEnable(); return; }
     if (access === "internet") { afterRemote.current = { when: "disabled", lan: next === "network" }; remote.requestDisable(); return; }
     saveLan(next === "network");
   };
-  const showAccessPin = access !== "host";
+  const showAccessPin = access !== "host" || pinFirst;
   const savePin = () => {
     const payload = accessPayload({ web_dashboard_pin: dashboardPin });
-    if (payload && !pending && dashboardPin.length >= 4) { setSaveFailed(false); onSave(payload); }
+    if (payload && !pending && pinProblem === null) { setSaveFailed(false); onSave(payload); }
   };
   const accessOptions: ConnectionMethodOption<AccessChoice>[] = [
     { value: "host", label: "Host" },
@@ -417,7 +425,7 @@ export function BackendSetupPanel({
           {showAccessPin && (
             <div className="mt-3" data-access-pin>
               {/* The label sits above; the small input and its Save PIN button share one row directly below it. */}
-              <Field error={pinTooShort ? "Enter a PIN of at least 4 characters." : undefined} label="Access PIN">
+              <Field error={dashboardPin !== "" && pinProblem !== null ? pinProblem : undefined} label="Access PIN">
                 <div className="flex flex-wrap items-center gap-2">
                   <Input
                     autoComplete="new-password"
@@ -425,15 +433,24 @@ export function BackendSetupPanel({
                     disabled={pending}
                     inputMode="numeric"
                     maxLength={64}
-                    minLength={4}
+                    minLength={MIN_NEW_PIN}
                     onChange={(event) => setDashboardPin(event.target.value)}
                     onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); savePin(); } }}
                     type="password"
                     value={dashboardPin}
                   />
-                  <Button disabled={pending || dashboardPin.length < 4} onClick={savePin} type="button" variant="secondary">Save PIN</Button>
+                  <Button disabled={pending || pinProblem !== null} onClick={savePin} type="button" variant="secondary">Save PIN</Button>
                 </div>
               </Field>
+              {pinFirst ? (
+                <SectionNotice className="mt-2 max-w-3xl" data-access-pin-first role="alert" size="xs" tone="warning" variant="line">
+                  Choose a new PIN first: the factory PIN is still in use. Then choose who can connect.
+                </SectionNotice>
+              ) : factoryPin && savedLan && (
+                <SectionNotice className="mt-2 max-w-3xl" data-access-pin-factory size="xs" tone="warning" variant="line">
+                  The factory PIN is still in use, and other devices can connect. Choose a new PIN.
+                </SectionNotice>
+              )}
               <SectionNotice className="mt-2 max-w-3xl" quiet size="xs" tone="info" variant="line">The initial PIN is 1234. Replacing it signs out every open dashboard.</SectionNotice>
             </div>
           )}

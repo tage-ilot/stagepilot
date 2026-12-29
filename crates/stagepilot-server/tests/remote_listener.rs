@@ -225,6 +225,46 @@ async fn no_remote_readable_route_fails_on_a_missing_extension() {
     }
 }
 
+/// Logins whose body never arrives let go of their connection slots after a few seconds.
+#[tokio::test(flavor = "multi_thread")]
+async fn slow_logins_do_not_hold_the_connection_slots() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let live = live().await;
+    let mut slow = Vec::new();
+    for _ in 0..32 {
+        let mut stream = tokio::net::TcpStream::connect(live.listener.addr)
+            .await
+            .unwrap();
+        let head = format!(
+            "POST /api/v1/remote-auth/login HTTP/1.1\r\nhost: remote.stagepilot.test\r\norigin: {ORIGIN}\r\n\
+             x-stagepilot-remote: 1\r\nx-forwarded-proto: https\r\ncontent-type: application/json\r\n\
+             content-length: 60\r\n\r\n{{"
+        );
+        stream.write_all(head.as_bytes()).await.unwrap();
+        slow.push(stream);
+    }
+    let started = std::time::Instant::now();
+    loop {
+        // All slots are taken (503) until the first slow login has been given up.
+        let answer = live.get("/api/v1/access", &[]).await;
+        if answer.status == 200 && started.elapsed() > std::time::Duration::from_secs(4) {
+            break;
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "still {} after {:?}",
+            answer.status,
+            started.elapsed()
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    for stream in &mut slow {
+        let mut status = [0u8; 12];
+        stream.read_exact(&mut status).await.unwrap();
+        assert_eq!(&status, b"HTTP/1.1 408");
+    }
+}
+
 /// Defence in depth: even if a listener serves without peer addresses, the handlers must answer
 /// (as a non-loopback peer) instead of failing with a 500.
 #[tokio::test]

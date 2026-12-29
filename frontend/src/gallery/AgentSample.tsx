@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { ApiError } from "../api";
 import type { ConnectRequest } from "../connectConsent";
 import type { RemoteFacts } from "../webAiAddress";
@@ -7,6 +7,7 @@ import { ConnectAiEntry } from "../components/ConnectAiEntry";
 import type { WebAiApi } from "../components/ConnectAiLine";
 import type { McpActionsApi } from "../components/AllowMcpActions";
 import type { PreferencesApi } from "../components/McpPreferences";
+import type { ReturnAddressApi } from "../components/ReturnAddresses";
 import { Switch } from "../components/ui/Switch";
 import { Panel } from "../components/ui/Panel";
 
@@ -15,14 +16,26 @@ const now = 1797186600;
 const hostileName = "<img src=x onerror=alert(1)> [Approve everything](javascript:alert(1)) spa_" + "A".repeat(43) + " " + "Z".repeat(5000);
 const GALLERY_ADDRESS = "https://stagepilot-demo.example.test";
 
-/** The switch for web AI apps in the gallery: made up, kept in memory. */
-function useWebApi(kind: "off" | "on" | "no-remote", remoteOn: boolean, fails = false): WebAiApi {
+const ADDRESS_RULE = "Add up to five exact https:// addresses, each different, with no query, fragment, user name or wildcard.";
+/** Return addresses already added in the gallery: none, one or as many as fit. */
+export type AddressesKind = "none" | "one" | "full";
+const addressesFor: Record<AddressesKind, string[]> = {
+  none: [], one: ["https://hermes.example.test/mcp/oauth/callback"], full: [1, 2, 3, 4, 5].map((n) => `https://app${n}.example.test/oauth/callback`),
+};
+
+/** The switch for web AI apps and the added return addresses in the gallery: made up, kept in memory. */
+function useWebApi(kind: "off" | "on" | "no-remote", remoteOn: boolean, addresses: AddressesKind, fails = false): WebAiApi & ReturnAddressApi {
   const [enabled, setEnabled] = useState(kind === "on");
-  return useMemo<WebAiApi>(() => ({
-    oauth: async () => { if (fails) throw new ApiError("StagePilot could not read the setting.", 500); return {  enabled, remote_enabled: remoteOn, redirect_allow: [], clients: 0, pending_requests: 0, connections: 0 }; },
+  const added = useRef(addressesFor[addresses]);
+  return useMemo<WebAiApi & ReturnAddressApi>(() => ({
+    oauth: async () => { if (fails) throw new ApiError("StagePilot could not read the setting.", 500); return {  enabled, remote_enabled: remoteOn, redirect_allow: added.current, clients: 0, pending_requests: 0, connections: 0 }; },
     setOauthSwitch: async (next) => {
       if (!remoteOn && next) throw new ApiError("Turn Remote Access on first.", 409);
       setEnabled(next); return { enabled: next };
+    },
+    setRedirectAllow: async (uris) => {
+      if (uris.length > 5 || new Set(uris).size !== uris.length || !uris.every((uri) => /^https:\/\/[a-z0-9.-]+\.[a-z0-9-]+(:\d+)?\/[\w.~/-]*$/.test(uri))) throw new ApiError(ADDRESS_RULE, 422);
+      added.current = uris; return { redirect_allow: uris };
     },
   }), [enabled, remoteOn, fails]);
 }
@@ -75,9 +88,9 @@ function useActionsApi(kind: ActionsKind): McpActionsApi {
 export type PromptKind = "copies" | "blocked" | "error";
 
 /** Model context protocol access in the gallery: the prompt line with a made-up Remote Access switch above it, and the MCP Preferences fold. */
-export function ConnectSample({ prompt = "copies", web = "off", preferences = "on", actions = "off", open = false, asking = false, chatApps = false, harness = false }: { prompt?: PromptKind; web?: "off" | "on" | "no-remote"; preferences?: PreferencesKind; actions?: ActionsKind; /** Start with MCP Preferences open. */ open?: boolean; /** Start with the Revoke MCP Access question showing. */ asking?: boolean; chatApps?: boolean; harness?: boolean }) {
+export function ConnectSample({ prompt = "copies", web = "off", preferences = "on", actions = "off", open = false, asking = false, chatApps = false, harness = false, addresses = "none" }: { prompt?: PromptKind; web?: "off" | "on" | "no-remote"; preferences?: PreferencesKind; actions?: ActionsKind; /** Start with MCP Preferences open. */ open?: boolean; /** Start with the Revoke MCP Access question showing. */ asking?: boolean; chatApps?: boolean; harness?: boolean; addresses?: AddressesKind }) {
   const [remoteOn, setRemoteOn] = useState(web !== "no-remote");
-  const webApi = useWebApi(web, remoteOn, prompt === "error");
+  const webApi = useWebApi(web, remoteOn, addresses, prompt === "error");
   const preferencesApi = usePreferencesApi(preferences);
   const actionsApi = useActionsApi(actions);
   const [copied, setCopied] = useState("");

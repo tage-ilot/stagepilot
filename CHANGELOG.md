@@ -6,6 +6,7 @@
 
 - **Song timeline on the dashboard.** See the sections, waveform, slide changes and light activity together for the song playing or up next. Look ahead at another song without changing the show. The card starts below the other cards and keeps your existing dashboard layout.
 - **Keep Playback on your preferred lyric lines per slide.** Choose Off, 1, 2 or 4 under Presenter Link. StagePilot keeps the setting for later setlists and fills in the lyric cues when it’s safe, without an import. It leaves your own cues alone, waits around services, and says which songs need a look. **Check now** lets you check the setlist yourself when the Playback computer is quiet.
+- **You can connect the web or mobile version of other AI apps, such as Hermes.** If StagePilot refuses an app because of its return address, add that address in StagePilot configuration > Model context protocol access > Webpage AI Plugin > Other app addresses, on the computer or your local network. The refused app is now told this too. Only add an address the app itself shows you.
 
 ### Fixed
 
@@ -33,6 +34,13 @@
 - **The log stays readable when the Playback computer is off.** It now has one line when the connection fails, one when the reason really changes, a reminder every 10 minutes and one line when it is back. StagePilot still tries again every second.
 - **New songs that still need one click in ProPresenter now say so.** When songs are added on ProPresenter's screen while something is live (a slide, a background), StagePilot rightly does not click anything, so ProPresenter may refuse to show the new songs until you click each one once in the playlist. The page showed only "Done: 4 added". Each song that was not selected now carries the line "ProPresenter may refuse to show *song* until you click it once in the playlist, or restart ProPresenter.", on the page and in what an AI is told. The songs are still added: this is a hint, not an error. Songs that were already selected get no line.
 - **Lighting maps are saved one song at a time**, so changing a setting no longer rewrites every song. The first start keeps a copy of your original settings.
+
+### Security
+
+- **StagePilot answers only to its own names.** The dashboard opens by this computer's IP address, its name, its `.local` name and `localhost`; under any other name it refuses. If you gave the computer a name in your own DNS or reach it over a VPN, list that name in `STAGEPILOT_ALLOWED_HOSTS` (see the configuration guide).
+- **Somebody guessing passwords can no longer lock everybody out of Remote Access.** Wrong passwords are counted for each caller and each account, a right one is not counted, and a sign-in that is sent too slowly is ended.
+- **A new AI app can always be added.** When the list of AI apps is full, the oldest one that nobody ever approved makes room.
+- **Libraries with known security fixes are updated**, and a weekly check now looks for new ones.
 
 ## [2.48.3-rc.4] - 2026-12-27
 

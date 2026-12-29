@@ -6,7 +6,10 @@ use axum::extract::ConnectInfo;
 use axum::http::{header, HeaderMap, Request, StatusCode};
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
-use stagepilot_core::settings::{RuntimeSettings, SettingsService};
+use stagepilot_core::auth::hash_dashboard_pin;
+use stagepilot_core::settings::{
+    MemoryCredentialStore, RuntimeSettings, SettingsFileStore, SettingsService,
+};
 use stagepilot_server::{build_app, AppOptions, Runtime};
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -279,7 +282,7 @@ async fn settings_say_when_the_pin_is_still_the_default() {
         .send(
             "POST",
             "/api/v1/dashboard-auth/settings",
-            Some(json!({"enabled": true, "pin": "4821"})),
+            Some(json!({"enabled": true, "pin": "482193"})),
             "127.0.0.1",
             &[],
         )
@@ -291,6 +294,138 @@ async fn settings_say_when_the_pin_is_still_the_default() {
         .await;
     assert_eq!(after.body["pin_is_default"], false);
     let _ = &r.runtime;
+}
+
+/// A StagePilot started from a saved settings file, as after an update.
+async fn started_from(saved: Value) -> (Rig, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    std::fs::write(&path, saved.to_string()).unwrap();
+    let service = SettingsService::new(
+        Box::new(SettingsFileStore::new(&path)),
+        Box::new(MemoryCredentialStore::default()),
+        Default::default(),
+    );
+    service.load();
+    let runtime = Runtime::new(Arc::new(service), false);
+    let router = build_app(runtime.clone(), AppOptions { web_root: None });
+    let rig = Rig {
+        router,
+        runtime,
+        now: Arc::new(Mutex::new(1000.0)),
+    };
+    (rig, dir)
+}
+
+impl Rig {
+    async fn settings(&self) -> Value {
+        self.send("GET", "/api/v1/settings", None, "127.0.0.1", &[])
+            .await
+            .body
+    }
+
+    /// Save the settings in use with some of them changed, as the settings page does.
+    async fn save(&self, changes: Value) -> Reply {
+        let mut settings = self.settings().await["settings"].clone();
+        for (key, value) in changes.as_object().unwrap() {
+            settings[key] = value.clone();
+        }
+        self.send("PUT", "/api/v1/settings", Some(settings), "127.0.0.1", &[])
+            .await
+    }
+
+    async fn set_pin(&self, pin: &str) -> Reply {
+        let body = json!({"enabled": true, "pin": pin});
+        self.send(
+            "POST",
+            "/api/v1/dashboard-auth/settings",
+            Some(body),
+            "127.0.0.1",
+            &[],
+        )
+        .await
+    }
+}
+
+fn saved_file(dir: &tempfile::TempDir) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(dir.path().join("settings.json")).unwrap())
+        .unwrap()
+}
+
+#[tokio::test]
+async fn network_access_cannot_be_switched_on_with_the_factory_pin() {
+    let factory_again = hash_dashboard_pin(DEFAULT_PIN);
+    for saved in [
+        json!({}),
+        json!({"web_dashboard_pin_hash": factory_again}),
+        json!({"web_dashboard_pin_enabled": false}),
+    ] {
+        let (r, dir) = started_from(saved.clone()).await;
+        let refused = r
+            .save(json!({"lan_access": true, "log_level": "DEBUG"}))
+            .await;
+        assert_eq!(refused.status, StatusCode::CONFLICT, "{saved}");
+        let detail = refused.body["detail"].as_str().unwrap();
+        assert!(
+            detail.contains("Choose a new dashboard PIN"),
+            "{saved}: {detail}"
+        );
+        assert_ne!(saved_file(&dir)["lan_access"], json!(true));
+        assert_eq!(r.settings().await["settings"]["log_level"], "INFO");
+        // Anything else can be saved, and after a new PIN so can network access.
+        assert_eq!(
+            r.save(json!({"log_level": "DEBUG"})).await.status,
+            StatusCode::OK
+        );
+        assert_eq!(r.set_pin("482193").await.status, StatusCode::OK);
+        let on = r.save(json!({"lan_access": true})).await;
+        assert_eq!(on.status, StatusCode::OK, "{}", on.body);
+        assert_eq!(saved_file(&dir)["lan_access"], json!(true));
+    }
+}
+
+#[tokio::test]
+async fn an_update_locks_nobody_out_and_leaves_network_access_on() {
+    // Network access on with the factory PIN: it stays on, the PIN works, and the page is told to ask for a new one.
+    let (r, dir) = started_from(json!({"lan_access": true})).await;
+    let before = r.settings().await;
+    assert_eq!(before["settings"]["lan_access"], true);
+    assert_eq!(before["pin_is_default"], true);
+    assert_eq!(
+        r.login(DEFAULT_PIN, "192.168.1.50", &[]).await.status,
+        StatusCode::OK
+    );
+    let other = r.save(json!({"log_level": "DEBUG"})).await;
+    assert_eq!(other.status, StatusCode::OK, "{}", other.body);
+    assert_eq!(saved_file(&dir)["lan_access"], json!(true));
+    // A short PIN of an earlier version goes on working, also for switching network access on.
+    let short = json!({"web_dashboard_pin_hash": hash_dashboard_pin("8642")});
+    let (r, _dir) = started_from(short).await;
+    assert_eq!(r.settings().await["pin_is_default"], false);
+    assert_eq!(
+        r.login("8642", "192.168.1.50", &[]).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        r.save(json!({"lan_access": true})).await.status,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn a_new_pin_has_six_characters_and_is_not_one_everybody_tries() {
+    let r = rig().await;
+    for pin in ["1234", "86421", "000000", "123456", "987654", "567890"] {
+        let refused = r.set_pin(pin).await;
+        assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY, "{pin}");
+        assert_eq!(refused.body["detail"][0]["loc"], json!(["body", "pin"]));
+        assert_eq!(r.settings().await["pin_is_default"], true, "{pin}");
+    }
+    assert_eq!(r.set_pin("864213").await.status, StatusCode::OK);
+    assert_eq!(
+        r.login("864213", "127.0.0.1", &[]).await.status,
+        StatusCode::OK
+    );
 }
 
 #[tokio::test]
