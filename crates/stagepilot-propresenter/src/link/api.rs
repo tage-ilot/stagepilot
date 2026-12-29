@@ -241,6 +241,11 @@ pub trait ProPresenterApi: Send + Sync {
     /// The groups in that same answer: every group of the presentation once, in the file's order (never the arrangement's), with the
     /// text of its slides. No ids and no arrangement are given. `None` when it is not opened or the answer has no groups.
     async fn presentation_groups(&self, uuid: &str) -> Result<Option<Vec<LiveGroup>>, ApiError>;
+    /// The uuid and the groups of the presentation that is on screen, from `GET /v1/presentation/active`: it answers for songs that
+    /// `GET /v1/presentation/{uuid}` says 404 for (just added ones, measured on ProPresenter 19). `None` when there is none.
+    async fn active_presentation_groups(
+        &self,
+    ) -> Result<Option<(String, Vec<LiveGroup>)>, ApiError>;
 }
 
 fn text(value: &Value, name: &str) -> Option<String> {
@@ -598,6 +603,18 @@ impl ProPresenterApi for HttpApi {
             .await
         {
             Ok(value) => Ok(parse_presentation_groups(&value)),
+            Err(ApiError::NotFound) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn active_presentation_groups(
+        &self,
+    ) -> Result<Option<(String, Vec<LiveGroup>)>, ApiError> {
+        match self.get("/v1/presentation/active").await {
+            Ok(value) => {
+                Ok(parse_active_presentation(&value).zip(parse_presentation_groups(&value)))
+            }
             Err(ApiError::NotFound) => Ok(None),
             Err(error) => Err(error),
         }

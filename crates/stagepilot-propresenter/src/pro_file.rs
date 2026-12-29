@@ -1709,6 +1709,31 @@ pub fn build_copy(
     build_copy_for(source, request, None, new_uuid)
 }
 
+/// The presentation's own uuid; `None` when the bytes are no song or it has none.
+pub fn presentation_uuid(bytes: &[u8]) -> Option<String> {
+    let recs = records(bytes)?;
+    uuid_text(first(bytes, &recs, 2)?).filter(|u| !u.is_empty() && u != NIL_UUID)
+}
+
+/// The song with its presentation uuid set to `uuid` (the stand-in for ProPresenter: files it made itself).
+#[doc(hidden)]
+pub fn with_presentation_uuid(bytes: &[u8], uuid: &str) -> Option<Vec<u8>> {
+    presentation_uuid(bytes)?;
+    let mut top = split(bytes)?;
+    set_record(&mut top, 2, len_record(2, &uuid_message(uuid)));
+    Some(join(&top))
+}
+
+/// The same song as another file: every uuid in it is a new one, nothing else changes.
+pub fn with_new_uuids(
+    bytes: &[u8],
+    new_uuid: &mut dyn FnMut() -> String,
+) -> Result<Vec<u8>, ProError> {
+    let mut top = split(bytes).ok_or(ProError::NotASong)?;
+    remap_top(&mut top, new_uuid)?;
+    Ok(join(&top))
+}
+
 /// Every uuid of the top-level records replaced by a new one (the same old uuid always by the same new one); the map says which.
 fn remap_top(
     top: &mut [(u32, Vec<u8>)],

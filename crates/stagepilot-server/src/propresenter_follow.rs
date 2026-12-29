@@ -106,6 +106,31 @@ impl Snapshot {
     }
 }
 
+impl Snapshot {
+    /// This reading, with the schedule `before` had for the song that is under way when only its new cue list cannot be placed
+    /// ([`SongStatus::or_as_before`]). Playback's sections must be the same.
+    fn keeping(self, before: &Snapshot, under_way: Option<i64>) -> Self {
+        let place = |s: &Snapshot| {
+            let at = |i: &SongInput| i.playback_song_id == under_way;
+            under_way.and_then(|_| s.inputs.iter().position(at))
+        };
+        let (Some(now), Some(then)) = (place(&self), place(before)) else {
+            return self;
+        };
+        let (a, b) = (&self.inputs[now], &before.inputs[then]);
+        if a.key != b.key
+            || a.content_id != b.content_id
+            || a.sections != b.sections
+            || a.original != b.original
+        {
+            return self;
+        }
+        let mut songs = self.songs;
+        songs[now] = songs[now].clone().or_as_before(&before.songs[then]);
+        Snapshot::new(songs, self.inputs, self.plan_id, self.library_revision)
+    }
+}
+
 #[derive(Default)]
 struct Inner {
     snapshot: Arc<Snapshot>,
@@ -320,6 +345,12 @@ impl FollowService {
         ))
     }
 
+    /// Playback's number of the song that is being played: it plays, or was stopped somewhere inside it.
+    fn song_under_way(&self, rt: &Runtime) -> Option<i64> {
+        let (id, now) = self.playback_now(rt)?;
+        (now.playing || now.position > 0.0).then_some(id)
+    }
+
     /// One step of the follower.
     async fn tick(&self, rt: &Runtime) {
         let mut follower = self.follower.lock().await;
@@ -445,6 +476,7 @@ impl FollowService {
         }
         let snapshot = self.read(rt).await;
         let mut inner = lock(&self.inner);
+        let snapshot = snapshot.keeping(&inner.snapshot, self.song_under_way(rt));
         let changed = inner.snapshot.plan_id != snapshot.plan_id
             || inner.snapshot.songs != snapshot.songs
             || inner.snapshot.library_revision != snapshot.library_revision;
@@ -515,7 +547,11 @@ impl FollowService {
             return;
         }
         let mut songs = snapshot.songs.clone();
-        songs[index] = status;
+        songs[index] = if status.playback_song_id == self.song_under_way(rt) {
+            status.or_as_before(&songs[index])
+        } else {
+            status
+        };
         let changed = songs != snapshot.songs;
         let next = Snapshot::new(
             songs,
@@ -638,6 +674,7 @@ impl FollowService {
                         readiness: Readiness::SwitchOff,
                         prepared: None,
                         not_authorised: false,
+                        judged: None,
                     })
                     .collect();
                 status_songs(songs.iter())

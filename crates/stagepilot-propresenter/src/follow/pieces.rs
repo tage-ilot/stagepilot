@@ -267,7 +267,9 @@ pub(super) fn with_repeats(
         if !own[k].is_empty() || !leads_into(k).is_empty() {
             continue;
         }
-        let twin = (0..sections.len()).find(|j| !own[*j].is_empty() && twins(*j, k));
+        // A piece may have one cue only, its first slide, which comes a moment before it (AG-36).
+        let has_cues = |j: usize| !own[j].is_empty() || !leads_into(j).is_empty();
+        let twin = (0..sections.len()).find(|j| *j != k && twins(*j, k) && has_cues(*j));
         let Some(j) = twin else { continue };
         for i in leads_into(j).chain(own[j].iter().copied()) {
             out.push(LyricCue {

@@ -268,6 +268,8 @@ impl From<LinkError> for LookError {
 #[derive(Debug, Clone)]
 pub struct ParsedFile {
     pub multitracks_id: Option<u64>,
+    /// The presentation's uuid (empty when the file has none).
+    pub uuid: String,
     pub map: Result<SongMap, MapError>,
     /// Every slide of every group, in file order.
     pub slides: Vec<Vec<Slide>>,
@@ -315,6 +317,7 @@ impl FileCache {
         };
         let parsed = Arc::new(ParsedFile {
             multitracks_id: song.multitracks_id,
+            uuid: song.uuid.clone(),
             map: SongMap::from_song(&song),
             slides: file_slides(&song),
         });
@@ -322,6 +325,54 @@ impl FileCache {
             .insert(file.to_string(), (size, mtime, parsed.clone()));
         Ok(Some(parsed))
     }
+}
+
+impl FileCache {
+    /// Whether ProPresenter plays another file than the one in the folder: it keeps a document it has opened in memory by its file name,
+    /// so a new file with an old name is played as the old one, under the old uuid (AG-36). `item_uuid` is the presentation uuid a
+    /// playlist item states. Letter case says nothing, and neither does a file whose uuid another file has too: a copy a person made in
+    /// Finder, for which ProPresenter may have its own uuid.
+    pub async fn plays_an_older_file(
+        &mut self,
+        host: &dyn ProPresenterHost,
+        file: &str,
+        item_uuid: &str,
+    ) -> bool {
+        let own = match self.parsed(host, file).await {
+            Ok(Some(parsed)) => parsed.uuid.clone(),
+            _ => return false,
+        };
+        if own.is_empty() || item_uuid.is_empty() || own.eq_ignore_ascii_case(item_uuid) {
+            return false;
+        }
+        let others: Vec<String> = self
+            .listing
+            .iter()
+            .map(|f| f.name.clone())
+            .filter(|name| name != file)
+            .collect();
+        for other in others {
+            if let Ok(Some(parsed)) = self.parsed(host, &other).await {
+                if parsed.uuid.eq_ignore_ascii_case(&own) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+}
+
+/// The presentation uuids the items of a playlist STATE (`presentation_info`), upper case. An item ProPresenter has not opened yet may
+/// have none; its own id is then no word about its file.
+pub fn stated_uuids(playlist: &Value) -> BTreeSet<String> {
+    let items = playlist.get("items").and_then(Value::as_array);
+    items
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item["presentation_info"]["presentation_uuid"].as_str())
+        .filter(|uuid| !uuid.is_empty())
+        .map(str::to_ascii_uppercase)
+        .collect()
 }
 
 /// One presentation item of a playlist.

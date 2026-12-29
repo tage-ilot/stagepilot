@@ -805,6 +805,32 @@ impl AddSongs {
                 }
             }
         }
+        if let Ok(back) = &back {
+            let copies: Vec<(String, String)> = kept
+                .iter()
+                .filter(|(ref_id, _, _)| {
+                    library_of(job.plan, ref_id) == crate::link::PLAYBACK_LIBRARY
+                })
+                .map(|(ref_id, item, _)| (ref_id.clone(), item_name(item)))
+                .collect();
+            let checked = job
+                .added
+                .iter()
+                .filter_map(|(r, item, _)| {
+                    let uuid = item["id"]["uuid"].as_str().filter(|u| !u.is_empty())?;
+                    Some((r.clone(), uuid.to_string()))
+                })
+                .collect();
+            let older = self
+                .rows_of_older_files(back, &copies, &checked, results)
+                .await;
+            report.differences.extend(older);
+            screen_done.retain(|(r, _)| {
+                !results
+                    .iter()
+                    .any(|x| &x.ref_id == r && x.code.as_deref() == Some(super::OLD_COPY_CODE))
+            });
+        }
         let is_added = |ref_id: &str| {
             results
                 .iter()

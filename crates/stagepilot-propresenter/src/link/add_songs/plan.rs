@@ -1,5 +1,6 @@
 //! The preview: what would be done, decided from what ProPresenter has now. Reads only.
 
+use super::apply::{listing_of, Listing};
 use super::{
     guesses_of, AddSongs, ChosenBy, Fallback, MappingLine, Place, Plan, PlanRequest, PlaylistPlan,
     SongAction, SongPlan, WantedSong, MAX_SONGS,
@@ -83,7 +84,7 @@ pub fn copy_file_name(base: &str, n: u32) -> String {
 }
 
 /// `Song (3)` is `Song`: a copy of a copy is numbered from the song, not from the copy.
-fn strip_copy_suffix(stem: &str) -> &str {
+pub(super) fn strip_copy_suffix(stem: &str) -> &str {
     if let Some(open) = stem.rfind(" (") {
         let tail = &stem[open + 2..];
         if let Some(digits) = tail.strip_suffix(')') {
@@ -95,11 +96,16 @@ fn strip_copy_suffix(stem: &str) -> &str {
     stem
 }
 
+/// Whether a name is one [`copy_file_name`] makes: `Song (3)`.
+pub(super) fn is_numbered(name: &str) -> bool {
+    strip_copy_suffix(name) != name
+}
+
 pub(super) fn stem(file: &str) -> &str {
     file.strip_suffix(".pro").unwrap_or(file)
 }
 
-fn lower(name: &str) -> String {
+pub(super) fn lower(name: &str) -> String {
     name.trim().to_lowercase()
 }
 
@@ -396,9 +402,11 @@ impl AddSongs {
         }
         let items = items_of(&world.playlist_json);
         let in_playlist = item_uuids(&items);
-        // Names already used by any file, in any library, plus the ones this plan claims.
+        // Names already used by any file, in any library, plus the ones this plan claims; and the names of copies that are gone, which
+        // ProPresenter may still have in memory.
         let mut taken: BTreeSet<String> =
             world.index.iter().map(|e| lower(stem(&e.file))).collect();
+        taken.extend(self.used_copy_names(&world.entries));
         let mut songs: Vec<SongPlan> = Vec::new();
         let mut ordered: Vec<&WantedSong> = request.songs.iter().collect();
         ordered.sort_by_key(|w| w.position);
@@ -740,6 +748,19 @@ impl AddSongs {
                             .is_some_and(|a| a.name == c.name)
                     })
                 {
+                    let name = stem(&copy.file);
+                    let known_by = match listing_of(&world.entries, PLAYBACK_LIBRARY, name) {
+                        Listing::Id(uuid) => uuid,
+                        _ => String::new(),
+                    };
+                    if !song.uuid.eq_ignore_ascii_case(&known_by)
+                        && self.plays_an_older_file(name, &known_by).await
+                    {
+                        plan.notes.push(format!(
+                            "ProPresenter still has an older version of \"{name}\" in memory, so that copy is not used. If the playlist has a row \"{name}\", take it out."
+                        ));
+                        continue;
+                    }
                     plan.action = SongAction::Reuse;
                     describe_song(&mut plan, &song);
                     plan.arrangement_name = Some(wanted.arrangement_name().to_string());

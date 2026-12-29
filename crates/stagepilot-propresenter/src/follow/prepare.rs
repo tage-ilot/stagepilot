@@ -4,15 +4,15 @@
 //! path: the follower only reads its last result.
 
 use super::binding::{
-    bindings_in_playlist, bindings_of_items, playlist_items, Binding, BindingStore, FileCache,
-    LookError, PlaylistItem,
+    bindings_of_items, playlist_items, stated_uuids, Binding, BindingStore, FileCache, LookError,
+    PlaylistItem,
 };
 use super::slides::{merge_live, Live, Own, Unsure};
 use super::{
     build_schedule_in, Alignment, CueProblem, LyricCue, Schedule, Section, SongMap, Unfollowable,
     MIN_CUES,
 };
-use crate::link::api::{ApiError, ProPresenterApi};
+use crate::link::api::{ApiError, LiveGroup, ProPresenterApi};
 use crate::link::ProPresenterHost;
 use serde::Serialize;
 use std::collections::HashMap;
@@ -46,6 +46,10 @@ pub const NOT_SAVED_ADVICE: &str =
     "Save the song in ProPresenter. StagePilot looks at it again by itself";
 pub const DIVIDED_ADVICE: &str = "Click this song's slides by hand. A new import of the song from MultiTracks may divide it like Playback: import it again with Playback's lyric lines per slide, add it to the playlist again and look here";
 pub const ELSEWHERE_ADVICE: &str = "Open this setlist in Playback, load the song and choose its Lyrics Bus template again, so that the cues are made for this arrangement";
+/// ProPresenter has another file in memory under this song's file name, and plays that one (AG-36).
+pub const OLD_COPY_OPEN: &str =
+    "Not available: ProPresenter still plays an older copy of this song that it has in memory";
+pub const OLD_COPY_ADVICE: &str = "Restart ProPresenter, then look here again. If this stays, take the song out of the playlist and add it again with StagePilot";
 pub const NOT_IN_PLAYLIST: &str = "Not in the ProPresenter playlist";
 /// ProPresenter has no active playlist (`GET /v1/playlist/active` says `playlist: null`: at startup and after "clear layers"), so a
 /// song with no remembered binding cannot be looked for. That is not a miss: one click on an item of the service playlist fixes it.
@@ -121,6 +125,8 @@ pub enum Readiness {
     /// Import preview only (a song that is imported first): the copy does not exist yet, so the card gives the verdict after the add.
     CheckedAfterImport,
     ArrangementChanged,
+    /// The playlist item is another presentation than the song's file (see [`OLD_COPY_OPEN`]).
+    OldCopyOpen,
     SectionsChanged,
     NoSections,
     LinkNotReady,
@@ -210,6 +216,7 @@ impl Readiness {
             Self::NoActivePlaylist => NO_ACTIVE_PLAYLIST.to_string(),
             Self::CheckedAfterImport => CHECKED_AFTER_IMPORT.to_string(),
             Self::ArrangementChanged => ARRANGEMENT_CHANGED.to_string(),
+            Self::OldCopyOpen => OLD_COPY_OPEN.to_string(),
             Self::SectionsChanged => SECTIONS_CHANGED.to_string(),
             Self::NoSections => NO_SECTIONS.to_string(),
             Self::LinkNotReady => LINK_NOT_READY.to_string(),
@@ -248,6 +255,7 @@ impl Readiness {
                 "Matching the template is still best: in Playback choose {} for this song",
                 template_phrase(lines)
             )),
+            Self::OldCopyOpen => Some(OLD_COPY_ADVICE.into()),
             _ => None,
         }
     }
@@ -285,6 +293,7 @@ impl Readiness {
             Self::NoActivePlaylist => "no_active_playlist",
             Self::CheckedAfterImport => "checked_after_import",
             Self::ArrangementChanged => "arrangement_changed",
+            Self::OldCopyOpen => "old_copy_open",
             Self::SectionsChanged => "sections_changed",
             Self::NoSections => "no_sections",
             Self::LinkNotReady => "link_not_ready",
@@ -462,9 +471,40 @@ pub struct SongStatus {
     /// ProPresenter answers 403 for the song's file: MultiTracks has not authorised it, so ProPresenter may refuse to show it. A
     /// warning only: the song is followed as before.
     pub not_authorised: bool,
+    /// What the cues were judged on, when it came to that.
+    pub judged: Option<Arc<Judged>>,
+}
+
+/// The presentation and its slides that a song's cues were judged on.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Judged {
+    presentation_uuid: String,
+    file: String,
+    own: Own,
 }
 
 impl SongStatus {
+    /// This verdict for a song that is being followed since `before`: when only the new cue list cannot be placed, and the presentation
+    /// and its slides are the same as before, the schedule that runs goes on (AG-36: Playback writes the cues anew when it loads the
+    /// song, and a song must not stop in the middle for that). The caller has seen that Playback's sections are the same.
+    pub fn or_as_before(self, before: &SongStatus) -> SongStatus {
+        let cues_only = matches!(
+            self.readiness,
+            Readiness::CuesUnavailable { .. } | Readiness::SectionsChanged
+        );
+        if cues_only
+            && before.prepared.is_some()
+            && self.judged.is_some()
+            && self.judged == before.judged
+        {
+            return SongStatus {
+                not_authorised: self.not_authorised,
+                ..before.clone()
+            };
+        }
+        self
+    }
+
     /// The usual lines of text per slide in the song's file, when the file was read.
     pub fn lines_per_slide(&self) -> Option<usize> {
         match &self.readiness {
@@ -494,6 +534,10 @@ pub struct Preparer {
 #[derive(Default)]
 struct Looked {
     playlists: HashMap<String, Option<Vec<PlaylistItem>>>,
+    /// The presentation uuids the items of those playlists state.
+    stated: std::collections::BTreeSet<String>,
+    /// The groups of the presentation on screen (`Some(None)`: asked, and there is none).
+    on_screen: Option<Option<(String, Vec<LiveGroup>)>>,
     /// The followable songs of the active playlist (`Err`: it could not be read).
     active: Option<Result<Vec<Binding>, ()>>,
     /// ProPresenter said it has no active playlist.
@@ -566,6 +610,7 @@ impl Preparer {
                 },
                 prepared: None,
                 not_authorised: false,
+                judged: None,
             })
             .collect()
     }
@@ -585,6 +630,7 @@ impl Preparer {
             readiness,
             prepared: None,
             not_authorised: false,
+            judged: None,
         };
         if !link_ready {
             return Self::unavailable(songs, Readiness::LinkNotReady);
@@ -633,8 +679,11 @@ impl Preparer {
                     continue;
                 }
             };
-            match self.judge(host, api, song, binding, &mut cache).await {
-                Ok((readiness, prepared, not_authorised)) => {
+            match self
+                .judge(host, api, song, binding, &mut cache, &mut looked)
+                .await
+            {
+                Ok((readiness, prepared, not_authorised, judged)) => {
                     out.push(SongStatus {
                         key: song.key.clone(),
                         title: song.title.clone(),
@@ -642,6 +691,7 @@ impl Preparer {
                         readiness,
                         prepared: prepared.map(Arc::new),
                         not_authorised,
+                        judged: judged.map(Arc::new),
                     });
                 }
                 Err(readiness) => out.push(verdict(song, readiness)),
@@ -664,7 +714,10 @@ impl Preparer {
         if let Some(binding) = remembered {
             if !looked.playlists.contains_key(&binding.playlist_id) {
                 let read = match api.playlist(&binding.playlist_id).await {
-                    Ok(value) => Some(playlist_items(&value)),
+                    Ok(value) => {
+                        looked.stated.extend(stated_uuids(&value));
+                        Some(playlist_items(&value))
+                    }
                     Err(ApiError::NotFound) => None,
                     Err(_) => return Lookup::Down,
                 };
@@ -692,8 +745,14 @@ impl Preparer {
                     Ok(Vec::new())
                 }
                 Ok(Some(found)) => {
-                    match find_all_in(host, api, cache, &found.playlist_uuid).await {
-                        Ok(list) => Ok(list),
+                    let id = &found.playlist_uuid;
+                    match api.playlist(id).await {
+                        Ok(value) => {
+                            looked.stated.extend(stated_uuids(&value));
+                            bindings_of_items(host, cache, id, &playlist_items(&value), None)
+                                .await
+                                .map_err(|_| ())
+                        }
                         Err(_) => Err(()),
                     }
                 }
@@ -725,7 +784,8 @@ impl Preparer {
         song: &SongInput,
         binding: Binding,
         cache: &mut FileCache,
-    ) -> Result<(Readiness, Option<Prepared>, bool), Readiness> {
+        looked: &mut Looked,
+    ) -> Result<(Readiness, Option<Prepared>, bool, Option<Judged>), Readiness> {
         let parsed = match cache.parsed(host, &binding.file).await {
             Ok(Some(parsed)) => parsed,
             // The copy is gone or is not a song any more.
@@ -738,6 +798,15 @@ impl Preparer {
         if parsed.multitracks_id != Some(binding.content_id) {
             return Err(Readiness::ArrangementChanged);
         }
+        // The item must be THIS file. Its uuid only says so when ProPresenter states it as the presentation's.
+        let item_uuid = &binding.presentation_uuid;
+        if looked.stated.contains(&item_uuid.to_ascii_uppercase())
+            && cache
+                .plays_an_older_file(host, &binding.file, item_uuid)
+                .await
+        {
+            return Err(Readiness::OldCopyOpen);
+        }
         let mut binding = binding;
         if binding.bring_up_to_date(map, &parsed.slides) {
             let _ = self.store.remember(binding.clone());
@@ -746,12 +815,27 @@ impl Preparer {
         // When it does not say, the file stands.
         let open = api.presentation_groups(&binding.presentation_uuid).await;
         let not_authorised = matches!(open, Err(ApiError::Status(403)));
+        // For a song that was just added it may not say (404); for the one on screen it always does.
+        let open = match open {
+            Ok(None) => {
+                if looked.on_screen.is_none() {
+                    looked.on_screen =
+                        Some(api.active_presentation_groups().await.unwrap_or_default());
+                }
+                let shown = looked.on_screen.as_ref().and_then(Option::as_ref);
+                Ok(shown
+                    .filter(|(uuid, _)| uuid.eq_ignore_ascii_case(&binding.presentation_uuid))
+                    .map(|(_, groups)| groups.clone()))
+            }
+            other => other,
+        };
         let cannot = |problem| {
             let lines = map.lines_per_slide();
             Ok((
                 Readiness::CuesUnavailable { problem, lines },
                 None,
                 not_authorised,
+                None,
             ))
         };
         let live = match open {
@@ -773,6 +857,11 @@ impl Preparer {
             Err(Unsure::Slides) => return cannot(CueProblem::AddedText),
         };
         let (readiness, schedule) = assess_own(&own, song);
+        let judged = Judged {
+            presentation_uuid: binding.presentation_uuid.clone(),
+            file: binding.file.clone(),
+            own,
+        };
         let prepared = schedule.map(|schedule| Prepared {
             key: song.key.clone(),
             title: song.title.clone(),
@@ -782,7 +871,7 @@ impl Preparer {
             section_names: song.sections.iter().map(|s| s.name.clone()).collect(),
             lines_per_slide: map.lines_per_slide(),
         });
-        Ok((readiness, prepared, not_authorised))
+        Ok((readiness, prepared, not_authorised, Some(judged)))
     }
 }
 
@@ -803,16 +892,6 @@ async fn knowing(
         },
         _ => binding,
     }
-}
-
-/// Every followable binding of one playlist (the active one), for a pass that asks about several songs.
-async fn find_all_in(
-    host: &dyn ProPresenterHost,
-    api: &dyn ProPresenterApi,
-    cache: &mut FileCache,
-    playlist_id: &str,
-) -> Result<Vec<Binding>, LookError> {
-    bindings_in_playlist(host, api, cache, playlist_id, None).await
 }
 
 #[cfg(test)]
