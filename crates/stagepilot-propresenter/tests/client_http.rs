@@ -666,11 +666,15 @@ async fn timer_operations_use_get_on_the_documented_paths() {
     let c = client(&mock, fast());
     c.stop_timer("u").await.unwrap();
     c.start_timer("u").await.unwrap();
+    // The countdown starts with its time in the request, not from what ProPresenter has stored.
+    let timer = parse_timer(timer_payload("Song Countdown", "u", 0, 304));
+    c.start_timer_at(&timer, 383).await.unwrap();
     assert_eq!(
         mock.pairs(),
         [
             ("GET".to_string(), "/v1/timer/u/stop".to_string()),
             ("GET".to_string(), "/v1/timer/u/start".to_string()),
+            ("PUT".to_string(), "/v1/timer/u/start".to_string()),
         ]
     );
 }

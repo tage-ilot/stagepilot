@@ -60,6 +60,10 @@ pub trait ProPresenterClient: Send + Sync {
     ) -> Result<Timer, PpError>;
     async fn reset_timer(&self, timer_id: &str) -> Result<(), PpError>;
     async fn start_timer(&self, timer_id: &str) -> Result<(), PpError>;
+    /// Starts a countdown from `seconds`, the time it was just set to. The time goes along with the start: see [`Self::set_timer_duration`].
+    async fn start_timer_at(&self, timer: &Timer, _seconds: u32) -> Result<(), PpError> {
+        self.start_timer(&timer.id.uuid).await
+    }
 }
 
 /// `reqwest` implementation. Per-phase timeouts like httpx (connect and read each get
@@ -242,7 +246,8 @@ impl HttpProPresenterClient {
         )))
     }
 
-    /// Whether the timer itself stands still at `seconds`. ProPresenter 19 can go on reporting a timer's old duration
+    /// Whether the timer itself stands still at `seconds`. While macOS shows an autocorrect popup for a text field somebody left the
+    /// cursor in, ProPresenter 19 stores no change: it goes on reporting a timer's old duration
     /// (`GET /v1/timer/{id}` and `GET /v1/timers`) after it took a new one, for minutes; the timer on screen and
     /// `GET /v1/timers/current` have the new one at once (measured, 2026-12-29). Without this the countdown was never started again.
     async fn stands_at(&self, timer: &Timer, seconds: u32) -> bool {
@@ -398,5 +403,17 @@ impl ProPresenterClient for HttpProPresenterClient {
 
     async fn start_timer(&self, timer_id: &str) -> Result<(), PpError> {
         self.timer_operation(timer_id, "start").await
+    }
+
+    async fn start_timer_at(&self, timer: &Timer, seconds: u32) -> Result<(), PpError> {
+        // `GET .../start` alone runs from the duration ProPresenter has STORED, which can be an older one (see `stands_at`): set to
+        // 383 seconds, it ran from 304. With the timer in the request it runs from the right time in both cases (measured).
+        self.request(
+            reqwest::Method::PUT,
+            &format!("/v1/timer/{}/start", timer.id.uuid),
+            Some(&timer.update_payload(seconds)),
+        )
+        .await
+        .map(|_| ())
     }
 }
