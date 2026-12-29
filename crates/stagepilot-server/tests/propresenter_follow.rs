@@ -701,6 +701,101 @@ async fn pausing_triggers_nothing_and_a_song_not_in_the_playlist_is_not_followed
     );
 }
 
+/// The plan with other cues for the song (what Playback does to them when it loads it), and other sections.
+fn plan_with(cues: &[(f64, u32)], change: impl FnOnce(&mut Vec<LibrarySection>)) -> LibraryPlan {
+    let mut plan = library_plan(true);
+    let song = plan.songs[0].library.as_mut().unwrap();
+    let cue = |(time_s, slide): &(f64, u32)| LyricCue {
+        time_s: *time_s,
+        slide: *slide,
+    };
+    song.set_lyric_cues(cues.iter().map(cue).collect());
+    change(&mut song.sections);
+    plan
+}
+
+/// Cues that name slides the file does not have.
+const NOT_PLACEABLE: [(f64, u32); 5] = [(3.5, 1), (8.0, 2), (12.0, 3), (16.0, 90), (19.5, 91)];
+
+impl World {
+    /// The reader looks again now, with this plan.
+    async fn read_again(&self, plan: LibraryPlan) -> Value {
+        self.rt.propresenter_add_songs.set_plan_for_test(Some(plan));
+        self.rt.propresenter_follow.work_out_again();
+        self.rt
+            .propresenter_follow
+            .read_if_due_for_test(&self.rt)
+            .await;
+        self.status().await["songs"][0].clone()
+    }
+
+    async fn show_at(&self, position: f64) -> Option<usize> {
+        self.play(position);
+        self.rt.propresenter_follow.tick_for_test(&self.rt).await;
+        self.api.slides_triggered().last().copied()
+    }
+}
+
+/// AG-36: Playback writes a song's cues anew when it loads the song.
+#[tokio::test]
+async fn a_song_under_way_keeps_its_schedule_when_only_its_new_cues_cannot_be_placed() {
+    let w = world(true).await;
+    w.switch_direct(true, 0);
+    assert_eq!(w.read_again(library_plan(true)).await["code"], "cues");
+    assert_eq!(w.show_at(5.0).await, Some(1));
+    // It plays on by the schedule it has, however often the reader looks.
+    for _ in 0..2 {
+        let song = w.read_again(plan_with(&NOT_PLACEABLE, |_| {})).await;
+        assert_eq!(song["code"], "cues", "{song}");
+    }
+    assert_eq!(w.show_at(9.0).await, Some(2));
+    // Stopped inside the song is still under way.
+    w.pause();
+    let song = w.read_again(plan_with(&NOT_PLACEABLE, |_| {})).await;
+    assert_eq!(song["code"], "cues");
+    // Cues that can be placed are taken: slide 3 now comes at 10 s.
+    let mut moved = CUES;
+    moved[2].0 = 10.0;
+    assert_eq!(
+        w.read_again(plan_with(&moved, |_| {})).await["code"],
+        "cues"
+    );
+    assert_eq!(w.show_at(10.5).await, Some(3));
+    // Back at the start nothing is under way: the song says what is wrong before it is played.
+    *w.playback.lock().unwrap() = (11, 0.0, false);
+    let song = w.read_again(plan_with(&NOT_PLACEABLE, |_| {})).await;
+    assert_eq!(song["following"], Value::Null, "{song}");
+    assert_eq!(song["code"], "cues_do_not_match", "{song}");
+}
+
+#[tokio::test]
+async fn a_song_under_way_is_not_kept_when_its_sections_or_its_slides_are_others() {
+    let w = world(true).await;
+    w.switch_direct(true, 0);
+    w.read_again(library_plan(true)).await;
+    assert_eq!(w.show_at(5.0).await, Some(1));
+    let longer = |sections: &mut Vec<LibrarySection>| sections[4].end = 64.0;
+    let song = w.read_again(plan_with(&NOT_PLACEABLE, longer)).await;
+    assert_eq!(song["following"], Value::Null, "other sections: {song}");
+
+    let w = world(true).await;
+    w.switch_direct(true, 0);
+    w.read_again(library_plan(true)).await;
+    assert_eq!(w.show_at(5.0).await, Some(1));
+    let edited = SyntheticSong::new("Test Song")
+        .id(777)
+        .seed(7)
+        .group_with_blanks("", &[None])
+        .group("Verse", &["new", "a", "b", "c", "d"])
+        .group("Chorus", &["e", "f", "g"])
+        .arrangement("Playback", &[0, 1, 2, 1, 2])
+        .selected(0)
+        .build();
+    w.api.edit_without_saving("Playback", "Test Song", &edited);
+    let song = w.read_again(plan_with(&NOT_PLACEABLE, |_| {})).await;
+    assert_eq!(song["following"], Value::Null, "other slides: {song}");
+}
+
 #[tokio::test]
 async fn five_failed_triggers_pause_following_and_try_again_starts_it() {
     let w = world(true).await;

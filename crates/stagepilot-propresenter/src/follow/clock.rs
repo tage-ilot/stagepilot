@@ -6,8 +6,10 @@
 //! Be The Name" is at 503.06 s loaded, at 533.06 s not loaded, on an arrangement that is 514.3 s long). An arrangement with nothing
 //! cut has one clock and nothing to decide.
 //!
-//! * A cue later than the arrangement's end is proof of the original clock: the list is mapped through the arrangement's own
+//! * A cue later than the arrangement's end that a played part has there in the recording is proof of the original clock (a cue of a part
+//!   that is CUT is not: Playback leaves those where they are when it loads the song, [`super::left_behind`]): the list is mapped through the arrangement's own
 //!   segments (`orig_start + trim_start .. orig_end - trim_end` laid end to end, the helper's `performed_segments`).
+//! * A reading in which a section never shows its own slide loses to one that shows it (AG-36).
 //! * Otherwise both readings are scored by how many cues' slide groups carry the name of the section the cue falls in (cues within
 //!   one lead of a section start are left out of the count: Playback sends a section's first slide early). One reading is used only
 //!   when it is at least twice as good as the other. MultiTracks' section names and its lyric groups are authored apart, so for some
@@ -15,7 +17,7 @@
 //!   (the Ending slide) comes a few seconds before the end of the clock it was made on (7 to 13 s in all three songs measured), so
 //!   the reading whose tail is the only one no longer than [`MAX_TAIL_S`] is the clock (when both are that short, the shorter one
 //!   proves nothing: a list on the original clock whose cut is shorter than the usual tail looks the same). When neither
-//!   look is clear the clock is not known and the song is not followed.
+//!   look is clear the clock is not known and the song is not followed. A tail never wins against names that fit the other reading.
 //!
 //! # An opening Click (BUILD-25A)
 //!
@@ -58,8 +60,8 @@
 //! any other cue in a cut is a stray: skipped and counted.
 
 use super::{
-    click_has_cues, is_click, pieces, CueProblem, LyricCue, Section, SongMap, MIN_CUES,
-    SECTION_LEAD_MAX_S,
+    click_has_cues, is_click, left_behind, pieces, CueProblem, LyricCue, Section, SongMap,
+    MIN_CUES, SECTION_LEAD_MAX_S,
 };
 
 /// One kept piece of the original recording and where it starts on the arranged clock.
@@ -279,9 +281,10 @@ pub fn repair(
         }
     };
     let remapped = || {
-        let mut strays = 0;
+        let sung = left_behind::without_cut_leads(map, sections, &segments, cues);
+        let mut strays = cues.len() - sung.len();
         let mut out = Vec::with_capacity(cues.len());
-        for cue in cues {
+        for cue in &sung {
             match to_arranged(&segments, cue.time_s) {
                 Some(time_s) => out.push(LyricCue {
                     time_s,
@@ -297,21 +300,48 @@ pub fn repair(
             after_end: 0,
         }
     };
-    if after_end > 0 {
+    if left_behind::proves_recording(map, sections, &segments, cues, end) {
         return Ok(remapped());
     }
-    // Nothing is later than the end: either clock could be the one. Score both.
-    let as_is: Vec<(f64, u32)> = cues.iter().map(|c| (c.time_s, c.slide)).collect();
-    let mapped: Vec<(f64, u32)> = cues
-        .iter()
-        .filter_map(|c| to_arranged(&segments, c.time_s).map(|t| (t, c.slide)))
-        .collect();
+    // Either clock could be the one: nothing is later than the end, or only cues of a part that is cut, which Playback leaves where they
+    // are when it loads the song. Score both.
+    let loaded = left_behind::loaded(map, sections, &segments, cues, end);
+    let recording = remapped();
+    let plain = || {
+        if loaded.mixed {
+            return Err(CueProblem::ClockUnknown);
+        }
+        Ok(Clocked {
+            cues: loaded.cues.clone(),
+            repaired: false,
+            strays: loaded.behind,
+            after_end: 0,
+        })
+    };
+    let recorded = pieces::recorded(sections, &segments);
+    match left_behind::which(
+        map,
+        sections,
+        &recorded,
+        cues,
+        &loaded.cues,
+        &recording.cues,
+    ) {
+        Some(left_behind::Clock::Played) => return plain(),
+        Some(left_behind::Clock::Recording) => return Ok(recording),
+        None => {}
+    }
+    if after_end > 0 && pieces::same_list(&loaded.cues, &recording.cues) {
+        return Ok(recording);
+    }
+    let as_is: Vec<(f64, u32)> = timed(cues).into_iter().filter(|(t, _)| *t < end).collect();
+    let mapped = timed(&recording.cues);
     let (a, b) = (fit(map, sections, &as_is), fit(map, sections, &mapped));
     if b > 0.0 && b >= 2.0 * a {
         return Ok(remapped());
     }
     if a > 0.0 && a >= 2.0 * b {
-        return Ok(plain());
+        return plain();
     }
     // The names do not say: look at how long the song goes on after its last cue on each clock. A song ends a few seconds after its
     // Ending slide (3.9 to 13.4 s in the four songs measured); a tail longer than [`MAX_TAIL_S`] is not an Ending slide's. A reading
@@ -328,9 +358,19 @@ pub fn repair(
             .map(|last| end - last)
     };
     let plausible = |tail: Option<f64>| tail.is_some_and(|t| (0.0..=MAX_TAIL_S).contains(&t));
+    // A reading is not taken for its tail when the names fit the other one and it has more cues in a wrong section than that (AG-36: a
+    // cut of one short section left a list on the recording's clock looking as if it was on the played one).
+    let better = left_behind::fewer_wrong(
+        map,
+        sections,
+        &recorded,
+        cues,
+        &loaded.cues,
+        &recording.cues,
+    );
     match (plausible(tail(&as_is)), plausible(tail(&mapped))) {
-        (true, false) => Ok(plain()),
-        (false, true) => Ok(remapped()),
+        (true, false) if better != Some(left_behind::Clock::Recording) => plain(),
+        (false, true) if better != Some(left_behind::Clock::Played) => Ok(remapped()),
         _ => Err(CueProblem::ClockUnknown),
     }
 }
@@ -367,13 +407,19 @@ fn through_repeats(
     cues: &[LyricCue],
     end: f64,
 ) -> Result<Clocked, CueProblem> {
-    let played = pieces::with_repeats(map, sections, segments, cues);
+    let loaded = left_behind::loaded(map, sections, segments, cues, end);
+    let played = pieces::with_repeats(map, sections, segments, &loaded.cues);
     let original = pieces::to_played(map, sections, segments, cues);
-    let as_played = || Clocked {
-        cues: played.cues.clone(),
-        repaired: false,
-        strays: 0,
-        after_end: 0,
+    let as_played = || {
+        if loaded.mixed {
+            return Err(CueProblem::ClockUnknown);
+        }
+        Ok(Clocked {
+            cues: played.cues.clone(),
+            repaired: false,
+            strays: loaded.behind,
+            after_end: 0,
+        })
     };
     let as_original = || {
         if original.unsure || original.strays * 2 > cues.len() {
@@ -387,21 +433,21 @@ fn through_repeats(
         })
     };
     let after = cues.iter().find(|c| c.time_s >= end);
-    let is_played = |c: &LyricCue| {
-        segments
-            .iter()
-            .any(|s| s.from <= c.time_s && c.time_s < s.to)
-    };
-    if cues.iter().any(|c| c.time_s >= end && is_played(c)) {
+    if left_behind::proves_recording(map, sections, segments, cues, end) {
         return as_original();
     }
     if after.is_none() && !original.unsure && pieces::same_list(&played.cues, &original.cues) {
-        return Ok(as_played());
+        return as_played();
     }
     // Each reading with the slide numbers settled on its own clock.
     let recorded = pieces::recorded(sections, segments);
     let a = settled_score(map, sections, cues, sections, cues);
     let b = settled_score(map, sections, &original.cues, &recorded, cues);
+    let says = left_behind::which(map, sections, &recorded, cues, &played.cues, &original.cues);
+    // A section that never shows its own slide on the recording's clock, and does on the played one: the song was loaded.
+    if says == Some(left_behind::Clock::Played) && !played.conflict {
+        return as_played();
+    }
     let share = |(matched, counted): (usize, usize)| matched as f64 / counted.max(1) as f64;
     let wrong = |(matched, counted): (usize, usize)| counted - matched;
     let clearly = |this, other| {
@@ -409,8 +455,10 @@ fn through_repeats(
             || (wrong(other) >= MIN_CUES && wrong(other) >= 2 * wrong(this))
     };
     if let Some(cue) = after {
-        return if clearly(b, a) {
+        return if clearly(b, a) || says == Some(left_behind::Clock::Recording) {
             as_original()
+        } else if clearly(a, b) && names_fit(map, sections, cues) {
+            as_played()
         } else {
             Err(CueProblem::AfterEnd {
                 time_s: cue.time_s,
@@ -419,7 +467,7 @@ fn through_repeats(
         };
     }
     match (clearly(a, b), clearly(b, a)) {
-        (true, false) => return Ok(as_played()),
+        (true, false) => return as_played(),
         (false, true) => return as_original(),
         _ => {}
     }
@@ -433,13 +481,13 @@ fn through_repeats(
         && wrong(a) == 0
         && wrong(b) + original.strays >= MIN_CUES
     {
-        return Ok(as_played());
+        return as_played();
     }
     match (
         plausible_tail(end, &timed(cues)),
         plausible_tail(end, &timed(&original.cues)),
     ) {
-        (true, false) if wrong(a) <= wrong(b) && !played.conflict => Ok(as_played()),
+        (true, false) if wrong(a) <= wrong(b) && !played.conflict => as_played(),
         (false, true) if wrong(b) <= wrong(a) => as_original(),
         _ => Err(CueProblem::ClockUnknown),
     }
@@ -549,13 +597,31 @@ pub fn repair_for(
         strays: 0,
         after_end: dropped,
     };
+    // What Playback left behind of the parts that are cut, when it loaded the song, is no part of the played list.
+    let cut = match (map, edit_of(&rest, &spans)) {
+        (Some(map), Edit::Cuts(segments)) => Some((map, segments)),
+        (Some(map), Edit::Other) => pieces::pieces(&rest, &spans).map(|segments| (map, segments)),
+        _ => None,
+    };
+    let (mut proven, mut mixed) = (true, false);
+    if let Some((map, segments)) = &cut {
+        proven = left_behind::proves_recording(map, &rest, segments, &cues, end);
+        let loaded = left_behind::loaded(map, sections, segments, &cues, end);
+        plain.strays = loaded.behind;
+        plain.cues = loaded.cues;
+        mixed = loaded.mixed;
+    }
     // The list on the recording's clock, as the played clock has it: through the cuts and repeats (if any), then the Click in front.
     let mut unsure = false;
     let (original_cues, strays) = match edit_of(&rest, &spans) {
         Edit::Cuts(segments) => {
-            let mut strays = 0;
+            let sung = match map {
+                Some(map) => left_behind::without_cut_leads(map, &rest, &segments, &cues),
+                None => cues.clone(),
+            };
+            let mut strays = cues.len() - sung.len();
             let mut out = Vec::with_capacity(cues.len());
-            for cue in &cues {
+            for cue in &sung {
                 match to_arranged(&segments, cue.time_s) {
                     Some(time_s) => out.push(LyricCue {
                         time_s: time_s + inserted,
@@ -584,7 +650,7 @@ pub fn repair_for(
             }
             unsure = back.unsure;
             let after_the_click = &sections[sections.len() - rest.len()..];
-            plain.cues = pieces::with_repeats(map, after_the_click, &segments, &cues).cues;
+            plain.cues = pieces::with_repeats(map, after_the_click, &segments, &plain.cues).cues;
             (back.cues, back.strays)
         }
         Edit::None => (
@@ -608,6 +674,21 @@ pub fn repair_for(
             after_end: dropped,
         })
     };
+    let played_clock = || {
+        if mixed {
+            return Err(CueProblem::ClockUnknown);
+        }
+        checked(plain.clone())
+    };
+    // Cues past the end that only a part that is cut explains: Playback leaves them there, so the two readings are compared.
+    if let Some((map, segments)) = cut.filter(|_| !proven && cues.iter().any(|c| c.time_s >= end)) {
+        let recorded = pieces::recorded(&rest, &segments);
+        match left_behind::which(map, sections, &recorded, &cues, &plain.cues, &original_cues) {
+            Some(left_behind::Clock::Played) => return played_clock(),
+            Some(left_behind::Clock::Recording) => return original_clock(),
+            None => {}
+        }
+    }
     // A cue later than the song's end cannot be on that clock.
     let played_past = cues.iter().find(|c| c.time_s >= end);
     let original_past = original_cues.iter().any(|c| c.time_s >= end);
@@ -619,20 +700,20 @@ pub fn repair_for(
             })
         }
         (Some(_), false) => return original_clock(),
-        (None, true) => return checked(plain),
+        (None, true) => return played_clock(),
         (None, false) => {}
     }
     let Some(map) = map else {
         return Err(CueProblem::ClockUnknown);
     };
-    let as_is: Vec<(f64, u32)> = cues.iter().map(|c| (c.time_s, c.slide)).collect();
+    let as_is = timed(&cues);
     let moved: Vec<(f64, u32)> = original_cues.iter().map(|c| (c.time_s, c.slide)).collect();
     let (a, b) = (fit(map, sections, &as_is), fit(map, sections, &moved));
     if b > 0.0 && b >= 2.0 * a {
         return original_clock();
     }
     if a > 0.0 && a >= 2.0 * b {
-        return checked(plain);
+        return played_clock();
     }
     // Moving a list by the Click's few seconds only changes the verdict of the cues near the section starts (a section's first slide
     // is sent early), so the shares above seldom differ by a factor of two even when one reading is plainly wrong (Angels: 68 % and
@@ -647,10 +728,10 @@ pub fn repair_for(
         return original_clock();
     }
     if original_bad >= MIN_CUES && original_bad >= 2 * played_bad {
-        return checked(plain);
+        return played_clock();
     }
     match (plausible_tail(end, &as_is), plausible_tail(end, &moved)) {
-        (true, false) => checked(plain),
+        (true, false) => played_clock(),
         (false, true) => original_clock(),
         _ => Err(CueProblem::ClockUnknown),
     }

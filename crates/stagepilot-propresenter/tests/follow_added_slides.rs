@@ -570,6 +570,26 @@ async fn a_change_that_is_not_saved_yet_is_followed_by_what_propresenter_has_ope
     }
 }
 
+/// AG-36: ProPresenter answers 404 for a song that was just added; the presentation on screen it does tell.
+#[tokio::test]
+async fn a_change_that_is_not_saved_yet_is_seen_for_the_song_on_screen_when_its_id_is_not_answered()
+{
+    let (_, _, song) = fixture();
+    let open = song.add(4, 1, &[TEXT]);
+    let store = Arc::new(MemoryBindingStore::default());
+    let now = rig(&song, &store);
+    now.added().await;
+    now.api.give_groups_only_on_screen();
+    now.api
+        .edit_without_saving("Playback", "Test Song", &open.bytes());
+    let status = now.judge().await;
+    assert_right(&status, &song, &open, "on screen");
+    // Another song is on screen, or none: the file is all there is.
+    now.api.clear_active();
+    let status = now.judge().await;
+    assert_eq!(status.readiness, Readiness::Cues);
+}
+
 #[tokio::test]
 async fn a_group_that_is_not_saved_yet_is_said_and_an_answer_without_slides_changes_nothing() {
     let (_, _, song) = fixture();

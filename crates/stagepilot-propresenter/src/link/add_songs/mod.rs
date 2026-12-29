@@ -17,6 +17,7 @@
 mod apply;
 mod as_is;
 mod fallback;
+mod old_copy;
 mod plan;
 mod screen_add;
 mod screen_reason;
@@ -28,6 +29,7 @@ pub use apply::{
 };
 pub use as_is::{TitleFound, TitleMatch};
 pub use fallback::{CheckState, Preflight, PreflightCheck};
+pub use old_copy::OLD_COPY_CODE;
 pub use plan::{clean_name, copy_file_name, PlanError};
 pub use screen_reason::{LOCKED_WORDS, NO_WINDOW_WORDS};
 pub use template::{
@@ -497,6 +499,8 @@ pub struct AddSongs {
     /// says what could be fixed and nothing is ever asked of Playback.
     pub(crate) templates: Option<Arc<dyn TemplateSetter>>,
     pub(crate) preferred_template: Option<u8>,
+    /// File names StagePilot remembers having made (a new copy never gets one of them).
+    pub(crate) used_names: Vec<String>,
 }
 
 impl AddSongs {
@@ -518,7 +522,15 @@ impl AddSongs {
             new_uuid,
             templates: None,
             preferred_template: None,
+            used_names: Vec::new(),
         }
+    }
+
+    /// The files of the songs StagePilot remembers: a copy that is gone may still be open in ProPresenter, so its name is not used again.
+    #[must_use]
+    pub fn with_used_names(mut self, files: Vec<String>) -> Self {
+        self.used_names = files;
+        self
     }
 
     /// Allows the `template` step: the setter is asked, before the copy, for every song whose plan offers the fix.

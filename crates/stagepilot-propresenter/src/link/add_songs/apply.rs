@@ -1458,7 +1458,7 @@ impl AddSongs {
                     .map(|stem| (s.ref_id.clone(), stem.clone()))
             })
             .collect();
-        let (mut uuids, listed_only) = match self.wait_loaded(run, &wait_for).await {
+        let (mut uuids, mut listed_only) = match self.wait_loaded(run, &wait_for).await {
             Ok(loaded) => (loaded.found, loaded.listed_only),
             Err(Waited::Api(error)) => {
                 run.say(None, Step::Load, StepState::Failed, error.words());
@@ -1512,6 +1512,17 @@ impl AddSongs {
                 (found, no_id)
             }
         };
+
+        // 5a. ProPresenter must have loaded THESE files, not older ones it still has in memory under the same names
+        self.replace_older_copies(
+            run,
+            &wait_for,
+            &mut stems,
+            &mut uuids,
+            &mut listed_only,
+            &mut results,
+        )
+        .await;
 
         // 5b. the songs that go in as they are are already in ProPresenter's Songs library: their ids are read, nothing is waited for
         let as_is: Vec<(String, String)> = work
@@ -2029,7 +2040,18 @@ impl AddSongs {
             })
             .await
         {
-            Ok(back) => compare(&list, new_from, &expected, &back),
+            Ok(back) => {
+                let mut differences = compare(&list, new_from, &expected, &back);
+                let copies: Vec<(String, String)> = wait_for
+                    .iter()
+                    .filter_map(|(r, _)| Some((r.clone(), stems.get(r)?.clone())))
+                    .collect();
+                differences.extend(
+                    self.rows_of_older_files(&back, &copies, &uuids, &mut results)
+                        .await,
+                );
+                differences
+            }
             Err(error) => vec![format!(
                 "The playlist could not be read back: {}",
                 error.words()
@@ -2375,7 +2397,14 @@ impl AddSongs {
                         );
                         return Ok((name, guesses, follow_copy(wanted, &copy)));
                     }
-                    name = super::plan::copy_file_name(&base, next_number(&name) + attempt);
+                    let listed = self.playback_entries().await.unwrap_or_default();
+                    let used = self.used_copy_names(&listed);
+                    let mut number = next_number(&name) + attempt;
+                    name = super::plan::copy_file_name(&base, number);
+                    while used.contains(&super::plan::lower(&name)) {
+                        number += 1;
+                        name = super::plan::copy_file_name(&base, number);
+                    }
                 }
                 Err(e) => return Err(link_failure("Saving the copy", &e)),
             }
@@ -2836,6 +2865,93 @@ impl AddSongs {
             missing,
             listed_only,
         })
+    }
+
+    /// Every copy that ProPresenter knows by another uuid than its file has (it plays an older file it has in memory) is made once more
+    /// under a name that was never used. A song for which that does not help either is not added.
+    async fn replace_older_copies(
+        &self,
+        run: &Run<'_>,
+        copies: &[(String, String)],
+        stems: &mut HashMap<String, String>,
+        uuids: &mut HashMap<String, String>,
+        listed_only: &mut Vec<String>,
+        results: &mut [SongResult],
+    ) {
+        let mut again: Vec<(String, String)> = Vec::new();
+        for (ref_id, name) in copies {
+            let Some(uuid) = uuids.get(ref_id) else {
+                continue;
+            };
+            if !self.plays_an_older_file(name, uuid).await {
+                continue;
+            }
+            uuids.remove(ref_id);
+            stems.remove(ref_id);
+            match self.copy_under_a_new_name(name).await {
+                Ok(made) => {
+                    run.say(
+                        Some(ref_id),
+                        Step::Load,
+                        StepState::Note,
+                        format!("ProPresenter still has an older \"{name}\" in memory, so the copy was made again as \"{made}\"."),
+                    );
+                    again.push((ref_id.clone(), made));
+                }
+                Err(why) => {
+                    run.say(
+                        Some(ref_id),
+                        Step::Load,
+                        StepState::Failed,
+                        format!("ProPresenter still has an older \"{name}\" in memory, and the copy could not be made again: {why}"),
+                    );
+                    if let Some(result) = results.iter_mut().find(|r| &r.ref_id == ref_id) {
+                        result.fail_as_old_copy(name);
+                    }
+                }
+            }
+        }
+        if again.is_empty() {
+            return;
+        }
+        let (found, no_id) = match self.wait_loaded(run, &again).await {
+            Ok(loaded) => (loaded.found, loaded.listed_only),
+            Err(Waited::Missing {
+                found, listed_only, ..
+            }) => (found, listed_only),
+            Err(Waited::Blocked(wait)) => (wait.found, Vec::new()),
+            Err(Waited::Api(_) | Waited::Live(_)) => (HashMap::new(), Vec::new()),
+        };
+        for (ref_id, name) in again {
+            let Some(result) = results.iter_mut().find(|r| r.ref_id == ref_id) else {
+                continue;
+            };
+            result.file = Some(name.clone());
+            match found.get(&ref_id) {
+                Some(uuid) if self.plays_an_older_file(&name, uuid).await => {
+                    result.fail_as_old_copy(&name);
+                    run.say(
+                        Some(&ref_id),
+                        Step::Load,
+                        StepState::Failed,
+                        result.text.clone(),
+                    );
+                }
+                Some(uuid) => {
+                    uuids.insert(ref_id.clone(), uuid.clone());
+                    stems.insert(ref_id, name);
+                }
+                None if no_id.contains(&ref_id) => {
+                    listed_only.push(ref_id.clone());
+                    stems.insert(ref_id, name);
+                }
+                None => {
+                    result.status = SongStatus::NotLoaded;
+                    result.code = Some("needs_library_open".into());
+                    result.text = NOT_LOADED_TEXT.into();
+                }
+            }
+        }
     }
 
     /// `propresenter-playlist-backups/<playlist>-<time>.json`, the newest [`KEEP_BACKUPS`] kept.

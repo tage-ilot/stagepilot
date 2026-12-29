@@ -192,14 +192,15 @@ struct Rig {
 }
 
 fn engine_for(host: &Arc<FakeHost>, api: &Arc<FakeApi>, backups: &std::path::Path) -> AddSongs {
-    let n = Arc::new(AtomicU32::new(0));
+    // One count for every engine: a uuid is never given twice.
+    static N: AtomicU32 = AtomicU32::new(0);
     AddSongs::new(
         host.clone(),
         api.clone(),
         backups.join("propresenter-playlist-backups"),
         Arc::new(|| NOW),
-        Arc::new(move || {
-            let i = n.fetch_add(1, Ordering::SeqCst) + 1;
+        Arc::new(|| {
+            let i = N.fetch_add(1, Ordering::SeqCst) + 1;
             format!("DDDDDDDD-0000-4000-8000-{i:012X}")
         }),
     )

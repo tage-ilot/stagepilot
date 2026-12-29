@@ -123,6 +123,17 @@ def selected_arrangement(data):
         return ""
 
 
+def presentation_uuid(data):
+    """The uuid in a `.pro`: what ProPresenter knows the song by (None when it has none or is not a song)."""
+    try:
+        for number, wire, value in _fields(data):
+            if number == 2 and wire == 2:
+                return next((v.decode() for n, w, v in _fields(value) if n == 1 and w == 2), None) or None
+    except (ValueError, IndexError, UnicodeDecodeError):
+        pass
+    return None
+
+
 # What the real rig answers when nothing is shown: a camera input is often on, which is no reason to stay away from the screen.
 LAYERS_QUIET = {"video_input": True, "media": False, "slide": False, "announcements": False, "props": False, "messages": False, "audio": False}
 
@@ -277,6 +288,16 @@ class State:
             return False
         return time.time() - written >= float(self.lazy)
 
+    def _uuid_of(self, library, file):
+        """A song of the Playback library is known by the uuid in its file (StagePilot compares the two), any other by its name here."""
+        if library == "Playback":
+            try:
+                with open(os.path.join(self.folder, "Libraries", library, file), "rb") as f:
+                    return presentation_uuid(f.read()) or stable_uuid(library, file)
+            except OSError:
+                pass
+        return stable_uuid(library, file)
+
     def libraries(self):
         """[{"id": {...}, "entries": [{"index", "name" (with suffix), "display", "uuid" | None, "library", "file"}]}]"""
         out = []
@@ -287,7 +308,7 @@ class State:
                     display = file[:-4]
                     loaded = self._loaded(name, file)
                     entries.append({"index": j, "name": "%s - [ %s ]" % (display, name), "display": display, "library": name, "file": file,
-                                    "uuid": stable_uuid(name, file) if loaded else None})
+                                    "uuid": self._uuid_of(name, file) if loaded else None})
                 out.append({"id": {"uuid": stable_uuid("library", name), "name": name, "index": i}, "entries": entries})
             return out
         for library in self.memory:
