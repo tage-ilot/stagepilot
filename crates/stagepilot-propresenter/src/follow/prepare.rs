@@ -44,6 +44,8 @@ pub const ARRANGEMENT_CHANGED: &str = "Arrangement was changed in ProPresenter";
 pub const ADDED_TEXT_ADVICE: &str = "In ProPresenter move the slides you added into the song's first group (the blank one before the lyrics) or delete them, and put back lyric slides that were taken out";
 pub const NOT_SAVED_ADVICE: &str =
     "Save the song in ProPresenter. StagePilot looks at it again by itself";
+pub const DIVIDED_ADVICE: &str = "Click this song's slides by hand. A new import of the song from MultiTracks may divide it like Playback: import it again with Playback's lyric lines per slide, add it to the playlist again and look here";
+pub const ELSEWHERE_ADVICE: &str = "Open this setlist in Playback, load the song and choose its Lyrics Bus template again, so that the cues are made for this arrangement";
 pub const NOT_IN_PLAYLIST: &str = "Not in the ProPresenter playlist";
 /// ProPresenter has no active playlist (`GET /v1/playlist/active` says `playlist: null`: at startup and after "clear layers"), so a
 /// song with no remembered binding cannot be looked for. That is not a miss: one click on an item of the service playlist fixes it.
@@ -237,6 +239,8 @@ impl Readiness {
                 ),
                 CueProblem::AddedText => ADDED_TEXT_ADVICE.into(),
                 CueProblem::NotSaved => NOT_SAVED_ADVICE.into(),
+                CueProblem::Divided => DIVIDED_ADVICE.into(),
+                CueProblem::Elsewhere => ELSEWHERE_ADVICE.into(),
                 _ => "Open the song in Playback and check its Lyrics Bus cues".into(),
             }),
             Self::CuesNoted { base, .. } | Self::SlidesGone { base, .. } => base.advice_for(lines),
@@ -874,6 +878,8 @@ mod tests {
             (CueProblem::AfterEnd { time_s: 50.0, slide: 2 }, "cues_unusable", "Not available: the cues cannot be placed (cue after the song end)", check_advice),
             (CueProblem::NoSection { time_s: 20.0, slide: 2 }, "cues_unusable", "Not available: the cues cannot be placed (a cue is in no section)", check_advice),
             (CueProblem::ClockUnknown, "cues_unusable", "Not available: the cues cannot be placed (cannot tell which clock these cues use)", check_advice),
+            (CueProblem::Divided, "cues_unusable", "Not available: the cues cannot be placed (the song's slides are divided in another way than Playback's cues count them)", DIVIDED_ADVICE),
+            (CueProblem::Elsewhere, "cues_unusable", "Not available: the cues cannot be placed (the cues do not fit this arrangement: their slides belong to other sections)", ELSEWHERE_ADVICE),
         ] {
             let readiness = Readiness::CuesUnavailable { problem, lines: Some(2) };
             let got = AutoPresenterVerdict::new(&readiness, Some(2));

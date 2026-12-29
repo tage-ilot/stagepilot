@@ -3449,3 +3449,144 @@ async fn a_song_asked_for_by_its_title_takes_a_pick_and_the_title_rule_too() {
         song.notes
     );
 }
+
+// ---- the arrangement of the copy is built from the slides the follower shows (AG-35) -------------------------------------------
+
+/// A made-up song whose file has a slide Playback does not number, in a group without a name between its two Bridges: the cues from there
+/// on mean one slide further.
+fn unnumbered_file() -> SyntheticSong {
+    SyntheticSong::new("Unnumbered")
+        .id(1035)
+        .seed(0x35000000)
+        .group_with_blanks("", &[None])
+        .group("Verse", &["v1", "v2"])
+        .group("Bridge", &["b1", "b2", "b3"])
+        .group("", &["x"])
+        .group("Bridge", &["b4", "b5", "b6"])
+        .group("Tag", &["t1"])
+        .group("Refrain", &["r1", "r2"])
+        .group_with_blanks("Ending", &[None])
+        .arrangement("Full", &[0, 1, 2, 3, 4, 5, 6, 7])
+        .selected(0)
+}
+
+fn unnumbered_wanted() -> WantedSong {
+    use stagepilot_propresenter::follow::{prepare::SongInput, LyricCue, Section};
+    let names = [
+        "Count Off",
+        "Verse",
+        "Bridge",
+        "Bridge",
+        "Tag",
+        "Refrain",
+        "Ending",
+    ];
+    let sections: Vec<Section> = names
+        .iter()
+        .enumerate()
+        .map(|(k, name)| Section {
+            name: name.to_string(),
+            start: k as f64 * 20.0,
+            end: (k + 1) as f64 * 20.0,
+        })
+        .collect();
+    // Two or three slides a section, the first one a second early; the numbers go on over the slide Playback does not count.
+    let cues: Vec<LyricCue> = [
+        (19.0, 1),
+        (30.0, 2),
+        (39.0, 3),
+        (45.0, 4),
+        (51.0, 5),
+        (59.0, 6),
+        (65.0, 7),
+        (71.0, 8),
+        (79.0, 9),
+        (99.0, 10),
+        (110.0, 11),
+        (120.5, 12),
+    ]
+    .iter()
+    .map(|(time_s, slide)| LyricCue {
+        time_s: *time_s,
+        slide: *slide,
+    })
+    .collect();
+    let mut song = wanted("35", "Unnumbered", 1, Some(1035), &names);
+    song.key = None;
+    song.cues = cues.iter().map(|c| c.slide).collect();
+    song.follow = Some(SongInput {
+        key: song.ref_id.clone(),
+        title: song.title.clone(),
+        playback_song_id: Some(35),
+        content_id: song.content_id,
+        original: sections.iter().map(|s| Some((s.start, s.end))).collect(),
+        sections,
+        cues,
+    });
+    song
+}
+
+/// The words of the slides the song shows on this copy.
+fn words_shown(copy: &Song, song: &WantedSong) -> Vec<String> {
+    use stagepilot_propresenter::follow::{build_schedule_in, SongMap};
+    let input = song.follow.as_ref().unwrap();
+    let words: Vec<String> = copy.groups.iter().flat_map(|g| g.cue_words()).collect();
+    let map = SongMap::from_song(copy).unwrap();
+    let schedule = build_schedule_in(&map, &input.sections, &input.original, &input.cues).unwrap();
+    schedule
+        .steps
+        .iter()
+        .map(|s| words[s.raw].clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_slide_playback_does_not_number_does_not_shift_the_arrangement_of_the_copy() {
+    // A copy an earlier version made: built from numbers that were one off after the first Bridge. No Ending, a stray blank entry.
+    let old = unnumbered_file()
+        .arrangement("Playback", &[0, 1, 2, 3, 4, 5, 6])
+        .selected(1)
+        .build();
+    let host = Arc::new(
+        FakeHost::new()
+            .with_file("Songs", "Unnumbered.pro", &unnumbered_file().build())
+            .with_file("Playback", "Unnumbered.pro", &old),
+    );
+    let rig = rig_from(host, Loading::Immediately);
+    let song = unnumbered_wanted();
+    // It goes on working: every lyric is the right one, only the blank Ending has no place in it.
+    let right = [
+        "v1", "v2", "b1", "b2", "b3", "b4", "b5", "b6", "t1", "r1", "r2",
+    ];
+    assert_eq!(words_shown(&Song::read(&old).unwrap(), &song), right);
+
+    // Adding the song again makes a new copy, because the old one does not play what the cues play.
+    let req = request(&rig, vec![song.clone()], Place::End);
+    let plan = rig.engine.preview(&req).await.unwrap();
+    assert_eq!(plan.songs[0].action, SongAction::Copy);
+    let report = rig
+        .engine
+        .apply(&req, &plan.plan_id, &[], &Quiet, &Log::default())
+        .await
+        .unwrap();
+    assert_eq!(report.outcome, ApplyOutcome::Done);
+    let files = rig.host.files_of("Playback");
+    assert_eq!(files.len(), 2, "the old copy stays");
+    let (_, bytes) = files
+        .iter()
+        .find(|(name, _)| name != "Unnumbered.pro")
+        .unwrap();
+    let copy = Song::read(bytes).unwrap();
+    assert_eq!(
+        copy.arrangement_group_names(copy.selected_arrangement().unwrap()),
+        ["", "Verse", "Bridge", "Bridge", "Tag", "Refrain", "Ending"]
+    );
+    // The last lyric leaves the screen at the Ending.
+    let mut all = right.to_vec();
+    all.push("");
+    assert_eq!(words_shown(&copy, &song), all);
+
+    // The new copy is the one that is found next time.
+    let plan = rig.engine.preview(&req).await.unwrap();
+    assert_eq!(plan.songs[0].action, SongAction::Reuse);
+}

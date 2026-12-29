@@ -48,6 +48,28 @@ fn shape(map: &SongMap, n: usize) -> Shape {
     Shape { slides, start }
 }
 
+/// The file group of each slide number when `numbered` slides are exactly what one of the templates makes of the file's lines (the group
+/// is then known without the cues' times); `None` when none does, or two do that number the groups differently.
+pub(super) fn numbered_by_lines(map: &SongMap, numbered: usize) -> Option<Vec<usize>> {
+    let mut found: Option<Vec<usize>> = None;
+    for n in TEMPLATES {
+        let slides = shape(map, n).slides;
+        if slides.iter().sum::<usize>() != numbered {
+            continue;
+        }
+        let groups: Vec<usize> = slides
+            .iter()
+            .enumerate()
+            .flat_map(|(g, count)| std::iter::repeat_n(g, *count))
+            .collect();
+        if found.as_ref().is_some_and(|before| *before != groups) {
+            return None;
+        }
+        found = Some(groups);
+    }
+    found
+}
+
 /// The arrangement entry (the section) of each cue, when Playback numbers `shape` (see [`super::assign`]).
 fn assign(
     map: &SongMap,
