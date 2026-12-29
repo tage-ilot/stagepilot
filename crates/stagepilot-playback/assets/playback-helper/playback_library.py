@@ -15,7 +15,7 @@ template (Edit, the song's card, MIDI Out, Lyrics Bus, the template, Update) thr
 Playback is stopped, and reads the cue events back from the database; it never writes Playback's data; see docs/playback-api.md. 0.6.1: a connection that sends nothing for 60 s is closed, so a client that went away without closing cannot hold a thread and a file for ever; on the rig 242 such connections had used up the 256 files the helper may open and every request failed with "Too many open files". 0.6.2: it can no longer run out of files: more room at start, a cap on open connections, a watchdog that cleans and, as the last step, restarts it, and a signed POST /restart. 0.7.0: POST /lyrics-bus can also change a song from one ProPresenter template to another
 (`replace_template`), and never touches User Cues that hold a person's own cues. 0.7.1: it scrolls a song's settings to the Lyrics Bus row
 (Playback only tells about the rows that are in view), a person's Check now may try a song again at once (`check_now`), and `recent` says for
-how long and how the last try ended.)
+how long and how the last try ended. Its own click no longer counts as somebody using the Mac, so a setlist is done in one go.)
 
 With a key in config.json (0.3.0), every request except the bare /health must be signed with it (docs/api.md, "Key"); any network
 path then works. Without a key it behaves as 0.2.0.
@@ -1992,6 +1992,7 @@ class AXNative:
         except Exception as e:
             raise OSError("the accessibility calls cannot be loaded: %s" % e)
         self.held, self.names = [], {}
+        self.own_input = None                       # unix seconds of the last click or wheel turn made here (macOS counts them as input)
         self.pid = int(pid)
         self.app = self.ax.AXUIElementCreateApplication(int(pid))
         if not self.app:
@@ -2175,6 +2176,7 @@ class AXNative:
                 return False
             self.cg.CGEventPost(0, event)                                      # kCGHIDEventTap
             self.cf.CFRelease(event)
+        self.own_input = time.time()
         return True
 
     # -- the pointer and the scroll wheel: only for a list that no accessibility action scrolls (AXLyricsBus.wheel)
@@ -2213,6 +2215,7 @@ class AXNative:
             return False
         self.cg.CGEventPost(0, event)                                          # kCGHIDEventTap
         self.cf.CFRelease(event)
+        self.own_input = time.time()
         return True
 
     def close(self):
@@ -2496,6 +2499,18 @@ def progress_steps(output):
             if running == words[1]:
                 running = None
     return steps, running
+
+
+def own_input_at(output):
+    """When a screen run made its last own click or wheel turn (its `own_input` line, unix seconds); None when it made none."""
+    for line in reversed((output or "").splitlines()):
+        words = line.split()
+        if len(words) == 2 and words[0] == "own_input":
+            try:
+                return float(words[1])
+            except ValueError:
+                return None
+    return None
 
 
 def format_steps(steps):
@@ -3014,6 +3029,7 @@ LB_LIST, LB_PICKER_LIST = "SongMenuItemDetailsTableView", "SongMenuSongDetailsLy
 LB_SCROLL_STEPS, LB_SCROLL_S = 24, 15.0         # at most this many steps and seconds to bring one row into view
 LB_SCROLL_WAIT_S = 0.8                          # how long a list gets to start moving after one step
 LB_LIST_GAP = 150.0                             # more empty room than this under the last row in view: the list ends there
+LB_OWN_INPUT_S = 1.0                            # reading the idle time takes a moment: input this soon after our own click is that click
 # The ways to scroll, the gentlest first: a page action of the list, the same on its last row, "show yourself" on its last row, the wheel.
 LB_SCROLL_WAYS = ("page", "row_page", "show", "wheel")
 LB_ROLE_POPOVER, LB_ROLE_HEADING, LB_ROLE_GROUP = "AXPopover", "AXHeading", "AXGroup"
@@ -3599,7 +3615,10 @@ def ax_lyrics_bus(mode, budget, title="", position=1, lines=1, current=LB_USER_C
         return 0
     try:
         run = AXLyricsBus(api, emit=say, budget=budget)
-        say(run.run(mode, title, position, lines, current))
+        reply = run.run(mode, title, position, lines, current)
+        if api.own_input is not None:
+            say("own_input %.3f" % api.own_input)
+        say(reply)
     finally:
         api.close()
     return 0
@@ -3619,6 +3638,7 @@ class LyricsBusSwitch:
         self.guard = threading.Lock()                # the fields below
         self.last_by_song = {}                       # setlist song id -> unix seconds of the last run that touched the screen
         self.ended_by_song = {}                      # ... and the state that run ended with
+        self.own_input = None                        # when the last run made its own last click (see `nobody_since`)
         self.state, self.why, self.last_attempt, self.last_song, self.last_seconds = None, None, None, None, None
 
     # -- what the Mac says (replaced in the tests)
@@ -3627,6 +3647,12 @@ class LyricsBusSwitch:
 
     def idle_seconds(self):
         return REMOTE.idle_seconds()
+
+    def nobody_since(self, idle):
+        """The last input on this Mac was the last run's own click: that run began after a quiet minute, and nobody touched the keyboard or
+        mouse after it. Without this the next song of a setlist would wait for the helper itself (measured on the rig: the click on a
+        song's card sets macOS's idle time back to 0). A run that was killed reports no click, so the full minute counts again."""
+        return self.own_input is not None and self.clock() - idle <= self.own_input + LB_OWN_INPUT_S
 
     def permission_missing(self):
         return PERMISSION.trusted() is False
@@ -3775,7 +3801,7 @@ class LyricsBusSwitch:
         if last is not None and 0 <= began - last < LB_PER_SONG_S and not request.get("check_now"):
             return self._answer("refused", "recent", retry_after_s=int(math.ceil(LB_PER_SONG_S - (began - last))), last=ended)
         idle = self.idle_seconds()
-        if idle is None or idle < max(60.0, float(CFG.get("lyrics_bus_idle_s", 60.0))):
+        if idle is None or (idle < max(60.0, float(CFG.get("lyrics_bus_idle_s", 60.0))) and not self.nobody_since(idle)):
             return self._refuse("user_busy")
         try:
             row = self.library_song(sid, request["position"])
@@ -3802,6 +3828,7 @@ class LyricsBusSwitch:
             return self._refuse("same_title")
         with self.guard:
             self.last_by_song[sid] = began                    # from here the screen is used: one run per song per 10 minutes
+        self.own_input = None
         lines = request["template_lines"]
         try:
             out, code, err = self.runner("set", request["title"], request["position"], lines, LB_HARD_S, previous)
@@ -3813,6 +3840,7 @@ class LyricsBusSwitch:
             return self._answer("failed", "timeout", step=running_step, screen=screen)
         except OSError:
             return self._answer("failed", "error")
+        self.own_input = own_input_at(out)
         steps, _ = progress_steps(out)
         if steps:
             log.info("lyrics bus steps: %s", format_steps(steps))

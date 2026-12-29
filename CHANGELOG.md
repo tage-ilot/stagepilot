@@ -7,6 +7,7 @@
 - **Lyric lines per slide now works on real songs.** Playback keeps Lyrics Bus further down in a song's settings than the window shows, and the Library Link could not find it there. It now scrolls that window down to it, checks that it is still the right song, and closes the window without a change when it can't find it. This needs Library Link 0.7.1, which StagePilot installs by itself when Playback is quiet.
 - **A lyric lines check says why it stopped.** Many reasons read "The Library Link left Playback alone". The song's row now says what was in the way and what to do, for example that someone used the Playback computer in the last minute, or that Lyrics Bus wasn't found.
 - **Check now tries the same song again.** After a song was stopped, pressing Check now again skipped it and went on to the next song. It now tries that song again at once. An automatic check stops there too and says how many minutes to wait.
+- **A whole setlist is set in one go.** The Library Link's own click counted as somebody using the Playback computer, so a check stopped after one song. Now only a person stops it.
 
 ## [2.48.4-rc.1] - 2026-12-29
 

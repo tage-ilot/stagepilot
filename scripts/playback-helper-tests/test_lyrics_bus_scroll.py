@@ -306,6 +306,56 @@ class CheckNowTests(base.SwitchBase):
         self.assertEqual(self.switch.request(self.body(check_now="yes"))[0], 400)
 
 
+class OwnInputTests(base.SwitchBase):
+    """macOS counts the helper's own click as input (measured: the idle time starts again at the click on a song's card)."""
+
+    def setUp(self):
+        super().setUp()
+        self.clicked = 2.0                                             # the run's last own click, this long after it began
+        real = self.switch.runner
+
+        def runner(*args):
+            began = self.now
+            out, code, err = real(*args)
+            lines = out.splitlines()
+            if self.clicked is not None:
+                lines.insert(-1, "own_input %.3f" % (began + self.clicked))
+            return "\n".join(lines) + "\n", code, err
+        self.switch.runner = runner
+        self.began = self.now
+        self.assertEqual(self.ask()["state"], "set")
+        self.child.calls.clear()
+
+    def next_song(self, last_input):
+        """Asks again (as for the next song) with the Mac's last input at that time."""
+        self.child.fake = self.fake = base.FakePlayback()
+        self.db["at"] = None
+        self.idle = self.now - last_input
+        self.assertLess(self.idle, 60)
+        return self.ask(check_now=True)
+
+    def test_the_next_song_does_not_wait_for_the_helpers_own_click(self):
+        self.assertEqual(self.next_song(self.began + 2.1)["state"], "set")
+
+    def test_a_person_after_that_click_stops_it(self):
+        answer = self.next_song(self.began + 3.5)
+        self.assertEqual((answer["state"], answer["why"]), ("refused", "user_busy"), answer)
+        self.assertEqual(self.child.calls, [])
+
+    def test_a_run_without_its_own_click_or_killed_excuses_nothing(self):
+        self.switch.own_input = None
+        self.assertEqual(self.next_song(self.began + 2.1)["why"], "user_busy")
+        self.idle = 300.0
+        self.clicked = None
+        self.assertEqual(self.ask(check_now=True)["state"], "set")
+        self.assertIsNone(self.switch.own_input)
+
+    def test_the_line_is_read_and_does_not_disturb_the_reply(self):
+        self.assertEqual(pl.own_input_at("step a 0.1\nown_input 12.500\nupdated|restored\n"), 12.5)
+        for text in ("", None, "own_input x\n", "updated|restored\n"):
+            self.assertIsNone(pl.own_input_at(text))
+
+
 class NativeTests(unittest.TestCase):
     def test_the_wheel_turns_down_for_a_row_further_down(self):
         lib = mock.MagicMock()
