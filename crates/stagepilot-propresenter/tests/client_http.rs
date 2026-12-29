@@ -362,6 +362,65 @@ async fn client_rejects_unconfirmed_timer_duration() {
     );
 }
 
+/// ProPresenter 19 as measured: it takes the new duration, the timer stands at it, and the timer's definition keeps the old one.
+fn stale_definition(definition: Value, live: Value) -> Responder {
+    Arc::new(move |method, path, _, _| match (method, path) {
+        ("PUT", _) => no_content(),
+        ("GET", "/v1/timers/current") => json_response(json!([
+            {"id": {"uuid": "other", "name": "Other", "index": 1}, "time": "00:06:23", "state": "stopped"},
+            {"id": {"uuid": "TIMER-uuid", "name": "Song Countdown", "index": 0}, "time": live["time"], "state": live["state"]},
+        ])),
+        ("GET", "/v1/timer/timer-uuid/reset") => no_content(),
+        _ => json_response(definition.clone()),
+    })
+}
+
+#[tokio::test]
+async fn a_timer_that_stands_at_the_new_time_is_confirmed_when_its_definition_stays_old() {
+    let old = timer_payload("Song Countdown", "timer-uuid", 0, 304);
+    let timer = parse_timer(old.clone());
+    let one = || Tuning {
+        timer_update_attempts: 1,
+        reset_command_attempts: 1,
+        reset_verification_attempts: 1,
+        ..fast()
+    };
+    let live = |time: &str, state: &str| json!({"time": time, "state": state});
+    let mock = serve(stale_definition(old.clone(), live("00:06:23", "stopped"))).await;
+    let read = client(&mock, one())
+        .set_timer_duration(&timer, 383)
+        .await
+        .unwrap();
+    assert_eq!(read.countdown.map(|c| c.duration), Some(383));
+    assert_eq!(read.id.uuid, "timer-uuid");
+
+    let mock = serve(stale_definition(old.clone(), live("00:00:00", "stopped"))).await;
+    client(&mock, one())
+        .reset_timer("timer-uuid")
+        .await
+        .unwrap();
+
+    // No proof: another time, a timer that runs through it, no time, and a timer that is no countdown.
+    let to_time = json!({
+        "id": {"uuid": "timer-uuid", "name": "Song Countdown", "index": 0},
+        "allows_overrun": false,
+        "count_down_to_time": {"time_of_day": 3600, "period": "pm"}
+    });
+    for (definition, now) in [
+        (old.clone(), live("00:06:22", "stopped")),
+        (old.clone(), live("00:06:23", "running")),
+        (old.clone(), live("06:23", "stopped")),
+        (old, json!({})),
+        (to_time, live("00:06:23", "stopped")),
+    ] {
+        let mock = serve(stale_definition(definition, now.clone())).await;
+        let c = client(&mock, one());
+        let error = c.set_timer_duration(&timer, 383).await.unwrap_err();
+        assert!(error.message().contains("did not confirm timer"), "{now}");
+        assert!(c.reset_timer("timer-uuid").await.is_err(), "{now}");
+    }
+}
+
 #[tokio::test]
 async fn client_rejects_missing_timer_and_accepts_other_timer_types() {
     let calls = Arc::new(Mutex::new(0usize));

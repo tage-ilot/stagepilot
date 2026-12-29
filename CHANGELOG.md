@@ -8,6 +8,7 @@
 
 ### Fixed
 
+- **The song countdown no longer stops working partway through a service.** ProPresenter can take a new countdown time but keep reporting the old one. StagePilot then waited 12 seconds and did not start the countdown, for every song after that. It now looks at the timer itself.
 - **The lyric lines check now chooses the template.** It opened the list in Playback and pressed a part of the row that ignores the press, so every check ended with "Playback didn’t take the template".
 - **A new copy of a song always gets a higher number.** After several imports and removals, a free lower number could be one that ProPresenter still had an older copy of. The song was then refused until ProPresenter was restarted.
 

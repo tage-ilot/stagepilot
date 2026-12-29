@@ -1,7 +1,7 @@
 //! Async HTTP client for the documented ProPresenter timer API (`client.py`).
 
 use crate::errors::PpError;
-use crate::models::{Look, Timer};
+use crate::models::{Countdown, Look, Timer};
 use async_trait::async_trait;
 use serde_json::Value;
 use stagepilot_core::config::ProPresenterSettings;
@@ -69,6 +69,19 @@ pub struct HttpProPresenterClient {
     base_url: String,
     timeout_seconds: f64,
     tuning: Tuning,
+}
+
+/// The seconds of `HH:MM:SS`; `None` for anything else.
+fn clock_seconds(text: &str) -> Option<u32> {
+    let parts = text
+        .trim()
+        .split(':')
+        .map(|p| p.parse::<u32>().ok())
+        .collect::<Option<Vec<_>>>()?;
+    match parts[..] {
+        [h, m, s] if m < 60 && s < 60 => h.checked_mul(3600)?.checked_add(m * 60 + s),
+        _ => None,
+    }
 }
 
 /// Python `f"{x:g}"` for the timeout values settings allow (0 < x <= 60).
@@ -203,6 +216,12 @@ impl HttpProPresenterClient {
                 .countdown
                 .as_ref()
                 .is_some_and(|c| c.duration == duration);
+            if !confirmed && read.countdown.is_some() && self.stands_at(timer, duration).await {
+                return Ok(Timer {
+                    countdown: Some(Countdown { duration }),
+                    ..read
+                });
+            }
             current = Some(read);
             if confirmed {
                 if let Some(read) = current {
@@ -221,6 +240,19 @@ impl HttpProPresenterClient {
              The timer was not started.",
             timer.id.name, duration, observed
         )))
+    }
+
+    /// Whether the timer itself stands still at `seconds`. ProPresenter 19 can go on reporting a timer's old duration
+    /// (`GET /v1/timer/{id}` and `GET /v1/timers`) after it took a new one, for minutes; the timer on screen and
+    /// `GET /v1/timers/current` have the new one at once (measured, 2026-12-29). Without this the countdown was never started again.
+    async fn stands_at(&self, timer: &Timer, seconds: u32) -> bool {
+        self.current_timers().await.is_ok_and(|timers| {
+            timers.iter().any(|t| {
+                t.id.uuid.eq_ignore_ascii_case(&timer.id.uuid)
+                    && t.state.as_deref() == Some("stopped")
+                    && t.time.as_deref().and_then(clock_seconds) == Some(seconds)
+            })
+        })
     }
 
     fn timer_is_zero(timer: &Timer) -> bool {
@@ -343,7 +375,8 @@ impl ProPresenterClient for HttpProPresenterClient {
             self.timer_operation(timer_id, "reset").await?;
             for verification in 0..self.tuning.reset_verification_attempts {
                 let read = self.get_timer(timer_id).await?;
-                let zero = Self::timer_is_zero(&read);
+                let zero = Self::timer_is_zero(&read)
+                    || (read.countdown.is_some() && self.stands_at(&read, 0).await);
                 current = Some(read);
                 if zero {
                     return Ok(());
