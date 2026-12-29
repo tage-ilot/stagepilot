@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [2.48.4-rc.1] - 2026-12-29
+
 ### Added
 
 - **Song timeline on the dashboard.** See the sections, waveform, slide changes and light activity together for the song playing or up next. Look ahead at another song without changing the show. The card starts below the other cards and keeps your existing dashboard layout.
