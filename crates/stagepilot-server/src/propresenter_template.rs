@@ -84,7 +84,7 @@ pub(crate) async fn change(
         return Change::Skip(RowState::UnknownSong);
     };
     let legacy = mode == Mode::LegacyImport;
-    let mut replace = false;
+    let (mut replace, mut again) = (false, false);
     if !legacy {
         if let Err(why) = quiet_for(rt, mode).await {
             return Change::Stop(RowState::Waiting(why));
@@ -103,6 +103,7 @@ pub(crate) async fn change(
         if version.is_none_or(|v| v < (0, 6, 0)) {
             return Change::Skip(RowState::OldHelper);
         }
+        again = mode == Mode::Manual && version.is_some_and(|v| v >= (0, 7, 1));
         let Some((kind, own, _)) = rt.playback_library.lyrics_detail(base, id).await else {
             return Change::Stop(RowState::Failed(
                 "The Library Link could not read this song’s cues.",
@@ -150,6 +151,10 @@ pub(crate) async fn change(
     if replace {
         body["replace_template"] = json!(true);
     }
+    // A person asks again, so a try of a few minutes ago is no reason to wait. Older helpers don't know the field.
+    if again {
+        body["check_now"] = json!(true);
+    }
     let asked = rt
         .playback_library
         .set_lyrics_bus(base, body.to_string().into_bytes())
@@ -179,22 +184,82 @@ pub(crate) async fn change(
         }
         (200, "not_offered", _) => Change::Skip(RowState::NotOffered),
         (200, "refused", "own_cues") => Change::Skip(RowState::OwnCues),
-        (200, "refused", "not_user_cues") if !replace => Change::Stop(RowState::Failed("Playback changed its Lyrics Bus choice or now has its own cues. Nothing was changed.")),
-        (200, "refused", "already_set") => Change::Stop(RowState::Waiting("The choice just changed in Playback. Wait for the Library Link to read it again.")),
-        (200, "refused", "user_busy") => Change::Stop(RowState::Waiting("Someone is using this Mac. Playback needs a full minute without keyboard or mouse activity.")),
-        (200, "refused", "busy") => Change::Stop(RowState::Waiting("The Library Link is busy.")),
-        // Only about this song, and the screen was not touched: the other songs go on.
-        (200, "refused", "recent") => Change::Skip(RowState::Waiting("The Library Link tried this song in the last 10 minutes. It can try again after that.")),
-        (200, "refused", "edit_mode") => Change::Stop(RowState::Waiting("Turn off Edit mode in Playback.")),
-        (200, "refused", "popover_open" | "dialog_open") => Change::Stop(RowState::Waiting("Close the open window or dialog in Playback.")),
-        (200, "refused", "no_card") => Change::Stop(RowState::Failed("This song’s card isn’t visible. Choose its template by hand in Playback.")),
-        (200, "refused", "wrong_song" | "same_title" | "song_not_found" | "not_user_cues_on_screen") => Change::Stop(RowState::Failed("The Library Link could not confirm the right song and Lyrics Bus choice on Playback’s screen.")),
-        (200, "refused", "needs_permission") => Change::Stop(RowState::Waiting("Allow Playback Library in macOS System Settings → Privacy & Security → Accessibility.")),
-        (200, "failed", "timeout") => Change::Stop(RowState::Failed("Playback’s window answered too slowly. Check its screen before trying again.")),
-        (200, "failed", "cues_not_created") => Change::Stop(RowState::Failed("Playback did not make the new lyric cues in time.")),
-        (200, "refused", _) => Change::Stop(RowState::Failed("The Library Link left Playback alone. Check its screen and the Library Link settings.")),
-        _ => Change::Stop(RowState::Failed("The Library Link could not finish. Check Playback’s screen before trying again.")),
+        (200, "refused", "recent") => {
+            let wait = RowState::Recent(recent_words(answer["retry_after_s"].as_u64()));
+            // A song that got its template, or that has none, is no reason to leave the others. After a try that was stopped (or when the
+            // helper doesn't say how it ended) the reason is still there: the next song would only run into it too.
+            match answer["last"].as_str() {
+                Some("set" | "not_offered") => Change::Skip(wait),
+                _ => Change::Stop(wait),
+            }
+        }
+        (200, "refused", _) => Change::Stop(stop_reason(why).unwrap_or(RowState::Failed(
+            "The Library Link stopped and changed nothing, for a reason this StagePilot doesn’t know. Look at Playback’s screen, then press Check now.",
+        ))),
+        (200, "failed", _) => Change::Stop(stop_reason(why).unwrap_or(COULD_NOT_FINISH)),
+        _ => Change::Stop(COULD_NOT_FINISH),
     }
+}
+
+const COULD_NOT_FINISH: RowState = RowState::Failed(
+    "The Library Link could not finish. Check Playback’s screen, then press Check now.",
+);
+
+/// The helper touches the screen for a song at most once in 10 minutes. Says how long is left.
+fn recent_words(seconds: Option<u64>) -> &'static str {
+    macro_rules! minutes {
+        ($($n:literal),*) => {
+            [$(concat!("The Library Link tried this song a moment ago. It can try again in ", $n, " minutes, or press Check now.")),*]
+        };
+    }
+    const LEFT: [&str; 9] = minutes!(2, 3, 4, 5, 6, 7, 8, 9, 10);
+    match seconds {
+        Some(0..=60) => {
+            "The Library Link tried this song a moment ago. It can try again in a minute, or press Check now."
+        }
+        Some(s) if s <= 600 => LEFT[s.div_ceil(60) as usize - 2],
+        _ => "The Library Link tried this song in the last 10 minutes. It can try again after that.",
+    }
+}
+
+/// Why the helper stopped, in words that say what to do. `None`: a code this version doesn't know. `Waiting` goes on by itself when the
+/// cause is gone; `Failed` stays until a person presses Check now.
+fn stop_reason(why: &str) -> Option<RowState> {
+    use RowState::{Failed, Waiting};
+    Some(match why {
+        // Something about the computer or the moment.
+        "user_busy" => Waiting("Someone is using this Mac. Leave the Playback computer’s keyboard and mouse alone for a full minute, then press Check now."),
+        "busy" => Waiting("The Library Link is busy. Try again in a minute."),
+        "needs_permission" => Waiting("Allow Playback Library in macOS System Settings → Privacy & Security → Accessibility."),
+        "off" => Waiting("The Library Link is set to leave the Lyrics Bus alone. On the Playback computer, set lyrics_bus to true in its config.json and restart it."),
+        "playback_not_stopped" => Waiting("Playback has to be stopped for 30 seconds first. Leave it stopped, then press Check now."),
+        "playback_not_running" => Waiting("Playback isn’t open on its computer. Open it with your setlist, then press Check now."),
+        "edit_mode" => Waiting("Turn off Edit mode in Playback."),
+        "popover_open" | "dialog_open" => Waiting("Close the open window or dialog in Playback."),
+        "already_set" => Waiting("The choice just changed in Playback. Wait for the Library Link to read it again."),
+        "no_window" | "not_setlist" => Failed("Playback isn’t showing its setlist. Open the setlist in Playback, then press Check now."),
+        "not_frontmost" => Failed("Playback didn’t come to the front of its computer’s screen. Click its window once, wait a minute, then press Check now."),
+        "covered" => Failed("Something covers the song’s card on the Playback computer, such as a notification. Close it, then press Check now."),
+        "ax_unavailable" => Failed("The Library Link can’t use Playback’s screen on this Mac. Choose the template by hand in Playback."),
+        // The right song.
+        "wrong_song" => Failed("The title in Playback’s settings window doesn’t match this song. Nothing was changed. Check that Playback shows this setlist, then press Check now."),
+        "song_not_found" => Failed("This song isn’t at this place in Playback’s open setlist. Nothing was changed. Wait a minute, then press Check now."),
+        "same_title" => Failed("Two songs in this setlist have the same title, so StagePilot can’t tell them apart. Choose the template by hand in Playback."),
+        "not_user_cues" => Failed("Playback changed its Lyrics Bus choice or now has its own cues. Nothing was changed."),
+        "not_user_cues_on_screen" => Failed("Playback shows a different Lyrics Bus choice than the Library Link read. Nothing was changed. Wait a minute, then press Check now."),
+        // Finding the way on the screen.
+        "no_card" => Failed("This song’s card isn’t visible. Choose its template by hand in Playback."),
+        "no_edit_button" | "no_edit_on" => Failed("Edit mode didn’t turn on in Playback. Check that its Edit button works, then press Check now."),
+        "no_popover" => Failed("The song’s settings didn’t open in Playback. Press Check now to try again."),
+        "no_lyrics_bus_row" => Failed("The Library Link didn’t find Lyrics Bus in this song’s settings. Nothing was changed. Press Check now to try again, or choose the template by hand in Playback."),
+        "no_picker" | "no_template_row" => Failed("The list of templates didn’t open in Playback. Nothing was changed. Press Check now to try again, or choose the template by hand in Playback."),
+        "template_not_chosen" => Failed("Playback didn’t take the template. Nothing was saved. Press Check now to try again, or choose it by hand in Playback."),
+        "no_update" => Failed("The Update button in Playback didn’t work. Nothing was saved. Press Check now to try again, or choose the template by hand in Playback."),
+        "timeout" => Failed("Playback’s window answered too slowly. Check its screen, then press Check now."),
+        "cues_not_created" => Failed("Playback did not make the new lyric cues in time. Check that its computer is online, then press Check now."),
+        "error" => COULD_NOT_FINISH,
+        _ => return None,
+    })
 }
 
 async fn after_set(
@@ -319,6 +384,57 @@ pub(crate) fn quiet_verdict(seen: &Seen) -> Result<f64, &'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every reason in the helper StagePilot carries has its own words here. `lines()` also takes Windows line endings.
+    #[test]
+    fn every_reason_the_helper_can_give_has_a_sentence() {
+        let source = String::from_utf8_lossy(
+            stagepilot_playback::helper_assets::file("playback_library.py").unwrap(),
+        )
+        .to_string();
+        let codes = |source: &str| -> Vec<String> {
+            source
+                .lines()
+                .skip_while(|line| *line != "LB_MESSAGES = {")
+                .skip(1)
+                .take_while(|line| *line != "}")
+                .filter_map(|line| {
+                    Some(
+                        line.trim()
+                            .strip_prefix('"')?
+                            .split_once('"')?
+                            .0
+                            .to_string(),
+                    )
+                })
+                .collect()
+        };
+        let found = codes(&source);
+        assert!(found.len() > 30, "{found:?}");
+        assert_eq!(codes(&source.replace('\n', "\r\n")), found);
+        for code in &found {
+            // Three have an answer of their own in `change`.
+            let own = ["recent", "own_cues", "no_templates_offered"].contains(&code.as_str());
+            assert!(own || stop_reason(code).is_some(), "{code}");
+        }
+        assert!(stop_reason("something new").is_none());
+    }
+
+    #[test]
+    fn the_wait_is_said_in_whole_minutes() {
+        for (seconds, words) in [
+            (Some(1), "in a minute"),
+            (Some(60), "in a minute"),
+            (Some(61), "in 2 minutes"),
+            (Some(415), "in 7 minutes"),
+            (Some(600), "in 10 minutes"),
+            (Some(601), "last 10 minutes"),
+            (None, "last 10 minutes"),
+        ] {
+            let said = recent_words(seconds);
+            assert!(said.contains(words), "{seconds:?}: {said}");
+        }
+    }
 
     fn quiet() -> Seen {
         Seen {

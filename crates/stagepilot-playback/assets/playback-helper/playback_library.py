@@ -13,7 +13,9 @@ the script into its timeout; 0.5.3: it walks Playback's window through the acces
 the permission afresh every time, so a grant shows without restarting it; see docs/api.md. 0.6.0: POST /lyrics-bus sets one song's Lyrics Bus
 template (Edit, the song's card, MIDI Out, Lyrics Bus, the template, Update) through Playback's own screen, only while the Mac is idle and
 Playback is stopped, and reads the cue events back from the database; it never writes Playback's data; see docs/playback-api.md. 0.6.1: a connection that sends nothing for 60 s is closed, so a client that went away without closing cannot hold a thread and a file for ever; on the rig 242 such connections had used up the 256 files the helper may open and every request failed with "Too many open files". 0.6.2: it can no longer run out of files: more room at start, a cap on open connections, a watchdog that cleans and, as the last step, restarts it, and a signed POST /restart. 0.7.0: POST /lyrics-bus can also change a song from one ProPresenter template to another
-(`replace_template`), and never touches User Cues that hold a person's own cues.)
+(`replace_template`), and never touches User Cues that hold a person's own cues. 0.7.1: it scrolls a song's settings to the Lyrics Bus row
+(Playback only tells about the rows that are in view), a person's Check now may try a song again at once (`check_now`), and `recent` says for
+how long and how the last try ended.)
 
 With a key in config.json (0.3.0), every request except the bare /health must be signed with it (docs/api.md, "Key"); any network
 path then works. Without a key it behaves as 0.2.0.
@@ -36,6 +38,7 @@ import itertools
 import json
 import logging
 import logging.handlers
+import math
 import os
 import plistlib
 import re
@@ -51,7 +54,7 @@ import urllib.parse
 import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-__version__ = "0.7.0"
+__version__ = "0.7.1"
 
 HOME = os.path.expanduser("~")
 BUNDLE_ID = "com.multitracks.custommixplayer"
@@ -2174,6 +2177,44 @@ class AXNative:
             self.cf.CFRelease(event)
         return True
 
+    # -- the pointer and the scroll wheel: only for a list that no accessibility action scrolls (AXLyricsBus.wheel)
+    def _pointer_calls(self):
+        """Declared on first use, so a Mac without one of these calls loses only the wheel; False there."""
+        v, c, cg = ctypes.c_void_p, ctypes, self.cg
+        try:
+            cg.CGEventCreate.restype, cg.CGEventCreate.argtypes = v, [v]
+            cg.CGEventGetLocation.restype, cg.CGEventGetLocation.argtypes = AXNative._Point, [v]
+            cg.CGWarpMouseCursorPosition.restype, cg.CGWarpMouseCursorPosition.argtypes = c.c_int32, [AXNative._Point]
+            cg.CGEventCreateScrollWheelEvent.restype = v
+            cg.CGEventCreateScrollWheelEvent.argtypes = [v, c.c_uint32, c.c_uint32, c.c_int32]
+        except AttributeError:
+            return False
+        return True
+
+    def pointer(self):
+        """Where the mouse pointer is (x, y) in screen points, or None."""
+        event = self.cg.CGEventCreate(None) if self._pointer_calls() else None
+        if not event:
+            return None
+        try:
+            point = self.cg.CGEventGetLocation(event)
+            return point.x, point.y
+        finally:
+            self.cf.CFRelease(event)
+
+    def move_pointer(self, x, y):
+        """Puts the pointer at a screen point; nothing is clicked."""
+        return self._pointer_calls() and self.cg.CGWarpMouseCursorPosition(self._Point(x, y)) == 0
+
+    def scroll_wheel(self, distance):
+        """One turn of the wheel where the pointer is: `distance` points further down the list (up when negative)."""
+        event = self.cg.CGEventCreateScrollWheelEvent(None, 0, 1, -int(distance)) if self._pointer_calls() else None      # 0: in pixels
+        if not event:
+            return False
+        self.cg.CGEventPost(0, event)                                          # kCGHIDEventTap
+        self.cf.CFRelease(event)
+        return True
+
     def close(self):
         for ref in self.held:
             try:
@@ -2964,9 +3005,17 @@ REMOTE = RemoteSwitch()
 # Out, the template, Update, Edit off. Everything the accessibility tree names is pressed with AXPress; the one thing it does not name, the
 # card, gets ONE synthesized click at its centre, and only after macOS says that point belongs to Playback. It never presses Play, Stop,
 # Fade, a seek control, "Submit Request", or anything else. Every run ends with the screen put back (Cancel, Edit off).
-# With a setlist longer than the window, the card must be visible and its song name confirmed. Never scroll or guess where to click.
+# With a setlist longer than the window, the card must be visible and its song name confirmed. Never scroll the setlist or guess where to click.
+# The song's settings and the templates are lists, and Playback only tells about the rows that are in view: on opening, a song's settings end
+# at Duration, and MIDI Out comes one and a half pages further down. So that one list is scrolled, step by step (`reveal`).
 LB_EDIT, LB_SETLIST, LB_ADD_CELL = "TransportEditButton", "SetlistCollectionView", "SetlistAddSongCell"
 LB_LYRICS_BUTTON, LB_ROW, LB_BACK, LB_DONE = "SongMenuItemLyricCuesPackSelectionTableViewCell", "SongMenuSongDetailsLyricCuesTableViewCell", "BackButton", "SongMenuItemDetailsNavigationItemDone"
+LB_LIST, LB_PICKER_LIST = "SongMenuItemDetailsTableView", "SongMenuSongDetailsLyricCuesTableView"
+LB_SCROLL_STEPS, LB_SCROLL_S = 24, 15.0         # at most this many steps and seconds to bring one row into view
+LB_SCROLL_WAIT_S = 0.8                          # how long a list gets to start moving after one step
+LB_LIST_GAP = 150.0                             # more empty room than this under the last row in view: the list ends there
+# The ways to scroll, the gentlest first: a page action of the list, the same on its last row, "show yourself" on its last row, the wheel.
+LB_SCROLL_WAYS = ("page", "row_page", "show", "wheel")
 LB_ROLE_POPOVER, LB_ROLE_HEADING, LB_ROLE_GROUP = "AXPopover", "AXHeading", "AXGroup"
 LB_USER_CUES = "User Cues"
 LB_TEMPLATES = {1: "ProPresenter 1 Line Template", 2: "ProPresenter 2 Line Template", 4: "ProPresenter 4 Line Template"}
@@ -3198,6 +3247,147 @@ class AXLyricsBus:
                 return button, label[len("Lyrics Bus, "):]
         return button, None
 
+    # -- bringing a row into view: rows outside the view are not in the tree at all
+    def bus_button(self, walk):
+        pop = self.popover(walk)
+        return None if pop is None else self.first(walk, role=AX_ROLE_BUTTON, ident=LB_LYRICS_BUTTON, under=pop)
+
+    def settings_page(self, walk):
+        """The Done/Update button: the song's settings are showing (not the list of templates)."""
+        pop = self.popover(walk)
+        return None if pop is None else self.first(walk, role=AX_ROLE_BUTTON, ident=LB_DONE, under=pop)
+
+    def list_view(self, walk, ident):
+        """(index, (x, y, width, height) of the part one can see) of the list `ident` in the open window. The title bar lies over its top."""
+        pop = self.popover(walk)
+        at = self.first(walk, ident=ident, under=pop) if pop is not None else None
+        box = self.api.frame(self.element(walk, at)) if at is not None else None
+        if not box:
+            return None, None
+        x, y, w, h = box
+        top = y
+        for name in (LB_DONE, LB_BACK):
+            bar = self.first(walk, role=AX_ROLE_BUTTON, ident=name, under=pop)
+            frame = self.api.frame(self.element(walk, bar)) if bar is not None else None
+            if frame and frame[1] + frame[3] < y + h / 2.0:
+                top = max(top, frame[1] + frame[3])
+        return at, (x, top, w, y + h - top)
+
+    def list_rows(self, walk, at):
+        """Everything in the list with its place: two of these differ when the list moved."""
+        out = []
+        for node in range(at + 1, len(walk["nodes"])):
+            if self.inside(walk, node, at):
+                frame = self.api.frame(self.element(walk, node))
+                if frame:
+                    out.append((node, walk["nodes"][node][1], tuple(self.labels(walk, node)), round(frame[1]), round(frame[1] + frame[3])))
+        return out
+
+    def row_in_view(self, walk, at, view):
+        frame = self.api.frame(self.element(walk, at))
+        return bool(frame) and view[1] <= frame[1] + frame[3] / 2.0 <= view[1] + view[3]
+
+    def after_scroll(self, ident, before):
+        """Waits until the list moved and came to rest; False when it did not move."""
+        until = self.clock() + LB_SCROLL_WAIT_S
+        places = lambda rows: [row[1:] for row in rows]                # noqa: E731
+        last = places(before)
+        while True:
+            self.changed()
+            self.pause(0.1)
+            walk = self.walk()
+            at, _view = self.list_view(walk, ident)
+            if at is None:
+                return True                                              # another page: the caller looks at what it is
+            now = places(self.list_rows(walk, at))
+            if now == last and (now != places(before) or self.clock() > until):
+                return now != places(before)
+            if self.clock() > until + 1.0:
+                return True
+            last = now
+
+    def scroll(self, way, walk, at, ident, view, rows, row):
+        """One step in one way: down the list, or towards `row` when that one is in the tree but not in view. True when the list moved."""
+        api = self.api
+        if way == "wheel":
+            distance = view[3] * 0.6
+            if row is not None:
+                frame = api.frame(self.element(walk, row))
+                distance = frame[1] + frame[3] / 2.0 - (view[1] + view[3] / 2.0) if frame else 0
+            return self.wheel(ident, view, rows, distance)
+        if way == "page":
+            asked = api.perform(self.element(walk, at), "AXScrollDownByPage")
+        else:
+            target = self.element(walk, row if row is not None else max(rows, key=lambda r: (r[4], r[0]))[0])
+            asked = api.perform(target, "AXScrollDownByPage" if way == "row_page" else "AXScrollToVisible")
+        return asked and self.after_scroll(ident, rows)
+
+    def wheel(self, ident, view, rows, distance):
+        """One turn of the wheel: only while Playback is in front and the pointer is on the list. The pointer goes back to where it was, unless
+        somebody moved it meanwhile."""
+        api = self.api
+        on_list = lambda p: p is not None and view[0] <= p[0] <= view[0] + view[2] and view[1] <= p[1] <= view[1] + view[3]      # noqa: E731
+        old = api.pointer()
+        if old is None or not api.frontmost():
+            return False
+        moved = False
+        try:
+            if not on_list(old):
+                moved = True
+                if not api.move_pointer(view[0] + view[2] / 2.0, view[1] + view[3] / 2.0):
+                    return False
+                self.pause(0.05)
+            now = api.pointer()
+            if not on_list(now) or api.pid_at(now[0], now[1]) != api.pid or not api.frontmost():
+                return False
+            return api.scroll_wheel(distance) and self.after_scroll(ident, rows)
+        finally:
+            if moved and on_list(api.pointer()):
+                api.move_pointer(old[0], old[1])
+
+    def reveal(self, look, ident, title=None):
+        """Brings the row that `look(walk)` finds into view, inside the list `ident` only: (walk, its index or None, None or why to stop). A small
+        number of steps and seconds; it ends when the list no longer moves, and when the window is not this song's any more."""
+        self.wait(lambda w: look(w) is not None or self.list_view(w, ident)[0] is not None, 1.0)
+        until, still, ways, took = self.clock() + LB_SCROLL_S, 0, list(LB_SCROLL_WAYS), {}
+        scrolled = False
+        for _ in range(LB_SCROLL_STEPS):
+            walk = self.walk()
+            row = look(walk)
+            at, view = self.list_view(walk, ident)
+            if at is None or self.clock() > until or (row is not None and self.row_in_view(walk, row, view)):
+                break
+            rows = self.list_rows(walk, at)
+            if not rows or (row is None and view[1] + view[3] - max(r[4] for r in rows) > LB_LIST_GAP):
+                break                                                    # nothing in it, or it ends inside the view
+            if not scrolled:
+                scrolled = True
+                self.begin("scroll")
+            way, order = None, ways if row is None else ["show", "wheel"]
+            for index, each in enumerate(order):
+                if self.scroll(each, walk, at, ident, view, rows, row):
+                    way = each
+                    if row is None:                                      # what stood still here does not work; "show" moves by a row at most, so
+                        rest = order[index + 1:]                         # it is asked last
+                        ways = rest + [each] if each == "show" else [each] + rest
+                    break
+                if self.clock() > until:
+                    break
+            walk = self.walk()
+            pop = self.popover(walk)
+            if pop is None or (title is not None and not self.same_title(self.popover_title(walk, pop), title)):
+                return walk, None, "wrong_song"
+            if way is not None:
+                still, took[way] = 0, took.get(way, 0) + 1
+            else:
+                still += 1
+                if row is not None or still == 2:                        # twice in all ways: one lost step is not the end of the list
+                    break
+        if scrolled:
+            self.begin("scrolled_by_" + ("_".join("%s_%d" % item for item in took.items()) or "nothing"))      # for the log: which way works
+        walk = self.walk()
+        return walk, look(walk), None
+
     # -- the run
     def run(self, mode, title="", position=1, lines=1, current=LB_USER_CUES):
         outcome = "error"
@@ -3287,9 +3477,10 @@ class AXLyricsBus:
         pop = self.popover(walk)
         if not self.same_title(self.popover_title(walk, pop), title):
             return "wrong_song"
-        button, current = self.lyrics_value(walk, pop)
-        if button is None:
-            return "no_lyrics_bus_row"
+        walk, button, why = self.reveal(self.bus_button, LB_LIST, title)
+        if why or button is None:
+            return why or "no_lyrics_bus_row"
+        button, current = self.lyrics_value(walk, self.popover(walk))
         if current == wanted:
             return "already_set"
         if current != expected:
@@ -3318,17 +3509,30 @@ class AXLyricsBus:
                 for at in self.find(walk, under=pop) for label in self.labels(walk, at)
             )
             return "no_templates_offered" if request_form else "no_picker"
-        named = [at for at in rows if wanted in self.labels(walk, at)]
-        if not named:
-            return "no_templates_offered" if not any(label.startswith("ProPresenter ") for at in rows for label in self.labels(walk, at)) else "no_template_row"
+        offers = lambda w: any(label.startswith("ProPresenter ") for at in self.find(w, role=AX_ROLE_TEXT, ident=LB_ROW)      # noqa: E731
+                               for label in self.labels(w, at))
+        offered = offers(walk)
+        walk, named, why = self.reveal(lambda w: self.first(w, role=AX_ROLE_TEXT, ident=LB_ROW, label=wanted), LB_PICKER_LIST)
+        if why:
+            return why
+        if named is None:
+            return "no_template_row" if offered or offers(walk) else "no_templates_offered"
         self.begin("choose")
-        row = walk["nodes"][named[0]][4]
-        target = row if walk["nodes"][row][1] == LB_ROLE_GROUP else named[0]
-        self.press(walk, target)
-        walk = self.wait(lambda w: w if self.first(w, role=AX_ROLE_BUTTON, ident=LB_LYRICS_BUTTON) is not None else None, 4.0)
-        if walk is None:
+        row = walk["nodes"][named][4]
+        target = row if walk["nodes"][row][1] == LB_ROLE_GROUP else named
+        view = self.list_view(walk, LB_PICKER_LIST)[1]
+        self.press(walk, target, click_when_refused=view is None or self.row_in_view(walk, target, view))
+        if self.wait(lambda w: self.settings_page(w) is not None or self.bus_button(w) is not None, 4.0) is None:
+            return "template_not_chosen"
+        self.wait(lambda w: self.bus_button(w) is not None, 1.0)      # the settings can come back at their top, with the row out of view again
+        walk, button, why = self.reveal(self.bus_button, LB_LIST, title)
+        if why:
+            return why
+        if button is None:
             return "template_not_chosen"
         pop = self.popover(walk)
+        if not self.same_title(self.popover_title(walk, pop), title):
+            return "wrong_song"
         button, current = self.lyrics_value(walk, pop) if pop is not None else (None, None)
         if current != wanted:
             return "template_not_chosen"
@@ -3403,7 +3607,7 @@ def ax_lyrics_bus(mode, budget, title="", position=1, lines=1, current=LB_USER_C
 
 class LyricsBusSwitch:
     """Sets one song's Lyrics Bus template in Playback, when every precondition holds, one run at a time, at most one run per song per 10
-    minutes. `request(body)` answers `(http status, answer)`. The answer's `state` is `set` (with `cues`), `not_offered`, `refused` (nothing
+    minutes (unless a person pressed Check now). `request(body)` answers `(http status, answer)`. The answer's `state` is `set` (with `cues`), `not_offered`, `refused` (nothing
     touched, `why` says what was in the way) or `failed` (the screen was used; `why` says where it stopped; `screen` says what state it was
     left in). The clock, the sleep, the Mac's idle time, whether Playback runs, the child process and the database reads are all injectable."""
 
@@ -3414,6 +3618,7 @@ class LyricsBusSwitch:
         self.flight = threading.Lock()               # one run at a time
         self.guard = threading.Lock()                # the fields below
         self.last_by_song = {}                       # setlist song id -> unix seconds of the last run that touched the screen
+        self.ended_by_song = {}                      # ... and the state that run ended with
         self.state, self.why, self.last_attempt, self.last_song, self.last_seconds = None, None, None, None, None
 
     # -- what the Mac says (replaced in the tests)
@@ -3481,6 +3686,8 @@ class LyricsBusSwitch:
         with self.guard:
             self.state, self.why, self.last_song, self.last_seconds = answer["state"], answer.get("why"), request["setlist_song_id"], round(seconds, 1)
             self.last_attempt = began
+            if self.last_by_song.get(request["setlist_song_id"]) == began:
+                self.ended_by_song[request["setlist_song_id"]] = answer["state"]
         log.info("lyrics bus: song %s %s (%s) in %.1f s", request["setlist_song_id"], answer["state"], answer.get("why") or answer.get("cues", ""), seconds)
         return answer
 
@@ -3503,10 +3710,11 @@ class LyricsBusSwitch:
         if not isinstance(request, dict):
             raise ValueError("the request is not in the expected shape")
         allowed = ("setlist_song_id", "content_id", "title", "position", "template_lines", "playback_stopped_for_s")
-        if set(request) - set(allowed) - {"replace_template"} or any(k not in request for k in allowed):
-            raise ValueError("the request needs exactly: %s (and may have replace_template)" % ", ".join(allowed))
-        if not isinstance(request.get("replace_template", False), bool):
-            raise ValueError("replace_template must be true or false")
+        if set(request) - set(allowed) - {"replace_template", "check_now"} or any(k not in request for k in allowed):
+            raise ValueError("the request needs exactly: %s (and may have replace_template and check_now)" % ", ".join(allowed))
+        for flag in ("replace_template", "check_now"):
+            if not isinstance(request.get(flag, False), bool):
+                raise ValueError("%s must be true or false" % flag)
         whole = lambda v: isinstance(v, int) and not isinstance(v, bool)         # noqa: E731
         if not whole(request["setlist_song_id"]) or request["setlist_song_id"] < 1:
             raise ValueError("setlist_song_id must be a whole number")
@@ -3562,9 +3770,10 @@ class LyricsBusSwitch:
         if self.permission_missing():
             return self._refuse("needs_permission")
         with self.guard:
-            last = self.last_by_song.get(sid)
-        if last is not None and 0 <= began - last < LB_PER_SONG_S:
-            return self._refuse("recent")
+            last, ended = self.last_by_song.get(sid), self.ended_by_song.get(sid)
+        # A person who pressed Check now (0.7.1) may try again at once; every other guard still holds.
+        if last is not None and 0 <= began - last < LB_PER_SONG_S and not request.get("check_now"):
+            return self._answer("refused", "recent", retry_after_s=int(math.ceil(LB_PER_SONG_S - (began - last))), last=ended)
         idle = self.idle_seconds()
         if idle is None or idle < max(60.0, float(CFG.get("lyrics_bus_idle_s", 60.0))):
             return self._refuse("user_busy")
@@ -3993,7 +4202,7 @@ class Handler(TrackedHandlerMixin, BaseHTTPRequestHandler):
         self._json(answer, code, {"Retry-After": str(answer["retry_after_s"])} if code == 429 else None)
 
     def _lyrics_bus(self):
-        """POST /lyrics-bus {setlist_song_id, content_id, title, position, template_lines, playback_stopped_for_s[, replace_template]}: set one song's Lyrics Bus
+        """POST /lyrics-bus {setlist_song_id, content_id, title, position, template_lines, playback_stopped_for_s[, replace_template, check_now]}: set one song's Lyrics Bus
         template on Playback's own screen (the class LyricsBusSwitch says when, and how it is checked). Signed like /update (the method, the
         target, the time and the body): a helper with no key, an unsigned request and an address outside the allow-lists are all refused, and
         so is anyone who is not on the local network. The answer comes when the run is over (up to about 90 seconds)."""
