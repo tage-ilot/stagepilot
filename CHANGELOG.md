@@ -31,9 +31,15 @@
 - **Songs played back to back are recorded from their first second.** While the lights of one song were being saved, the first 20 seconds or so of the next song were missing from its recording, with a wrong starting look, and the song was still marked as fully captured. The next song is now recorded from its start, and a stop, pause or next song no longer waits for the save. A save that takes longer than 30 seconds is no longer lost. Songs recorded right after another one with an earlier version are worth recording again.
 - **Settings changed on two devices are both kept.** A page that was opened a while ago no longer undoes what was changed somewhere else, and two saves at the same moment no longer lose one of them.
 - **The log stays readable when the Playback computer is off.** It now has one line when the connection fails, one when the reason really changes, a reminder every 10 minutes and one line when it is back. StagePilot still tries again every second.
+- **New songs that still need one click in ProPresenter now say so.** When songs are added on ProPresenter's screen while something is live (a slide, a background), StagePilot rightly does not click anything, so ProPresenter may refuse to show the new songs until you click each one once in the playlist. The page showed only "Done: 4 added". Each song that was not selected now carries the line "ProPresenter may refuse to show *song* until you click it once in the playlist, or restart ProPresenter.", on the page and in what an AI is told. The songs are still added: this is a hint, not an error. Songs that were already selected get no line.
+- **Lighting maps are saved one song at a time**, so changing a setting no longer rewrites every song. The first start keeps a copy of your original settings.
+
+## [2.48.3-rc.4] - 2026-12-27
+
+### Fixed
+
 - **StagePilot no longer freezes when the lighting status is asked for twice at the same moment.** Two open dashboards, or one dashboard and StagePilot's own check of the Lightkey helper, could each wait for the other for ever. The window still said Ready, but nothing answered until StagePilot was started again.
 - **New songs go into the playlist while a background is on.** StagePilot made the copies with Playback's arrangement and then stopped with "ProPresenter is showing something on screen (media)", however often you pressed Try again. It now adds them on ProPresenter's own screen as soon as nobody has used the computer for a minute, and leaves the background alone.
-- **New songs that still need one click in ProPresenter now say so.** When songs are added on ProPresenter's screen while something is live (a slide, a background), StagePilot rightly does not click anything, so ProPresenter may refuse to show the new songs until you click each one once in the playlist. The page showed only "Done: 4 added". Each song that was not selected now carries the line "ProPresenter may refuse to show *song* until you click it once in the playlist, or restart ProPresenter.", on the page and in what an AI is told. The songs are still added: this is a hint, not an error. Songs that were already selected get no line.
 
 ## [2.48.3-rc.3] - 2026-12-26
 
@@ -41,7 +47,6 @@
 
 - **StagePilot no longer mistakes its own clicks for a person at the computer.** With a video on screen, a second change right after the first was refused for a minute, and a song added on ProPresenter's screen could stay without its arrangement. It now also notices a key pressed by a person between its steps, not only a moved mouse.
 - **Songs can be added after the sermon notes.** ProPresenter refuses every playlist write while the playlist holds a presentation that was just made, such as a new notes deck. StagePilot blamed the new song ("not authorised by MultiTracks") and left it out. It now adds the songs on ProPresenter's own screen, and only says a song is the cause when ProPresenter takes the playlist without it.
-- Lighting maps are saved one song at a time, so changing a setting no longer rewrites every song. The first start keeps a copy of your original settings.
 
 ## [2.48.3-rc.2] - 2026-12-25
 
