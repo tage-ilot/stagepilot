@@ -1878,11 +1878,10 @@ async fn decisions_are_once_bounded_by_scope_by_time_by_count_and_never_by_a_vie
         .db
         .oauth_register("Old", &[LOOPBACK_APP.to_string()], now() - 700)
         .unwrap();
-    let pk = env.db.oauth_client(&c.client_id).unwrap().unwrap().pk;
     let old = env
         .db
         .oauth_start(
-            pk,
+            &c.client_id,
             LOOPBACK_APP,
             CHALLENGE,
             None,
@@ -1900,7 +1899,7 @@ async fn decisions_are_once_bounded_by_scope_by_time_by_count_and_never_by_a_vie
     let gone = env
         .db
         .oauth_start(
-            pk,
+            &c.client_id,
             LOOPBACK_APP,
             CHALLENGE,
             None,
@@ -2167,7 +2166,7 @@ async fn expiry_codes_after_a_minute_access_after_an_hour_refresh_after_thirty_d
     let id = env
         .db
         .oauth_start(
-            client.pk,
+            &client.client_id,
             LOOPBACK_APP,
             CHALLENGE,
             None,
@@ -2193,7 +2192,7 @@ async fn expiry_codes_after_a_minute_access_after_an_hour_refresh_after_thirty_d
         let id = env
             .db
             .oauth_start(
-                client.pk,
+                &client.client_id,
                 LOOPBACK_APP,
                 CHALLENGE,
                 None,
@@ -2456,7 +2455,7 @@ async fn the_remote_mcp_challenge_is_exact_and_identical_for_missing_bad_expired
     let id = env
         .db
         .oauth_start(
-            client.pk,
+            &client.client_id,
             LOOPBACK_APP,
             CHALLENGE,
             None,

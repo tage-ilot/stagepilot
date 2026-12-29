@@ -510,8 +510,8 @@ async fn authorize(rt: &Rt, origin: &str, request: Request) -> Response {
         Some(_) => return fail("invalid_scope"),
     };
     let resource = query.get("resource").cloned();
-    let (pk, challenge, state_text, uri, issuer) = (
-        client.pk,
+    let (client_id, challenge, state_text, uri, issuer) = (
+        client.client_id,
         challenge.to_string(),
         state.cloned(),
         requested.clone(),
@@ -519,7 +519,7 @@ async fn authorize(rt: &Rt, origin: &str, request: Request) -> Response {
     );
     let started = store(rt, move |db| {
         Ok(db.oauth_start(
-            pk,
+            &client_id,
             &uri,
             &challenge,
             resource.as_deref(),
@@ -536,6 +536,7 @@ async fn authorize(rt: &Rt, origin: &str, request: Request) -> Response {
             redirect_response(&format!("/?connect={id}"))
         }
         Ok(Err(StartError::Busy)) => fail("temporarily_unavailable"),
+        Ok(Err(StartError::UnknownClient)) => unknown_app_page(),
         Ok(Err(StartError::Store)) | Err(_) => fail("server_error"),
     }
 }

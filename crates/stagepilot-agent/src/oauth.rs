@@ -398,6 +398,7 @@ impl From<rusqlite::Error> for RegisterError {
 #[derive(Debug, PartialEq, Eq)]
 pub enum StartError {
     Busy,
+    UnknownClient,
     Store,
 }
 
@@ -578,7 +579,7 @@ impl Store {
     #[allow(clippy::too_many_arguments)]
     pub fn oauth_start(
         &self,
-        client_pk: i64,
+        client_id: &str,
         redirect_uri: &str,
         challenge: &str,
         resource: Option<&str>,
@@ -590,6 +591,16 @@ impl Store {
         let id = random_hex(16).map_err(|_| StartError::Store)?;
         let mut db = self.db();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // Resolve the registration in the same transaction that creates the request. An app may
+        // have been retired since the route checked its registered redirect.
+        let client_pk: i64 = tx
+            .query_row(
+                "SELECT pk FROM oauth_clients WHERE client_id=?1",
+                [client_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(StartError::UnknownClient)?;
         tx.execute("DELETE FROM oauth_requests WHERE expires_at<=?1", [now])?;
         // One waiting question per app: a new one replaces the old (the old id then answers 404), so one
         // registered app can never hold all the places.
@@ -1119,7 +1130,7 @@ mod tests {
         let c = client(db, now);
         let id = db
             .oauth_start(
-                c.pk,
+                &c.client_id,
                 REDIRECT,
                 &s256(VERIFIER),
                 Some("https://x.test/mcp"),
@@ -1291,9 +1302,34 @@ mod tests {
         assert_eq!(db.oauth_summary(later).unwrap().clients, 2);
     }
 
+    #[test]
+    fn a_retired_registration_cannot_start_an_authorization() {
+        let db = store();
+        let retired = client(&db, 100);
+        let now = 100 + UNUSED_CLIENT_SECONDS + 1;
+        let current = client(&db, now);
+        assert_ne!(retired.client_id, current.client_id);
+        assert!(db.oauth_client(&retired.client_id).unwrap().is_none());
+        let started = db.oauth_start(
+            &retired.client_id,
+            REDIRECT,
+            &s256(VERIFIER),
+            None,
+            Scope::Read,
+            None,
+            "https://x.test",
+            now,
+        );
+        assert_eq!(started, Err(StartError::UnknownClient));
+        assert!(db
+            .oauth_request(&ask(&db, &current, now), now)
+            .unwrap()
+            .is_some());
+    }
+
     fn ask(db: &Store, c: &Client, now: i64) -> String {
         db.oauth_start(
-            c.pk,
+            &c.client_id,
             REDIRECT,
             &s256(VERIFIER),
             None,
@@ -1606,7 +1642,7 @@ mod tests {
         let c = client(&db, 100);
         let ask = |scope, now| {
             db.oauth_start(
-                c.pk,
+                &c.client_id,
                 REDIRECT,
                 &s256(VERIFIER),
                 None,
@@ -1666,7 +1702,7 @@ mod tests {
         let db = store();
         let ask = |c: &Client, now: i64| {
             db.oauth_start(
-                c.pk,
+                &c.client_id,
                 REDIRECT,
                 &s256(VERIFIER),
                 None,
@@ -1691,7 +1727,7 @@ mod tests {
         let c = client(&db, 100);
         let ask = |now: i64| {
             db.oauth_start(
-                c.pk,
+                &c.client_id,
                 REDIRECT,
                 &s256(VERIFIER),
                 None,
@@ -1722,7 +1758,7 @@ mod tests {
         assert_eq!(db.oauth_summary(200).unwrap().pending, 1);
         let other = client(&db, 100);
         db.oauth_start(
-            other.pk,
+            &other.client_id,
             REDIRECT,
             &s256(VERIFIER),
             None,
