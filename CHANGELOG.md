@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Auto-Presenter follows a scrub or rewind while the song is paused.** Before, the slide changed only when you pressed Play again. It does this only while the song's own slide is still on screen, so it never takes over from something you clicked.
+
 ### Fixed
 
 - **The lyric lines check now chooses the template.** It opened the list in Playback and pressed a part of the row that ignores the press, so every check ended with "Playback didn’t take the template".

@@ -7,7 +7,10 @@
 //!   first one). Because it comes from the POSITION, seeks and section loops are followed by themselves.
 //! * A song that starts playing is shown with the playlist item (cue 0), the active presentation is read to be sure it is the
 //!   song's `Playback` copy, and then the wanted slide is triggered at once (a song started in the middle works the same).
-//! * Paused, stopped or ended: nothing is triggered, the screen keeps its slide.
+//! * Paused, stopped or ended: the screen keeps its slide. When the position is then MOVED (scrubbed, or rewound), the slide of the
+//!   new place is shown once the position rests, but only for a song that was being followed and whose slide is still on screen:
+//!   a scrub never shows a playlist item and never takes the screen back from a person's click. After the song's last slide, going
+//!   back to the top changes nothing: that is what a song that has ended does by itself.
 //! * After every trigger the expected slide is remembered. ProPresenter's current slide is read about four times a second;
 //!   when it is not the expected one, more than 0.6 s after the last trigger was answered, a person clicked: the song is held
 //!   until its schedule moves into another section. It is also read right before a slide is changed, so a click of a moment ago
@@ -53,6 +56,11 @@ pub fn not_shown_words(title: &str) -> String {
 pub const RECENT_TRIGGERS: usize = 20;
 /// A slide that the poll did not see this long after the trigger is given up (its record keeps no `seen_ms`).
 const SEEN_GIVE_UP_S: f64 = 5.0;
+/// While Playback is paused, a position further than this from where it stopped was moved by hand (the first report after a pause can
+/// correct the position by a little).
+const SCRUB_S: f64 = 1.0;
+/// ... and it has to rest this long before its slide is shown, so a drag does not run through every slide on its way.
+const SCRUB_REST_S: f64 = 0.3;
 /// A slide change later than this after its cue is not the cue's own timing: the position jumped (a seek, a loop, a song started in
 /// the middle).
 const CATCH_UP_S: f64 = 1.0;
@@ -311,6 +319,36 @@ impl FollowHandle {
     }
 }
 
+/// Playback while it does not play.
+#[derive(Debug, Clone, Copy)]
+struct Rest {
+    /// Where it was when it stopped playing.
+    stopped_at: f64,
+    position: f64,
+    /// Since when the position is `position`.
+    since: f64,
+    /// It was moved away from `stopped_at` by hand.
+    moved: bool,
+}
+
+impl Rest {
+    /// Takes the position in; `true` when it was moved by hand and rests now.
+    fn look(rest: &mut Option<Self>, position: f64, now: f64) -> bool {
+        let rest = rest.get_or_insert(Self {
+            stopped_at: position,
+            position,
+            since: now,
+            moved: false,
+        });
+        if (position - rest.position).abs() > 0.05 {
+            rest.position = position;
+            rest.since = now;
+        }
+        rest.moved |= (position - rest.stopped_at).abs() > SCRUB_S;
+        rest.moved && now - rest.since >= SCRUB_REST_S - 1e-9
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Hold {
     /// The section the person clicked in; `None` when the slide was changed before the song's first lyric cue, which ends it.
@@ -355,6 +393,8 @@ struct Run {
     seen_starts: u64,
     /// When (on the input's clock) the follower learned the song plays and the item was not shown yet.
     signal_at: Option<f64>,
+    /// Set while Playback does not play.
+    rest: Option<Rest>,
     /// The last time the item was shown, the song's presentation was not seen on screen within `settle_s`. ProPresenter may still
     /// have taken it (late), so before the item is triggered again the active presentation is read once more.
     item_unsure: bool,
@@ -385,6 +425,7 @@ impl Run {
             last_warn_at: None,
             seen_starts: 0,
             signal_at: None,
+            rest: None,
             item_unsure: false,
             not_shown: None,
             seen_presentation: None,
@@ -955,6 +996,18 @@ impl Follower {
         if !run.started {
             run.opening = cue_s.is_none();
         }
+        // Whether the slide follows the position now: while the song plays, and while it is paused after somebody moved it.
+        let follows = if playback.playing {
+            run.rest = None;
+            true
+        } else {
+            let moved = Rest::look(&mut run.rest, playback.position, now);
+            let ended = cue_s.is_none()
+                && steps
+                    .last()
+                    .is_some_and(|s| run.last_fired == Some(s.flat_index));
+            moved && run.started && run.last_fired.is_some() && !ended
+        };
         self.rec.expire(now);
         // The presentation this step saw on screen, when it asked.
         let mut on_screen = None;
@@ -968,7 +1021,7 @@ impl Follower {
             };
             // ... and right before a slide is changed: a click since the last look is the person's choice, the cue does not take
             // the screen back.
-            let about_to_change = playback.playing
+            let about_to_change = follows
                 && now >= run.retry_at
                 && run.last_fired.is_some_and(|slide| slide != wanted)
                 && !run.waits_for_authorisation(Some(wanted), now);
@@ -1039,13 +1092,17 @@ impl Follower {
                     }
                 }
             }
-            if let Some(hold) = run.hold {
+            // (Not while paused: a scrub does not take the screen back.)
+            if let Some(hold) = run.hold.filter(|_| playback.playing) {
                 if hold.section.map_or(cue_s.is_some(), |held| held != section) {
                     run.hold = None;
                     run.last_fired = None;
                 }
             }
-            if run.hold.is_none() && playback.playing && now >= run.retry_at {
+            // While paused only the song's own presentation, seen on screen in this very step, gets another slide.
+            let ours = playback.playing
+                || on_screen.as_deref() == Some(prepared.binding.presentation_uuid.as_str());
+            if run.hold.is_none() && follows && ours && now >= run.retry_at {
                 let want = Want {
                     slide: wanted,
                     cue_s,

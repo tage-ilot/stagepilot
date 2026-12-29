@@ -900,6 +900,11 @@ say), in the status below.
   measured Playback's clock against the wall clock at rate 1.0001 with a residual of 7 ms, so there is no drift to correct. Seeks and
   section loops are therefore followed by themselves, unlike the countdown timer, which ignores loops.
 - **Pause, stop and the end of the song** trigger nothing: the slide stays. On resume the wanted slide is shown if it is another one.
+- **Scrubbing while paused** is followed: when the position was moved by more than a second and rests for 0.3 seconds, the slide of the new
+  place is shown (the first slide after a rewind to the top). A drag shows only the slide where it ends. This is only for a song that was
+  playing, and only while its own slide is still on screen: when a person clicked another slide or opened something else, a scrub changes
+  nothing, and neither does it for a song that is only loaded. After the song's last slide, going back to the top changes nothing. (While a
+  song plays, Playback itself ignores a drag; a double tap on a section and a loop are followed, see above.)
 - **The right song must be on screen.** If another presentation is active when a hold ends, the playlist item is shown again,
   at most once every 2 seconds. ProPresenter answers the item trigger first and switches about 100 ms later, so after the trigger the
   active presentation is asked every 50 ms for up to 0.6 s before the trigger counts as failed; an item that turns up on screen after
