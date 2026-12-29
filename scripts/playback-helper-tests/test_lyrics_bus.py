@@ -75,7 +75,8 @@ class FakePlayback:
         self.is_front = frontmost
         self.screen, self.title, self.log, self.now, self.cost = "normal", None, [], 0.0, 0.001
         self.choice, self.chosen, self.updated, self.clicks = "User Cues", None, False, []
-        self.flags = flags                     # covered, no_activate, edit_disabled, dialog, ignore_row, ignore_update, edit_stuck, popover_never, open_stuck
+        self.flags = flags                     # covered, no_activate, edit_disabled, dialog, ignore_row, ignore_update, edit_stuck, popover_never, open_stuck, title_late, lost_updates
+        self.titled_at = 0.0                   # with title_late: the settings page shows the song's name that long after it opened (as measured)
         self.screen = "edit" if flags.get("start_edit") else "popover" if flags.get("start_popover") else "normal"
         if self.screen == "popover":
             self.title = self.titles[0]
@@ -100,6 +101,7 @@ class FakePlayback:
             if self.screen == "popover":
                 if node.role == "AXHeading" and node.parent is not None and node.parent.ident and node.parent.kids and node.parent.kids[0].desc == "Cancel":
                     node.desc = self.title
+                    late = node
                 if node.ident == pl.LB_LYRICS_BUTTON and node.role == "AXButton":
                     node.desc = "Lyrics Bus, %s" % (self.chosen or self.choice)
                 if node.ident == pl.LB_DONE:
@@ -110,6 +112,8 @@ class FakePlayback:
                 node.en = "0"
             if self.screen == "normal" and node.ident == pl.LB_EDIT and self.flags.get("edit_disabled"):
                 node.en = "0"
+        if self.screen == "popover" and self.now < self.titled_at:
+            late.parent.kids.remove(late)
         if self.screen == "picker" and not self.offered:
             rows = [n for n in self.tree.walk() if n.ident == pl.LB_ROW]
             for n in rows:
@@ -123,6 +127,8 @@ class FakePlayback:
 
     def windows(self):
         self.spend()
+        if self.flags.get("title_late"):
+            self.rebuild()
         return [self.tree]
 
     def children(self, node):
@@ -190,9 +196,11 @@ class FakePlayback:
         self.spend()
         self.log.append("press %s" % self.name(node))
         if node.role == "AXGroup" and node.ident == pl.LB_ROW:
-            return self._row(node.kids[0].desc)                 # a cell refuses nothing here
+            return True                                        # as measured: the cell says yes and nothing happens ...
+        if node.role == "AXStaticText" and node.ident == pl.LB_ROW:
+            return self._row(node.desc)                         # ... its text is what takes the press
         if node.role == "AXStaticText":
-            return False                                       # static text refuses AXPress
+            return False                                       # other static text refuses AXPress
         self._act(node)
         return True
 
@@ -207,6 +215,7 @@ class FakePlayback:
             return True
         self.chosen = template
         self.screen = "popover"
+        self.titled_at = self.now + self.flags.get("title_late", 0.0)
         self.rebuild()
         return True
 
@@ -229,6 +238,9 @@ class FakePlayback:
         elif node.ident == pl.LB_DONE and self.screen == "popover" and node.en == "1":
             if self.flags.get("ignore_update"):
                 return
+            if self.flags.get("lost_updates", 0) > 0:           # as measured: a press while the page still moves is lost
+                self.flags["lost_updates"] -= 1
+                return
             self.updated, self.choice, self.screen = True, self.chosen, "edit"
             self.chosen = None
         self.rebuild()
@@ -245,6 +257,7 @@ class FakePlayback:
             if bx <= x <= bx + bw and by <= y <= by + bh:
                 self.title = self.titles[index] if index < len(self.titles) else "Another Song"
                 self.screen = "popover"
+                self.titled_at = self.now + self.flags.get("title_late", 0.0)
                 self.rebuild()
         return True
 
@@ -268,7 +281,7 @@ class ScreenTests(unittest.TestCase):
         self.assertEqual(reply, "updated|restored")
         self.assertEqual([line for line in fake.log if line != "activate"],
                          ["press TransportEditButton", "click_point", "press SongMenuItemLyricCuesPackSelectionTableViewCell",
-                          "press row ProPresenter 1 Line Template", "press SongMenuItemDetailsNavigationItemDone", "press TransportEditButton"])
+                          "press ProPresenter 1 Line Template", "press SongMenuItemDetailsNavigationItemDone", "press TransportEditButton"])
         self.assertEqual(fake.clicks, [(379.5, 224.5)], "one click, at the centre of card 2 (x 258 + 243/2, y 143 + 163/2)")
         self.assertTrue(fake.updated)
         self.assertEqual(fake.choice, "ProPresenter 1 Line Template")
@@ -327,6 +340,17 @@ class ScreenTests(unittest.TestCase):
         self.assertEqual(fake.choice, "User Cues")
         restored(self, fake)
 
+    def test_the_songs_name_may_come_a_moment_after_the_page(self):
+        fake = FakePlayback(title_late=0.9)
+        self.assertEqual(fake.bus().run("set", "Angels", 2, 1), "updated|restored")
+        self.assertEqual(fake.choice, "ProPresenter 1 Line Template")
+        fake = FakePlayback(title_late=60.0)
+        self.assertEqual(fake.bus().run("set", "Angels", 2, 1), "wrong_song|restored")
+        self.assertFalse(fake.updated)
+        fake = FakePlayback(titles=("Holy Forever", "Somebody Else"), title_late=0.9)
+        self.assertEqual(fake.bus().run("set", "Angels", 2, 1), "wrong_song|restored")
+        self.assertFalse(fake.updated)
+
     def test_a_title_is_compared_without_case_or_spacing(self):
         fake = FakePlayback(titles=("Holy  Forever",))
         self.assertEqual(fake.bus().run("set", "holy forever", 1, 1), "updated|restored")
@@ -355,6 +379,15 @@ class ScreenTests(unittest.TestCase):
         fake = FakePlayback(ignore_update=True)
         self.assertEqual(fake.bus().run("set", "Angels", 2, 1), "no_update|restored")
         self.assertEqual(fake.presses()[-2:], ["press Cancel", "press TransportEditButton"])
+        self.assertFalse(fake.updated)
+
+    def test_an_update_press_that_was_lost_is_made_once_more(self):
+        fake = FakePlayback(lost_updates=1)
+        self.assertEqual(fake.bus().run("set", "Angels", 2, 1), "updated|restored")
+        self.assertEqual(fake.presses().count("press " + pl.LB_DONE), 2)
+        fake = FakePlayback(lost_updates=2)
+        self.assertEqual(fake.bus().run("set", "Angels", 2, 1), "no_update|restored")
+        self.assertEqual(fake.presses().count("press " + pl.LB_DONE), 2, "never a third time")
         self.assertFalse(fake.updated)
 
     def test_a_window_that_never_opens_turns_edit_off_again(self):
@@ -810,7 +843,7 @@ class DatabaseTests(unittest.TestCase):
 
 class ModuleTests(unittest.TestCase):
     def test_the_version_was_raised_and_the_sums_name_this_file(self):
-        self.assertEqual(pl.__version__, "0.7.1")
+        self.assertEqual(pl.__version__, "0.7.2")
         sums = open(os.path.join(HERE, "..", "..", "crates", "stagepilot-playback", "assets", "playback-helper", "SHA256SUMS")).read()
         source = open(os.path.join(HERE, "..", "..", "crates", "stagepilot-playback", "assets", "playback-helper", "playback_library.py"), "rb").read()
         self.assertIn("%s  playback_library.py" % hashlib.sha256(source).hexdigest(), sums)
