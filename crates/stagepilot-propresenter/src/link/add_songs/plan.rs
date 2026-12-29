@@ -157,14 +157,25 @@ pub(super) fn used_note(by: ChosenBy, file: &str, playback_title: bool) -> Strin
 }
 
 /// The name `claim_copy_name` would give, without taking it.
+///
+/// One more than the highest number that is known for the song, not the lowest free one: a free number below it can be a copy that was
+/// removed while ProPresenter still has it in memory, and StagePilot remembers only a song's latest copy.
 pub(super) fn peek_copy_name(base: &str, taken: &BTreeSet<String>) -> String {
-    let mut n = 1u32;
+    let highest = taken
+        .iter()
+        .filter_map(|name| {
+            let n = name.strip_suffix(')')?.rsplit_once(" (")?.1.parse().ok()?;
+            (lower(&copy_file_name(base, n)) == *name).then_some(n)
+        })
+        .max()
+        .unwrap_or(0u32);
+    let mut n = highest.saturating_add(1);
     loop {
         let name = copy_file_name(base, n);
         if !taken.contains(&lower(&name)) {
             return name;
         }
-        n += 1;
+        n = n.checked_add(1).unwrap_or(1);
     }
 }
 
@@ -172,17 +183,11 @@ pub(super) fn claim_copy_name_pub(base: &str, taken: &mut BTreeSet<String>) -> S
     claim_copy_name(base, taken)
 }
 
-/// The lowest `n` from 1 for which `<base> (n)` is not taken; the name is taken then.
+/// The name of the next copy of `base` (see `peek_copy_name`); the name is taken then.
 fn claim_copy_name(base: &str, taken: &mut BTreeSet<String>) -> String {
-    let mut n = 1u32;
-    loop {
-        let name = copy_file_name(base, n);
-        if !taken.contains(&lower(&name)) {
-            taken.insert(lower(&name));
-            return name;
-        }
-        n += 1;
-    }
+    let name = peek_copy_name(base, taken);
+    taken.insert(lower(&name));
+    name
 }
 
 // ---- the playlist's items ---------------------------------------------------------------------------------------------
@@ -1359,13 +1364,18 @@ mod tests {
     }
 
     #[test]
-    fn the_lowest_unused_number_is_taken_and_a_copy_of_a_copy_starts_from_the_song() {
+    fn a_number_below_the_highest_known_is_never_given_again_and_a_copy_of_a_copy_starts_from_the_song(
+    ) {
         let mut taken: BTreeSet<String> = ["song (1)", "song (3)"]
             .iter()
             .map(|s| (*s).to_string())
             .collect();
-        assert_eq!(claim_copy_name("Song", &mut taken), "Song (2)");
         assert_eq!(claim_copy_name("Song", &mut taken), "Song (4)");
+        // only the latest copy is still known: (1) and (2) can be in ProPresenter's memory
+        let mut latest: BTreeSet<String> =
+            ["song (2)".to_string(), "song two (9)".to_string()].into();
+        assert_eq!(claim_copy_name("Song", &mut latest), "Song (3)");
+        assert_eq!(claim_copy_name("Other", &mut latest), "Other (1)");
         assert_eq!(claim_copy_name("SONG", &mut taken), "SONG (5)");
         assert_eq!(strip_copy_suffix("Song (3)"), "Song");
         assert_eq!(strip_copy_suffix("Song (live)"), "Song (live)");

@@ -645,7 +645,7 @@ async fn an_item_that_is_not_a_song_is_a_plain_row_even_when_a_song_has_its_numb
 }
 
 #[tokio::test]
-async fn the_copy_number_is_the_lowest_unused_one_across_every_library() {
+async fn the_copy_number_is_one_more_than_the_highest_across_every_library() {
     let other = |id: u64| song_numbered("Other", id, id as u32);
     let host = Arc::new(
         FakeHost::new()
@@ -676,7 +676,11 @@ async fn the_copy_number_is_the_lowest_unused_one_across_every_library() {
     );
     let rig = rig_from(host, Loading::Immediately);
     let plan = rig.engine.preview(&ask(&rig)).await.unwrap();
-    assert_eq!(plan.songs[0].file.as_deref(), Some("Alpha (2)"));
+    assert_eq!(
+        plan.songs[0].file.as_deref(),
+        Some("Alpha (4)"),
+        "(2) can be a removed copy that ProPresenter still has in memory"
+    );
     // Two songs of one plan never get the same number.
     let two = request(
         &rig,
@@ -687,8 +691,8 @@ async fn the_copy_number_is_the_lowest_unused_one_across_every_library() {
         Place::End,
     );
     let plan = rig.engine.preview(&two).await.unwrap();
-    assert_eq!(plan.songs[0].file.as_deref(), Some("Alpha (2)"));
-    assert_eq!(plan.songs[1].file.as_deref(), Some("Alpha (4)"));
+    assert_eq!(plan.songs[0].file.as_deref(), Some("Alpha (4)"));
+    assert_eq!(plan.songs[1].file.as_deref(), Some("Alpha (5)"));
 }
 
 #[tokio::test]
@@ -1319,8 +1323,8 @@ async fn a_song_from_the_playback_library_alone_is_copied_from_its_newest_copy()
     assert_eq!(plan.songs[0].action, SongAction::Copy);
     assert_eq!(
         plan.songs[0].file.as_deref(),
-        Some("Solo (1)"),
-        "numbered from the song, not from the copy's number"
+        Some("Solo (5)"),
+        "one more than the copy it is made from, not \"Solo (4) (1)\""
     );
     assert_eq!(
         plan.songs[0].source.as_deref(),

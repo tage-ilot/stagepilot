@@ -159,8 +159,8 @@ section does not warn about it. Planning Center names go in **as they are** in P
    of what the field held), Cancel is pressed, the panel is closed and nothing more is typed. StagePilot also reads the playlist
    before and after the import step: the song is imported with Playlist "None", so its item count must be the same, and a
    difference is listed in the result.
-3. A **copy** is made in the library named **Playback** (made when it is not there): `<Song> (n).pro`, with the lowest `n` from 1
-   that was never used: no file in any library has it, ProPresenter's own list of the Playback library does not have it, and it is
+3. A **copy** is made in the library named **Playback** (made when it is not there): `<Song> (n).pro`, with an `n` one
+   more than the highest one known for the song: no file in any library has it, ProPresenter's own list of the Playback library does not have it, and it is
    in no song StagePilot remembers and no playlist backup (see "A file name is used once" below). The
    copy keeps **all of the song's own arrangements** (the people running ProPresenter can still change the section order by
    hand), adds one named `Playback` made from the sections Playback plays (repeats stay separate entries; "Count Off" is the
@@ -231,7 +231,7 @@ section does not warn about it. Planning Center names go in **as they are** in P
 
 **A file name is used once.** ProPresenter keeps a song it has opened in memory by its file name, and still lists copies that were
 removed from the folder, until it restarts. A new file with the name of a removed one is then played as the OLD one: its old arrangement,
-under its old presentation uuid. So a new copy gets a name that was never used, and before the playlist is written StagePilot compares the
+under its old presentation uuid. So a new copy gets a number above every number known for the song (a lower free one can be a copy that was removed), and before the playlist is written StagePilot compares the
 uuid ProPresenter lists the copy with to the uuid in the file it wrote. When they differ the copy is made once more under a new name. When
 that does not help, the song is not added (`old_copy_open`) and says: *ProPresenter still plays an older copy of "Song (2)" that it has in
 memory. Restart ProPresenter, then add the song again.* The rows are compared once more when the playlist is read back. A copy that
