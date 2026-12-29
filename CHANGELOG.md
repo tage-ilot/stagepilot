@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [2.48.4-rc.2] - 2026-12-29
+
 ### Fixed
 
 - **A song no longer stops a few seconds after it starts.** Playback changes a song's lyric cues when it loads the song. For some songs with a section cut out, Auto-Presenter then stopped after the first slides and said the sections had changed, although nothing had. It now reads the cues the same before and after loading. And if new cues cannot be read while a song plays, the lyrics go on as they were.
