@@ -27,6 +27,7 @@ pub mod by_section;
 pub mod by_time;
 pub mod clock;
 pub mod engine;
+mod left_behind;
 pub mod lines;
 pub(crate) mod pieces;
 pub mod prepare;
@@ -833,12 +834,17 @@ pub fn build_schedule_in(
         // Name the real problem. A changed arrangement can only cause cues that do not fit the copy (a slide in no place, a cue in no
         // section), and is told from a cue problem by the copy having another number of entries than the same rule makes for the
         // sections Playback has NOW: a copy made from the cues has fewer entries than Playback has sections by design (a group no
-        // cue uses is left out), so a plain "fewer entries than sections" is no proof of anything (BUILD-25B).
-        if matches!(
-            problem,
-            CueProblem::Mismatch { .. } | CueProblem::NoSection { .. }
-        ) {
-            let entries = map.arrangement.len();
+        // cue uses is left out), so a plain "fewer entries than sections" is no proof of anything (BUILD-25B). A copy with one entry
+        // per section agrees with Playback, whatever the cues would make (AG-36).
+        let entries = map.arrangement.len();
+        let agrees =
+            entries == sections.len() || entries == sections.len() - lead_in.saturating_sub(1);
+        if !agrees
+            && matches!(
+                problem,
+                CueProblem::Mismatch { .. } | CueProblem::NoSection { .. }
+            )
+        {
             let timed = Some(TimedCues {
                 sections,
                 original,

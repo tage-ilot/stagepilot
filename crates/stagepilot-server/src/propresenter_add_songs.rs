@@ -1245,7 +1245,14 @@ async fn engine(rt: &Rt, templates: bool) -> Result<AddSongs, Json> {
         Arc::new(|| chrono::Utc::now().timestamp()),
         Arc::new(|| uuid::Uuid::new_v4().to_string().to_uppercase()),
     )
-    .with_timing(timing);
+    .with_timing(timing)
+    .with_used_names(
+        rt.propresenter_follow
+            .bindings()
+            .into_values()
+            .map(|b| b.file)
+            .collect(),
+    );
     let follow = settings.presenter_follow;
     let mut engine = engine;
     if templates {

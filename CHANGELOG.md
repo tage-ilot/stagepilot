@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **A song no longer stops a few seconds after it starts.** Playback changes a song's lyric cues when it loads the song. For some songs with a section cut out, Auto-Presenter then stopped after the first slides and said the sections had changed, although nothing had. It now reads the cues the same before and after loading. And if new cues cannot be read while a song plays, the lyrics go on as they were.
+- **ProPresenter plays the copy StagePilot made, not an older one.** ProPresenter remembers songs by file name until it restarts. When you removed a copy and imported the song again, the new file could get the old name, and ProPresenter showed the old arrangement with partly wrong lyrics. A new copy now always gets a new name, and StagePilot checks that ProPresenter has the right one before it says the song is added. If not, it makes the copy once more, or asks you to restart ProPresenter.
+- **Auto-Presenter does not follow a song that ProPresenter has an older copy of.** The song says so and tells you to restart ProPresenter. Look at your setlist before the service: a song you imported again under an old name can be one of these.
+- **Lyrics of a section you cut out no longer flash at the end of the section before it.** This could happen for a moment with songs that were not loaded in Playback when their Lyrics Bus template was chosen.
+- **Unsaved changes to the song on screen are noticed**, also when the song was only just added to ProPresenter.
+- **The dashboard background covers the whole page.** With a long service plan it ended partway down and the rest was black.
+- **Lyric lines per slide now works on real songs.** Playback keeps Lyrics Bus further down in a song's settings than the window shows, and the Library Link could not find it there. It now scrolls that window down to it, checks that it is still the right song, and closes the window without a change when it can't find it. This needs Library Link 0.7.1, which StagePilot installs by itself when Playback is quiet.
+- **A lyric lines check says why it stopped.** Many reasons read "The Library Link left Playback alone". The song's row now says what was in the way and what to do, for example that someone used the Playback computer in the last minute, or that Lyrics Bus wasn't found.
+- **Check now tries the same song again.** After a song was stopped, pressing Check now again skipped it and went on to the next song. It now tries that song again at once. An automatic check stops there too and says how many minutes to wait.
+- **A whole setlist is set in one go.** The Library Link's own click counted as somebody using the Playback computer, so a check stopped after one song. Now only a person stops it.
+
 ## [2.48.4-rc.1] - 2026-12-29
 
 ### Added

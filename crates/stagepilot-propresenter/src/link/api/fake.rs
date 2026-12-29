@@ -19,6 +19,11 @@
 //!   `/v1/presentation/slide_index` and `/v1/playlist/active` read where it is. A test plays the operator with
 //!   [`FakeApi::click_slide`] (a person clicked a slide) and [`FakeApi::open_presentation`] (a person opened another song).
 //!
+//! * a song of the Playback library is known by the uuid that is IN its file. [`FakeApi::keep_open_files`] switches on what
+//!   ProPresenter 19 really does with it (measured 2026-12-29): a file it has listed stays in memory by its NAME until it restarts
+//!   ([`FakeApi::restart`]), so a removed copy is still listed, and a new file with an old name is listed, played and numbered as the old
+//!   one.
+//!
 //! Everything can be made to fail on purpose (`set_down`, `fail_put`, `corrupt_reads`, `fail_triggers`, `set_delay`).
 
 use super::{
@@ -26,7 +31,7 @@ use super::{
     PlaylistRef, ProPresenterApi, SlidePosition,
 };
 use crate::link::fake::{FakeHost, RowStep};
-use crate::link::{LinkError, RowSide, ScreenAdd};
+use crate::link::{LinkError, RowSide, ScreenAdd, PLAYBACK_LIBRARY};
 use crate::pro_file::Song;
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -130,11 +135,19 @@ struct State {
     forbid_triggers: u32,
     /// Songs changed in ProPresenter and not saved: what it has open, as (library, file) -> the bytes a save would write.
     unsaved: BTreeMap<(String, String), Vec<u8>>,
+    /// `GET /v1/presentation/{uuid}` gives no groups (404 on the rig for songs just added); the active presentation still does.
+    groups_only_on_screen: bool,
+    lists_removed: bool,
 }
+
+/// The files ProPresenter has in memory: (library, file) -> the bytes they had when it opened them.
+type Documents = BTreeMap<(String, String), Vec<u8>>;
 
 pub struct FakeApi {
     host: Arc<FakeHost>,
     state: Mutex<State>,
+    /// `None`: every file is read afresh.
+    documents: Mutex<Option<Documents>>,
 }
 
 /// A uuid-shaped id made from a library and file name.
@@ -151,6 +164,16 @@ pub fn entry_uuid(library: &str, file: &str) -> String {
     )
 }
 
+fn live_groups(song: &Song) -> Vec<LiveGroup> {
+    song.groups
+        .iter()
+        .map(|g| LiveGroup {
+            name: g.name.clone(),
+            slides: g.cue_words(),
+        })
+        .collect()
+}
+
 impl FakeApi {
     /// The files that are in the host now are loaded; later ones load as `loading` says.
     pub fn new(host: Arc<FakeHost>, loading: Loading) -> Self {
@@ -162,6 +185,7 @@ impl FakeApi {
         }
         Self {
             host,
+            documents: Mutex::new(None),
             state: Mutex::new(State {
                 playlists: Vec::new(),
                 known,
@@ -194,6 +218,8 @@ impl FakeApi {
                 forbidden: BTreeMap::new(),
                 forbid_triggers: 0,
                 unsaved: BTreeMap::new(),
+                groups_only_on_screen: false,
+                lists_removed: false,
                 opened: BTreeSet::new(),
                 unopened_files: BTreeSet::new(),
                 refuse_unauthorised: false,
@@ -202,6 +228,40 @@ impl FakeApi {
                 after_step: None,
             }),
         }
+    }
+
+    /// From now on a file ProPresenter has listed stays in memory by its name, whatever happens to it in the folder. `lists_removed`:
+    /// a file that is gone is still in its library list.
+    pub fn keep_open_files(&self, lists_removed: bool) {
+        self.lock().lists_removed = lists_removed;
+        *self.documents.lock().unwrap_or_else(|p| p.into_inner()) = Some(Documents::new());
+        let s = self.lock();
+        self.entries(&s, None);
+    }
+
+    /// ProPresenter was closed and opened again: it reads its files afresh.
+    pub fn restart(&self) {
+        let mut documents = self.documents.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(open) = documents.as_mut() {
+            open.clear();
+        }
+    }
+
+    /// The files of a library as ProPresenter has them.
+    fn files_open(&self, library: &str) -> Vec<(String, Vec<u8>)> {
+        let mut files = self.host.files_of(library);
+        if let Some(open) = &*self.documents.lock().unwrap_or_else(|p| p.into_inner()) {
+            for ((l, name), bytes) in open {
+                if l != library {
+                    continue;
+                }
+                match files.iter_mut().find(|(f, _)| f == name) {
+                    Some(file) => file.1.clone_from(bytes),
+                    None => files.push((name.clone(), bytes.clone())),
+                }
+            }
+        }
+        files
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -352,7 +412,11 @@ impl FakeApi {
                 continue;
             }
             let selected = self.host.selected().contains(&library);
-            for (file, _) in self.host.files_of(&library) {
+            let folder = self.host.files_of(&library);
+            for (file, bytes) in self.files_open(&library) {
+                if !s.lists_removed && !folder.iter().any(|(f, _)| *f == file) {
+                    continue;
+                }
                 let key = (library.clone(), file.clone());
                 let loaded = s.known.contains(&key)
                     || match s.loading {
@@ -360,16 +424,29 @@ impl FakeApi {
                         Loading::AfterReads(n) => s.reads.get(&key).copied().unwrap_or(0) > n,
                         Loading::AfterSelect => selected,
                     };
-                let uuid = loaded.then(|| entry_uuid(&library, &file));
+                let uuid = loaded.then(|| Self::uuid_of(&library, &file, &bytes));
+                if loaded && library == PLAYBACK_LIBRARY {
+                    let mut documents = self.documents.lock().unwrap_or_else(|p| p.into_inner());
+                    if let Some(open) = documents.as_mut() {
+                        open.entry(key).or_insert(bytes);
+                    }
+                }
                 out.push((library.clone(), file, uuid));
             }
         }
         out
     }
 
+    /// What ProPresenter knows a file by: the uuid in it for a song of the Playback library, else one made from its name.
+    fn uuid_of(library: &str, file: &str, bytes: &[u8]) -> String {
+        (library == PLAYBACK_LIBRARY)
+            .then(|| crate::pro_file::presentation_uuid(bytes))
+            .flatten()
+            .unwrap_or_else(|| entry_uuid(library, file))
+    }
+
     fn arrangement_of(&self, library: &str, file: &str) -> String {
-        self.host
-            .files_of(library)
+        self.files_open(library)
             .into_iter()
             .find(|(f, _)| f == file)
             .and_then(|(_, bytes)| Song::read(&bytes).ok())
@@ -759,7 +836,13 @@ impl FakeApi {
             });
         }
         let arrangement = self.arrangement_of(&request.library, &file);
-        let uuid = entry_uuid(&request.library, &file);
+        let uuid = self
+            .files_open(&request.library)
+            .iter()
+            .find(|(f, _)| *f == file)
+            .map_or_else(String::new, |(_, bytes)| {
+                Self::uuid_of(&request.library, &file, bytes)
+            });
         s.opened.insert((request.library.clone(), file));
         let mut item = Self::presentation_item(&uuid, &request.item, &arrangement, 0.0);
         let items = &mut s.playlists[at].items;
@@ -900,6 +983,11 @@ impl FakeApi {
             .collect()
     }
 
+    /// The groups of a presentation are only given for the one on screen from now on.
+    pub fn give_groups_only_on_screen(&self) {
+        self.lock().groups_only_on_screen = true;
+    }
+
     /// A person changes a song in ProPresenter and does not save it: the file stays as it is, ProPresenter shows and numbers this.
     pub fn edit_without_saving(&self, library: &str, stem: &str, bytes: &[u8]) {
         self.lock()
@@ -911,7 +999,7 @@ impl FakeApi {
     fn open_song(&self, s: &State, library: &str, file: &str) -> Option<Song> {
         let open = s.unsaved.get(&(library.to_string(), file.to_string()));
         let bytes = open.cloned().or_else(|| {
-            let files = self.host.files_of(library);
+            let files = self.files_open(library);
             files.into_iter().find(|(f, _)| f == file).map(|f| f.1)
         })?;
         Song::read(&bytes).ok()
@@ -1288,18 +1376,25 @@ impl ProPresenterApi for FakeApi {
             return Ok(None);
         }
         let s = self.lock();
+        if s.groups_only_on_screen {
+            return Ok(None);
+        }
         let song = self
             .song_by_uuid(&s, uuid)
             .and_then(|(library, file)| self.open_song(&s, &library, &file));
-        Ok(song.map(|song| {
-            song.groups
-                .iter()
-                .map(|g| LiveGroup {
-                    name: g.name.clone(),
-                    slides: g.cue_words(),
-                })
-                .collect()
-        }))
+        Ok(song.map(|song| live_groups(&song)))
+    }
+
+    async fn active_presentation_groups(
+        &self,
+    ) -> Result<Option<(String, Vec<LiveGroup>)>, ApiError> {
+        self.pause().await;
+        let s = self.up("active_presentation_groups".into())?;
+        let Some(active) = s.active.as_ref() else {
+            return Ok(None);
+        };
+        let song = self.open_song(&s, &active.library, &active.file);
+        Ok(song.map(|song| (active.uuid.clone(), live_groups(&song))))
     }
 
     async fn slide_position(&self) -> Result<Option<SlidePosition>, ApiError> {

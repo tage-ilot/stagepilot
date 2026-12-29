@@ -76,7 +76,8 @@ body {
     url("./assets/film-flare.jpg");
   background-position: top left;
   background-repeat: no-repeat;
-  background-size: 1700px 2560px;
+  /* The picture is 2560px tall; on a longer page it is drawn as tall as the page, so it never ends in flat black. */
+  background-size: 1700px max(2560px, 100%);
 }
 
 #root {

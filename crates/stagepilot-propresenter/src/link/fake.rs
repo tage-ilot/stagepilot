@@ -134,15 +134,32 @@ impl FakeHost {
         self
     }
 
-    /// Adds a file to a library, as ProPresenter itself would have (no rule applies).
+    /// Adds a file to a library, as ProPresenter itself would have (no rule applies). A song of the Playback library gets the uuid the
+    /// fake API lists it with ([`super::api::fake::entry_uuid`]), as ProPresenter knows a file by the uuid that is in it.
     #[must_use]
     pub fn with_file(self, library: &str, file: &str, bytes: &[u8]) -> Self {
+        let own = (library == PLAYBACK_LIBRARY)
+            .then(|| {
+                let uuid = super::api::fake::entry_uuid(library, file);
+                crate::pro_file::with_presentation_uuid(bytes, &uuid)
+            })
+            .flatten();
         self.lock()
             .libraries
             .entry(library.to_string())
             .or_default()
-            .insert(file.to_string(), bytes.to_vec());
+            .insert(file.to_string(), own.unwrap_or_else(|| bytes.to_vec()));
         self
+    }
+
+    /// Puts a file into a library or takes it away (`None`) while everything runs, as a person does in Finder.
+    pub fn change_file(&self, library: &str, file: &str, bytes: Option<Vec<u8>>) {
+        let mut s = self.lock();
+        let folder = s.libraries.entry(library.to_string()).or_default();
+        match bytes {
+            Some(bytes) => folder.insert(file.to_string(), bytes),
+            None => folder.remove(file),
+        };
     }
 
     /// Whether a song can be imported from here, and why not.
