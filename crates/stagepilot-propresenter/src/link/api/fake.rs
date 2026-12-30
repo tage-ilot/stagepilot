@@ -121,6 +121,8 @@ struct State {
     /// Files that were there from the start that ProPresenter has not opened either (404 for them, a playlist holding one is
     /// refused), as (library, file), until a person adds one by hand or on screen.
     unopened_files: BTreeSet<(String, String)>,
+    /// The presentation ProPresenter's window shows, when it is not the one of the focused row.
+    other_presentation_open: Option<String>,
     /// A playlist that holds a file ProPresenter answers 403 for is refused as a whole (404), as the rig showed (BUILD-22C).
     refuse_unauthorised: bool,
     /// ProPresenter 19.0.1: the arrangement chosen for a playlist entry is kept, and a playlist write resets it to the file's.
@@ -222,6 +224,7 @@ impl FakeApi {
                 lists_removed: false,
                 opened: BTreeSet::new(),
                 unopened_files: BTreeSet::new(),
+                other_presentation_open: None,
                 refuse_unauthorised: false,
                 keep_arrangements: false,
                 put_refused: BTreeSet::new(),
@@ -540,6 +543,11 @@ impl FakeApi {
     /// Slide triggers show their slide, but the answer is lost on the way (a time-out).
     pub fn lose_slide_answers(&self, on: bool) {
         self.lock().lose_slide_answers = on;
+    }
+
+    /// A click on a row does not open its presentation: the window goes on showing this one.
+    pub fn keep_presentation_open(&self, uuid: Option<&str>) {
+        self.lock().other_presentation_open = uuid.map(str::to_string);
     }
 
     /// Every following call waits this long before it answers (a slow ProPresenter).
@@ -1260,6 +1268,24 @@ impl ProPresenterApi for FakeApi {
             item_name: row.item,
             item_index: index,
         }))
+    }
+
+    /// The presentation of the focused row, unless a test says that the window still shows another one.
+    async fn focused_presentation(&self) -> Result<Option<String>, ApiError> {
+        let Some(focused) = self.focused_item().await? else {
+            return Ok(None);
+        };
+        let s = self.lock();
+        if let Some(other) = &s.other_presentation_open {
+            return Ok(Some(other.clone()));
+        }
+        Ok(s.playlists
+            .iter()
+            .find(|p| p.uuid == focused.playlist_uuid)
+            .and_then(|p| {
+                p.items[focused.item_index]["presentation_info"]["presentation_uuid"].as_str()
+            })
+            .map(str::to_string))
     }
 
     async fn trigger_playlist_item(&self, playlist_id: &str, index: usize) -> Result<(), ApiError> {

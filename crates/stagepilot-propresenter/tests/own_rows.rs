@@ -7,7 +7,7 @@ use stagepilot_propresenter::link::add_songs::{
     Swapped, Timing, WantedSong,
 };
 use stagepilot_propresenter::link::api::fake::{entry_uuid, FakeApi, Loading};
-use stagepilot_propresenter::link::api::Layers;
+use stagepilot_propresenter::link::api::{Layers, ProPresenterApi};
 use stagepilot_propresenter::link::fake::{FakeHost, RowStep};
 use stagepilot_propresenter::link::ScreenRow;
 use stagepilot_propresenter::pro_file::synthetic::SyntheticSong;
@@ -362,5 +362,28 @@ async fn one_click_opens_a_new_copy_and_a_read_says_so() {
     rig.api.forbid_presentation_times("Playback", &row.file, 0);
     assert_eq!(open(&Quiet).await, Opened::Open);
     assert_eq!(rig.host.item_selects().len(), clicks + 1);
+    assert!(rig.api.triggers().is_empty());
+}
+
+/// The rig, 2026-12-30: the copies of a setlist played without a fault, but `GET /v1/presentation/{uuid}` said 404 for each of them.
+#[tokio::test]
+async fn a_copy_that_the_window_shows_is_open_although_its_own_address_says_404() {
+    let rig = rig();
+    let row = rig.add(&SHORT, None).await;
+    rig.api.unopen("Playback", &row.file);
+    assert_eq!(rig.api.presentation_opened(&row.uuid).await, Ok(false));
+    let engine = rig.engine();
+    let clicks = rig.host.item_selects().len();
+    let opened = engine
+        .open_own_row(&rig.playlist, PLAYLIST, &row.file, &Quiet)
+        .await;
+    assert_eq!(opened, Opened::Open);
+    assert_eq!(rig.host.item_selects().len(), clicks + 1, "one click");
+    // The row took the click, but the window still shows another song: not open.
+    rig.api.keep_presentation_open(Some("ANOTHER-1"));
+    let opened = engine
+        .open_own_row(&rig.playlist, PLAYLIST, &row.file, &Quiet)
+        .await;
+    assert!(matches!(opened, Opened::Unsure(_)), "{opened:?}");
     assert!(rig.api.triggers().is_empty());
 }

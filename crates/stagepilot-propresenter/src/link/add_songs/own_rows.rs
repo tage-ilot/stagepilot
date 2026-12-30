@@ -339,10 +339,21 @@ impl AddSongs {
                 if f.playlist_uuid.eq_ignore_ascii_case(playlist_id)
                     && f.item_name == file
                     && f.item_index == at);
-            if focused && matches!(self.api.presentation_opened(&rows[at].uuid).await, Ok(true)) {
+            if focused && self.is_open(&rows[at].uuid).await {
                 return Opened::Open;
             }
         }
         Opened::Unsure(said)
+    }
+
+    /// ProPresenter answers 404 for a copy that StagePilot just made, also when it is open and plays. Then the presentation in its
+    /// window counts. Any other refusal (403) is a no.
+    async fn is_open(&self, uuid: &str) -> bool {
+        match self.api.presentation_opened(uuid).await {
+            Ok(true) => true,
+            Ok(false) => matches!(self.api.focused_presentation().await,
+                Ok(Some(open)) if open.eq_ignore_ascii_case(uuid)),
+            Err(_) => false,
+        }
     }
 }

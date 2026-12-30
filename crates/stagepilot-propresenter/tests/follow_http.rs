@@ -88,6 +88,25 @@ async fn focused_item_reads_only_the_focused_playlist_endpoint() {
 }
 
 #[tokio::test]
+async fn focused_presentation_reads_the_uuid_and_nothing_open_is_none() {
+    let (base, seen) = serve(vec![(
+        "/v1/presentation/focused",
+        200,
+        r#"{"uuid":"PR-1","name":"Song (1)","index":3}"#,
+    )]);
+    let open = HttpApi::at(&base).focused_presentation().await;
+    assert_eq!(open, Ok(Some("PR-1".into())));
+    assert_eq!(
+        *seen.lock().unwrap(),
+        ["GET /v1/presentation/focused HTTP/1.1"]
+    );
+    for (status, body) in [(200, r#"{"uuid":"","name":"","index":0}"#), (404, "")] {
+        let (base, _) = serve(vec![("/v1/presentation/focused", status, body)]);
+        assert_eq!(HttpApi::at(&base).focused_presentation().await, Ok(None));
+    }
+}
+
+#[tokio::test]
 async fn where_it_is_is_read_from_the_three_answers() {
     let (base, _) = serve(vec![
         (

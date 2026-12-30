@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **The Song timeline shows the right time while a song is stopped.** It was up to a few seconds ahead of the Now playing card, because the countdown ends before the track does.
+- **Live mode no longer says that ProPresenter has not opened a song that is open.** It also clicked such a song in ProPresenter up to three times.
+
 ## [2.48.4-rc.3] - 2026-12-29
 
 ### Added
