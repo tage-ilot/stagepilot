@@ -854,11 +854,14 @@ describe("the one button: preview, then add, in one press", () => {
       expect(api.applyAddSongs).not.toHaveBeenCalled();
     });
 
-    it("names the songs that are not in Playback's setlist, in sight, and says nothing when there are none", async () => {
-      await stopped(addPlan([addSong({ ref_id: REF[0]!, title: "Holy Forever" }), addSong({ ref_id: REF[1]!, title: "Battle Belongs", action: "as_is" })], { not_in_setlist: ["Battle Belongs"] }));
+    it("names the songs that are not in Playback's setlist before applying, then lets a person import them", async () => {
+      const { user } = await stopped(addPlan([addSong({ ref_id: REF[0]!, title: "Holy Forever" }), addSong({ ref_id: REF[1]!, title: "Battle Belongs", action: "as_is" })], { not_in_setlist: ["Battle Belongs"] }));
       const line = screen.getByTestId("add-songs-not-in-setlist");
       expect(line).toHaveTextContent("Not in Playback\u2019s setlist: Battle Belongs.");
       expect(line).not.toHaveClass("sr-only");
+      expect(api.applyAddSongs).not.toHaveBeenCalled();
+      await user.click(screen.getByRole("button", { name: "Import all previewed songs" }));
+      expect(api.applyAddSongs).toHaveBeenCalledTimes(1);
     });
 
     it("keeps how sections were matched, the notes and the warnings out of sight: only for a screen reader and the hover text; no key sentence, no version", async () => {

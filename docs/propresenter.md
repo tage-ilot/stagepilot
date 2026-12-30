@@ -122,7 +122,7 @@ other edition; `POST /api/v1/propresenter-link/companion {code}` pairs (the code
 
 **Live mode** (Configuration > Playback) does this import by itself when the setlist in Playback changes: see `docs/playback-api.md`, "Live
 mode". A song that a person's import takes from the Songs library with `Full` because Playback's setlist does not have it is named in the
-preview (`not_in_setlist`); Live mode never adds such a song.
+preview (`not_in_setlist`) before you confirm the import. Live mode never adds such a song.
 
 StagePilot can put the songs of the service into one ProPresenter playlist, at a section you choose. The button is **Import songs to ProPresenter**
 in the **Presenter Link** section of the **ProPresenter (Presentation) panel**; it is **not** in the Playback panel any more. The list
