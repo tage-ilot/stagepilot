@@ -44,7 +44,7 @@ describe("the ruler", () => {
 
 describe("dashboard Song timeline", () => {
   it("shows up next, lets a person preview a song and go back to live, then follows a start", async () => {
-    const view = render(<SongTimeline plan={plan} next={first} playing={null} timer={idle} />);
+    const view = render(<SongTimeline plan={plan} next={first} playing={null} selected={null} timer={idle} />);
     await screen.findByTestId("timeline-slides");
     expect(getSongTimeline).toHaveBeenLastCalledWith("one", expect.any(AbortSignal));
     expect(screen.getByText("Song timeline · Up next")).toBeInTheDocument();
@@ -59,7 +59,7 @@ describe("dashboard Song timeline", () => {
     await screen.findByTestId("timeline-slides");
 
     const timer = running();
-    view.rerender(<SongTimeline plan={plan} next={second} playing={first} timer={timer} />);
+    view.rerender(<SongTimeline plan={plan} next={second} playing={first} selected={first} timer={timer} />);
     await screen.findByTestId("timeline-slides");
     expect(screen.getByText("Song timeline · Now playing")).toBeInTheDocument();
     expect(screen.getByTestId("timeline-playhead")).toHaveClass("bg-info");
@@ -67,19 +67,25 @@ describe("dashboard Song timeline", () => {
     expect(getSongTimeline).toHaveBeenLastCalledWith("one", expect.any(AbortSignal));
     fireEvent.change(screen.getByRole("combobox", { name: "Song to view" }), { target: { value: "song:three" } });
     await screen.findByTestId("timeline-slides");
-    view.rerender(<SongTimeline plan={plan} next={second} playing={first} timer={running(Date.now() + 2000)} />);
+    view.rerender(<SongTimeline plan={plan} next={second} playing={first} selected={first} timer={running(Date.now() + 2000)} />);
     expect(screen.getByRole("heading", { name: first.title })).toBeInTheDocument();
     await screen.findByTestId("timeline-slides");
-    // `playing_song` stays set even when the timer stops. The card switches to Up next.
-    view.rerender(<SongTimeline plan={plan} next={second} playing={first} timer={{ ...idle, status: "stopped" }} />);
+    // Stopped: the card stays on the song StagePilot is on, at the place it was stopped.
+    const stopped = { ...idle, status: "stopped", position_seconds: 21 } as const;
+    view.rerender(<SongTimeline plan={plan} next={second} playing={first} selected={first} timer={stopped} />);
+    expect(getSongTimeline).toHaveBeenLastCalledWith("one", expect.any(AbortSignal));
+    expect(screen.getByText("Song timeline · Selected")).toBeInTheDocument();
+    expect(await screen.findByText("00:21 / 01:04")).toBeInTheDocument();
+    // Previous or Next picks another song without starting it: nothing of the stopped song's clock is on it.
+    view.rerender(<SongTimeline plan={plan} next={second} playing={first} selected={second} timer={{ ...idle, status: "stopped" }} />);
     expect(getSongTimeline).toHaveBeenLastCalledWith("two", expect.any(AbortSignal));
     expect(screen.getByText("Song timeline · Up next")).toBeInTheDocument();
-    await screen.findByTestId("timeline-slides");
+    expect(await screen.findByText("00:00 / 01:04")).toBeInTheDocument();
   });
 
   it("keeps the song a person is looking at when Playback corrects the clock or resumes, and leaves it on a restart", async () => {
     const start = running();
-    const draw = (timer: ApplicationState["timer"]) => <SongTimeline plan={plan} next={second} playing={first} timer={timer} />;
+    const draw = (timer: ApplicationState["timer"]) => <SongTimeline plan={plan} next={second} playing={first} selected={first} timer={timer} />;
     const view = render(draw({ ...start, position_seconds: 0 }));
     await screen.findByTestId("timeline-slides");
     fireEvent.change(screen.getByRole("combobox", { name: "Song to view" }), { target: { value: "song:three" } });
@@ -96,7 +102,7 @@ describe("dashboard Song timeline", () => {
   });
 
   it("shows what comes next again when the pointer leaves or Escape is pressed", async () => {
-    render(<SongTimeline plan={plan} next={first} playing={null} timer={idle} />);
+    render(<SongTimeline plan={plan} next={first} playing={null} selected={null} timer={idle} />);
     const track = await screen.findByRole("slider", { name: "Inspect song timeline" });
     const readout = screen.getByTestId("timeline-readout");
     fireEvent.focus(track);
@@ -112,9 +118,9 @@ describe("dashboard Song timeline", () => {
   it("cancels the last request on a song switch and does not show the old answer for the new song", async () => {
     let complete!: (summary: SongTimelineSummary) => void;
     vi.mocked(getSongTimeline).mockImplementationOnce(() => new Promise((resolve) => { complete = resolve; }));
-    const view = render(<SongTimeline plan={plan} next={first} playing={null} timer={idle} />);
+    const view = render(<SongTimeline plan={plan} next={first} playing={null} selected={null} timer={idle} />);
     const signal = vi.mocked(getSongTimeline).mock.calls[0]![1];
-    view.rerender(<SongTimeline plan={plan} next={third} playing={null} timer={idle} />);
+    view.rerender(<SongTimeline plan={plan} next={third} playing={null} selected={null} timer={idle} />);
     expect(signal?.aborted).toBe(true);
     await screen.findByTestId("timeline-lights");
     await act(async () => complete({ ...timeline, lights: null }));
@@ -124,7 +130,7 @@ describe("dashboard Song timeline", () => {
   it("asks once on data change, not on timer updates, and the waveform can be absent", async () => {
     vi.mocked(getPlaybackLibraryWaveform).mockRejectedValue(Error("No waveform."));
     const timer = running(Date.now() - 2000);
-    const draw = (revision: number, time = timer) => <SongTimeline plan={plan} next={third} playing={first} timer={time} revision={revision} />;
+    const draw = (revision: number, time = timer) => <SongTimeline plan={plan} next={third} playing={first} selected={first} timer={time} revision={revision} />;
     const view = render(draw(1));
     const strips = await screen.findByTestId("timeline-slides");
     await waitFor(() => expect(getPlaybackLibraryWaveform).toHaveBeenCalledTimes(1));
@@ -143,7 +149,7 @@ describe("dashboard Song timeline", () => {
   });
 
   it("lets the keyboard inspect time, section, slide and activity without changing playback", async () => {
-    render(<SongTimeline plan={plan} next={first} playing={null} timer={idle} />);
+    render(<SongTimeline plan={plan} next={first} playing={null} selected={null} timer={idle} />);
     const track = await screen.findByRole("slider", { name: "Inspect song timeline" });
     expect(screen.getByTestId("timeline-readout")).toHaveTextContent("Next slide in 8 s · Next big light change in 32 s");
     fireEvent.focus(track);
@@ -161,5 +167,42 @@ describe("dashboard Song timeline", () => {
     fireEvent.click(screen.getByRole("button", { name: "Slides" }));
     fireEvent.click(screen.getByRole("button", { name: LIGHT_LANE_LABEL }));
     expect(getSongTimeline).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the last song after it has ended, when nothing is up next", async () => {
+    render(<SongTimeline plan={plan} next={null} playing={third} selected={third} timer={{ ...idle, status: "stopped", remaining_seconds: 0 }} />);
+    expect(await screen.findByTestId("timeline-slides")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: third.title })).toBeInTheDocument();
+    expect(screen.queryByText("No song to show yet.")).toBeNull();
+    expect(screen.getByText("01:04 / 01:04")).toBeInTheDocument();
+  });
+
+  it("folds to one line with the song, section and clock, stays folded, and opens again", async () => {
+    const draw = () => <SongTimeline plan={plan} next={second} playing={first} selected={first} timer={{ ...running(Date.now() - 2_500), position_seconds: 30 }} />;
+    const view = render(draw());
+    await screen.findByTestId("timeline-slides");
+    const button = screen.getByRole("button", { name: "Collapse song timeline" });
+    expect(button).toHaveAttribute("aria-expanded", "true");
+    button.focus();
+    fireEvent.click(button);
+    expect(screen.queryByTestId("timeline-slides")).toBeNull();
+    expect(screen.queryByRole("slider")).toBeNull();
+    expect(screen.getByRole("heading", { name: first.title })).toBeInTheDocument();
+    expect(screen.getByText("Song timeline · Now playing")).toBeInTheDocument();
+    expect(screen.getByTestId("timeline-line-section")).toHaveTextContent("Chorus");
+    expect(screen.getByText(/^00:3[23] \/ 01:04$/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Expand song timeline" })).toHaveFocus();
+    view.unmount();
+    render(draw());
+    fireEvent.click(await screen.findByRole("button", { name: "Expand song timeline" }));
+    expect(await screen.findByTestId("timeline-slides")).toBeInTheDocument();
+  });
+
+  it("says in the folded line why there is no timeline", async () => {
+    vi.mocked(getSongTimeline).mockResolvedValue({ ...timeline, length_seconds: 0 });
+    render(<SongTimeline plan={plan} next={first} playing={null} selected={null} timer={idle} />);
+    fireEvent.click(screen.getByRole("button", { name: "Collapse song timeline" }));
+    expect(await screen.findByText("No length for this song yet.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Expand song timeline" }));
   });
 });

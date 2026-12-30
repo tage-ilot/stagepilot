@@ -35,16 +35,15 @@ export const contentRows = (
 };
 
 // Content-fit rules (owner, 2026-10-14). Their height follows their content, which depends on the width they are given:
-//  - "exact": Now playing, Manual controls and Service plan are exactly as tall as their content, so a drag can neither cut anything
-//    off nor leave empty space. Dragging the handle up or down does nothing; widening or narrowing changes the height by itself.
-//    A taller saved Service plan height must not prevent the card from shrinking when the details get shorter.
-//  - "min": the song timeline can be made taller but never shorter than its content.
+// these cards are exactly as tall as their content, so a drag can neither cut anything off nor leave empty space. Dragging the handle up
+// or down does nothing; widening or narrowing changes the height by itself. A taller saved height never keeps a card from shrinking
+// when its content gets shorter (a shorter plan, a collapsed timeline).
 // Recent Events scrolls inside its own frame, so it stays free-form.
-export const CONTENT_FIT: Partial<Record<DashboardItemId, "exact" | "min">> = {
+export const CONTENT_FIT: Partial<Record<DashboardItemId, "exact">> = {
   "now-playing": "exact",
   "manual-controls": "exact",
   "service-plan": "exact",
-  "song-timeline": "min",
+  "song-timeline": "exact",
 };
 
 /** Applies the content-fit rule to one grid item. Returns true when the grid changed. */
@@ -55,12 +54,7 @@ export const fitWidgetToContent = (grid: GridStack, element: GridItemHTMLElement
   const target = element.querySelector<HTMLElement>(".widget-autosize-target");
   if (!rule || !node || !target) return false;
   const rows = contentRows(target, {});
-  if (rule === "exact") {
-    if (node.h === rows && node.minH === rows && node.maxH === rows) return false;
-    grid.update(element, { h: rows, minH: rows, maxH: rows });
-    return true;
-  }
-  if (node.minH === rows && (node.h ?? 0) >= rows) return false;
-  grid.update(element, { minH: rows, h: Math.max(node.h ?? rows, rows) });
+  if (node.h === rows && node.minH === rows && node.maxH === rows) return false;
+  grid.update(element, { h: rows, minH: rows, maxH: rows });
   return true;
 };

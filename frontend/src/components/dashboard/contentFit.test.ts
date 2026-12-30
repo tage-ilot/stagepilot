@@ -17,11 +17,11 @@ function widget(id: string, node: { h: number; minH?: number; maxH?: number }, n
 }
 
 describe("dashboard content-fit widgets (owner 2026-10-14)", () => {
-  it("Now playing, Manual controls and Service plan are exact-fit, the song timeline can only grow, Recent Events is free", () => {
+  it("every card is exact-fit, only Recent Events is free", () => {
     expect(CONTENT_FIT["now-playing"]).toBe("exact");
     expect(CONTENT_FIT["manual-controls"]).toBe("exact");
     expect(CONTENT_FIT["service-plan"]).toBe("exact");
-    expect(CONTENT_FIT["song-timeline"]).toBe("min");
+    expect(CONTENT_FIT["song-timeline"]).toBe("exact");
     expect(CONTENT_FIT.events).toBeUndefined();
   });
 
@@ -38,14 +38,13 @@ describe("dashboard content-fit widgets (owner 2026-10-14)", () => {
     expect(w.node).toMatchObject({ h: 7, minH: 7, maxH: 7 });
   });
 
-  it("a min-fit widget keeps any extra height the user gave it but never goes below its content", () => {
-    const tall = widget("song-timeline", { h: 20, minH: 9 }, 312); // needs 12
-    fitWidgetToContent(tall.grid, tall.element);
-    expect(tall.node).toMatchObject({ h: 20, minH: 12 });
-    expect(tall.node.maxH).toBeUndefined();
-    const short = widget("song-timeline", { h: 9, minH: 9 }, 312);
-    fitWidgetToContent(short.grid, short.element);
-    expect(short.node).toMatchObject({ h: 12, minH: 12 });
+  it("Song timeline folds to a line and opens again", () => {
+    const line = widget("song-timeline", { h: 12, minH: 12, maxH: 12 }, 46);
+    fitWidgetToContent(line.grid, line.element);
+    expect(line.node).toMatchObject({ h: 2, minH: 2, maxH: 2 });
+    const open = widget("song-timeline", { h: 2, minH: 2, maxH: 2 }, 320);
+    fitWidgetToContent(open.grid, open.element);
+    expect(open.node).toMatchObject({ h: 12, minH: 12, maxH: 12 });
   });
 
   it("Service plan comes back to a shorter plan after a long one", () => {

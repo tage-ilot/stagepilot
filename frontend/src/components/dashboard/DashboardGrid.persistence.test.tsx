@@ -115,8 +115,9 @@ describe("a restored custom layout is not overwritten during startup sizing", ()
 
     const restored = loadDashboardLayout(durableStorage);
     expect(restored.desktop.find((item) => item.id === "service-plan")?.h).toBe(8);
-    // Its place is not touched.
-    expect(restored.desktop.find((item) => item.id === "service-plan")).toMatchObject({ x: 0, y: 0 });
+    // Its place is not touched: in its column, right under the Song timeline.
+    const timeline = restored.desktop.find((item) => item.id === "song-timeline")!;
+    expect(restored.desktop.find((item) => item.id === "service-plan")).toMatchObject({ x: 0, y: timeline.y + timeline.h });
   });
 
   it("raises a saved height that would cut the content off (owner 2026-10-14)", async () => {
@@ -243,7 +244,8 @@ describe("a fresh install's first render matches clicking Reset Layout", () => {
     // The default arrangement itself.
     const defaults = createDefaultDashboardLayout().desktop;
     const column = (id: string) => defaults.find((item) => item.id === id)!;
-    expect(column("now-playing").y).toBe(0);
+    expect(column("now-playing").y).toBe(column("service-plan").y);
+    expect(column("now-playing").y).toBe(column("song-timeline").y + column("song-timeline").h);
     expect(column("manual-controls").y).toBeGreaterThanOrEqual(column("now-playing").y + column("now-playing").h);
     expect(column("events").y).toBeGreaterThanOrEqual(column("manual-controls").y + column("manual-controls").h);
     for (const id of ["manual-controls", "events"]) {

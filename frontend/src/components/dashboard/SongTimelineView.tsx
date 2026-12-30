@@ -2,6 +2,7 @@ import { memo, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProper
 
 import type { ApplicationState, SongTimelineSummary, SongWaveform } from "../../types";
 import { usePersistedFlag } from "../../hooks/usePersistedFlag";
+import { songClock } from "../../lib/songClock";
 import { arrangementBlocks, blockLabel, canvasMeasure, waveformPath } from "../lightingSongMap";
 import { Button, Panel } from "../ui";
 import { bigLightChanges, clock, inspectTime, LIGHT_LANE_LABEL, nextChanges, rulerTicks } from "./songTimelineWords";
@@ -94,8 +95,10 @@ export function SongTimelineView({ summary, title, status, waveform, select, tim
     return () => observer.disconnect();
   }, []);
 
-  const base = timer?.position_seconds ?? 0;
-  const start = timer?.started_at;
+  // A stopped song keeps the place it was stopped at.
+  const runs = timer?.status === "running";
+  const base = timer ? runs ? timer.position_seconds ?? 0 : songClock(timer, { duration_seconds: length }, 0).elapsed : 0;
+  const start = runs ? timer.started_at : null;
   useLayoutEffect(() => {
     const node = track.current;
     if (!node) return;
@@ -112,7 +115,7 @@ export function SongTimelineView({ summary, title, status, waveform, select, tim
       if (!Number.isNaN(started) && !silent && (!reduced?.matches || now - lastDraw >= 1000)) {
         active.current = Math.max(0, Math.min(length, base + Math.max(0, Date.now() - started) / 1000));
         lastDraw = now;
-      } else if (Number.isNaN(started)) active.current = 0;
+      } else if (Number.isNaN(started)) active.current = Math.max(0, Math.min(length, base));
       const at = active.current;
       node.style.setProperty("--played", percent(at / length));
       const label = `${clock(at)} / ${clock(length)}`;
@@ -144,8 +147,8 @@ export function SongTimelineView({ summary, title, status, waveform, select, tim
   const spoken = inspected === null ? undefined : inspectTime(summary, inspected);
 
   return (
-    <Panel aria-label="Song timeline" className="song-timeline-card widget-autosize-target h-full min-w-0 text-ink-body">
-      <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-2">
+    <Panel aria-label="Song timeline" className="song-timeline-card h-full min-w-0 text-ink-body">
+      <div className="song-timeline-head flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-2">
         <div className="min-w-0">
           <p className="text-type-kicker text-ink-muted">Song timeline · {status}</p>
           <h2 className="mt-1 text-type-h2 font-bold leading-tight text-ink [overflow-wrap:anywhere]">{title}</h2>

@@ -1,4 +1,5 @@
 import { Select } from "../components/ui";
+import { SongTimelineLine } from "../components/dashboard/SongTimelineLine";
 import { SongTimelineView } from "../components/dashboard/SongTimelineView";
 import type { SongTimelineSummary, SongWaveform } from "../types";
 
@@ -31,15 +32,17 @@ const waveform: SongWaveform = {
   peak: Array.from({ length: 896 }, (_, i) => Math.round(255 * (0.18 + 0.55 * Math.abs(Math.sin(i * 0.006 + 0.3))) * (0.35 + ((i * 73) % 97) / 150))),
 };
 
-export function SongTimelineSample({ playing = false, noSlides = false, noLights = false, noWave = false }) {
+export function SongTimelineSample({ playing = false, noSlides = false, noLights = false, noWave = false, folded = false }) {
   const at = new Date(Date.now() - 109_125).toISOString();
+  const timer = playing ? { status: "running", started_at: at, duration_seconds: 224, last_error: null } as const : undefined;
+  if (folded) return <SongTimelineLine title={title} status={playing ? "Now playing" : "Up next"} summary={summary} message="" timer={timer} />;
   return <SongTimelineView title={title} status={playing ? "Now playing" : "Up next"}
     summary={{ ...summary,
       ...(noSlides ? { slides: [], slides_reason: "Not available: Playback has no lyric cues for this song." } : {}),
       ...(noLights ? { lights: null, lights_reason: "No light recording or cues for this song." } : {}),
     }}
     select={<Select aria-label="Song to view" className="!min-h-ds-touch-target text-type-body-sm"><option>Follow live</option></Select>}
-    timer={playing ? { status: "running", started_at: at, duration_seconds: 224, last_error: null } : undefined}
+    timer={timer}
     waveform={noWave ? null : waveform} />;
 }
 

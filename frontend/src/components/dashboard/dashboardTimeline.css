@@ -2,6 +2,12 @@
   container-type: inline-size;
 }
 
+/* Room for the collapse button in the corner. */
+.song-timeline-head { padding-right: 2.5rem; }
+@media (pointer: coarse) {
+  .song-timeline-head { padding-right: 3rem; }
+}
+
 .song-timeline-wave {
   display: block;
   height: 5.75rem;
@@ -10,6 +16,7 @@
 @container (max-width: 35rem) {
   .song-timeline-wave { height: 4.5rem; }
   .song-timeline-controls { width: 100%; }
+  .song-timeline-line-kicker, .song-timeline-line-section { display: none; }
 }
 
 .song-timeline-track {

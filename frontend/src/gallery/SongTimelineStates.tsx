@@ -7,4 +7,5 @@ export const songTimelineStates: SampleState[] = [
   { id: "no-slides", label: "No slide timing", look: "No orange strip; one line says why Auto-Presenter cannot follow.", render: () => <SongTimelineSample noSlides /> },
   { id: "no-lights", label: "No light recording", look: "No pink strip; one line says there is no recording or cue map.", render: () => <SongTimelineSample noLights /> },
   { id: "no-waveform", label: "No waveform", look: "The sections, slides and lights still line up; the waveform takes no space.", render: () => <SongTimelineSample noWave /> },
+  { id: "folded", label: "Folded, now playing", look: "One line: the song, the section it is in and the clock. The arrow that opens it again is the dashboard card's.", render: () => <SongTimelineSample playing folded /> },
 ];

@@ -1,14 +1,18 @@
-import { memo, useEffect, useState } from "react";
+import { memo, useEffect, useState, type ReactNode } from "react";
 
 import { getSongTimeline } from "../../api";
+import { usePersistedFlag } from "../../hooks/usePersistedFlag";
 import { useSongWaveform } from "../../hooks/useSongWaveform";
 import type { ApplicationState, ServicePlan, Song, SongTimelineSummary } from "../../types";
-import { Panel, Select } from "../ui";
+import { cx, Panel, Select } from "../ui";
+import { SongTimelineLine } from "./SongTimelineLine";
 import { SongTimelineView } from "./SongTimelineView";
 
 interface SongTimelineProps {
   plan: ServicePlan | null;
   playing: Song | null;
+  /** The song StagePilot is on: what was started last, or picked with Previous or Next. */
+  selected: Song | null;
   next: Song | null;
   timer: ApplicationState["timer"];
   revision?: number;
@@ -21,9 +25,10 @@ interface ResponseState {
 }
 
 /** The normal dashboard's timer and state stream drive this card; the strips never ask for the full Lighting settings. */
-export const SongTimeline = memo(function SongTimeline({ plan, playing, next, timer, revision, silent = false }: SongTimelineProps) {
+export const SongTimeline = memo(function SongTimeline({ plan, playing, selected, next, timer, revision, silent = false }: SongTimelineProps) {
   const running = timer.status === "running" && playing !== null;
-  const live = running ? playing : next;
+  const live = running ? playing : selected ?? next;
+  const [collapsed, collapse] = usePersistedFlag("stagepilot.dashboard.timeline.collapsed", false);
   // A saved selection belongs to its plan and to the song it was made during: a new start resets it before an old song can be
   // drawn under the new header. A clock correction or a resume also gives the timer a new `started_at`, but in the middle of
   // the song, so only another song, or this one from its beginning, is a start.
@@ -62,22 +67,47 @@ export const SongTimeline = memo(function SongTimeline({ plan, playing, next, ti
       </Select>
     </div>
   );
-  const status = preview ? "Preview" : silent ? "Last known" : running ? "Now playing" : song ? "Up next" : "";
+  const status = preview ? "Preview" : silent ? "Last known" : running ? "Now playing" : !song ? "" : song.id === next?.id ? "Up next" : "Selected";
+  // The place in the song belongs to the song that was started: it runs, or stands where it was stopped.
+  const clock = !preview && song && song.id === playing?.id ? timer : undefined;
+  const message = !song ? "No song to show yet." : summary ? "No length for this song yet." : silent || known ? "Song timeline not available right now." : "Loading timeline…";
+  const toggle = (
+    <button
+      aria-expanded={!collapsed}
+      aria-label={collapsed ? "Expand song timeline" : "Collapse song timeline"}
+      className={cx(
+        "absolute right-2 z-[1] grid h-8 w-8 touch-manipulation place-items-center rounded-ds-lg text-ink-muted transition-colors duration-[140ms] motion-reduce:transition-none can-hover:bg-ink/10 can-hover:text-ink coarse:h-ds-touch-target coarse:w-ds-touch-target",
+        collapsed ? "top-1/2 -translate-y-1/2" : "top-2",
+      )}
+      onClick={() => collapse(!collapsed)}
+      title={collapsed ? "Expand" : "Collapse"}
+      type="button"
+    >
+      <svg aria-hidden="true" className={cx("size-3.5 transition-transform duration-[140ms] motion-reduce:transition-none", collapsed ? "rotate-90" : "-rotate-90")} viewBox="0 0 12 12">
+        <path d="M4 2l4 4-4 4" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.75" />
+      </svg>
+    </button>
+  );
+  // One frame for all three looks: the grid measures and watches this element, and the button keeps the keyboard's place.
+  const card = (content: ReactNode) => <div className="widget-autosize-target relative h-full min-h-0">{content}{toggle}</div>;
+  if (collapsed) {
+    return card(<SongTimelineLine message={message} silent={silent} status={status} summary={summary?.length_seconds ? summary : null} timer={clock} title={song?.title} />);
+  }
   if (!song || !summary || !summary.length_seconds) {
-    return (
-      <Panel aria-label="Song timeline" className="widget-autosize-target h-full text-ink-body">
-        <div className="flex flex-wrap items-start justify-between gap-2">
+    return card(
+      <Panel aria-label="Song timeline" className="h-full text-ink-body">
+        <div className="song-timeline-head flex flex-wrap items-start justify-between gap-2">
           <div className="min-w-0">
             <p className="text-type-kicker text-ink-muted">Song timeline{status && ` · ${status}`}</p>
             {song && <h2 className="mt-1 break-words text-type-h2 font-bold text-ink [overflow-wrap:anywhere]">{song.title}</h2>}
           </div>
           {select}
         </div>
-        <p className="mt-3 text-type-body-sm" aria-live="polite">{!song ? "No song to show yet." : summary ? "No length for this song yet." : silent || known ? "Song timeline not available right now." : "Loading timeline…"}</p>
-      </Panel>
+        <p className="mt-3 text-type-body-sm" aria-live="polite">{message}</p>
+      </Panel>,
     );
   }
-  return (
-    <SongTimelineView key={key} summary={summary} title={song.title} status={status} select={select} timer={!preview && running ? timer : undefined} silent={silent} waveform={waveform} />
+  return card(
+    <SongTimelineView key={key} summary={summary} title={song.title} status={status} select={select} timer={clock} silent={silent} waveform={waveform} />,
   );
 });

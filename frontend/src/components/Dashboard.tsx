@@ -1242,7 +1242,7 @@ export function Dashboard({
       <DashboardGrid
         canEditLayout={canConfigure}
         widgets={{
-          "song-timeline": <SongTimeline plan={plan} playing={state.playing_song} next={state.up_next_song} timer={state.timer} revision={state.song_timeline_revision} silent={silent} />,
+          "song-timeline": <SongTimeline plan={plan} playing={state.playing_song} selected={state.current_song} next={state.up_next_song} timer={state.timer} revision={state.song_timeline_revision} silent={silent} />,
           "service-plan": (
         <Panel className="widget-autosize-target flex h-full min-h-0 flex-col overflow-hidden !p-0">
           <div className="flex flex-wrap items-center justify-between gap-3 p-4">
