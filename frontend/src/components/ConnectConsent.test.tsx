@@ -27,7 +27,7 @@ afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 describe("the consent screen", () => {
   it("says who wants to connect, where it goes back to and what it can do, in plain words", async () => {
     const { container } = setup();
-    expect(await screen.findByRole("heading", { level: 1 })).toHaveTextContent("Claude wants to connect to your StagePilot");
+    expect(await screen.findByRole("heading", { level: 1, name: "Claude wants to connect to your StagePilot" })).toBeInTheDocument();
     expect(screen.getByTestId("consent-host")).toHaveTextContent("claude.ai");
     expect(screen.getByText("It will send you back to")).toBeInTheDocument();
     expect(screen.getByTestId("consent-known")).toHaveTextContent("Claude");
@@ -166,7 +166,7 @@ describe("the consent screen", () => {
     const { onLeave, navigate } = setup({}, { decide: async () => { throw new ApiError(message, status); } });
     await screen.findByTestId("consent-host");
     fireEvent.click(allow());
-    expect(await screen.findByRole("heading", { level: 1 })).toHaveTextContent("This request cannot be answered");
+    expect(await screen.findByRole("heading", { level: 1, name: "This request cannot be answered" })).toBeInTheDocument();
     expect(screen.getByText(words)).toBeInTheDocument();
     expect(screen.queryByText("Not Found")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Open StagePilot" }));
