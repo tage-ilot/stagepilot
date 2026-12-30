@@ -94,6 +94,17 @@ fn staged_files(w: &World) -> Vec<String> {
     names
 }
 
+/// A request reads as ended a moment before its files are deleted: wait for that.
+async fn emptied(w: &World) -> bool {
+    for _ in 0..200 {
+        if staged_files(w).is_empty() {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    false
+}
+
 fn assets(w: &World) -> PathBuf {
     w.dir.path().join("Media/Assets")
 }
@@ -273,7 +284,7 @@ async fn pictures_and_a_video_become_one_presentation_and_their_files_are_copied
         assert!(ledger.contains(stored), "{ledger}");
     }
     // The proposal ended: the uploaded files are gone from StagePilot.
-    assert!(staged_files(&w).is_empty(), "{:?}", staged_files(&w));
+    assert!(emptied(&w).await, "{:?}", staged_files(&w));
     nothing_triggered(&w);
 }
 
@@ -304,10 +315,7 @@ async fn a_repeat_of_an_identical_import_says_no_change_needed_and_writes_nothin
     assert_eq!(creates(&w), written, "nothing was written the second time");
     assert_eq!(asset_files(&w), assets_then);
     assert_eq!(w.history().len(), 1, "no second History entry");
-    assert!(
-        staged_files(&w).is_empty(),
-        "the files of a repeat are let go too"
-    );
+    assert!(emptied(&w).await, "the files of a repeat are let go too");
     // A different picture under the same title is NOT taken for the same import: the library's presentation is left alone.
     let other = up(&w, "a.png", png(99, 99, "other")).await;
     let (code, refused) = w.step(MEDIA, ids(&[&other])).await;
@@ -704,11 +712,7 @@ async fn a_staged_file_that_changed_or_vanished_or_a_library_that_changed_makes_
             before,
             "{change}: nothing was written"
         );
-        assert!(
-            staged_files(&w).is_empty(),
-            "{change}: {:?}",
-            staged_files(&w)
-        );
+        assert!(emptied(&w).await, "{change}: {:?}", staged_files(&w));
     }
 }
 
@@ -776,11 +780,7 @@ async fn revoking_while_files_are_read_stops_the_import_before_any_copy_is_made(
         assert_eq!(creates(&w), 0, "{point}: a presentation was written");
         assert!(asset_files(&w).is_empty(), "{point}: files were copied");
         assert_eq!(w.files(), ["Sample.pro"], "{point}");
-        assert!(
-            staged_files(&w).is_empty(),
-            "{point}: {:?}",
-            staged_files(&w)
-        );
+        assert!(emptied(&w).await, "{point}: {:?}", staged_files(&w));
     }
 }
 
@@ -909,7 +909,7 @@ async fn a_file_is_judged_by_what_it_is_not_by_its_name() {
         );
     }
     assert!(
-        staged_files(&w).is_empty(),
+        emptied(&w).await,
         "a refused file leaves nothing: {:?}",
         staged_files(&w)
     );
@@ -1036,7 +1036,7 @@ async fn the_caps_hold_and_a_refused_file_leaves_nothing_behind() {
         "{body}"
     );
     assert!(
-        staged_files(&w).is_empty(),
+        emptied(&w).await,
         "the piece of a refused file was removed: {:?}",
         staged_files(&w)
     );
@@ -1096,7 +1096,7 @@ async fn the_caps_hold_and_a_refused_file_leaves_nothing_behind() {
             .contains("not enough free space"),
         "{chunked}"
     );
-    assert!(staged_files(&w).is_empty(), "{:?}", staged_files(&w));
+    assert!(emptied(&w).await, "{:?}", staged_files(&w));
     w.rt.agent_uploads.set_free_space_for_test(None);
     // The numbers themselves, as the docs and the status say them.
     w.rt.agent_uploads.set_limits_for_test(None);
@@ -1268,7 +1268,7 @@ async fn an_unfinished_file_is_let_go_and_a_chunked_file_is_held_to_its_cap() {
             .contains("no upload in progress"),
         "{late}"
     );
-    assert!(staged_files(&w).is_empty(), "{:?}", staged_files(&w));
+    assert!(emptied(&w).await, "{:?}", staged_files(&w));
     // The cap for a file sent in pieces.
     w.rt.agent_uploads.set_limits_for_test(Some(UploadLimits {
         max_files: 20,
@@ -1285,7 +1285,7 @@ async fn an_unfinished_file_is_let_go_and_a_chunked_file_is_held_to_its_cap() {
         .await;
     assert_eq!(code, 422, "{b}");
     assert!(b["detail"].as_str().unwrap().contains("bigger than"), "{b}");
-    assert!(staged_files(&w).is_empty(), "{:?}", staged_files(&w));
+    assert!(emptied(&w).await, "{:?}", staged_files(&w));
 }
 
 #[tokio::test]
@@ -1303,7 +1303,7 @@ async fn uploaded_files_expire_after_a_day_and_are_deleted_from_the_disk() {
     now.fetch_add(2 * 60, Ordering::SeqCst);
     let (_, listed) = w.tool("list_uploads", json!({})).await;
     assert!(listed["uploads"].as_array().unwrap().is_empty(), "{listed}");
-    assert!(staged_files(&w).is_empty(), "{:?}", staged_files(&w));
+    assert!(emptied(&w).await, "{:?}", staged_files(&w));
     // An import cannot use what expired.
     let (code, refused) = w.step(MEDIA, ids(&[&id])).await;
     assert_eq!(code, 422, "{refused}");
@@ -1327,7 +1327,7 @@ async fn with_allow_mcp_actions_off_nothing_is_stored_and_turning_it_off_removes
     let id = up(&w, "kept.png", png(5, 5, "")).await;
     agent::allow(&w.app, &w.cookie, false).await;
     assert!(
-        staged_files(&w).is_empty(),
+        emptied(&w).await,
         "switching it off removes what AIs uploaded: {:?}",
         staged_files(&w)
     );
@@ -1353,7 +1353,7 @@ async fn with_allow_mcp_actions_off_nothing_is_stored_and_turning_it_off_removes
         (200, json!("off")),
         "{answer}"
     );
-    assert!(staged_files(&w).is_empty());
+    assert!(emptied(&w).await);
     let (_, listed) = w.tool("list_uploads", json!({})).await;
     assert!(listed["uploads"].as_array().unwrap().is_empty());
     // propose_setup creates nothing either.
@@ -1415,7 +1415,7 @@ async fn a_read_only_access_cannot_upload_or_import_and_the_upload_route_is_a_be
         "{names:?}"
     );
     assert!(names.contains(&"get_versevision_status"));
-    assert!(staged_files(&w).is_empty());
+    assert!(emptied(&w).await);
     // No credential, a wrong one, and a PIN session cookie are not a way in.
     let path = "/api/v1/agent/uploads?name=a.png";
     for (bearer, cookie) in [
@@ -1438,7 +1438,7 @@ async fn a_read_only_access_cannot_upload_or_import_and_the_upload_route_is_a_be
         .await;
         assert_eq!(code, 401);
     }
-    assert!(staged_files(&w).is_empty());
+    assert!(emptied(&w).await);
     // The page of VerseVision has no bearer path: a bearer there is refused like on any other route.
     let (code, _) = agent::request_raw(
         &w.app,
@@ -1526,7 +1526,7 @@ async fn revoking_an_access_deletes_its_files_and_revoke_all_deletes_every_file(
         }
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
-    assert!(staged_files(&w).is_empty(), "{:?}", staged_files(&w));
+    assert!(emptied(&w).await, "{:?}", staged_files(&w));
     let (code, _) = put(&w, "again.png", png(5, 5, "")).await;
     assert_eq!(code, 401);
     // The new access (made by the rotation) starts with nothing.
@@ -1588,7 +1588,7 @@ async fn revoking_while_an_import_runs_stops_it_before_the_playlist_and_cleans_u
         "the playlist was changed after the access was revoked"
     );
     assert!(w.api.puts().is_empty());
-    assert!(staged_files(&w).is_empty(), "{:?}", staged_files(&w));
+    assert!(emptied(&w).await, "{:?}", staged_files(&w));
 }
 
 #[tokio::test]

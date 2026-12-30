@@ -28,4 +28,9 @@ helper_auto_update?: boolean,
  * Planning Center by itself. A person's switch, changed by its own route only (`PUT /api/v1/playback-api/live-mode`). Off, and left out
  * of the saved file while it is off, so an older file reads as off and saves back unchanged.
  */
-live_mode?: boolean, network_midi: NetworkMidiSettings, lights: LightsSettings, propresenter: ProPresenterSettings, };
+live_mode?: boolean, 
+/**
+ * The song countdown stops when Playback has ended the song. Off (and left out of the saved file while it is): it goes on past zero
+ * until the next countdown starts. Changed by its own route only (`PUT /api/v1/propresenter/countdown`).
+ */
+stop_countdown_with_song?: boolean, network_midi: NetworkMidiSettings, lights: LightsSettings, propresenter: ProPresenterSettings, };
