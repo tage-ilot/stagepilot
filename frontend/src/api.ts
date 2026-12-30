@@ -74,6 +74,7 @@ import type {
   ProPresenterPlaylist,
 } from "./propresenterLink";
 import type { ProPresenterScan } from "./propresenterScan";
+import type { LiveModeStatus } from "./liveMode";
 import type { FollowStatus } from "./presenterFollow";
 import type { AgentToken, AgentScope, AgentSummary, AgentAudit, AgentProposalRow, AgentProposal, AgentResult, AgentHabits, AgentPreference, AgentPreferences, AgentRoutine, AgentRoutines, OauthSummary } from "./agentAccess";
 import type { ConnectRequest } from "./connectConsent";
@@ -692,6 +693,14 @@ export const pairProPresenterCompanion = (code: string) =>
   });
 /** Forgets the pairing with the Companion. */
 export const forgetProPresenterCompanion = () => requestJson<{ paired: boolean }>("/api/v1/propresenter-link/companion", { method: "DELETE" });
+/** Live mode: the switch and the one line under it. A route of its own, so no other save changes it. */
+export const getLiveMode = () => requestJson<LiveModeStatus>("/api/v1/playback-api/live-mode", { cache: "no-store" });
+export const setLiveMode = (enabled: boolean) =>
+  requestJson<LiveModeStatus>("/api/v1/playback-api/live-mode", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ enabled }),
+  });
 // Following Playback with the lyrics in ProPresenter (the switch itself is `propresenter.presenter_follow` in the settings). The status never feeds the header's verdict.
 export const getPresenterFollowStatus = () => requestJson<FollowStatus>("/api/v1/propresenter-follow/status", { cache: "no-store" });
 export const checkPlaybackLyrics = () => requestJson<NonNullable<FollowStatus["lyric_lines"]>>("/api/v1/propresenter-follow/check-lyrics", { method: "POST" });

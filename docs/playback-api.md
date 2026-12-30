@@ -512,6 +512,45 @@ The plan's length in that sentence and in the Song order rows is always the load
 
 **Installing the helper.** See "Setting up the Playback computer" above. A helper installed by hand (version 0.2) keeps working, as `outdated`, and answers any caller on its network, so the bundled helper (0.3.0 and newer) with a key is the way to limit it.
 
+## Live mode
+
+**Live mode (follow updates from the Multitracks in real-time)** is the first thing on Configuration > Playback, off by default. On, it does
+what a person does by hand when next week's setlist is loaded and changed (`crates/stagepilot-server/src/live_mode/`). It needs the Library
+Link, the Presenter Link, a connected Playback, and one import by hand so that it knows the playlist and section.
+
+`GET /api/v1/playback-api/live-mode` answers `{enabled, state, text, notes}`: `state` is `off`, `waiting`, `working`, `ready` or
+`needs_person`, `text` is the one line under the switch and `notes` is what a person has to look at. `PUT` takes exactly
+`{"enabled": true}` or `{"enabled": false}`.
+
+**When it acts.** It looks every 5 seconds at Playback's open setlist: its songs, sections, keys and tempo. It acts when that picture has
+been the same for 60 seconds, Playback says it is stopped, and it is outside the service window (the one of the automatic lyric check: from
+an hour before a service until it is over). Any change starts the minute again. It follows only the setlist that goes with the loaded service
+plan (by its date, or because a person chose it for the plan) when at least one song is in the plan. A setlist or plan with a past date is
+left alone.
+
+**What it does**, in this order:
+
+1. Reads the service plan again and saves Playback's song order (the same as **Scan Playback Songs** with the Library Link).
+2. Sets the saved lyric lines, with the waits of **Check now**. After 5 minutes of waiting the songs go in without them, and it says so.
+3. Imports into the playlist and section of the last import. Only songs that are in the plan **and** in Playback's setlist go in, by their
+   number in the setlist. A song of only one of the two is named, never added.
+4. Gives the row of an older copy to the newest copy. Only a row that StagePilot added for that song in this setlist, that is still as
+   StagePilot left it, that is in the playlist once and whose presentation is not on screen. While it is on screen it is tried again every
+   minute for up to 15 attempts. When it is not safe, both rows stay and the line says so.
+5. Has ProPresenter open each new copy with one click on its row (ProPresenter refuses to trigger a copy it has not opened), checks that by
+   reading it, and tells Auto-Presenter where the songs are. Never while something is on screen; at most three tries for each copy.
+
+A change of the key alone makes a new copy, because the chords on the stage screen are transposed to it. A key StagePilot cannot read is
+named; the chords then stay in the key of the file. A song whose lyric cues Auto-Presenter cannot place (it "cannot tell which clock these
+cues use") is named too: Live mode does not click in Playback to change that.
+
+One song that fails does not stop the others. An import is tried 3 times in all, then it waits for the next change or a person.
+
+**Song lengths.** 4 hours after the last change in the setlist, or after Playback last played, the lengths go to the plan they were read for,
+through the code of the next section: the length field only, the lengths from before kept for **Restore**, each item checked again before it
+is written. Songs with no sure match are left out and named. It happens once for each change; a restart neither loses nor repeats it; it
+never happens in the service window or after the day of the service.
+
 ## Local Network access on macOS
 
 If Scan reports that macOS blocked StagePilot, open **System Settings >

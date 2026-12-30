@@ -22,4 +22,10 @@ playback_library?: PlaybackLibrarySettings,
  * `docs/configuration.md`). On unless the file says `false`; left out of the saved file while it is on, so an older file saves back
  * unchanged.
  */
-helper_auto_update?: boolean, network_midi: NetworkMidiSettings, lights: LightsSettings, propresenter: ProPresenterSettings, };
+helper_auto_update?: boolean, 
+/**
+ * Live mode (AG-38): StagePilot follows what people change in Playback, puts the songs in ProPresenter and writes the lengths to
+ * Planning Center by itself. A person's switch, changed by its own route only (`PUT /api/v1/playback-api/live-mode`). Off, and left out
+ * of the saved file while it is off, so an older file reads as off and saves back unchanged.
+ */
+live_mode?: boolean, network_midi: NetworkMidiSettings, lights: LightsSettings, propresenter: ProPresenterSettings, };

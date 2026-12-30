@@ -281,7 +281,7 @@ export function useAddSongs({ rows, link, playing }: { rows: AddSongsRow[]; link
     if (blockedBy) return;
     const made = await makePreview();
     if (!made) return;
-    if (playing || stuckReason(made, false) !== null) { setPhase("previewed"); return; }
+    if (playing || (made.not_in_setlist?.length ?? 0) > 0 || stuckReason(made, false) !== null) { setPhase("previewed"); return; }
     await start(made, false);
   }, [blockedBy, makePreview, playing, start]);
 
@@ -314,6 +314,11 @@ export function useAddSongs({ rows, link, playing }: { rows: AddSongsRow[]; link
   /** **Skip those and import the rest**: only on a preview that stopped for blocked songs and is still true. */
   const canSkip = phase === "previewed" && plan !== null && !stale && !playing && linkReady && plan.stuck > 0 && !plan.playlist.blocked && plan.to_add > 0;
   const skipAndAdd = useCallback(() => { if (canSkip && plan) void start(plan, true); }, [canSkip, plan, start]);
+
+  // A clean preview with songs outside Playback needs an explicit second press. Only apply the preview the person actually saw.
+  const confirmOutsideSetlist = phase === "previewed" && plan !== null && !stale && !playing && !blockedBy &&
+    (plan.not_in_setlist?.length ?? 0) > 0 && stuckReason(plan, false) === null;
+  const confirmAndAdd = useCallback(() => { if (confirmOutsideSetlist && plan) void start(plan, false); }, [confirmOutsideSetlist, plan, start]);
 
   // A running job is looked at every second until it has an answer.
   useEffect(() => {
@@ -370,7 +375,7 @@ export function useAddSongs({ rows, link, playing }: { rows: AddSongsRow[]; link
     playlists, playlistsError, reloadPlaylists: loadPlaylists, playlistId, choosePlaylist, place, choosePlace, playlist, placeTwice,
     phase, plan, stale, skipBlocked, problem, blockedBy, stopped, canSkip,
     pickFile, picking, pickedRow,
-    run, skipAndAdd, tryAgain, job, report, lostContact, announcement, linkReady,
+    run, skipAndAdd, confirmOutsideSetlist, confirmAndAdd, tryAgain, job, report, lostContact, announcement, linkReady,
     continueSong, skipSong, retrySong, songFiles, skippedRefs,
   };
 }

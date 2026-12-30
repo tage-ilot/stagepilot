@@ -18,6 +18,7 @@ mod apply;
 mod as_is;
 mod fallback;
 mod old_copy;
+mod own_rows;
 mod plan;
 mod screen_add;
 mod screen_reason;
@@ -30,6 +31,7 @@ pub use apply::{
 pub use as_is::{TitleFound, TitleMatch};
 pub use fallback::{CheckState, Preflight, PreflightCheck};
 pub use old_copy::OLD_COPY_CODE;
+pub use own_rows::{Opened, OwnRow, Swapped};
 pub use plan::{clean_name, copy_file_name, PlanError};
 pub use screen_reason::{LOCKED_WORDS, NO_WINDOW_WORDS};
 pub use template::{
@@ -485,6 +487,11 @@ pub struct Plan {
     /// A song can be imported through ProPresenter's Search from here.
     pub can_import: bool,
     pub warnings: Vec<String>,
+    /// The songs that go in from the Songs library with `Full`, in the file's own key, because Playback's setlist does not have them. Named
+    /// so that nobody takes them for the songs that will be played. Set by the server, which knows the setlist.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<String>>")]
+    pub not_in_setlist: Vec<String>,
 }
 
 /// The engine: a ProPresenter computer's files and screen, and ProPresenter's HTTP API.
@@ -501,6 +508,8 @@ pub struct AddSongs {
     pub(crate) preferred_template: Option<u8>,
     /// File names StagePilot remembers having made (a new copy never gets one of them).
     pub(crate) used_names: Vec<String>,
+    /// The song's own `Songs` row is switched to its copy (a person's add). Off for Live mode, which touches no row it did not add.
+    pub(crate) switch_originals: bool,
 }
 
 impl AddSongs {
@@ -523,7 +532,15 @@ impl AddSongs {
             templates: None,
             preferred_template: None,
             used_names: Vec::new(),
+            switch_originals: true,
         }
+    }
+
+    /// Every row that is in the playlist stays as it is, also the song's own `Songs` row: the copy is added beside it.
+    #[must_use]
+    pub fn leaving_other_rows(mut self) -> Self {
+        self.switch_originals = false;
+        self
     }
 
     /// The files of the songs StagePilot remembers: a copy that is gone may still be open in ProPresenter, so its name is not used again.

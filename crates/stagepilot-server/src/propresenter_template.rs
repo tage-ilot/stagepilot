@@ -134,10 +134,12 @@ pub(crate) async fn change(
     if mode != Mode::LegacyImport && rt.lyric_lines.stopping() {
         return Change::Stop(RowState::Waiting("StagePilot is stopping."));
     }
-    if matches!(mode, Mode::Automatic | Mode::Manual) && rt.propresenter_add_songs.job_running() {
+    if matches!(mode, Mode::Automatic | Mode::Manual | Mode::Live)
+        && rt.propresenter_add_songs.job_running()
+    {
         return Change::Stop(RowState::Waiting("The ProPresenter import is running."));
     }
-    if mode == Mode::Automatic {
+    if matches!(mode, Mode::Automatic | Mode::Live) {
         if let Err(why) = crate::lyric_lines::outside_service(rt, chrono::Utc::now()) {
             return Change::Stop(RowState::Waiting(why));
         }

@@ -85,6 +85,9 @@ pub struct Runtime {
     pub propresenter_follow: Arc<crate::propresenter_follow::FollowService>,
     pub(crate) lyric_lines: crate::lyric_lines::LyricLines,
     lyric_lines_watch: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// Live mode (AG-38): follows what people change in Playback while its switch is on.
+    pub(crate) live_mode: crate::live_mode::LiveMode,
+    live_mode_watch: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// The network scan for ProPresenter's API (`propresenter_scan`): one at a time, nothing saved.
     pub propresenter_scan: Arc<stagepilot_propresenter::scan::ScanService>,
     link_connect: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -379,6 +382,11 @@ impl Runtime {
                     ),
                 )
             };
+        // What Live mode must not lose in a restart sits beside the settings; test and demo runtimes keep it in memory.
+        let live_mode = crate::live_mode::LiveMode::new((!options.memory_tokens).then(|| {
+            stagepilot_core::settings::default_settings_path(settings_service.environ())
+                .with_file_name("live-mode.json")
+        }));
         let memory_only = options.memory_tokens;
         let pco = PcoRuntime::new(settings_service.clone(), options);
         let source = playback.clone();
@@ -492,6 +500,8 @@ impl Runtime {
             )),
             lyric_lines: crate::lyric_lines::LyricLines::default(),
             lyric_lines_watch: Mutex::new(None),
+            live_mode,
+            live_mode_watch: Mutex::new(None),
             propresenter_scan: Arc::new(stagepilot_propresenter::scan::ScanService::system()),
             link_connect: Mutex::new(None),
             playback_library,
@@ -651,6 +661,22 @@ impl Runtime {
         crate::lyric_lines::check_automatically(self).await;
     }
 
+    /// One look of Live mode at this moment, without its five seconds (loopback tests). The task with the real clock ends here, so that it
+    /// cannot look in between.
+    #[doc(hidden)]
+    pub async fn live_mode_tick_for_test(self: &Arc<Self>, now: chrono::DateTime<chrono::Utc>) {
+        let watch = self
+            .live_mode_watch
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
+        if let Some(watch) = watch {
+            watch.abort();
+            let _ = watch.await;
+        }
+        crate::live_mode::look_now(self, now).await;
+    }
+
     pub fn live_service_source(&self) -> ServiceSource {
         self.live_service_source
     }
@@ -705,6 +731,11 @@ impl Runtime {
             .lock()
             .unwrap_or_else(|p| p.into_inner()) =
             Some(crate::lyric_lines::watch(Arc::downgrade(self)));
+        *self
+            .live_mode_watch
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) =
+            Some(crate::live_mode::watch(Arc::downgrade(self)));
         // Agent Access: lets requests nobody decided lapse on time (a database that does not exist is not created).
         crate::agent_routes::spawn_maintenance(self);
         self.plugins.start_all().await;
@@ -757,6 +788,14 @@ impl Runtime {
         }
         let _ = self.oauth_stop.send(true);
         self.propresenter_follow.stop();
+        if let Some(task) = self
+            .live_mode_watch
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            task.abort();
+        }
         if let Some(task) = self
             .lyric_lines_watch
             .lock()

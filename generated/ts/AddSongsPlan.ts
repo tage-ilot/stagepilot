@@ -35,4 +35,9 @@ propresenter: string | null,
 /**
  * A song can be imported through ProPresenter's Search from here.
  */
-can_import: boolean, warnings: Array<string>, };
+can_import: boolean, warnings: Array<string>, 
+/**
+ * The songs that go in from the Songs library with `Full`, in the file's own key, because Playback's setlist does not have them. Named
+ * so that nobody takes them for the songs that will be played. Set by the server, which knows the setlist.
+ */
+not_in_setlist?: Array<string>, };

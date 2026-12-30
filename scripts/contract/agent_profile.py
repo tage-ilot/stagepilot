@@ -224,7 +224,7 @@ def connections(cookie, secret):
     pb = by["playback"]["ai_settings"]["version"]
     for host in ("8.8.8.8", "example.com", "user:pw@10.0.0.5", "http://10.0.0.5", "10.0.0.5:8080"):
         call("POST", f"{AGENT}/tools/propose_setup", 422, auth=secret, body={"arguments": ask("playback", pb, {"host": host})})
-    for values in ({"auto_scan": True}, {"key": "x"}, {"secret": "x"}):
+    for values in ({"auto_scan": True}, {"live_mode": True}, {"key": "x"}, {"secret": "x"}):
         detail, _ = call("POST", f"{AGENT}/tools/propose_setup", 422, auth=secret, body={"arguments": ask("playback", pb, values)})
         assert "not a setting an AI may change" in detail["detail"], detail
     detail, _ = call("POST", f"{AGENT}/tools/propose_setup", 422, auth=secret,
@@ -234,9 +234,17 @@ def connections(cookie, secret):
     for method, path in (("POST", "/api/v1/propresenter/settings"), ("POST", "/api/v1/propresenter/test"),
                          ("POST", "/api/v1/planning-center/settings"), ("POST", "/api/v1/planning-center/test"),
                          ("PUT", "/api/v1/settings"), ("PUT", "/api/v1/playback-api/settings"),
+                         ("PUT", "/api/v1/playback-api/live-mode"),
                          ("PUT", "/api/v1/playback-library/settings"), ("POST", "/api/v1/midi/input-selection"),
                          ("POST", "/api/v1/playback-api/find"), ("POST", "/api/v1/remote-access/enable")):
         call(method, path, 401, auth=secret, body={})
+    # Live mode is a person's switch: off at first, one route, and the AI only sees it.
+    assert by["playback"]["settings_on"]["live_mode"] is False, by["playback"]
+    live = "/api/v1/playback-api/live-mode"
+    assert call("GET", live, 200, cookie=cookie)[0] == {"enabled": False, "state": "off", "text": "", "notes": []}
+    call("PUT", live, 422, cookie=cookie, body={"enabled": "yes"})
+    assert call("PUT", live, 200, cookie=cookie, body={"enabled": True})[0]["enabled"] is True
+    assert call("PUT", live, 200, cookie=cookie, body={"enabled": False})[0]["state"] == "off"
     # A real change and its restore: the time zone (a saved value; nothing is sent anywhere).
     zone = "America/Chicago" if by["general"]["settings_on"]["timezone"] != "America/Chicago" else "UTC"
     before = by["general"]["settings_on"]["timezone"]

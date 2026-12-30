@@ -41,6 +41,7 @@ pub mod helper_links;
 pub mod helper_update;
 pub mod host_check;
 pub mod launch;
+mod live_mode;
 mod lyric_lines;
 mod mcp_route;
 mod oauth_routes;

@@ -119,7 +119,11 @@ describe("every configuration page follows PanelLayout's order", () => {
 
   it("Playback / MIDI (both views)", async () => {
     const api = draw(playbackPages, "api-open");
-    const apiParts = partsOf(document.getElementById("midi-configuration")!);
+    const playback = document.getElementById("midi-configuration")!;
+    const apiParts = partsOf(playback);
+    // Live mode is the first thing on the page: right under the header, above everything else.
+    const live = playback.querySelector("[data-testid=live-mode]")!;
+    expect(playback.querySelector("[data-slot=alerts]")!.firstElementChild).toBe(live);
     expectPanelOrder(apiParts);
     api.unmount();
     draw(playbackPages, "midi");
