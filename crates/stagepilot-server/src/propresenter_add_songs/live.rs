@@ -220,7 +220,7 @@ pub(crate) async fn open(rt: &Rt, row: &OwnRow) -> Open {
         .open_own_row(&row.playlist_id, &playlist.name, &row.file, &guard)
         .await
     {
-        Opened::Open => Open::Open,
+        Opened::Open => Open::Done,
         Opened::Later(why) => Open::Later(why),
         Opened::Unsure(why) => Open::Unsure(why),
     }

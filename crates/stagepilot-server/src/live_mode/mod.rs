@@ -214,7 +214,7 @@ pub(crate) enum Swap {
 /// What came of opening a new copy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Open {
-    Open,
+    Done,
     Later(String),
     Unsure(String),
 }
@@ -921,7 +921,7 @@ impl LiveMode {
         }
         for row in new {
             match hands.open(row).await {
-                Open::Open => set(row, &|r| r.opened = true),
+                Open::Done => set(row, &|r| r.opened = true),
                 Open::Later(why) => tracing::info!(row = %row.file, why, "live_mode_open_waits"),
                 Open::Unsure(why) => {
                     tracing::info!(row = %row.file, why, "live_mode_open_unsure");

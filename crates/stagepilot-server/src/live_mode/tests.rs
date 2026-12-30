@@ -137,7 +137,7 @@ impl Hands for Fake {
     }
     async fn open(&self, row: &OwnRow) -> Open {
         self.note(format!("open {}", row.file));
-        lock(&self.state).open.clone().unwrap_or(Open::Open)
+        lock(&self.state).open.clone().unwrap_or(Open::Done)
     }
     async fn prepare_follow(&self, playlist_id: &str, _files: BTreeSet<String>) {
         assert_eq!(playlist_id, PLAYLIST);
