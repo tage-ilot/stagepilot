@@ -12,6 +12,7 @@ import { helperLinkStates } from "./HelperLinkStates";
 import { lightingStates } from "./LightingStates";
 import { backendPages, lightingPages, playbackPages, presentationPages, servicesPages } from "./PageStates";
 import { pairStates } from "./PairStates";
+import { liveModeStates } from "./LiveModeStates";
 import { playbackStates } from "./PlaybackStates";
 import { presentationStates } from "./PresentationStates";
 import { autoPresenterStates } from "./AutoPresenterStates";
@@ -35,6 +36,7 @@ const TEMPLATES_NOTE = "The templates by themselves, in a connection's colour, s
 /** Every group of the gallery, in the order of the page. `lead` is a paragraph that opens a run of groups. */
 const GROUPS: { id: string; title: string; intro: string; states: SampleState[]; lead?: string }[] = [
   { id: "presentation", title: "Connection section: Presentation", intro: "ProPresenter Live Link (Configuration > Presentation): the ProPresenter API and the optional Presenter Link.", states: presentationStates },
+  { id: "live-mode", title: "Live mode switch", intro: "The first thing on Configuration > Playback: the switch and the one line that says what StagePilot is doing.", states: liveModeStates },
   { id: "playback", title: "Connection section: Playback", intro: "Playback Live Link (Configuration > Playback): the Playback API and the optional Library Link.", states: playbackStates },
   { id: "lighting", title: "Connection section: Lighting", intro: "sACN DMX Live Link (Configuration > Lighting): the Lightkey link and its Lighting Link on the Lighting computer.", states: lightingStates },
   { id: "page-presentation", title: "Page: Presentation", intro: "Settings, actions, summary and notices of the Presentation page: clean, held, error, busy, disabled, failed, loading.", states: presentationPages, lead: PAGES_NOTE },

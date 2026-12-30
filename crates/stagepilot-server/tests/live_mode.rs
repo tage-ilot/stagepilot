@@ -514,7 +514,13 @@ async fn a_week_with_live_mode() {
         .map(|u| (u.item_id.as_str(), u.old_length, u.new_length))
         .collect();
     assert_eq!(kept, [("i1", 300, 200), ("i2", 300, 200)]);
+
+    // StagePilot closing is not the person switching it off: what is kept for the next start stays.
+    let said = rig.said().await;
+    assert!(said.contains("went to Planning Center"), "{said}");
     rig.rt.stop().await;
+    tick(due + 7205).await;
+    assert_eq!(rig.said().await, said);
 }
 
 #[tokio::test]

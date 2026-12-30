@@ -458,6 +458,14 @@ and Lightkey helper to a helper on the local network that is older, can update i
 "Automatic updates"). There is no control for it in the window; it is left out of the saved file while it is on, and StagePilot keeps
 the value you wrote when it saves other settings.
 
+## Live mode
+
+`live_mode` in `settings.json` (a boolean, **off** unless the file says `true`, and left out of the file while it is off) is the switch at
+the top of Configuration > Playback. Only its own route changes it (`PUT /api/v1/playback-api/live-mode`): the settings page's save keeps
+the saved value, and no AI step can change it. What Live mode must not lose in a restart is in `live-mode.json` beside the settings file:
+the playlist and section of the last import, the playlist rows StagePilot added, the time of the last activity and the song lengths that
+wait for Planning Center. A missing or damaged file is read as empty. See `docs/playback-api.md`, "Live mode".
+
 ## Local files
 
 The following patterns are ignored because they can contain secrets or

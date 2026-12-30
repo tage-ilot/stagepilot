@@ -316,6 +316,9 @@ pub(crate) struct Lengths {
     state: LengthsState,
     #[serde(default)]
     words: String,
+    /// After the write: whose length did not go, and why.
+    #[serde(default)]
+    left: Vec<String>,
     #[serde(default)]
     tries: u32,
     #[serde(default)]
@@ -550,6 +553,15 @@ impl LiveMode {
         }
         if let Some(words) = self.lengths(hands, now).await {
             said.text = format!("{} {words}", said.text).trim().to_string();
+            let left = self.saved().lengths.map(|l| l.left).unwrap_or_default();
+            for note in left {
+                if !said.notes.contains(&note) && said.notes.len() < MAX_NOTES {
+                    said.notes.push(note);
+                }
+            }
+            if said.state == Phase::Ready && !said.notes.is_empty() {
+                said.state = Phase::NeedsPerson;
+            }
         }
         self.say(said);
     }
@@ -1003,20 +1015,21 @@ impl LiveMode {
         let not_sent = |why: &str| format!("Lengths were not sent to Planning Center: {why}");
         match hands.write_lengths(&lengths).await {
             Ok(written) => {
-                let why: Vec<String> = written.left.into_iter().chain(lengths.skipped).collect();
-                let without = match why.len() {
-                    0 => String::new(),
-                    _ => format!(" Not sent: {}", why.join(" ")),
-                };
-                let words = match (written.songs, why.is_empty()) {
+                let left: Vec<String> = written.left.into_iter().chain(lengths.skipped).collect();
+                let words = match (written.songs, left.is_empty()) {
                     (0, true) => "Planning Center already has these lengths.".to_string(),
-                    (0, false) => format!("No length was changed in Planning Center.{without}"),
+                    (0, false) => "No length was changed in Planning Center.".to_string(),
                     (n, _) => format!(
-                        "Lengths of {} went to Planning Center at {}.{without}",
+                        "Lengths of {} went to Planning Center at {}.",
                         songs_words(n),
                         hands.clock(now)
                     ),
                 };
+                self.keep(|s| {
+                    if let Some(l) = &mut s.lengths {
+                        l.left = left;
+                    }
+                });
                 self.settle_lengths(LengthsState::Done, words)
             }
             Err(Stop::Person(why)) => self.settle_lengths(LengthsState::Skipped, not_sent(&why)),
@@ -1068,6 +1081,7 @@ fn lengths_of(look: &Look) -> Option<Lengths> {
         skipped,
         state: LengthsState::Waiting,
         words: String::new(),
+        left: vec![],
         tries: 0,
         next: None,
     })
@@ -1118,7 +1132,10 @@ pub(crate) fn watch(rt: Weak<Runtime>) -> tokio::task::JoinHandle<()> {
 
 /// One tick with the real hands.
 pub(crate) async fn look_now(rt: &Arc<Runtime>, now: DateTime<Utc>) {
-    rt.live_mode.tick(&hands::Real(rt.clone()), now).await;
+    // StagePilot is closing: nothing new is started, and nothing that waits for the next start is forgotten.
+    if !rt.lyric_lines.stopping() {
+        rt.live_mode.tick(&hands::Real(rt.clone()), now).await;
+    }
 }
 
 pub(crate) fn is_on(rt: &Runtime) -> bool {

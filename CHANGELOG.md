@@ -4,6 +4,8 @@
 
 ### Added
 
+- **Live mode: StagePilot keeps up with Playback by itself.** Switch on **Live mode (follow updates from the Multitracks in real-time)** at the top of Configuration > Playback. When someone loads the coming setlist or changes songs, sections, keys or tempo, StagePilot waits until nothing has changed for a minute and Playback is stopped. It then saves the song order, sets your lyric lines, and imports the songs into the ProPresenter playlist and section you last used. A changed song gets a new copy that takes the old one's place, but only where StagePilot added the old one, and never while it is on screen. Four hours after the last change it writes the song lengths to the Planning Center plan. One line under the switch says what it is doing or what needs you. It is off until you switch it on, and it does nothing from an hour before a service until the service is over. Import songs once by hand first, so it knows the playlist.
+- **An import names the songs that Playback does not have.** They are added from the Songs library with the Full arrangement, in the key of the file, and the preview now says which ones they are.
 - **Auto-Presenter follows a scrub or rewind while the song is paused.** Before, the slide changed only when you pressed Play again. It does this only while the song's own slide is still on screen, so it never takes over from something you clicked.
 
 ### Fixed

@@ -202,7 +202,7 @@ fn length_words(error: LengthError) -> Stop {
 #[async_trait]
 impl Hands for Real {
     fn on(&self) -> bool {
-        super::is_on(&self.0) && !self.0.lyric_lines.stopping()
+        super::is_on(&self.0)
     }
 
     fn today(&self, now: DateTime<Utc>) -> NaiveDate {

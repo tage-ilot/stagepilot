@@ -165,6 +165,9 @@ export function PreviewBody({ add, plan, headingId }: { add: AddSongsController;
       {add.stale && <p className="text-sm font-semibold text-warning-text" data-testid="add-songs-stale">{STALE_WORDS}</p>}
       <p className={cx("text-sm tabular-nums", blocked ? "font-semibold text-danger-text" : "text-ink")} data-testid="add-songs-summary">{blocked ? "Playlist is blocked" : summaryParts(statuses).map((part, index) => <Fragment key={part}>{index > 0 && " \u00B7 "}<span className="whitespace-nowrap">{part}</span></Fragment>)}</p>
       {blocked && <span className="sr-only" data-testid="add-songs-playlist-blocked">{blocked}</span>}
+      {plan.not_in_setlist && plan.not_in_setlist.length > 0 && (
+        <p className="text-sm font-semibold text-warning-text" data-testid="add-songs-not-in-setlist">Not in Playback&rsquo;s setlist: {plan.not_in_setlist.join(", ")}. Added from the Songs library as Full, in the file&rsquo;s own key.</p>
+      )}
       {plan.preflight && <Preflight preflight={plan.preflight} />}
       <ol aria-label="What will happen to each song" className="divide-y divide-dashed divide-edge-medium border-y border-edge-medium" data-testid="add-songs-preview-list">
         {plan.songs.map((song) => <PreviewSong key={song.ref_id} skipped={add.skipBlocked && isStuck(song)} song={song} />)}

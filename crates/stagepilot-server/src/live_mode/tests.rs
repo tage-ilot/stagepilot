@@ -626,7 +626,7 @@ async fn the_lengths_are_written_once_four_hours_after_the_last_change() {
         said.contains("Lengths of 2 songs went to Planning Center at 1:00 AM."),
         "{said}"
     );
-    assert!(said.contains("Not sent: “Meadow”"), "{said}");
+    assert_eq!(notes(&live).matches("“Meadow”").count(), 1, "named once");
 }
 
 #[tokio::test]
