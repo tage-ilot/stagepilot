@@ -166,6 +166,8 @@ pub fn plan_key(plan: &ServicePlan) -> String {
     .unwrap_or_default()
 }
 
+const PREVIEW_AGAIN: &str = "The scan or Playback changed. Preview the plan again.";
+
 pub type PlanCurrent = Arc<dyn Fn() -> BoxFuture<'static, bool> + Send + Sync>;
 
 pub struct LengthService {
@@ -291,6 +293,45 @@ impl LengthService {
         lengths: &[Option<f64>],
         signature: &str,
     ) -> Result<PreparedLengths, LengthError> {
+        Self::prepare_plan(
+            &self.read_plan(category_id).await?,
+            lengths,
+            signature,
+            &self.settings.snapshot().planning_center_length_undo,
+        )
+    }
+
+    /// [`Self::prepare_lengths`] for exactly this plan, with the lengths named by the plan's own items (AG-38, Live mode): the order of
+    /// the plan may have changed since the lengths were read, and another plan of the category is refused.
+    pub async fn prepare_for_plan(
+        &self,
+        target: &Target,
+        lengths: &std::collections::BTreeMap<String, f64>,
+    ) -> Result<PreparedLengths, LengthError> {
+        let plan = self.read_plan(&target.service_type_id).await?;
+        if plan.id != target.plan_id
+            || plan.service_type_id.as_deref() != Some(target.service_type_id.as_str())
+        {
+            return Err(LengthError::Value(
+                "Planning Center gives another service plan now than the one these lengths are for."
+                    .into(),
+            ));
+        }
+        let aligned: Vec<Option<f64>> = plan
+            .songs
+            .iter()
+            .map(|song| lengths.get(&song.id).copied())
+            .collect();
+        Self::prepare_plan(
+            &plan,
+            &aligned,
+            "",
+            &self.settings.snapshot().planning_center_length_undo,
+        )
+    }
+
+    /// The plan of this category the lengths are for, read from Planning Center now.
+    async fn read_plan(&self, category_id: &str) -> Result<ServicePlan, LengthError> {
         let runtime = self.settings.effective_runtime_settings();
         let pco = (self.effective)();
         let timezone = crate::client::parse_timezone(&runtime.timezone)?;
@@ -370,12 +411,7 @@ impl LengthService {
         }
         .await;
         client.close().await;
-        Self::prepare_plan(
-            &outcome?,
-            lengths,
-            signature,
-            &self.settings.snapshot().planning_center_length_undo,
-        )
+        outcome
     }
 
     pub fn preview_plan(
@@ -548,13 +584,31 @@ impl LengthService {
         allowed: WriteAllowed,
     ) -> Result<(LengthUpdateResult, Vec<LengthUndo>), LengthError> {
         let _guard = self.lock.lock().await;
-        if prepared.created.elapsed() > Duration::from_secs(300)
-            || !(self.plan_current)().await
-            || !allowed()
-        {
-            return Err(LengthError::Value(
-                "The scan or Playback changed. Preview the plan again.".into(),
-            ));
+        if !(self.plan_current)().await {
+            return Err(LengthError::Value(PREVIEW_AGAIN.into()));
+        }
+        self.write_prepared(prepared, allowed).await
+    }
+
+    /// The same write for lengths that were not read by a song scan ([`Self::prepare_for_plan`]): the saved scan may be of another plan and
+    /// says nothing about them. `allowed` is asked before every item and holds the caller's own proof.
+    pub async fn confirm_for_plan(
+        &self,
+        prepared: PreparedLengths,
+        allowed: WriteAllowed,
+    ) -> Result<(LengthUpdateResult, Vec<LengthUndo>), LengthError> {
+        let _guard = self.lock.lock().await;
+        self.write_prepared(prepared, allowed).await
+    }
+
+    /// The caller holds the lock.
+    async fn write_prepared(
+        &self,
+        prepared: PreparedLengths,
+        allowed: WriteAllowed,
+    ) -> Result<(LengthUpdateResult, Vec<LengthUndo>), LengthError> {
+        if prepared.created.elapsed() > Duration::from_secs(300) || !allowed() {
+            return Err(LengthError::Value(PREVIEW_AGAIN.into()));
         }
         let previous = self.settings.snapshot().planning_center_length_undo;
         self.apply_preview(&prepared.preview, &prepared.candidates, &allowed)

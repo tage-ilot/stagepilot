@@ -532,6 +532,7 @@ impl AddSongs {
             propresenter: None,
             can_import: world.info.can_import,
             warnings,
+            not_in_setlist: Vec::new(),
         };
         plan.plan_id = plan_id(&plan, &request.sources);
         plan.propresenter = world.version;
@@ -561,10 +562,12 @@ impl AddSongs {
     /// an arrangement for it (`2 verses`): then it is left alone and the copy is not added.
     fn note_original(&self, plan: &mut SongPlan, world: &World) {
         use crate::link::playlist_steps::{entries, original_of, Original};
-        if !matches!(
-            plan.action,
-            SongAction::Copy | SongAction::Reuse | SongAction::ImportThenCopy
-        ) {
+        if !self.switch_originals
+            || !matches!(
+                plan.action,
+                SongAction::Copy | SongAction::Reuse | SongAction::ImportThenCopy
+            )
+        {
             return;
         }
         let Some(copy) = plan.file.clone() else {

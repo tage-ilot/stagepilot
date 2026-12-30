@@ -860,7 +860,9 @@ impl AddSongs {
         run: &Run<'_>,
     ) -> Result<ApplyReport, std::convert::Infallible> {
         let Ok(mut report) = self.run_add(prepared, guard, run).await;
-        self.switch_originals(prepared, run, &mut report).await;
+        if self.switch_originals {
+            self.switch_originals(prepared, run, &mut report).await;
+        }
         Ok(report)
     }
 
@@ -2955,7 +2957,7 @@ impl AddSongs {
     }
 
     /// `propresenter-playlist-backups/<playlist>-<time>.json`, the newest [`KEEP_BACKUPS`] kept.
-    fn write_backup(&self, playlist: &str, value: &Value) -> Result<PathBuf, String> {
+    pub(super) fn write_backup(&self, playlist: &str, value: &Value) -> Result<PathBuf, String> {
         let fail = |e: std::io::Error| {
             format!("StagePilot could not save a backup of the playlist ({e}).")
         };

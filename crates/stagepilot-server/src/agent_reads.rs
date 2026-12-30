@@ -1181,6 +1181,7 @@ async fn connections(rt: &Arc<Runtime>, args: ConnectionArgs, b: &mut Bounds) ->
             "last_error": status.last_error.clone().or(health.and_then(|h| h.last_error.clone())),
             "settings_on": {"midi_source": rt.settings.integration_modes.midi_source, "enabled": cfg.enabled,
                 "auto_scan": cfg.auto_scan, "fast_transport": cfg.fast_transport, "learn_order": cfg.learn_order,
+                "live_mode": crate::live_mode::is_on(rt),
                 "active_source": connection.active_source.as_str(), "song_order_from": rt.playback.order_source()},
             "saved_access": {},
         }));

@@ -227,6 +227,12 @@ pub struct PersistentSettings {
     )]
     #[ts(optional, as = "Option<bool>")]
     pub helper_auto_update: bool,
+    /// Live mode (AG-38): StagePilot follows what people change in Playback, puts the songs in ProPresenter and writes the lengths to
+    /// Planning Center by itself. A person's switch, changed by its own route only (`PUT /api/v1/playback-api/live-mode`). Off, and left out
+    /// of the saved file while it is off, so an older file reads as off and saves back unchanged.
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[ts(optional, as = "Option<bool>")]
+    pub live_mode: bool,
     #[serde(default)]
     pub network_midi: NetworkMidiSettings,
     #[serde(default)]
@@ -256,6 +262,9 @@ fn helper_auto_update_default() -> bool {
 fn is_true(value: &bool) -> bool {
     *value
 }
+fn is_false(value: &bool) -> bool {
+    !*value
+}
 
 impl Default for PersistentSettings {
     fn default() -> Self {
@@ -275,6 +284,7 @@ impl Default for PersistentSettings {
             playback_api: PlaybackApiSettings::default(),
             playback_library: PlaybackLibrarySettings::default(),
             helper_auto_update: true,
+            live_mode: false,
             network_midi: NetworkMidiSettings::default(),
             lights: LightsSettings::default(),
             propresenter: ProPresenterSettings::default(),
@@ -1396,6 +1406,7 @@ impl SettingsService {
             playback_api: p.playback_api.clone(),
             playback_library: p.playback_library.clone(),
             helper_auto_update: p.helper_auto_update,
+            live_mode: p.live_mode,
             network_midi: p.network_midi.clone(),
             lights: LightsSettings::default(),
             propresenter: p.propresenter.clone(),
