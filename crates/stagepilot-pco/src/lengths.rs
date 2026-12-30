@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use stagepilot_core::events::ActionName;
 use stagepilot_core::service_pin::{PinKeeper, ServicePin, SOURCE_PLANNING_CENTER};
 use stagepilot_core::settings::{PlanningCenterLengthUndo, SettingsService};
-use stagepilot_core::state::{ConnectionStatus, ServicePlan, TimerStatus};
+use stagepilot_core::state::{ConnectionStatus, ServicePlan};
 use stagepilot_core::state_service::StateService;
 use stagepilot_core::store::StateStore;
 use std::future::Future;
@@ -1097,7 +1097,7 @@ impl LengthService {
             lk(&self.result).reload = ReloadOutcome::DifferentPlan;
             return;
         }
-        if state.timer.status == TimerStatus::Running {
+        if state.timer.song_runs() {
             lk(&self.result).reload = ReloadOutcome::Deferred;
             return;
         }

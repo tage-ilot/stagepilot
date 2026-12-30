@@ -937,3 +937,94 @@ fn the_control_plane_payload_shape_is_exact() {
         ]
     );
 }
+
+// ---- a countdown that goes on after its song ------------------------------------------------------------------------------------
+
+/// A countdown of `seconds` that started `ago` seconds ago, and every event published since.
+async fn counting(
+    keep: bool,
+    seconds: u32,
+    ago: i64,
+) -> (StateService, StateStore, Arc<Mutex<Vec<EventType>>>) {
+    let (bus, store) = (EventBus::new(), StateStore::default());
+    let service = StateService::new(bus.clone(), store.clone(), 10, 10);
+    service.set_keep_counting(Some(Arc::new(move || keep)));
+    service.start();
+    let song = Song::new("s1", "One", Some(seconds), 1);
+    store.mutate(|s| {
+        s.current_song = Some(song);
+        s.timer = TimerState {
+            status: TimerStatus::Running,
+            duration_seconds: Some(seconds),
+            started_at: Some(chrono::Utc::now() - chrono::Duration::seconds(ago)),
+            position_seconds: Some(0.0),
+            ..Default::default()
+        };
+    });
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let sink = seen.clone();
+    bus.add_tap(move |e| sink.lock().unwrap().push(e.event_type));
+    (service, store, seen)
+}
+
+#[tokio::test]
+async fn past_zero_a_stop_of_playback_ends_the_song_and_not_the_countdown() {
+    for with_position in [false, true] {
+        let (service, store, seen) = counting(true, 100, 110).await;
+        let stop = || async {
+            if with_position {
+                service.stop_timer_at(112.0, "playback_api").await
+            } else {
+                service
+                    .dispatch(ActionName::StopTimer, "playback_api")
+                    .await
+            }
+        };
+        assert!(stop().await.accepted);
+        let timer = store.snapshot().timer;
+        assert_eq!(timer.status, TimerStatus::Running);
+        assert!(timer.song_over && !timer.song_runs());
+        assert!(stop().await.accepted, "said once more: nothing new");
+        let seen = seen.lock().unwrap().clone();
+        let told = |t| seen.iter().filter(|e| **e == t).count();
+        assert_eq!(told(EventType::TimerSongOver), 1);
+        assert_eq!(told(EventType::TimerStopRequested), 0);
+        // Playback stands still: a seek back shows the place and starts nothing.
+        service.seek_timer(30.0, "playback_api").await;
+        let timer = store.snapshot().timer;
+        assert_eq!(timer.status, TimerStatus::Stopped);
+        assert_eq!(
+            (timer.position_seconds, timer.remaining_seconds),
+            (Some(30.0), Some(70))
+        );
+        assert!(!timer.song_over);
+    }
+}
+
+#[tokio::test]
+async fn a_pause_in_the_song_a_persons_stop_and_the_switch_off_still_stop_the_countdown() {
+    for (keep, ago, source) in [
+        (true, 50, "playback_api"),
+        (true, 110, "dashboard"),
+        (false, 110, "playback_api"),
+    ] {
+        let (service, store, seen) = counting(keep, 100, ago).await;
+        service.dispatch(ActionName::StopTimer, source).await;
+        assert!(!store.snapshot().timer.song_over);
+        let seen = seen.lock().unwrap();
+        assert!(seen.contains(&EventType::TimerStopRequested), "{source}");
+        assert!(!seen.contains(&EventType::TimerSongOver));
+    }
+    // A person can end it afterwards too, and the next start is a song again.
+    let (service, store, seen) = counting(true, 100, 110).await;
+    service
+        .dispatch(ActionName::StopTimer, "playback_api")
+        .await;
+    service.dispatch(ActionName::StopTimer, "dashboard").await;
+    assert!(seen
+        .lock()
+        .unwrap()
+        .contains(&EventType::TimerStopRequested));
+    service.resume_timer_at(0.0, "playback_api").await;
+    assert!(store.snapshot().timer.song_runs());
+}

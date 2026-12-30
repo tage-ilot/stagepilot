@@ -210,6 +210,8 @@ pub trait ProPresenterApi: Send + Sync {
     async fn playlist(&self, id: &str) -> Result<Value, ApiError>;
     /// `PUT /v1/playlist/{id}` with the whole list of items. It replaces everything.
     async fn put_playlist(&self, id: &str, items: &[Value]) -> Result<(), ApiError>;
+    /// `POST /v1/playlists`: a new empty playlist after the others. Answers its uuid.
+    async fn create_playlist(&self, name: &str) -> Result<String, ApiError>;
     /// `GET /v1/libraries`.
     async fn libraries(&self) -> Result<Vec<LibraryRef>, ApiError>;
     /// `GET /v1/library/{id}`.
@@ -222,6 +224,9 @@ pub trait ProPresenterApi: Send + Sync {
     /// `GET /v1/playlist/focused`: the playlist and item that are selected in ProPresenter's window; `None` when there is none.
     /// It only reads: nothing is triggered or shown.
     async fn focused_item(&self) -> Result<Option<FocusedItem>, ApiError>;
+    /// `GET /v1/presentation/focused`: the uuid of the presentation that is open in ProPresenter's window; `None` when there is none.
+    /// It only reads. It also names a just added copy that `GET /v1/presentation/{uuid}` says 404 for (measured on ProPresenter 19).
+    async fn focused_presentation(&self) -> Result<Option<String>, ApiError>;
     /// `GET /v1/playlist/{playlist_id}/{index}/trigger`: shows the item (its first slide) in ProPresenter.
     async fn trigger_playlist_item(&self, playlist_id: &str, index: usize) -> Result<(), ApiError>;
     /// `GET /v1/presentation/active/{index}/trigger`: shows slide `index` of the active presentation, counted in its selected
@@ -529,6 +534,16 @@ impl ProPresenterApi for HttpApi {
         .map(|_| ())
     }
 
+    async fn create_playlist(&self, name: &str) -> Result<String, ApiError> {
+        let body = serde_json::json!({"name": name, "type": "playlist"});
+        self.call(reqwest::Method::POST, "/v1/playlists", Some(&body))
+            .await?
+            .as_ref()
+            .and_then(|made| text(made.get("id")?, "uuid"))
+            .filter(|uuid| !uuid.is_empty())
+            .ok_or(ApiError::Unreadable)
+    }
+
     async fn libraries(&self) -> Result<Vec<LibraryRef>, ApiError> {
         parse_libraries(&self.get("/v1/libraries").await?).ok_or(ApiError::Unreadable)
     }
@@ -553,6 +568,14 @@ impl ProPresenterApi for HttpApi {
     async fn focused_item(&self) -> Result<Option<FocusedItem>, ApiError> {
         match self.get("/v1/playlist/focused").await {
             Ok(value) => Ok(parse_focused_item(&value)),
+            Err(ApiError::NotFound) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn focused_presentation(&self) -> Result<Option<String>, ApiError> {
+        match self.get("/v1/presentation/focused").await {
+            Ok(value) => Ok(text(&value, "uuid").filter(|u| !u.is_empty())),
             Err(ApiError::NotFound) => Ok(None),
             Err(error) => Err(error),
         }

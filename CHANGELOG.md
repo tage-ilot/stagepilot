@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Live mode makes its own playlist when it doesn't know where the songs go.** It's named after the setlist in Playback. After you import songs yourself, Live mode uses that playlist and section instead.
+- **Keep the countdown running after a song ends**, a switch in Configuration > Presentation. It's on by default: ProPresenter's song countdown goes on past zero until the next one starts. Off, it stops when Playback ends the song.
+
+### Changed
+
+- **The song import remembers the section you choose**, not only the one you last imported into.
+
+### Fixed
+
+- **The Song timeline shows the right time while a song is stopped.** It was up to a few seconds ahead of the Now playing card, because the countdown ends before the track does.
+- **Live mode no longer says that ProPresenter has not opened a song that is open.** It also clicked such a song in ProPresenter up to three times.
+
 ## [2.48.4-rc.3] - 2026-12-29
 
 ### Added

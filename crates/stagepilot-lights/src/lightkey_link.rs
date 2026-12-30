@@ -1145,6 +1145,7 @@ impl Inner {
         sub!(EventType::TimerSeeked, on_repositioned);
         sub!(EventType::TimerStopRequested, on_stopped);
         sub!(EventType::TimerStopped, on_stopped);
+        sub!(EventType::TimerSongOver, on_stopped);
         sub!(EventType::TimerFailed, on_stopped);
         sub!(EventType::TimerResetRequested, on_reset);
         let task = tokio::spawn(self.clone().poll_loop());

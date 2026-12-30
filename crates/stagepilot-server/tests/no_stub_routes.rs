@@ -26,6 +26,8 @@ const ALLOWED_FIXED_503: &[&str] = &[
     "Planning Center could not process the plan selection.",
     // playback_library.rs: writing the selected setlist to local storage failed.
     "StagePilot could not save the Playback setlist choice.",
+    // routes_outputs.rs: writing the choice to local storage failed.
+    "StagePilot could not save the countdown setting.",
 ];
 
 fn sources() -> Vec<(String, String)> {

@@ -26,6 +26,7 @@ export const EVENT_WORDS: Readonly<Record<string, string>> = {
   "timer.seeked": "Timer moved",
   "timer.stopped": "Timer stopped",
   "timer.failed": "Timer failed",
+  "timer.song_over": "Song ended, countdown goes on",
   "plugin.failed": "A connection failed",
 };
 

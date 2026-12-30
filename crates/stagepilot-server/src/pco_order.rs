@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use stagepilot_core::{
     config::ServiceSource,
-    state::{ConnectionStatus, ServicePlan, Song, TimerStatus},
+    state::{ConnectionStatus, ServicePlan, Song},
 };
 use stagepilot_pco::order::{
     self, plan_reorder, playback_order, MemoryRecords, OrderError, OrderItem, OrderRecord,
@@ -181,8 +181,7 @@ fn same_text(a: &str, b: &str) -> bool {
 }
 
 pub(crate) fn timer_idle(rt: &Runtime) -> bool {
-    rt.store
-        .with_state(|s| s.timer.status != TimerStatus::Running)
+    rt.store.with_state(|s| !s.timer.song_runs())
 }
 
 /// Nothing is written while the timer runs or Playback is playing (the plan is going), or a scan or a Planning Center

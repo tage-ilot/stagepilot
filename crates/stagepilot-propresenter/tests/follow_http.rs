@@ -88,6 +88,35 @@ async fn focused_item_reads_only_the_focused_playlist_endpoint() {
 }
 
 #[tokio::test]
+async fn a_new_playlist_is_made_with_one_post_and_its_uuid_is_read() {
+    // What ProPresenter 19 answered on the rig, 2026-12-30.
+    let made = r#"{"id":{"uuid":"PL-9","name":"January","index":3},"field_type":"playlist","children":[]}"#;
+    let (base, seen) = serve(vec![("/v1/playlists", 200, made)]);
+    let id = HttpApi::at(&base).create_playlist("January").await;
+    assert_eq!(id, Ok("PL-9".into()));
+    assert_eq!(*seen.lock().unwrap(), ["POST /v1/playlists HTTP/1.1"]);
+}
+
+#[tokio::test]
+async fn focused_presentation_reads_the_uuid_and_nothing_open_is_none() {
+    let (base, seen) = serve(vec![(
+        "/v1/presentation/focused",
+        200,
+        r#"{"uuid":"PR-1","name":"Song (1)","index":3}"#,
+    )]);
+    let open = HttpApi::at(&base).focused_presentation().await;
+    assert_eq!(open, Ok(Some("PR-1".into())));
+    assert_eq!(
+        *seen.lock().unwrap(),
+        ["GET /v1/presentation/focused HTTP/1.1"]
+    );
+    for (status, body) in [(200, r#"{"uuid":"","name":"","index":0}"#), (404, "")] {
+        let (base, _) = serve(vec![("/v1/presentation/focused", status, body)]);
+        assert_eq!(HttpApi::at(&base).focused_presentation().await, Ok(None));
+    }
+}
+
+#[tokio::test]
 async fn where_it_is_is_read_from_the_three_answers() {
     let (base, _) = serve(vec![
         (

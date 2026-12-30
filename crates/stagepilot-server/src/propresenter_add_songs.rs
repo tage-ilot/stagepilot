@@ -26,7 +26,6 @@ use stagepilot_agent::{
     engine::{Job as AgentJob, JobPoll, StepError, StepOutcome},
     proposals::{clean_text, sha, Preview},
 };
-use stagepilot_core::state::TimerStatus;
 use stagepilot_playback::library::{LibraryPlan, LibrarySong, LibraryState, MatchConfidence};
 use stagepilot_propresenter::link::add_songs::{
     AddSongs, ApplyRefusal, ApplyReport, CustomArrangement, Event, Fallback, Guard, Place, Plan,
@@ -431,7 +430,7 @@ pub(crate) fn song_is_playing(rt: &Runtime) -> bool {
         .status()
         .heartbeat
         .is_some_and(|heartbeat| heartbeat.playing)
-        || rt.store.snapshot().timer.status == TimerStatus::Running
+        || rt.store.snapshot().timer.song_runs()
 }
 
 pub(crate) const PLAYING_WORDS: &str =

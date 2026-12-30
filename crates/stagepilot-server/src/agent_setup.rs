@@ -23,9 +23,7 @@ use stagepilot_agent::{
     engine::{BoxFuture, Job, JobPoll, Planned, SetupSteps, StepError, StepOutcome},
     proposals::{Preview, RunStep},
 };
-use stagepilot_core::{
-    config::ServiceSource, events::ActionName, service_pin::PICKER_PAST_DAYS, state::TimerStatus,
-};
+use stagepilot_core::{config::ServiceSource, events::ActionName, service_pin::PICKER_PAST_DAYS};
 use stagepilot_playback::library::{LibrarySetlist, LibraryState};
 use std::sync::Arc;
 
@@ -211,9 +209,7 @@ fn follows_plan_change(earlier: &[Planned]) -> bool {
 
 impl RuntimeSteps {
     fn timer_idle(&self) -> bool {
-        self.0
-            .store
-            .with_state(|s| s.timer.status != TimerStatus::Running)
+        self.0.store.with_state(|s| !s.timer.song_runs())
     }
 
     fn loaded_plan(&self) -> Option<(String, String, String)> {

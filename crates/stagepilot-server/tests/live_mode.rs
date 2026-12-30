@@ -20,6 +20,7 @@ use stagepilot_playback::library::{
 use stagepilot_playback::testkit::FakePlayback;
 use stagepilot_propresenter::link::add_songs::Timing;
 use stagepilot_propresenter::link::api::fake::{entry_uuid, FakeApi, Loading};
+use stagepilot_propresenter::link::api::ProPresenterApi;
 use stagepilot_propresenter::link::fake::FakeHost;
 use stagepilot_propresenter::pro_file::synthetic::SyntheticSong;
 use stagepilot_server::{build_app, AppOptions, Runtime};
@@ -363,8 +364,12 @@ impl Rig {
     }
 
     fn rows(&self) -> Vec<String> {
+        self.rows_of(&self.playlist)
+    }
+
+    fn rows_of(&self, playlist: &str) -> Vec<String> {
         self.api
-            .stored(&self.playlist)
+            .stored(playlist)
             .iter()
             .map(|i| {
                 let name = i["id"]["name"].as_str().unwrap();
@@ -427,22 +432,13 @@ async fn a_week_with_live_mode() {
     let tick = |s: i64| rig.rt.live_mode_tick_for_test(start + Span::seconds(s));
     let by_hand = ["Worship", "Harbour [Full]", "Message"];
 
-    // Off: nothing. On, with no import before: it asks for one.
+    // Off: nothing.
     tick(0).await;
     tick(61).await;
     assert_eq!(rig.rows(), by_hand);
-    rig.switch(true).await;
-    tick(70).await;
-    tick(140).await;
-    assert_eq!(rig.rows(), by_hand);
-    assert!(rig.said().await.contains("Press Import songs"));
 
     // Once by hand, then Live mode adds the rest: Lantern. Not Meadow (not in Playback's setlist) and not Orchard (not surely the plan's),
     // though ProPresenter has a file of both.
-    rig.rt
-        .settings_service
-        .change(|s| s.live_mode = false)
-        .unwrap();
     rig.import_by_hand(12).await;
     rig.switch(true).await;
     tick(200).await;
@@ -521,6 +517,96 @@ async fn a_week_with_live_mode() {
     rig.rt.stop().await;
     tick(due + 7205).await;
     assert_eq!(rig.said().await, said);
+}
+
+#[tokio::test]
+async fn with_no_import_before_the_songs_go_into_a_new_playlist_and_no_other_is_touched() {
+    let rig = rig().await;
+    let start = Utc::now();
+    let tick = |s: i64| rig.rt.live_mode_tick_for_test(start + Span::seconds(s));
+    let names = || async {
+        let listed = rig.api.playlists().await.unwrap();
+        listed
+            .into_iter()
+            .map(|p| (p.name, p.uuid))
+            .collect::<Vec<_>>()
+    };
+    let (before, rows) = (names().await, rig.rows());
+    rig.switch(true).await;
+    tick(0).await;
+    tick(61).await;
+    let after = names().await;
+    assert_eq!(after.len(), before.len() + 1, "{}", rig.said().await);
+    let (name, id) = after.iter().find(|p| !before.contains(p)).unwrap();
+    assert!(name.ends_with(" (StagePilot)"), "{name}");
+    assert_eq!(
+        rig.rows_of(id),
+        ["Harbour (1) [Playback]", "Lantern (1) [Playback]"],
+        "{}",
+        rig.said().await
+    );
+    assert_eq!(rig.rows(), rows, "the person's playlist stays as it was");
+    let said = rig.said().await;
+    assert!(
+        said.contains(&format!("in the playlist “{name}”")),
+        "{said}"
+    );
+    // Nothing changed: no second one.
+    tick(200).await;
+    tick(400).await;
+    assert_eq!(names().await.len(), after.len());
+    assert!(rig.api.triggers().is_empty(), "no output was touched");
+    rig.rt.stop().await;
+}
+
+#[tokio::test]
+async fn the_countdown_goes_on_after_a_song_unless_a_person_says_so() {
+    const COUNTDOWN: &str = "/api/v1/propresenter/countdown";
+    let rig = rig().await;
+    let (_, body) = rig.call("GET", COUNTDOWN, None).await;
+    assert_eq!(body, json!({"keep_counting": true}));
+    let saved = serde_json::to_value(rig.rt.settings_service.snapshot()).unwrap();
+    assert_eq!(saved.get("stop_countdown_with_song"), None);
+    for wrong in [json!({}), json!({"keep_counting": 1}), json!([])] {
+        let (status, _) = rig.call("PUT", COUNTDOWN, Some(wrong)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let past_zero = |rt: &Runtime| {
+        rt.store.mutate(|s| {
+            s.timer = serde_json::from_value(json!({"status": "running", "duration_seconds": 100,
+                "started_at": Utc::now() - Span::seconds(110), "position_seconds": 0.0}))
+            .unwrap();
+        });
+    };
+    past_zero(&rig.rt);
+    rig.rt
+        .state_service
+        .stop_timer_at(110.0, "playback_api")
+        .await;
+    assert!(rig.rt.store.snapshot().timer.song_over);
+    // The song is over for everything that waits for it: an import by hand goes through.
+    rig.import_by_hand(12).await;
+    assert!(rig.rows().iter().any(|r| r == "Lantern (1) [Playback]"));
+
+    let (_, body) = rig
+        .call("PUT", COUNTDOWN, Some(json!({"keep_counting": false})))
+        .await;
+    assert_eq!(body, json!({"keep_counting": false}));
+    // Another save from an older window does not switch it back.
+    let (_, page) = rig.call("GET", "/api/v1/settings", None).await;
+    let mut page = page.get("persistent").cloned().unwrap_or(page);
+    page.as_object_mut()
+        .unwrap()
+        .remove("stop_countdown_with_song");
+    rig.call("PUT", "/api/v1/settings", Some(page)).await;
+    assert!(rig.rt.settings_service.snapshot().stop_countdown_with_song);
+    past_zero(&rig.rt);
+    rig.rt
+        .state_service
+        .stop_timer_at(110.0, "playback_api")
+        .await;
+    assert!(!rig.rt.store.snapshot().timer.song_over);
+    rig.rt.stop().await;
 }
 
 #[tokio::test]

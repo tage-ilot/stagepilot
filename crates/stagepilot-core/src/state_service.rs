@@ -60,12 +60,20 @@ pub struct PlaybackNow {
 /// Reads Playback's song state (`None`: Playback is not in use, not connected or has no song).
 pub type PlaybackProbe = Arc<dyn Fn() -> Option<PlaybackNow> + Send + Sync>;
 
+/// Reads the saved choice whether a countdown goes on past zero when its song ends.
+pub type KeepCounting = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// The source of what the Playback API asks for. Only its stops can mean that a song has ended by itself.
+const PLAYBACK_SOURCE: &str = "playback_api";
+const COUNTS_ON: &str = "The song has ended; the countdown goes on until the next one starts.";
+
 /// A heartbeat older than this is not trusted to back-date a countdown (clock jump, stall).
 const MAX_CLOCK_AGE_MS: i64 = 10_000;
 
 struct Inner {
     song_clock: Mutex<Option<SongClock>>,
     playback_probe: Mutex<Option<PlaybackProbe>>,
+    keep_counting: Mutex<Option<KeepCounting>>,
     bus: EventBus,
     store: StateStore,
     recent_event_limit: usize,
@@ -105,6 +113,7 @@ impl StateService {
             inner: Arc::new(Inner {
                 song_clock: Mutex::new(None),
                 playback_probe: Mutex::new(None),
+                keep_counting: Mutex::new(None),
                 bus,
                 store,
                 recent_event_limit,
@@ -137,6 +146,39 @@ impl StateService {
             .playback_probe
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = probe;
+    }
+
+    /// Tells the service where to read whether a countdown goes on past zero when Playback stops (`None`: it stops with the song).
+    pub fn set_keep_counting(&self, wanted: Option<KeepCounting>) {
+        *self
+            .inner
+            .keep_counting
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = wanted;
+    }
+
+    /// Playback stopped. When the countdown has already passed zero and is to go on until the next one, the song is over and nothing
+    /// is stopped; the lights and everything that waits for the end of a song are told. Any other stop is a stop.
+    async fn let_run_past_the_end(&self, source: &str) -> bool {
+        let wanted = self
+            .inner
+            .keep_counting
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        if source != PLAYBACK_SOURCE || !wanted.is_some_and(|read| read()) {
+            return false;
+        }
+        let timer = self.inner.store.snapshot().timer;
+        if timer.past_zero(Utc::now()) && !timer.song_over {
+            self.inner.store.mutate(|s| s.timer.song_over = true);
+            self.inner
+                .bus
+                .publish(empty_event(EventType::TimerSongOver, source))
+                .await;
+            return true;
+        }
+        timer.song_over
     }
 
     /// The pending Playback clock, if it is plausible (not in the future, not stale).
@@ -344,6 +386,9 @@ impl StateService {
             Ok(p) => p,
             Err(message) => return ActionOutcome::rejected(message),
         };
+        if self.let_run_past_the_end(source).await {
+            return ActionOutcome::ok(COUNTS_ON);
+        }
         let state = self.inner.store.snapshot();
         let song = match state.current_song {
             Some(song) if song.duration_seconds.unwrap_or(0) > 0 => song,
@@ -401,7 +446,8 @@ impl StateService {
         if state.timer.status == TimerStatus::Error {
             return ActionOutcome::rejected("The timer is in an error state.");
         }
-        let was_running = state.timer.status == TimerStatus::Running;
+        // A countdown that only runs on after its song is not carried over: Playback stands still.
+        let was_running = state.timer.song_runs();
         let remaining = remaining(duration, position);
         let running = remaining > 0 && (resume || was_running);
         // The song was at `position` when the heartbeat arrived, not now: count from then.
@@ -473,7 +519,7 @@ impl StateService {
         let _guard = self.inner.action_lock.lock().await;
         let outcome = if event.source == "planning_center_lengths"
             && *action == ActionName::ReloadPlan
-            && self.inner.store.snapshot().timer.status == TimerStatus::Running
+            && self.inner.store.snapshot().timer.song_runs()
         {
             ActionOutcome::rejected("Reload the plan when the timer is idle.")
         } else {
@@ -490,6 +536,9 @@ impl StateService {
                 ActionName::RestartCurrent => self.restart_current().await,
                 ActionName::Previous => self.previous().await,
                 ActionName::Next => self.next().await,
+                ActionName::StopTimer if self.let_run_past_the_end(&event.source).await => {
+                    ActionOutcome::ok(COUNTS_ON)
+                }
                 ActionName::StopTimer => self.stop_timer().await,
                 ActionName::ReloadPlan => self.reload_plan().await,
                 ActionName::ResetPosition => self.reset_position().await,

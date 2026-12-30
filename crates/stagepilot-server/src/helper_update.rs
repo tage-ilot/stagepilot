@@ -33,7 +33,6 @@ use stagepilot_core::helper_update::{
     HELPER_SIGNING_PUBLIC_KEY,
 };
 use stagepilot_core::settings::SettingsService;
-use stagepilot_core::state::TimerStatus;
 use stagepilot_core::store::StateStore;
 use stagepilot_lights::lightkey::{LightkeyHelper, LightkeyLink, LightkeyStatus};
 use stagepilot_playback::library::{helper_state_for, HelperState, HelperStatus};
@@ -195,7 +194,7 @@ impl UpdateEnvironment for LiveEnvironment {
     }
 
     fn timer_running(&self) -> bool {
-        self.store.snapshot().timer.status == TimerStatus::Running
+        self.store.snapshot().timer.song_runs()
     }
 
     async fn lightkey(&self) -> Option<LightkeyStatus> {

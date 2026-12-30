@@ -26,6 +26,7 @@ const madeUpStagePilot = madeUpPresenterApi();
 const presentation = (over: { api?: ProPresenterStatusResponse | null; error?: string | null; message?: string | null; pending?: "save" | "test" | "refresh" | null } = {}) => (
   <PresenterApiContext.Provider value={madeUpStagePilot}>
     <ProPresenterSetupPanel
+      countdown={{ keepCounting: true, error: null, pending: false, setKeepCounting: nothing }}
       error={over.error ?? null}
       library={withoutPlayback()}
       link={linkController(linkOf("ready"))}

@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 
-import { songClock } from "../../lib/songClock";
+import { songClock, stoppedPosition } from "../../lib/songClock";
 import type { ApplicationState, SongTimelineSummary } from "../../types";
 import { Panel } from "../ui";
 import { clock } from "./songTimelineWords";
@@ -23,8 +23,9 @@ export function SongTimelineLine({ title, status, summary, message, timer, silen
     if (!summary) return;
     const length = summary.length_seconds;
     const paint = () => {
-      const at = timer ? songClock(timer, { duration_seconds: length }, Date.now()).elapsed : 0;
-      const label = `${clock(at)} / ${clock(length)}`;
+      const runs = timer?.status === "running";
+      const at = !timer ? 0 : runs ? songClock(timer, { duration_seconds: length }, Date.now()).elapsed : stoppedPosition(timer, length);
+      const label = `${clock(runs ? at : Math.round(at))} / ${clock(length)}`;
       const name = timer ? summary.sections.find(({ start, end }) => start <= at && at < end)?.name ?? "" : "";
       if (time.current && time.current.textContent !== label) time.current.textContent = label;
       if (section.current && section.current.textContent !== name) section.current.textContent = name;

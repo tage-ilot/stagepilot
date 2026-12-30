@@ -434,7 +434,7 @@ describe("the options: playlist and section", () => {
   });
 });
 
-describe("the last playlist, and per playlist the section last USED FOR AN IMPORT, are remembered in this browser, and nowhere else", () => {
+describe("the last playlist, and per playlist the section last chosen, are remembered in this browser, and nowhere else", () => {
   const stored = () => JSON.parse(window.localStorage.getItem(ADD_SONGS_CHOICE_KEY) ?? "null");
   const importInto = async (user: ReturnType<typeof userEvent.setup>, playlist: string, where: string) => {
     await choose(user, playlist, where);
@@ -479,16 +479,16 @@ describe("the last playlist, and per playlist the section last USED FOR AN IMPOR
     expect(defaultPlace({ id: "PL-OTHER", name: "Other", folder: null, headers: ["Welcome", "Worship", "Message"] })).toBe("Worship");
   });
 
-  it("choosing a section is not remembered; an import is, for that playlist, and is the default the next time", async () => {
+  it("a chosen section stays chosen the next time, with or without an import", async () => {
     const first = view();
     const user = await ready();
     await choose(user, "PL-SUNDAY", "Message");
-    expect(stored()).toEqual({ playlist_id: "PL-SUNDAY", places: {} });
+    expect(stored()).toEqual({ playlist_id: "PL-SUNDAY", places: { "PL-SUNDAY": "Message" } });
     first.unmount();
     view();
     await ready();
     expect(screen.getByLabelText("Playlist")).toHaveValue("PL-SUNDAY");
-    expect(screen.getByLabelText("Section")).toHaveValue("Worship");
+    expect(screen.getByLabelText("Section")).toHaveValue("Message");
     await importInto(user, "PL-SUNDAY", "Message");
     expect(stored()).toEqual({ playlist_id: "PL-SUNDAY", places: { "PL-SUNDAY": "Message" } });
     cleanup();
@@ -531,13 +531,13 @@ describe("the last playlist, and per playlist the section last USED FOR AN IMPOR
     expect(addButton()).toBeEnabled();
   });
 
-  it("a preview that stopped (nothing imported) remembers nothing", async () => {
+  it("a preview that stopped (nothing imported) leaves the chosen section remembered", async () => {
     view();
     const user = await ready();
     await choose(user, "PL-SUNDAY", "Worship");
     await press(user, stuckPlan());
     await screen.findByTestId("add-songs-preview");
-    expect(stored().places).toEqual({});
+    expect(stored().places).toEqual({ "PL-SUNDAY": "Worship" });
   });
 
   it("falls back to the first default when the remembered section is not in the playlist any more, and to nothing when the playlist is gone", async () => {

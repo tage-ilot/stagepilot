@@ -302,6 +302,7 @@ async fn timer_payload_carries_song_without_relying_on_subscriber_order() {
 async fn stop_or_reset_request_cancels_future_lighting_cues() {
     for kind in [
         EventType::TimerStopRequested,
+        EventType::TimerSongOver,
         EventType::TimerResetRequested,
     ] {
         let r = rig(settings(

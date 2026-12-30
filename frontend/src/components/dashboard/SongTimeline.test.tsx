@@ -205,4 +205,15 @@ describe("dashboard Song timeline", () => {
     expect(await screen.findByText("No length for this song yet.")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Expand song timeline" }));
   });
+
+  it("stopped, shows the same second as the Now playing card, whose countdown ends before the track does", async () => {
+    // The rig, 2026-12-30: 262 s of countdown on a longer track, stopped at 99.978 s. The card said two seconds too many.
+    vi.mocked(getSongTimeline).mockResolvedValue({ ...timeline, length_seconds: 264 });
+    const timer = { ...idle, status: "stopped", duration_seconds: 185, position_seconds: 99.978, remaining_seconds: 162 } as const;
+    render(<SongTimeline plan={plan} next={second} playing={first} selected={first} timer={timer} />);
+    expect(await screen.findByText("01:40 / 04:24")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Collapse song timeline" }));
+    expect(screen.getByText("01:40 / 04:24")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Expand song timeline" }));
+  });
 });

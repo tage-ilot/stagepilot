@@ -2,7 +2,7 @@ import { memo, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProper
 
 import type { ApplicationState, SongTimelineSummary, SongWaveform } from "../../types";
 import { usePersistedFlag } from "../../hooks/usePersistedFlag";
-import { songClock } from "../../lib/songClock";
+import { stoppedPosition } from "../../lib/songClock";
 import { arrangementBlocks, blockLabel, canvasMeasure, waveformPath } from "../lightingSongMap";
 import { Button, Panel } from "../ui";
 import { bigLightChanges, clock, inspectTime, LIGHT_LANE_LABEL, nextChanges, rulerTicks } from "./songTimelineWords";
@@ -97,7 +97,7 @@ export function SongTimelineView({ summary, title, status, waveform, select, tim
 
   // A stopped song keeps the place it was stopped at.
   const runs = timer?.status === "running";
-  const base = timer ? runs ? timer.position_seconds ?? 0 : songClock(timer, { duration_seconds: length }, 0).elapsed : 0;
+  const base = timer ? runs ? timer.position_seconds ?? 0 : stoppedPosition(timer, length) : 0;
   const start = runs ? timer.started_at : null;
   useLayoutEffect(() => {
     const node = track.current;
@@ -118,7 +118,8 @@ export function SongTimelineView({ summary, title, status, waveform, select, tim
       } else if (Number.isNaN(started)) active.current = Math.max(0, Math.min(length, base));
       const at = active.current;
       node.style.setProperty("--played", percent(at / length));
-      const label = `${clock(at)} / ${clock(length)}`;
+      // Stopped, the Now playing card rounds to the nearest second: the two must read the same.
+      const label = `${clock(Number.isNaN(started) ? Math.round(at) : at)} / ${clock(length)}`;
       if (time.current && text !== label) time.current.textContent = text = label;
       const tenth = Math.floor(at * 10);
       if (lastLineAt !== tenth) {

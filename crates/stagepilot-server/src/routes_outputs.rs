@@ -14,7 +14,7 @@ use stagepilot_core::config::{
     LightkeySettings, LightsSettings, OscLightingCue, ProPresenterSettings, SongLightingCueMap,
 };
 use stagepilot_core::settings_errors::parse_body;
-use stagepilot_core::state::{ConnectionStatus, TimerStatus};
+use stagepilot_core::state::ConnectionStatus;
 use stagepilot_lights::lightkey::LightkeyActionResponse;
 use stagepilot_lights::models::{
     LightingCaptureRequest, LightingCaptureResponse, LightingCaptureUndoRequest,
@@ -77,6 +77,10 @@ pub fn routes() -> Router<Rt> {
             post(propresenter_refresh),
         )
         .route("/api/v1/propresenter/settings", post(propresenter_settings))
+        .route(
+            "/api/v1/propresenter/countdown",
+            get(countdown).put(save_countdown),
+        )
         .route("/api/v1/lights", get(lights_status))
         .route("/api/v1/lights/outputs/refresh", post(lights_refresh))
         .route("/api/v1/lights/settings", post(lights_settings))
@@ -345,7 +349,7 @@ async fn midi_input_selection(State(rt): State<Rt>, raw: Bytes) -> Json {
         .iter()
         .find(|i| i.selected)
         .map(|i| i.id.clone());
-    if request.input_id != current_id && rt.store.snapshot().timer.status == TimerStatus::Running {
+    if request.input_id != current_id && rt.store.snapshot().timer.song_runs() {
         return http_error(409, MIDI_BUSY);
     }
     let outcome = midi.select_input(request.input_id.as_deref()).await;
@@ -421,6 +425,41 @@ fn operation(accepted: bool, message: String, status: ProPresenterStatusResponse
         message,
         propresenter: status,
     }))
+}
+
+fn countdown_json(rt: &Runtime) -> Value {
+    let stops = rt
+        .settings_service
+        .with_persistent(|s| s.stop_countdown_with_song);
+    json!({"keep_counting": !stops})
+}
+
+/// `GET /api/v1/propresenter/countdown`: whether the song countdown goes on past zero until the next one starts.
+async fn countdown(State(rt): State<Rt>) -> Json {
+    ok(countdown_json(&rt))
+}
+
+/// `PUT /api/v1/propresenter/countdown` `{"keep_counting": false}`. Only a saved value: ProPresenter is not asked anything.
+async fn save_countdown(State(rt): State<Rt>, raw: Bytes) -> Json {
+    let sent = serde_json::from_slice::<Value>(&raw).unwrap_or(Value::Null);
+    let keep = match sent.as_object() {
+        Some(map) if map.len() == 1 => map.get("keep_counting").and_then(Value::as_bool),
+        _ => None,
+    };
+    let Some(keep) = keep else {
+        return http_error(
+            422,
+            "Send {\"keep_counting\": true} or {\"keep_counting\": false}.",
+        );
+    };
+    if let Err(error) = rt
+        .settings_service
+        .change(|s| s.stop_countdown_with_song = !keep)
+    {
+        tracing::warn!(%error, "countdown_choice_not_saved");
+        return http_error(503, "StagePilot could not save the countdown setting.");
+    }
+    ok(countdown_json(&rt))
 }
 
 async fn propresenter_test(State(rt): State<Rt>) -> Json {

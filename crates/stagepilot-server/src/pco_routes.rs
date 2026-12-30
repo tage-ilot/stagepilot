@@ -16,7 +16,7 @@ use stagepilot_core::config::{ConnectionMethod, ServiceSource};
 use stagepilot_core::events::{new_event, ActionName, EventPayload, EventType};
 use stagepilot_core::service_pin::{NOTICE_PIN_VANISHED, PICKER_PAST_DAYS};
 use stagepilot_core::settings::{PersistentPlanningCenterSettings, UpdateError};
-use stagepilot_core::state::{PluginStatus, ServiceLoadStatus, TimerStatus};
+use stagepilot_core::state::{PluginStatus, ServiceLoadStatus};
 use stagepilot_pco::errors::PcoError;
 use stagepilot_pco::models::{
     PendingPlanSelectionResponse, PlanningCenterOAuthStartResponse,
@@ -319,7 +319,7 @@ fn status_body(rt: &Runtime, method: ConnectionMethod) -> Value {
 }
 
 async fn ensure_show_idle(rt: &Runtime, message: &str) -> Option<Response> {
-    if rt.store.snapshot().timer.status == TimerStatus::Running {
+    if rt.store.snapshot().timer.song_runs() {
         Some(respond(http_error(409, message)))
     } else {
         None
@@ -876,7 +876,7 @@ async fn change_selection_now(rt: &Rt, wanted: Option<String>) -> Json {
     let Some(picker) = plugin.plan_picker() else {
         return http_error(503, NO_SOURCE_MESSAGE);
     };
-    if rt.store.snapshot().timer.status == TimerStatus::Running {
+    if rt.store.snapshot().timer.song_runs() {
         return http_error(409, TIMER_RUNNING_MESSAGE);
     }
     let today = picker.today();
@@ -1017,7 +1017,7 @@ pub async fn apply_service_source(rt: &Rt) -> Result<Option<String>, &'static st
     if target == current && (target == ServiceSource::Demo || rt.plugins.has(PLUGIN_NAME)) {
         return Ok(None);
     }
-    if rt.store.snapshot().timer.status == TimerStatus::Running {
+    if rt.store.snapshot().timer.song_runs() {
         return Err(BUSY_MESSAGE);
     }
     let previous = rt

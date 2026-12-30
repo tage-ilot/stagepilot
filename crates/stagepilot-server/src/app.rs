@@ -433,6 +433,7 @@ fn restart_relevant(settings: &PersistentSettings) -> Value {
             "playback_api",
             "playback_library",
             "live_mode",
+            "stop_countdown_with_song",
             "integration_modes",
             "propresenter",
             "planning_center_length_undo",
@@ -576,9 +577,12 @@ async fn apply_settings_now(
     requested.helper_auto_update = base.helper_auto_update;
     // Live mode is a person's switch with a route of its own (`PUT /api/v1/playback-api/live-mode`).
     requested.live_mode = base.live_mode;
+    // The same for the countdown's (`PUT /api/v1/propresenter/countdown`).
+    requested.stop_countdown_with_song = base.stop_countdown_with_song;
     let previous = rt.settings_service.effective_runtime_settings();
     let previous_effective = rt.settings_service.effective_snapshot();
-    let timer_running = rt.store.snapshot().timer.status == TimerStatus::Running;
+    let timer = rt.store.snapshot().timer;
+    let timer_running = timer.song_runs();
 
     if requested.integration_modes.service_source != previous.integration_modes.service_source {
         if let Some(pin) = rt.settings_service.service_source_pin() {
@@ -598,7 +602,8 @@ async fn apply_settings_now(
         if let Some(pin) = rt.settings_service.timer_output_pin() {
             return pinned(&pin);
         }
-        if timer_running {
+        // Any countdown, also one that runs on after its song: the output it runs on would go away.
+        if timer.status == TimerStatus::Running {
             return http_error(409, PRESENTATION_BUSY);
         }
     }

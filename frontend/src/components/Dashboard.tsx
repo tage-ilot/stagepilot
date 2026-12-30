@@ -1,12 +1,12 @@
 
-import { useEffect, useLayoutEffect, useRef, useState, type MouseEventHandler, type Ref, type TouchEventHandler } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEventHandler, type Ref, type TouchEventHandler } from "react";
 
 import { LOCAL_CAPABILITIES } from "../access/accessState";
 import lightingIcon from "../assets/lights-icon-purple.png";
 import multitracksIcon from "../assets/multitracks-icon.png";
 import planningCenterIcon from "../assets/planning-center-icon.png";
 import propresenterIcon from "../assets/propresenter-icon.png";
-import { songClock } from "../lib/songClock";
+import { songClock, withSongOver } from "../lib/songClock";
 import stagepilotIcon from "../assets/stagepilot-icon.png";
 import { HeaderStatusChip } from "./HeaderStatusChip";
 import { useDelayedHover } from "../hooks/useDelayedHover";
@@ -73,6 +73,7 @@ import { libraryNotices, libraryPillLine } from "./playbackLibrary";
 import { playbackStreamRows } from "./playbackStatus";
 import { PlanningCenterSetupPanel } from "./PlanningCenterSetupPanel";
 import { ProPresenterSetupPanel } from "./ProPresenterSetupPanel";
+import { useCountdownChoice } from "../hooks/useCountdownChoice";
 import { useLiveMode } from "../hooks/useLiveMode";
 import { usePresenterFollow } from "../hooks/usePresenterFollow";
 import { useProPresenterLink } from "../hooks/useProPresenterLink";
@@ -450,7 +451,7 @@ const noSettings = () => undefined;
 export function Dashboard({
   capabilities = LOCAL_CAPABILITIES,
   agentAccessEnabled = false,
-  state,
+  state: sentState,
   health,
   live,
   silent = false,
@@ -587,6 +588,7 @@ export function Dashboard({
   applySettings?: (settings: SettingsResponse) => void;
   updater?: UpdaterController;
 }) {
+  const state = useMemo(() => withSongOver(sentState), [sentState]);
   const { canOperate, canConfigure } = capabilities;
   const [activeConnection, setActiveConnection] = useState<ConnectionPanel | null>(null);
   const [clockNow, setClockNow] = useState(Date.now());
@@ -910,6 +912,7 @@ export function Dashboard({
   // The optional ProPresenter Link: asked only while ProPresenter is saved and the Presentation panel (which shows it) is open.
   const propresenterLink = useProPresenterLink(canConfigure && Boolean(propresenter?.enabled), shown === "propresenter");
   const liveMode = useLiveMode(canConfigure, shown === "midi");
+  const countdown = useCountdownChoice(canConfigure, shown === "propresenter");
   const presenterFollow = usePresenterFollow(canConfigure && Boolean(propresenter?.enabled), shown === "propresenter", settings, applySettings ?? noSettings);
   const [panelDirty, setPanelDirty] = useState(false);
   // A one-time note about a pick that ended by itself ("Back to the upcoming service"); closing it hides that note.
@@ -1162,6 +1165,7 @@ export function Dashboard({
         )}
           {shown === "propresenter" && (
           <ProPresenterSetupPanel
+            countdown={countdown}
             follow={presenterFollow}
             library={library}
             link={propresenterLink}

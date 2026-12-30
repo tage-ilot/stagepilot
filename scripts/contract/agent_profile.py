@@ -234,7 +234,7 @@ def connections(cookie, secret):
     for method, path in (("POST", "/api/v1/propresenter/settings"), ("POST", "/api/v1/propresenter/test"),
                          ("POST", "/api/v1/planning-center/settings"), ("POST", "/api/v1/planning-center/test"),
                          ("PUT", "/api/v1/settings"), ("PUT", "/api/v1/playback-api/settings"),
-                         ("PUT", "/api/v1/playback-api/live-mode"),
+                         ("PUT", "/api/v1/playback-api/live-mode"), ("PUT", "/api/v1/propresenter/countdown"),
                          ("PUT", "/api/v1/playback-library/settings"), ("POST", "/api/v1/midi/input-selection"),
                          ("POST", "/api/v1/playback-api/find"), ("POST", "/api/v1/remote-access/enable")):
         call(method, path, 401, auth=secret, body={})

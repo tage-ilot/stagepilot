@@ -6,7 +6,6 @@ use crate::propresenter_add_songs::{library_plan, wanted_with_cues};
 use crate::runtime::Runtime;
 use async_trait::async_trait;
 use serde_json::json;
-use stagepilot_core::state::TimerStatus;
 use stagepilot_playback::library::LyricCue;
 use stagepilot_propresenter::follow::engine::FollowState;
 use stagepilot_propresenter::link::add_songs::{
@@ -52,9 +51,7 @@ pub(crate) async fn quiet(rt: &Runtime) -> Result<f64, &'static str> {
         stopped_for: rt.propresenter_add_songs.playback_stopped_for(rt),
         playing: rt.playback.status().heartbeat.is_some_and(|h| h.playing)
             || rt.playback.moment().is_some_and(|m| m.playing),
-        timer_running: rt
-            .store
-            .with_state(|s| s.timer.status == TimerStatus::Running),
+        timer_running: rt.store.with_state(|s| s.timer.song_runs()),
         following: matches!(
             rt.propresenter_follow.current_status().state,
             FollowState::Following | FollowState::Held

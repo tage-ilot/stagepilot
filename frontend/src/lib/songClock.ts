@@ -44,3 +44,25 @@ export function songClock(
   }
   return { length, remaining, elapsed: length - remaining };
 }
+
+/**
+ * The state as the dashboard shows it. After the song only ProPresenter's countdown goes on (past zero): here the song is over, so the
+ * timer reads as stopped at its end, exactly as when it stops with the song.
+ */
+export function withSongOver(state: ApplicationState): ApplicationState {
+  const { timer } = state;
+  if (!timer.song_over || timer.status !== "running") return state;
+  return {
+    ...state,
+    timer: { ...timer, status: "stopped", started_at: null, position_seconds: (timer.position_seconds ?? 0) + (timer.duration_seconds ?? 0), remaining_seconds: 0 },
+  };
+}
+
+/**
+ * Where a stopped song stands on the track, for a view that is drawn on the length of the track. That length is not the countdown's
+ * (the countdown ends at the last measure), so the place must not be worked out from the time that is left.
+ */
+export function stoppedPosition(timer: Pick<ApplicationState["timer"], "duration_seconds" | "position_seconds" | "remaining_seconds" | "status" | "started_at">, trackLength: number): number {
+  if (timer.status === "stopped" && timer.position_seconds != null) return Math.min(trackLength, Math.max(0, timer.position_seconds));
+  return songClock(timer, { duration_seconds: trackLength }, 0).elapsed;
+}

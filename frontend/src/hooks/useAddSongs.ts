@@ -12,7 +12,7 @@ import { useTitleLookup } from "./useTitleLookup";
 
 /**
  * In this browser only (never sent anywhere, never saved in StagePilot's settings): the last playlist chosen, and per playlist the section
- * that was last USED FOR AN IMPORT (choosing a section alone does not remember it). `""` is End of Playlist.
+ * that was last chosen or imported into. `""` is End of Playlist.
  */
 export const ADD_SONGS_CHOICE_KEY = "stagepilot.propresenter.add-songs-choice";
 /** The Section box's value for End of Playlist (the route's `place: "end"`): the only option of a playlist with no section header. */
@@ -49,7 +49,7 @@ export const hasSections = (playlist: Pick<ProPresenterPlaylist, "headers"> | nu
 /** The names a section for songs usually has, as a whole word in any case ("Worship Set", not "Songstress"). */
 const SONG_SECTION = /\b(worship|songs|praise|music)\b/i;
 /**
- * The section the songs went to last time in this playlist while it still has it, else the ONE section with a usual song name, else (none, or
+ * The section chosen last in this playlist while it still has it, else the ONE section with a usual song name, else (none, or
  * more than one) its LAST section (the same place as the end); End of Playlist only when it has no section.
  */
 export function defaultPlace(playlist: ProPresenterPlaylist | null | undefined): string {
@@ -169,8 +169,10 @@ export function useAddSongs({ rows, link, playing }: { rows: AddSongsRow[]; link
     setPickedPlace(null);
     remember({ playlist_id: id });
   }, []);
-  // Choosing a section is not remembered: only an import is (see `start`).
-  const choosePlace = useCallback((value: string) => setPickedPlace(value), []);
+  const choosePlace = useCallback((value: string) => {
+    setPickedPlace(value);
+    remember({ places: { ...remembered().places, [playlistId]: value } });
+  }, [playlistId]);
 
   // ---- what stops the button, said in words -------------------------------------------------------------------------------
   const blockedBy: string | null = !linkReady ? LINK_NOT_READY_WORDS

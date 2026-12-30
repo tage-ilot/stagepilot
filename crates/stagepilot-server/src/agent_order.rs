@@ -29,10 +29,7 @@ use stagepilot_agent::{
     registry::{Caller, ToolError, ToolSpec},
     store::now,
 };
-use stagepilot_core::{
-    config::OrderSource,
-    state::{ServicePlan, TimerStatus},
-};
+use stagepilot_core::{config::OrderSource, state::ServicePlan};
 use stagepilot_playback::{
     library::{
         normalise_title, LibraryPlan, LibraryPlanSong, LibrarySong, LibraryState, PlanMatch,
@@ -238,8 +235,7 @@ fn loaded_plan(rt: &Runtime) -> Option<ServicePlan> {
 }
 
 fn timer_idle(rt: &Runtime) -> bool {
-    rt.store
-        .with_state(|s| s.timer.status != TimerStatus::Running)
+    rt.store.with_state(|s| !s.timer.song_runs())
 }
 
 fn ensure_idle(rt: &Runtime) -> Result<(), StepError> {

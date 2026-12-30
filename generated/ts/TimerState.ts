@@ -9,4 +9,8 @@ position_seconds: number | null,
 /**
  * Seconds left on the countdown at the moment it was stopped.
  */
-remaining_seconds: number | null, last_error: string | null, };
+remaining_seconds: number | null, last_error: string | null, 
+/**
+ * The song has ended and the countdown was left running past zero until the next one starts. Left out while it is false.
+ */
+song_over?: boolean, };
