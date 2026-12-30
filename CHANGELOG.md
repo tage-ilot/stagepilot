@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [2.48.4-rc.3] - 2026-12-29
+
 ### Added
 
 - **The Song timeline is at the top of the dashboard and folds to one line.** The arrow in its top right corner leaves only the song, its section and the clock. A dashboard you arranged yourself with the timeline on it stays as it is; **Reset layout** gives the new arrangement.
