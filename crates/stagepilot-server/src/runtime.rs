@@ -661,9 +661,19 @@ impl Runtime {
         crate::lyric_lines::check_automatically(self).await;
     }
 
-    /// One look of Live mode at this moment, without its five seconds (loopback tests).
+    /// One look of Live mode at this moment, without its five seconds (loopback tests). The task with the real clock ends here, so that it
+    /// cannot look in between.
     #[doc(hidden)]
     pub async fn live_mode_tick_for_test(self: &Arc<Self>, now: chrono::DateTime<chrono::Utc>) {
+        let watch = self
+            .live_mode_watch
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
+        if let Some(watch) = watch {
+            watch.abort();
+            let _ = watch.await;
+        }
         crate::live_mode::look_now(self, now).await;
     }
 
