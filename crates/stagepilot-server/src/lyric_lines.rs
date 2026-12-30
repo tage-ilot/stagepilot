@@ -425,7 +425,7 @@ fn service_window(
 ) -> Result<(), &'static str> {
     const IN_SERVICE: &str =
         "Waiting until the service is over (automatic checks stop an hour before it starts).";
-    if s.timer.status == TimerStatus::Running {
+    if s.timer.song_runs() {
         return Err("A service timer is running.");
     }
     if s.timer.status == TimerStatus::Error {

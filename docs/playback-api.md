@@ -239,7 +239,7 @@ While Playback loads a setlist it keeps sending valid heartbeats (position, tran
 | First heartbeat after a reconnect, playing, same conditions | `resume_timer_at(position)` (alignment); ignored when Playback is not playing |
 | `song.resumed`/`seek`/reconnect, stale order or a different song (not just selected) | Monitor only |
 | Position safety net: a playing heartbeat more than 3 s from the running timer's position, twice in a row, same conditions | `seek_timer(heartbeat position)` (a `seek` event with reason `resync`) and a `playback_position_resync` log line with `app_position` and `playback_position` |
-| Not-playing safety net: the heartbeats say Playback is not playing for 10 s while the timer runs and was started before Playback went quiet (a song that ended on its own and moved to a song that does not play sends only `song.ended` and `song.changed`) | `stop_timer` (a `song.stopped` event with reason `not-playing`) and a `playback_not_playing_stop` log line. Unlike the position net it does not wait for the queue to be empty |
+| Not-playing safety net: the heartbeats say Playback is not playing for 10 s while the timer runs and was started before Playback went quiet (a song that ended on its own and moved to a song that does not play sends only `song.ended` and `song.changed`) | `stop_timer` (a `song.stopped` event with reason `not-playing`) and a `playback_not_playing_stop` log line. Unlike the position net it does not wait for the queue to be empty. Past zero, with **Keep the countdown running after a song ends** on, the stop only notes that the song is over (docs/propresenter.md, "Timer sequence") |
 | Consumer limits: each queued item gets 25 s, the dispatch lock 10 s and the connection publish 5 s; items waiting more than 30 s with none finishing make the watchdog drop the step and restart the consumer | one WARN line (`playback_consumer_step_timeout`, `playback_dispatch_lock_stuck` or `playback_consumer_stalled`) with the song id, the step and the queue; an item slower than 2 s is one INFO line `playback_consumer_item_slow` |
 | selected/changed/ended, section, jump, fade, pad and unknown | Monitor only |
 
@@ -516,7 +516,7 @@ The plan's length in that sentence and in the Song order rows is always the load
 
 **Live mode (follow updates from the Multitracks in real-time)** is the first thing on Configuration > Playback, off by default. On, it does
 what a person does by hand when next week's setlist is loaded and changed (`crates/stagepilot-server/src/live_mode/`). It needs the Library
-Link, the Presenter Link, a connected Playback, and one import by hand so that it knows the playlist and section.
+Link, the Presenter Link and a connected Playback.
 
 `GET /api/v1/playback-api/live-mode` answers `{enabled, state, text, notes}`: `state` is `off`, `waiting`, `working`, `ready` or
 `needs_person`, `text` is the one line under the switch and `notes` is what a person has to look at. `PUT` takes exactly
@@ -532,7 +532,9 @@ left alone.
 
 1. Reads the service plan again and saves Playback's song order (the same as **Scan Playback Songs** with the Library Link).
 2. Sets the saved lyric lines, with the waits of **Check now**. After 5 minutes of waiting the songs go in without them, and it says so.
-3. Imports into the playlist and section of the last import. Only songs that are in the plan **and** in Playback's setlist go in, by their
+3. Imports into the playlist and section of the last import by a person. When there was none, or that playlist is gone, it makes a playlist
+   of its own for the setlist (`January 3rd (StagePilot)`, `POST /v1/playlists`), uses the same one until the setlist is another, and names it
+   in the line. It never picks one of a person's playlists by itself. Only songs that are in the plan **and** in Playback's setlist go in, by their
    number in the setlist. A song of only one of the two is named, never added.
 4. Gives the row of an older copy to the newest copy. Only a row that StagePilot added for that song in this setlist, that is still as
    StagePilot left it, that is in the playlist once and whose presentation is not on screen. While it is on screen it is tried again every

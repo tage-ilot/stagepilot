@@ -29,6 +29,7 @@ use std::time::Duration;
 struct Rig {
     bus: EventBus,
     store: StateStore,
+    service: StateService,
     settings: Arc<SettingsService>,
     plugin: PlaybackPlugin,
     events: Arc<Mutex<Vec<StagePilotEvent>>>,
@@ -172,6 +173,7 @@ async fn rig_built(
     Rig {
         bus,
         store,
+        service,
         settings,
         plugin,
         events,
@@ -1696,6 +1698,45 @@ async fn not_playing_while_the_timer_runs_stops_the_timer() {
         .iter()
         .any(|e| e.event_type == EventType::TimerStopRequested && e.source == "state_service"));
     assert_eq!(r.plugin.consumer_stats().not_playing_stops, 1);
+    r.plugin.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_song_that_ended_past_zero_leaves_the_countdown_running_until_the_next_song() {
+    let fake = FakePlayback::start().await;
+    let r = tuned_rig(&fake, |o| {
+        o.consumer = ConsumerLimits {
+            not_playing_stop_after: Duration::from_millis(500),
+            ..ConsumerLimits::default()
+        };
+    })
+    .await;
+    r.service.set_keep_counting(Some(Arc::new(|| true)));
+    play_song(&fake, &r, 102).await.expect("song started");
+    run_timer(&r).await;
+    let long_ago = chrono::Utc::now() - chrono::Duration::seconds(230);
+    r.store.mutate(|s| s.timer.started_at = Some(long_ago));
+    {
+        let mut s = fake.state.lock().unwrap();
+        s.song = 103;
+        s.position = 0.0;
+        s.playing = false;
+    }
+    fake.beat();
+    until("the song is over", || r.store.snapshot().timer.song_over).await;
+    // More quiet heartbeats say nothing new and never stop it.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let timer = r.store.snapshot().timer;
+    assert_eq!(timer.status, TimerStatus::Running);
+    assert_eq!(timer.started_at, Some(long_ago));
+    assert_eq!(r.plugin.consumer_stats().not_playing_stops, 1);
+    let asked = |r: &Rig| {
+        let events = r.events.lock().unwrap();
+        events
+            .iter()
+            .any(|e| e.event_type == EventType::TimerStopRequested)
+    };
+    assert!(!asked(&r));
     r.plugin.stop().await.unwrap();
 }
 

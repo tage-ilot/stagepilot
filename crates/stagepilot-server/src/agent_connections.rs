@@ -121,6 +121,8 @@ pub(crate) const ROUTES: &[(&str, &str, Class, &str)] = &[
     // ProPresenter
     ("GET", "/api/v1/propresenter", Class::Read, "get_propresenter_status"),
     ("POST", "/api/v1/propresenter/settings", Class::Action, "no AI path through this route: it applies a Look, which changes the screen. update_connection_settings (propresenter) saves the same address, port, timer name and timeout without a Look"),
+    ("GET", "/api/v1/propresenter/countdown", Class::Read, "get_connection_details (propresenter: settings_on.countdown_goes_on_after_song)"),
+    ("PUT", "/api/v1/propresenter/countdown", Class::Setting, "none: a person chooses what the countdown does after a song"),
     ("POST", "/api/v1/propresenter/test", Class::Action, "no AI path: tests the connection"),
     ("POST", "/api/v1/propresenter/timers/refresh", Class::Action, "no AI path: asks ProPresenter for its timers and Looks"),
     ("GET", "/api/v1/propresenter/scan", Class::Action, "no AI path: reads a network scan"),

@@ -584,7 +584,7 @@ The section **starts folded**, and its header says whether the songs can be impo
    else: **End of Playlist** is offered **only when the playlist has no section header at all** (then it is the one option). A section is
    every item after its header up to the next header; the songs go at the **end** of the chosen section, right before the next header (for
    the last section, at the end of the playlist, so the last section is the same place as the end). The default is the section that was
-   last **used for an import** in that playlist (choosing one is not enough), while the playlist still has it; else the section with a
+   last **chosen** in that playlist (or imported into), while the playlist still has it; else the section with a
    usual song name (**Worship**, **Songs**, **Praise** or **Music**, as a whole word in any case) when **exactly one** has such a name; else
    the **last section**. A remembered *End of Playlist* in a playlist that now has sections is ignored in the same way. The last playlist and these
    sections are kept in this browser only. When a playlist has two headers with the same name both are listed; choosing that name (it is
@@ -1109,6 +1109,13 @@ configured duration. **Reset Position** performs a full reset sequence:
 1. Stop
 2. Set countdown duration to `0:00`
 3. Reset
+
+**When the song ends.** The countdown ends at the start of the last measure, and Playback stops a little later. With **Keep the countdown
+running after a song ends** on (Configuration > Presentation, the default), ProPresenter's countdown then goes on past zero until the next
+one starts, somebody presses **Stop timer**, or the plan of another day is loaded. StagePilot notes that the song is over (`song_over` in the
+timer state, the event `timer.song_over`): the dashboard shows the song as ended, the lights end the song, and what waits for a song to end
+(an import, Live mode, a plan change, the lengths) no longer waits. With the switch off the countdown stops as before. A pause before zero
+stops it in both cases. The choice is saved at once (`PUT /api/v1/propresenter/countdown`) and ProPresenter is not asked anything for it.
 
 The dashboard records the start immediately before the ProPresenter start
 request and advances the displayed remaining time on the first fractional

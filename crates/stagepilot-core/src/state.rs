@@ -327,6 +327,27 @@ pub struct TimerState {
     pub remaining_seconds: Option<u32>,
     #[serde(default)]
     pub last_error: Option<String>,
+    /// The song has ended and the countdown was left running past zero until the next one starts. Left out while it is false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub song_over: bool,
+}
+
+impl TimerState {
+    /// A song is being counted: the countdown runs, and not only because it is left running after its song. What must wait for a
+    /// song to end asks this and not the status.
+    pub fn song_runs(&self) -> bool {
+        self.status == TimerStatus::Running && !self.song_over
+    }
+
+    /// The countdown runs and has passed zero.
+    pub(crate) fn past_zero(&self, now: DateTime<Utc>) -> bool {
+        let ends = self
+            .started_at
+            .zip(self.duration_seconds)
+            .map(|(at, seconds)| at + chrono::Duration::seconds(i64::from(seconds)));
+        self.status == TimerStatus::Running && ends.is_some_and(|ends| now >= ends)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]

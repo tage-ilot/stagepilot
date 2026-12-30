@@ -145,6 +145,8 @@ export interface ApplicationState {
     position_seconds?: number | null;
     remaining_seconds?: number | null;
     last_error: string | null;
+    /** The song has ended and ProPresenter's countdown is left running past zero until the next one starts. */
+    song_over?: boolean;
   };
   plugins: Record<string, PluginHealth>;
   recent_events: EventSummary[];

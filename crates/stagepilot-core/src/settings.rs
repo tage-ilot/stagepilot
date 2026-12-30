@@ -233,6 +233,11 @@ pub struct PersistentSettings {
     #[serde(default, skip_serializing_if = "is_false")]
     #[ts(optional, as = "Option<bool>")]
     pub live_mode: bool,
+    /// The song countdown stops when Playback has ended the song. Off (and left out of the saved file while it is): it goes on past zero
+    /// until the next countdown starts. Changed by its own route only (`PUT /api/v1/propresenter/countdown`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[ts(optional, as = "Option<bool>")]
+    pub stop_countdown_with_song: bool,
     #[serde(default)]
     pub network_midi: NetworkMidiSettings,
     #[serde(default)]
@@ -285,6 +290,7 @@ impl Default for PersistentSettings {
             playback_library: PlaybackLibrarySettings::default(),
             helper_auto_update: true,
             live_mode: false,
+            stop_countdown_with_song: false,
             network_midi: NetworkMidiSettings::default(),
             lights: LightsSettings::default(),
             propresenter: ProPresenterSettings::default(),
@@ -1407,6 +1413,7 @@ impl SettingsService {
             playback_library: p.playback_library.clone(),
             helper_auto_update: p.helper_auto_update,
             live_mode: p.live_mode,
+            stop_countdown_with_song: p.stop_countdown_with_song,
             network_midi: p.network_midi.clone(),
             lights: LightsSettings::default(),
             propresenter: p.propresenter.clone(),

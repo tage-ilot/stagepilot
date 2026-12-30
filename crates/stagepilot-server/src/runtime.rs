@@ -265,6 +265,10 @@ impl Runtime {
             settings.recent_event_limit,
             settings.recent_error_limit,
         );
+        let saved = settings_service.clone();
+        state_service.set_keep_counting(Some(Arc::new(move || {
+            saved.with_persistent(|s| !s.stop_countdown_with_song)
+        })));
         let plugins = PluginManager::new(bus.clone());
         let playback = Arc::new(PlaybackPlugin::new(
             bus.clone(),

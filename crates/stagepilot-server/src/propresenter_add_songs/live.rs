@@ -1,4 +1,4 @@
-//! What Live mode (AG-38) does on the ProPresenter playlist: the import, the older row of a song giving its place to the newer copy, and the
+//! What Live mode (AG-38) does on the ProPresenter playlist: a playlist of its own when there is none to use, the import, the older row of a song giving its place to the newer copy, and the
 //! one click that opens a new copy. The same preview, checks, backup and one job at a time as a person's import.
 
 use super::*;
@@ -35,12 +35,17 @@ fn detail(answer: &Json) -> String {
 fn stop_of(answer: &Json) -> Stop {
     let why = detail(answer);
     match answer.1["code"].as_str().unwrap_or_default() {
-        "playlist_not_found" => Stop::Person(
-            "The playlist of the last import is not in ProPresenter any more. Import once by hand into the right one.".into(),
-        ),
+        "playlist_not_found" => {
+            Stop::Person("The playlist is not in ProPresenter any more.".into())
+        }
         "place_blocked" => Stop::Person(why),
-        "busy" | "song_playing" | "plan_changed" | "link_not_ready" | "library_not_ready"
-        | "propresenter_unreachable" | "unknown_song" => Stop::Later(why),
+        "busy"
+        | "song_playing"
+        | "plan_changed"
+        | "link_not_ready"
+        | "library_not_ready"
+        | "propresenter_unreachable"
+        | "unknown_song" => Stop::Later(why),
         _ => Stop::Failed(why),
     }
 }
@@ -50,6 +55,57 @@ fn not_added(title: &str, why: Option<&str>) -> String {
         "“{title}” was not added: {}",
         why.unwrap_or("it needs a choice. Import it by hand.")
     )
+}
+
+const NO_PLAYLISTS: &str = "Waiting for ProPresenter’s playlists.";
+
+/// An empty list is no proof that a playlist is gone: ProPresenter may still be opening.
+pub(crate) async fn has_playlist(rt: &Rt, playlist_id: &str) -> Result<bool, String> {
+    let list = rt.propresenter_add_songs.api_for(rt).playlists().await;
+    match list {
+        Ok(list) if !list.is_empty() => Ok(list.iter().any(|p| p.uuid == playlist_id)),
+        _ => Err(NO_PLAYLISTS.into()),
+    }
+}
+
+/// Makes an empty playlist called `name` (`name 2`, … when there is one). An empty one of that name is used as it is: that is one whose
+/// answer got lost, or one a person made for this.
+pub(crate) async fn new_playlist(rt: &Rt, name: &str) -> Result<(String, String), Stop> {
+    let waits = |_| Stop::Later(NO_PLAYLISTS.into());
+    if !rt
+        .settings_service
+        .effective_snapshot_propresenter()
+        .enabled
+    {
+        return Err(Stop::Later(crate::propresenter_link::NO_COMPUTER.into()));
+    }
+    let _place = JobPlace::take(&rt.propresenter_add_songs)
+        .ok_or_else(|| Stop::Later(BUSY_ADDING.into()))?;
+    let api = rt.propresenter_add_songs.api_for(rt);
+    let list = api.playlists().await.map_err(waits)?;
+    for n in 1.. {
+        let name = if n == 1 {
+            name.to_string()
+        } else {
+            format!("{name} {n}")
+        };
+        let same: Vec<_> = list.iter().filter(|p| p.name == name).collect();
+        match same[..] {
+            [] => {
+                let id = api.create_playlist(&name).await.map_err(waits)?;
+                tracing::info!("live_mode_playlist_made");
+                return Ok((id, name));
+            }
+            [one] => {
+                let items = api.playlist(&one.uuid).await.map_err(waits)?;
+                if items["items"].as_array().is_some_and(Vec::is_empty) {
+                    return Ok((one.uuid.clone(), name));
+                }
+            }
+            _ => {}
+        }
+    }
+    unreachable!("a list of playlists has an end")
 }
 
 /// These songs of Playback's setlist, by their numbers in it and never by a title, so a song the setlist does not have cannot get in.

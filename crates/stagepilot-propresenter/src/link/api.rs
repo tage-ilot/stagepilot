@@ -210,6 +210,8 @@ pub trait ProPresenterApi: Send + Sync {
     async fn playlist(&self, id: &str) -> Result<Value, ApiError>;
     /// `PUT /v1/playlist/{id}` with the whole list of items. It replaces everything.
     async fn put_playlist(&self, id: &str, items: &[Value]) -> Result<(), ApiError>;
+    /// `POST /v1/playlists`: a new empty playlist after the others. Answers its uuid.
+    async fn create_playlist(&self, name: &str) -> Result<String, ApiError>;
     /// `GET /v1/libraries`.
     async fn libraries(&self) -> Result<Vec<LibraryRef>, ApiError>;
     /// `GET /v1/library/{id}`.
@@ -530,6 +532,16 @@ impl ProPresenterApi for HttpApi {
         )
         .await
         .map(|_| ())
+    }
+
+    async fn create_playlist(&self, name: &str) -> Result<String, ApiError> {
+        let body = serde_json::json!({"name": name, "type": "playlist"});
+        self.call(reqwest::Method::POST, "/v1/playlists", Some(&body))
+            .await?
+            .as_ref()
+            .and_then(|made| text(made.get("id")?, "uuid"))
+            .filter(|uuid| !uuid.is_empty())
+            .ok_or(ApiError::Unreadable)
     }
 
     async fn libraries(&self) -> Result<Vec<LibraryRef>, ApiError> {

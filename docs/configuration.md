@@ -460,6 +460,10 @@ the value you wrote when it saves other settings.
 
 ## Live mode
 
+`stop_countdown_with_song` in `settings.json` (a boolean, **off** unless the file says `true`, and left out of the file while it is off) is
+the switch **Keep the countdown running after a song ends** in Configuration > Presentation, the other way round. Only its own route changes
+it (`PUT /api/v1/propresenter/countdown` with `{"keep_counting": true}` or `false`); see docs/propresenter.md.
+
 `live_mode` in `settings.json` (a boolean, **off** unless the file says `true`, and left out of the file while it is off) is the switch at
 the top of Configuration > Playback. Only its own route changes it (`PUT /api/v1/playback-api/live-mode`): the settings page's save keeps
 the saved value, and no AI step can change it. What Live mode must not lose in a restart is in `live-mode.json` beside the settings file:

@@ -1221,6 +1221,7 @@ async fn connections(rt: &Arc<Runtime>, args: ConnectionArgs, b: &mut Bounds) ->
             "last_error": health.and_then(|h| h.last_error.clone()),
             "settings_on": {"enabled": pp.enabled, "timer_name": pp.timer_name, "timer_found": snapshot.as_ref().map(|s| s.timer_found),
                 "look_chosen": pp.look_id.is_some(), "auto_presenter": pp.presenter_follow.enabled,
+                "countdown_goes_on_after_song": rt.settings_service.with_persistent(|s| !s.stop_countdown_with_song),
                 "files_link_folder": presence(pp.link.data_folder.is_some())},
             "saved_access": {},
         }));

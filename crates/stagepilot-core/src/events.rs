@@ -46,6 +46,9 @@ pub enum EventType {
     TimerSeeked,
     #[serde(rename = "timer.stopped")]
     TimerStopped,
+    /// The song has ended and its countdown is left running past zero.
+    #[serde(rename = "timer.song_over")]
+    TimerSongOver,
     #[serde(rename = "timer.failed")]
     TimerFailed,
     #[serde(rename = "connection.changed")]

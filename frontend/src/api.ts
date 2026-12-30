@@ -701,6 +701,15 @@ export const setLiveMode = (enabled: boolean) =>
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ enabled }),
   });
+/** Whether the song countdown goes on past zero until the next one starts. A route of its own, so ProPresenter is not connected again for it. */
+export interface CountdownChoice { keep_counting: boolean }
+export const getCountdownChoice = () => requestJson<CountdownChoice>("/api/v1/propresenter/countdown", { cache: "no-store" });
+export const setCountdownChoice = (keep_counting: boolean) =>
+  requestJson<CountdownChoice>("/api/v1/propresenter/countdown", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ keep_counting }),
+  });
 // Following Playback with the lyrics in ProPresenter (the switch itself is `propresenter.presenter_follow` in the settings). The status never feeds the header's verdict.
 export const getPresenterFollowStatus = () => requestJson<FollowStatus>("/api/v1/propresenter-follow/status", { cache: "no-store" });
 export const checkPlaybackLyrics = () => requestJson<NonNullable<FollowStatus["lyric_lines"]>>("/api/v1/propresenter-follow/check-lyrics", { method: "POST" });

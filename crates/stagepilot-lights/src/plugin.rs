@@ -649,6 +649,7 @@ impl Inner {
         sub!(EventType::TimerStopRequested, on_timer_stopped);
         sub!(EventType::TimerResetRequested, on_timer_reset);
         sub!(EventType::TimerStopped, on_timer_stopped);
+        sub!(EventType::TimerSongOver, on_timer_stopped);
         sub!(EventType::TimerFailed, on_timer_stopped);
         self.st().subscriptions.extend(subs);
         self.st().status = PluginStatus::Running;

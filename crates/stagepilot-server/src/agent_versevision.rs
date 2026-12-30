@@ -28,7 +28,6 @@ use stagepilot_agent::{
     proposals::{canonical, clean_text, sha, Preview},
     registry::{Caller, ToolError, ToolSpec},
 };
-use stagepilot_core::state::TimerStatus;
 use std::{
     collections::VecDeque,
     path::PathBuf,
@@ -1222,10 +1221,7 @@ pub(crate) async fn add_to_playlist(
 // ---- the guards every import goes through ------------------------------------------------------------
 
 pub(crate) async fn guard(rt: &Arc<Runtime>, pp_running: bool) -> Result<(), StepError> {
-    if rt
-        .store
-        .with_state(|s| s.timer.status == TimerStatus::Running)
-    {
+    if rt.store.with_state(|s| s.timer.song_runs()) {
         return err(TIMER_RUNNING);
     }
     if song_is_playing(rt) {

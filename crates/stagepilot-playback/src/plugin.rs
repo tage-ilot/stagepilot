@@ -41,9 +41,7 @@ use stagepilot_core::plugin::Plugin;
 use stagepilot_core::settings::{
     with_changes, PersistentSettings, SettingsFileError, SettingsService,
 };
-use stagepilot_core::state::{
-    ConnectionStatus, PluginHealth, PluginStatus, ServicePlan, TimerStatus,
-};
+use stagepilot_core::state::{ConnectionStatus, PluginHealth, PluginStatus, ServicePlan};
 use stagepilot_core::state_service::{SongClock, StateService};
 use stagepilot_core::store::StateStore;
 use std::collections::{BTreeMap, VecDeque};
@@ -1969,7 +1967,8 @@ impl Inner {
     /// heartbeats, so it does not depend on any event having been handled) for
     /// `not_playing_stop_after` while the timer still runs, so the timer is stopped. Playback
     /// moving to the next song and stopping there sends `song.ended` and `song.changed` only,
-    /// which start and stop nothing, and nothing else would stop the countdown. Unlike
+    /// which start and stop nothing, and nothing else would stop the countdown (or, past zero, note
+    /// that its song is over and let it run on: `StateService::set_keep_counting`). Unlike
     /// [`position_resync`](Self::position_resync) it does not wait for the queue to be empty. A
     /// countdown started by hand after Playback went quiet is not stopped.
     fn not_playing_stop(
@@ -1990,7 +1989,7 @@ impl Inner {
         if has_events
             || quiet < self.options.consumer.not_playing_stop_after
             || s.mapper.discovery
-            || state.timer.status != TimerStatus::Running
+            || !state.timer.song_runs()
         {
             return None;
         }
@@ -2251,7 +2250,7 @@ impl Inner {
             // Decided from a heartbeat some moments ago: still only if Playback is still not
             // playing and the timer still runs.
             let playing = lock(&self.shared).heartbeat.is_some_and(|h| h.playing);
-            if playing || state.timer.status != TimerStatus::Running {
+            if playing || !state.timer.song_runs() {
                 return;
             }
         }

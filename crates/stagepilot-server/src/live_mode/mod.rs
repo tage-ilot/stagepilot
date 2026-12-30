@@ -11,8 +11,8 @@
 //!    Planning Center, once.
 //!
 //! This file is the decisions, with the time given from outside and everything else behind [`Hands`], so tests run them with a made-up
-//! clock. What must outlive a restart is in one small file beside the settings ([`Saved`]): the playlist last used for an import, the rows
-//! StagePilot added, the last activity and the lengths that wait.
+//! clock. What must outlive a restart is in one small file beside the settings ([`Saved`]): the playlist last used for an import (or the one
+//! Live mode made because there was no import), the rows StagePilot added, the last activity and the lengths that wait.
 
 mod hands;
 #[cfg(test)]
@@ -245,6 +245,10 @@ pub(crate) trait Hands: Send + Sync {
     /// Saves Playback's song order (the scan). `Err`: why it is not used.
     async fn save_order(&self) -> Result<(), String>;
     async fn lines(&self) -> LiveLines;
+    /// ProPresenter has this playlist. `Err`: it cannot be read now.
+    async fn has_playlist(&self, playlist_id: &str) -> Result<bool, String>;
+    /// A new empty playlist for the songs of a setlist: its id and name.
+    async fn new_playlist(&self, name: &str) -> Result<(String, String), Stop>;
     async fn import(
         &self,
         ids: &[i64],
@@ -269,6 +273,14 @@ pub(crate) struct LastImport {
     /// The section's header; `None`: the end of the playlist.
     #[serde(default)]
     pub header: Option<String>,
+}
+
+/// The playlist Live mode made for the songs of one setlist, because no import said where they go.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct OwnPlaylist {
+    pub setlist_id: i64,
+    pub playlist_id: String,
+    pub name: String,
 }
 
 /// A playlist row StagePilot added.
@@ -330,6 +342,9 @@ pub(crate) struct Lengths {
 pub(crate) struct Saved {
     #[serde(default)]
     last_import: Option<LastImport>,
+    /// Used only while there is no `last_import`.
+    #[serde(default)]
+    own_playlist: Option<OwnPlaylist>,
     #[serde(default)]
     rows: Vec<OwnRow>,
     /// The picture last seen, and the last activity.
@@ -346,6 +361,27 @@ pub(crate) struct Saved {
     notes: Vec<String>,
     #[serde(default)]
     lengths: Option<Lengths>,
+}
+
+impl LastImport {
+    fn end_of(playlist_id: String) -> Self {
+        Self {
+            playlist_id,
+            header: None,
+        }
+    }
+}
+
+impl Saved {
+    /// Where the songs of this setlist go, as far as it is known already.
+    fn place(&self, setlist_id: i64) -> Option<LastImport> {
+        self.last_import.clone().or_else(|| {
+            self.own_playlist
+                .as_ref()
+                .filter(|own| own.setlist_id == setlist_id)
+                .map(|own| LastImport::end_of(own.playlist_id.clone()))
+        })
+    }
 }
 
 /// What only this run knows.
@@ -525,6 +561,7 @@ impl LiveMode {
         self.keep(|s| {
             *s = Saved {
                 last_import: s.last_import.take(),
+                own_playlist: s.own_playlist.take(),
                 rows: std::mem::take(&mut s.rows),
                 ..Saved::default()
             };
@@ -594,16 +631,10 @@ impl LiveMode {
             mem.forget_run();
         }
         let saved = self.saved();
-        let key = done_key(&full, saved.last_import.as_ref());
+        let key = done_key(&full, saved.place(look.setlist_id).as_ref());
         if saved.done.as_ref() == Some(&key) {
             return self.ready(mem, hands, &look, now).await;
         }
-        let Some(to) = saved.last_import else {
-            return line(
-                Phase::NeedsPerson,
-                "Press Import songs to ProPresenter once, so StagePilot knows the playlist and section to use.",
-            );
-        };
         if let Err(why) = hands.window(now) {
             return line(Phase::Waiting, why);
         }
@@ -624,7 +655,7 @@ impl LiveMode {
                 return said.clone();
             }
         }
-        let said = self.run(mem, hands, look, &to, now).await;
+        let said = self.run(mem, hands, look, now).await;
         mem.waiting_for = Some(said.clone());
         said
     }
@@ -655,14 +686,7 @@ impl LiveMode {
     }
 
     /// Everything a person would press, in order.
-    async fn run(
-        &self,
-        mem: &mut Mem,
-        hands: &dyn Hands,
-        look: Look,
-        to: &LastImport,
-        now: DateTime<Utc>,
-    ) -> Line {
+    async fn run(&self, mem: &mut Mem, hands: &dyn Hands, look: Look, now: DateTime<Utc>) -> Line {
         let base = look.base();
         let changed = || {
             line(
@@ -715,6 +739,14 @@ impl LiveMode {
         notes.extend(song_notes(&look));
         let wanted = look.wanted();
         let ids: Vec<i64> = wanted.iter().filter_map(|s| s.id).collect();
+        let to = match self.destination(hands, &look, !ids.is_empty()).await {
+            Ok(to) => to,
+            Err(Stop::Later(why) | Stop::Failed(why) | Stop::Person(why)) => {
+                mem.next = Some(now + Span::seconds(IMPORT_AGAIN_S[0]));
+                return line(Phase::Waiting, why);
+            }
+        };
+        let to = &to;
         let imported = if ids.is_empty() {
             Imported::default()
         } else {
@@ -751,7 +783,9 @@ impl LiveMode {
             .iter()
             .map(|p| format!("{}.pro", p.file))
             .collect();
-        hands.prepare_follow(&to.playlist_id, files).await;
+        if !to.playlist_id.is_empty() {
+            hands.prepare_follow(&to.playlist_id, files).await;
+        }
         mem.care = Some(now + Span::seconds(CARE_S));
 
         // One song that did not work never stops the others; it is tried again a few times, then a person is asked.
@@ -772,6 +806,55 @@ impl LiveMode {
         self.done_line(hands, &self.row_notes(look.setlist_id))
     }
 
+    /// Where the songs go: the playlist and section of the last import, or, when there was none (or that playlist is gone), a playlist
+    /// Live mode makes for this setlist. It never picks one of a person's playlists by itself. `make`: there is a song to put in it.
+    async fn destination(
+        &self,
+        hands: &dyn Hands,
+        look: &Look,
+        make: bool,
+    ) -> Result<LastImport, Stop> {
+        let saved = self.saved();
+        if let Some(to) = saved.last_import {
+            if hands
+                .has_playlist(&to.playlist_id)
+                .await
+                .map_err(Stop::Later)?
+            {
+                return Ok(to);
+            }
+            self.keep(|s| {
+                s.last_import
+                    .take_if(|last| last.playlist_id == to.playlist_id);
+            });
+        }
+        let own = saved
+            .own_playlist
+            .filter(|own| own.setlist_id == look.setlist_id);
+        if let Some(own) = own {
+            if hands
+                .has_playlist(&own.playlist_id)
+                .await
+                .map_err(Stop::Later)?
+            {
+                return Ok(LastImport::end_of(own.playlist_id));
+            }
+        }
+        if !make {
+            return Ok(LastImport::end_of(String::new()));
+        }
+        self.say(line(Phase::Working, "Making a playlist in ProPresenter."));
+        let (playlist_id, name) = hands.new_playlist(&playlist_name(&look.title)).await?;
+        self.keep(|s| {
+            s.own_playlist = Some(OwnPlaylist {
+                setlist_id: look.setlist_id,
+                playlist_id: playlist_id.clone(),
+                name,
+            });
+        });
+        Ok(LastImport::end_of(playlist_id))
+    }
+
     /// Another try, while there is one left: when, in words.
     fn try_again(&self, mem: &mut Mem, now: DateTime<Utc>) -> Option<&'static str> {
         mem.tries += 1;
@@ -786,7 +869,10 @@ impl LiveMode {
     fn finish(&self, full: &str, to: &LastImport, songs: usize, mut notes: Vec<String>) {
         notes.truncate(MAX_NOTES);
         self.keep(|s| {
-            s.done = Some(done_key(full, Some(to)));
+            s.done = Some(done_key(
+                full,
+                Some(to).filter(|to| !to.playlist_id.is_empty()),
+            ));
             s.songs = songs;
             s.notes = notes;
         });
@@ -802,7 +888,14 @@ impl LiveMode {
             .collect();
         let text = match saved.songs {
             0 => "No song was added to ProPresenter.".to_string(),
-            n => format!("Ready: {} in ProPresenter.", songs_words(n)),
+            n => match saved.own_playlist.filter(|_| saved.last_import.is_none()) {
+                Some(own) => format!(
+                    "Ready: {} in ProPresenter, in the playlist “{}”.",
+                    songs_words(n),
+                    own.name
+                ),
+                None => format!("Ready: {} in ProPresenter.", songs_words(n)),
+            },
         };
         with_notes(text, notes)
     }
@@ -820,7 +913,7 @@ impl LiveMode {
             .rows
             .iter()
             .any(|r| r.setlist_id == look.setlist_id && row_waits(r));
-        if let (true, Some(to)) = (waits, &saved.last_import) {
+        if let (true, Some(to)) = (waits, &saved.place(look.setlist_id)) {
             let quiet = hands.playing() == Some(false) && hands.window(now).is_ok();
             if quiet && mem.care.is_none_or(|at| now >= at) {
                 mem.care = Some(now + Span::seconds(CARE_S));
@@ -1056,6 +1149,15 @@ fn row_waits(row: &OwnRow) -> bool {
 /// What a finished run was made from: the picture, and where the songs went.
 fn done_key(full: &str, to: Option<&LastImport>) -> String {
     digest(&json!([full, to]))
+}
+
+/// `January 3rd (StagePilot)`: the setlist's own name, and whose playlist it is.
+fn playlist_name(setlist: &str) -> String {
+    let title: String = setlist.trim().chars().take(80).collect();
+    match title.trim() {
+        "" => "Songs (StagePilot)".into(),
+        title => format!("{title} (StagePilot)"),
+    }
 }
 
 fn lengths_of(look: &Look) -> Option<Lengths> {

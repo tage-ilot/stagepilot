@@ -1087,6 +1087,11 @@ impl ProPresenterApi for FakeApi {
         )
     }
 
+    async fn create_playlist(&self, name: &str) -> Result<String, ApiError> {
+        drop(self.up(format!("create_playlist({name})"))?);
+        Ok(self.add_playlist(name, None, vec![]))
+    }
+
     async fn put_playlist(&self, id: &str, items: &[Value]) -> Result<(), ApiError> {
         super::plain_id(id)?;
         let mut s = self.up(format!("put_playlist({id},{})", items.len()))?;

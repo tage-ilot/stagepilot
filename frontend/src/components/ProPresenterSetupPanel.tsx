@@ -14,6 +14,8 @@ import { ActionButton, ActionRow, PanelLayout, SectionNotice, SettingsSection, S
 import { SaveBar, type SaveBarState } from "./ui/SaveBar";
 import { useSaveAttempt } from "../hooks/useSaveAttempt";
 import { Select } from "./ui/Select";
+import { Switch } from "./ui/Switch";
+import type { CountdownChoiceController } from "../hooks/useCountdownChoice";
 import { connectionWord } from "./ui/statusWord";
 import type { ProPresenterLinkController } from "../hooks/useProPresenterLink";
 import { useProPresenterScan, type ProPresenterScanController } from "../hooks/useProPresenterScan";
@@ -33,6 +35,7 @@ const LOOK_HINT = "Selecting a Look does not change Presentation until you save 
 const LOOK_NEEDS_CONNECTION = "Connect to ProPresenter first";
 
 export function ProPresenterSetupPanel({
+  countdown,
   propresenter,
   error,
   onRetryLoad,
@@ -59,6 +62,8 @@ export function ProPresenterSetupPanel({
   onTest: () => void;
   onRefreshTimers: () => void;
   onClose?: () => void;
+  /** What the song countdown does when the song ends: a switch that is saved at once. Left out, it is not shown. */
+  countdown?: CountdownChoiceController;
   onDirtyChange?: (dirty: boolean) => void;
   /** The optional Presenter Link (its line, pill and setup in the Live Link block). Left out, the block holds the connection and the ProPresenter API line only. */
   link?: ProPresenterLinkController;
@@ -296,6 +301,12 @@ export function ProPresenterSetupPanel({
                 ))}
               </Select>
             </Field>
+            {countdown && (
+              <div className="col-span-full" data-testid="countdown-choice">
+                <Switch checked={countdown.keepCounting ?? true} disabled={countdown.keepCounting === null || countdown.pending} label="Keep the countdown running after a song ends" onChange={(event) => countdown.setKeepCounting(event.target.checked)} />
+                {countdown.error && <SectionNotice role="alert" tone="danger" variant="line">{countdown.error}</SectionNotice>}
+              </div>
+            )}
           </SettingsSection>
         </>
       )}

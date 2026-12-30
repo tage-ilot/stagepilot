@@ -20,6 +20,9 @@ struct State {
     follow: Vec<String>,
     /// The picture once the plan was read again (somebody changed something in the middle).
     after_reload: Option<Look>,
+    /// The playlists ProPresenter has; none set: the one of the import.
+    playlists: Vec<String>,
+    unreadable: bool,
     did: Vec<String>,
     written: Vec<Lengths>,
 }
@@ -103,14 +106,41 @@ impl Hands for Fake {
         self.note("lines");
         lock(&self.state).lines.clone().unwrap_or(LiveLines::Done)
     }
+    async fn has_playlist(&self, playlist_id: &str) -> Result<bool, String> {
+        let state = lock(&self.state);
+        if state.unreadable {
+            return Err("Waiting for ProPresenter’s playlists.".into());
+        }
+        Ok(if state.playlists.is_empty() {
+            playlist_id == PLAYLIST
+        } else {
+            state.playlists.iter().any(|p| p == playlist_id)
+        })
+    }
+    async fn new_playlist(&self, name: &str) -> Result<(String, String), Stop> {
+        self.note(format!("make {name}"));
+        let mut state = lock(&self.state);
+        let made = state
+            .playlists
+            .iter()
+            .filter(|p| p.starts_with("made"))
+            .count();
+        let id = format!("made-{}", made + 1);
+        state.playlists.push(id.clone());
+        Ok((id, name.into()))
+    }
     async fn import(
         &self,
         ids: &[i64],
         to: &LastImport,
         _counting: Counting<'_>,
     ) -> Result<Imported, Stop> {
-        assert_eq!(to.playlist_id, PLAYLIST);
-        self.note(format!("import {ids:?}"));
+        if to.playlist_id == PLAYLIST && lock(&self.state).playlists.is_empty() {
+            self.note(format!("import {ids:?}"));
+        } else {
+            let place = to.header.as_deref().unwrap_or("end");
+            self.note(format!("import {ids:?} into {} {place}", to.playlist_id));
+        }
         let mut state = lock(&self.state);
         if !state.imports.is_empty() {
             return state.imports.remove(0);
@@ -140,7 +170,7 @@ impl Hands for Fake {
         lock(&self.state).open.clone().unwrap_or(Open::Done)
     }
     async fn prepare_follow(&self, playlist_id: &str, _files: BTreeSet<String>) {
-        assert_eq!(playlist_id, PLAYLIST);
+        assert!(playlist_id == PLAYLIST || playlist_id.starts_with("made-"));
         self.note("follow");
     }
     fn follow_notes(&self) -> Vec<String> {
@@ -462,14 +492,81 @@ async fn the_service_window_stops_the_import_and_the_lengths() {
 }
 
 #[tokio::test]
-async fn without_an_earlier_import_it_asks_for_one_and_adds_nothing() {
+async fn without_an_earlier_import_the_songs_go_into_a_playlist_of_its_own_once_for_each_setlist() {
     let (live, hands) = (LiveMode::new(None), Fake::new(two()));
+    hands.set(|s| s.playlists = vec!["somebodys".into()]);
     ticks(&live, &hands, 0, 300).await;
-    assert_eq!(hands.did(), NOTHING);
-    assert!(text(&live).starts_with("Press Import songs to ProPresenter once"));
-    live.remember_import(PLAYLIST, None);
-    live.tick(&hands, at(305)).await;
-    assert_eq!(hands.imports(), ["import [1, 2]"]);
+    let did = hands.did();
+    let made: Vec<_> = did.iter().filter(|d| d.starts_with("make")).collect();
+    assert_eq!(made, ["make January 3rd (StagePilot)"], "{did:?}");
+    assert!(
+        did.contains(&"import [1, 2] into made-1 end".to_string()),
+        "{did:?}"
+    );
+    assert!(text(&live).contains("in the playlist “January 3rd (StagePilot)”"));
+
+    // A change goes into the same one.
+    let mut look = two();
+    look.songs[0].picture = "another key".into();
+    hands.show(look);
+    ticks(&live, &hands, 305, 400).await;
+    let did = hands.did();
+    assert!(!did.iter().any(|d| d.starts_with("make")), "{did:?}");
+    assert!(did.contains(&"import [1, 2] into made-1 end".to_string()));
+
+    // Another setlist gets another one.
+    let mut look = two();
+    look.setlist_id += 1;
+    hands.show(look);
+    ticks(&live, &hands, 405, 500).await;
+    assert!(hands
+        .did()
+        .contains(&"import [1, 2] into made-2 end".to_string()));
+
+    // A person's import says where the songs go from then on.
+    live.remember_import(PLAYLIST, Some("Worship"));
+    hands.set(|s| s.playlists.push(PLAYLIST.into()));
+    ticks(&live, &hands, 505, 510).await;
+    assert!(hands
+        .did()
+        .contains(&format!("import [1, 2] into {PLAYLIST} Worship")));
+    assert!(!text(&live).contains("in the playlist"));
+}
+
+#[tokio::test]
+async fn a_playlist_that_is_gone_is_replaced_by_one_of_its_own_but_not_while_it_cannot_be_read() {
+    let (live, hands) = (live(), Fake::new(two()));
+    hands.set(|s| s.unreadable = true);
+    ticks(&live, &hands, 0, 200).await;
+    let did = hands.did();
+    assert!(
+        !did.iter()
+            .any(|d| d.starts_with("make") || d.starts_with("import")),
+        "{did:?}"
+    );
+    hands.set(|s| {
+        s.unreadable = false;
+        s.playlists = vec!["somebodys".into()];
+    });
+    ticks(&live, &hands, 205, 400).await;
+    let did = hands.did();
+    assert_eq!(did.iter().filter(|d| d.starts_with("make")).count(), 1);
+    assert_eq!(
+        did.iter().filter(|d| d.starts_with("import")).count(),
+        1,
+        "once: {did:?}"
+    );
+}
+
+#[tokio::test]
+async fn no_playlist_is_made_when_there_is_no_song_for_it() {
+    let mut look = two();
+    look.songs.iter_mut().for_each(|s| s.has_sections = false);
+    let (live, hands) = (LiveMode::new(None), Fake::new(look));
+    ticks(&live, &hands, 0, 200).await;
+    let did = hands.did();
+    assert!(!did.iter().any(|d| d.starts_with("make")), "{did:?}");
+    assert_eq!(did.iter().filter(|d| *d == "reload").count(), 1, "{did:?}");
 }
 
 // ---- lyric lines, failures, rows -------------------------------------------------------------------------------------------------

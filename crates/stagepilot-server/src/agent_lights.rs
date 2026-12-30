@@ -27,12 +27,9 @@ use stagepilot_agent::{
     registry::{Caller, ToolError, ToolSpec},
     store::now,
 };
-use stagepilot_core::{
-    config::{
-        LightingCue, LightingMethod, LightingPad, LightsSettings, OscArgument, OscCueSource,
-        OscLightingCue, OscMessage, PadColor, SongLightingCueMap,
-    },
-    state::TimerStatus,
+use stagepilot_core::config::{
+    LightingCue, LightingMethod, LightingPad, LightsSettings, OscArgument, OscCueSource,
+    OscLightingCue, OscMessage, PadColor, SongLightingCueMap,
 };
 use std::sync::Arc;
 use uuid::Uuid;
@@ -442,8 +439,7 @@ fn stored(rt: &Runtime) -> LightsSettings {
 }
 
 fn timer_idle(rt: &Runtime) -> bool {
-    rt.store
-        .with_state(|s| s.timer.status != TimerStatus::Running)
+    rt.store.with_state(|s| !s.timer.song_runs())
 }
 
 /// Nothing is changed while the timer runs, or while Lighting is playing a song's cues, recording or holding lights.

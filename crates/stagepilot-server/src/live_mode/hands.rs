@@ -324,6 +324,14 @@ impl Hands for Real {
         crate::lyric_lines::check_live(&self.0).await
     }
 
+    async fn has_playlist(&self, playlist_id: &str) -> Result<bool, String> {
+        add_songs::live::has_playlist(&self.0, playlist_id).await
+    }
+
+    async fn new_playlist(&self, name: &str) -> Result<(String, String), Stop> {
+        add_songs::live::new_playlist(&self.0, name).await
+    }
+
     async fn import(
         &self,
         ids: &[i64],
