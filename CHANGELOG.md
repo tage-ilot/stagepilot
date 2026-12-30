@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [2.48.4-rc.4] - 2026-12-30
+
 ### Added
 
 - **Live mode makes its own playlist when it doesn't know where the songs go.** It's named after the setlist in Playback. After you import songs yourself, Live mode uses that playlist and section instead.
