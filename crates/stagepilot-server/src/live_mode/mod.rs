@@ -44,11 +44,10 @@ const LINES_AGAIN_S: i64 = 20;
 /// An import that did not work is tried this often in all, with these waits between.
 const IMPORT_TRIES: u32 = 3;
 const IMPORT_AGAIN_S: [i64; 2] = [60, 5 * 60];
-/// Something is in the way that goes away by itself (a song plays, something is on screen).
-const LATER_S: i64 = 30;
 /// How often a row that waits (on screen, not opened yet) is looked at again, and how often one is clicked in all.
 const CARE_S: i64 = 60;
 const OPEN_TRIES: u8 = 3;
+const SWAP_TRIES: u8 = 15;
 /// After this long without activity the lengths are written.
 pub(crate) const LENGTHS_AFTER_H: i64 = 4;
 const LENGTHS_TRIES: u32 = 3;
@@ -286,6 +285,8 @@ pub(crate) struct OwnRow {
     pub opened: bool,
     #[serde(default)]
     pub tries: u8,
+    #[serde(default)]
+    pub swap_tries: u8,
     /// The newer copy that takes its place, and whether StagePilot added that one's row too.
     #[serde(default)]
     pub replaced_by: Option<(String, bool)>,
@@ -358,8 +359,6 @@ struct Mem {
     tries: u32,
     next: Option<DateTime<Utc>>,
     waiting_for: Option<Line>,
-    /// How often in a row the import had to wait for something: the waits grow, so a locked screen is not asked every half minute.
-    later: u32,
     care: Option<DateTime<Utc>>,
 }
 
@@ -370,7 +369,6 @@ impl Mem {
         self.tries = 0;
         self.next = None;
         self.waiting_for = None;
-        self.later = 0;
     }
 }
 
@@ -730,12 +728,7 @@ impl LiveMode {
             counting(1, all);
             match hands.import(&ids, to, &counting).await {
                 Ok(imported) => imported,
-                Err(Stop::Later(why)) => {
-                    mem.next = Some(now + Span::seconds(LATER_S << mem.later.min(4)));
-                    mem.later += 1;
-                    return line(Phase::Waiting, why);
-                }
-                Err(Stop::Failed(why)) => {
+                Err(Stop::Later(why) | Stop::Failed(why)) => {
                     if let Some(again) = self.try_again(mem, now) {
                         return line(Phase::Waiting, format!("{why} {again}"));
                     }
@@ -870,6 +863,13 @@ impl LiveMode {
                         // Which of the two rows is this song's? Not known, so both stay.
                         row.left = Some("The song is in Playback's setlist more than once.".into());
                     } else if row.left.is_none() {
+                        if row
+                            .replaced_by
+                            .as_ref()
+                            .is_none_or(|(file, _)| *file != new.file)
+                        {
+                            row.swap_tries = 0;
+                        }
                         row.replaced_by = Some((new.file.clone(), own));
                     }
                 }
@@ -914,7 +914,12 @@ impl LiveMode {
                         });
                     });
                 }
-                Swap::Later(why) => tracing::info!(row = %row.file, why, "live_mode_row_waits"),
+                Swap::Later(why) => set(row, &|r| {
+                    r.swap_tries += 1;
+                    if r.swap_tries >= SWAP_TRIES {
+                        r.left = Some(why.clone());
+                    }
+                }),
                 // Never tried twice: a person looks.
                 Swap::NotSafe(why) => set(row, &|r| r.left = Some(why.clone())),
             }
@@ -922,8 +927,7 @@ impl LiveMode {
         for row in new {
             match hands.open(row).await {
                 Open::Done => set(row, &|r| r.opened = true),
-                Open::Later(why) => tracing::info!(row = %row.file, why, "live_mode_open_waits"),
-                Open::Unsure(why) => {
+                Open::Later(why) | Open::Unsure(why) => {
                     tracing::info!(row = %row.file, why, "live_mode_open_unsure");
                     set(row, &|r| r.tries += 1);
                 }

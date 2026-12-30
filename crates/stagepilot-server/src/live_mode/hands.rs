@@ -86,6 +86,7 @@ pub(crate) async fn note_added(
                 uuid: row.uuid.clone(),
                 opened,
                 tries: 0,
+                swap_tries: 0,
                 replaced_by: None,
                 left: None,
             })

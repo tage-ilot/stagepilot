@@ -534,7 +534,7 @@ left alone.
    number in the setlist. A song of only one of the two is named, never added.
 4. Gives the row of an older copy to the newest copy. Only a row that StagePilot added for that song in this setlist, that is still as
    StagePilot left it, that is in the playlist once and whose presentation is not on screen. While it is on screen it is tried again every
-   minute. When it is not safe, both rows stay and the line says so.
+   minute for up to 15 attempts. When it is not safe, both rows stay and the line says so.
 5. Has ProPresenter open each new copy with one click on its row (ProPresenter refuses to trigger a copy it has not opened), checks that by
    reading it, and tells Auto-Presenter where the songs are. Never while something is on screen; at most three tries for each copy.
 

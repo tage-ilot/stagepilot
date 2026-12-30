@@ -239,6 +239,7 @@ fn own(song: &SeenSong) -> OwnRow {
         uuid: "U".into(),
         opened: true,
         tries: 0,
+        swap_tries: 0,
         replaced_by: None,
         left: None,
     }
@@ -517,12 +518,17 @@ async fn a_song_that_fails_does_not_stop_the_others_and_is_tried_a_bounded_numbe
 
 #[tokio::test]
 async fn an_import_that_never_works_ends_after_its_tries() {
-    let (live, hands) = (live(), Fake::new(two()));
-    let failed = || Err(Stop::Failed("No answer.".into()));
-    hands.set(|s| s.imports = (0..20).map(|_| failed()).collect());
-    ticks(&live, &hands, 0, 2 * HOUR).await;
-    assert_eq!(hands.imports().len(), IMPORT_TRIES as usize);
-    assert!(notes(&live).contains("No answer."));
+    let hands = Fake::new(two());
+    for failed in [
+        Stop::Failed("No answer.".into()),
+        Stop::Later("No answer.".into()),
+    ] {
+        hands.set(|s| s.imports = vec![Err(failed); 20]);
+        let mode = live();
+        ticks(&mode, &hands, 0, 2 * HOUR).await;
+        assert_eq!(hands.imports().len(), IMPORT_TRIES as usize);
+        assert!(notes(&mode).contains("No answer."));
+    }
 }
 
 #[tokio::test]
@@ -543,6 +549,22 @@ async fn a_row_on_screen_waits_and_an_unsafe_one_is_left_and_said() {
     ticks(&live, &hands, 245, 900).await;
     assert_eq!(hands.did().len(), 1, "an unsafe row is never tried again");
     assert!(notes(&live).contains("still in the playlist: Someone changed it."));
+}
+
+#[tokio::test]
+async fn an_on_screen_row_still_waiting_after_its_last_attempt_is_left_for_a_person() {
+    let (live, hands) = (live(), Fake::new(two()));
+    live.remember_rows(vec![OwnRow {
+        file: "Older".into(),
+        ..own(&two().songs[0])
+    }]);
+    hands.set(|s| s.swap = Some(Swap::Later("It is on screen now.".into())));
+    ticks(&live, &hands, 0, 2 * HOUR).await;
+    assert_eq!(
+        hands.did().iter().filter(|d| d.starts_with("swap")).count(),
+        usize::from(SWAP_TRIES)
+    );
+    assert!(notes(&live).contains("still in the playlist: It is on screen now."));
 }
 
 #[tokio::test]
