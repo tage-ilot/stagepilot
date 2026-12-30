@@ -946,7 +946,7 @@ fn focus_is(focused: &FocusedItem, playlist_id: &str, target: &SelectTarget) -> 
 }
 
 /// What a person is told when the click on a song's row could not be confirmed. Facts and the two remedies that worked, no cause.
-fn unconfirmed_words(title: &str) -> String {
+pub fn unconfirmed_words(title: &str) -> String {
     format!(
         "ProPresenter may refuse to show {title} until you click it once in the playlist, or restart ProPresenter."
     )

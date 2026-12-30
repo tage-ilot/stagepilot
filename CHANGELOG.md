@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **Live mode waits for the service plan it reads again** before it adds songs. It used to stop with "A song is playing" and start again a minute later. When it can't add songs yet, it now gives the real reason.
+- **Live mode waits until nothing is on screen in ProPresenter to open new songs**, however long that takes. It used to give up after a minute and ask you to click each song.
+- **Live mode notices when its playlist was deleted** in ProPresenter and adds the songs again. It used to keep saying "Ready".
+
 ## [2.48.4-rc.4] - 2026-12-30
 
 ### Added

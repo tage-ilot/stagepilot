@@ -575,7 +575,7 @@ fn refusal(error: &ApplyRefusal) -> Json {
             json!({"detail": error.words(), "code": "unknown_skip", "songs": ids}),
         ),
         ApplyRefusal::NothingToAdd => coded(409, "nothing_to_add", &error.words()),
-        ApplyRefusal::SongPlaying(_) => coded(409, "song_playing", PLAYING_WORDS),
+        ApplyRefusal::SongPlaying(_) => coded(409, "song_playing", &error.words()),
     }
 }
 
