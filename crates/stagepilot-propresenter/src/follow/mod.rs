@@ -19,7 +19,7 @@
 //!   numbers (background or blank slides someone added, or slides the template never cues), the numbers are aligned (see
 //!   [`walk::align`], design `SPEC.md`, "Revision 2"). Slides a person added after StagePilot wrote the song are known and taken out
 //!   before all this ([`slides`]). A song whose steps would come in sections of another name is refused ([`CueProblem::Elsewhere`]), and
-//!   so is a file divided into slides in another way ([`CueProblem::Divided`]). Anything else is a `CueProblem`, said in plain words, and the song is
+//!   so is a file divided into slides in another way ([`CueProblem::Divided`]), unless the cue times say how ([`numbering`]). Anything else is a `CueProblem`, said in plain words, and the song is
 //!   not followed.
 
 pub mod binding;
@@ -29,12 +29,14 @@ pub mod clock;
 pub mod engine;
 mod left_behind;
 pub mod lines;
+pub mod numbering;
 pub(crate) mod pieces;
 pub mod prepare;
 pub mod slides;
 pub mod walk;
 
 pub use lines::LineFit;
+pub use numbering::SlideText;
 
 use crate::pro_file::Song;
 use sha2::{Digest, Sha256};
@@ -146,6 +148,8 @@ pub struct SongMap {
     entry_base: Vec<usize>,
     /// The usual number of lines of text on a slide that has text (which Playback Lyrics Bus template fits the file).
     usual_lines: Option<usize>,
+    /// What every slide says, by raw index; empty when the map was not made from a file ([`numbering`]).
+    texts: Vec<SlideText>,
 }
 
 /// The groups of a song file in file order as the follower counts them.
@@ -201,6 +205,7 @@ impl SongMap {
             group_start,
             entry_base,
             usual_lines: None,
+            texts: Vec::new(),
         })
     }
 
@@ -229,6 +234,12 @@ impl SongMap {
             .collect::<Result<Vec<_>, _>>()?;
         let mut map = Self::new(groups, entries)?;
         map.usual_lines = song.usual_lines();
+        map.texts = song
+            .groups
+            .iter()
+            .flat_map(|g| g.cue_words().into_iter().zip(g.cue_goes_on()))
+            .map(|(words, goes_on)| SlideText { words, goes_on })
+            .collect();
         Ok(map)
     }
 
@@ -242,6 +253,16 @@ impl SongMap {
     /// The usual lines of text per slide that has text (1, 2 or 4 are the Lyrics Bus templates Playback has).
     pub fn lines_per_slide(&self) -> Option<usize> {
         self.usual_lines
+    }
+
+    /// The same map knowing what each of its slides says (raw index order).
+    pub fn with_texts(mut self, texts: Vec<SlideText>) -> Self {
+        self.texts = texts;
+        self
+    }
+
+    pub fn texts(&self) -> &[SlideText] {
+        &self.texts
     }
 
     pub fn groups(&self) -> &[FileGroup] {
@@ -711,6 +732,16 @@ pub fn cue_plan_in(
         } else {
             Err(CueProblem::Elsewhere)
         }
+    });
+    // A file with a line cut or joined in a group or two: the numbers are shared out by group (AG-39).
+    let planned = planned.or_else(|problem| {
+        numbering::by_groups(map, sections, &sorted, problem.clone()).and_then(|plan| {
+            if in_their_sections(map, sections, &plan.steps) {
+                Ok(plan)
+            } else {
+                Err(problem)
+            }
+        })
     });
     planned.map(|mut plan| {
         if lead_in > 1 {

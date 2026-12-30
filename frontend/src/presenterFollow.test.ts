@@ -85,8 +85,8 @@ describe("a song's chip", () => {
   });
 
   it("marks a song followed section by section (a 4 Line series that is no whole number of lines) as one to check, with the tip", () => {
-    const [bySection] = followSongs({ code: "cues_by_section", text: "Aligned by section (Playback has fewer slides than the file)", advice: "Matching the template is still best: in Playback choose a ProPresenter 1 Line Template for this song", lines_per_slide: 1, playback_lines: null, template: "ProPresenter 1 Line Template" });
-    expect(songChipWords(bySection!)).toEqual({ word: "Aligned by section (Playback has fewer slides than the file)", mark: "!", tone: "warning" });
+    const [bySection] = followSongs({ code: "cues_by_section", text: "Aligned by section (the file is divided into slides differently than Playback)", advice: "Matching the template is still best: in Playback choose a ProPresenter 1 Line Template for this song", lines_per_slide: 1, playback_lines: null, template: "ProPresenter 1 Line Template" });
+    expect(songChipWords(bySection!)).toEqual({ word: "Aligned by section (the file is divided into slides differently than Playback)", mark: "!", tone: "warning" });
     expect(bySection).toMatchObject({ following: "cues" });
     expect(hasFix(bySection!)).toBe(true);
     expect(templateFix(bySection!)).toContain("Lyrics Bus, ProPresenter 1 Line Template, Update.");

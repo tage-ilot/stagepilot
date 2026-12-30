@@ -8,6 +8,8 @@
 
 ### Fixed
 
+- **Auto-Presenter follows songs whose slides are divided a little differently than Playback's.** One line split over two slides, two lines on one slide, or slides that only show a music note used to make the whole song "not available". StagePilot now works out from the sections and the cue times which slides belong together. Watch such a song once in rehearsal: the dashboard says `Aligned by section`.
+- **Countdowns are right when a song's tempo was changed in Playback.** StagePilot used the length at the original tempo, so a song made faster counted down several seconds too long. The lighting timeline and the length sent to Planning Center use the new tempo too.
 - **The song countdown no longer stops working partway through a service.** When the cursor is left in a text field in ProPresenter, macOS can show a spelling suggestion there, and ProPresenter then stores no changes until somebody clicks. StagePilot waited 12 seconds and did not start the countdown, for every song after that. The countdown now starts, at the right time, in that case too.
 - **The lyric lines check now chooses the template.** It opened the list in Playback and pressed a part of the row that ignores the press, so every check ended with "Playback didn’t take the template".
 - **A new copy of a song always gets a higher number.** After several imports and removals, a free lower number could be one that ProPresenter still had an older copy of. The song was then refused until ProPresenter was restarted.

@@ -210,7 +210,7 @@ fn the_real_4_line_series_is_followed_by_section_and_shows_every_slide_once_in_o
     let readiness = Readiness::CuesBySection;
     assert_eq!(
         readiness.text(),
-        "Aligned by section (Playback has fewer slides than the file)"
+        "Aligned by section (the file is divided into slides differently than Playback)"
     );
     assert_eq!(readiness.code(), "cues_by_section");
     assert_eq!(readiness.following(), Some("cues"));

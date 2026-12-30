@@ -22,7 +22,8 @@ use ts_rs::TS;
 /// What the status shows for a song, in church-operator words (`SPEC.md`, "Per-song readiness").
 pub const FOLLOWING_BY_CUES: &str = "Following by Playback cues";
 /// A series whose cues per section are not the file's slides (a real 4 Line template): each section is spread over its slides.
-pub const CUES_BY_SECTION: &str = "Aligned by section (Playback has fewer slides than the file)";
+pub const CUES_BY_SECTION: &str =
+    "Aligned by section (the file is divided into slides differently than Playback)";
 pub const NO_CUES_TEXT: &str = "Not available: Playback has no lyric cues for this song";
 /// The Lyrics Bus template that fits a file whose text slides usually have `lines` lines (what the advice names).
 pub fn template_phrase(lines: Option<usize>) -> String {

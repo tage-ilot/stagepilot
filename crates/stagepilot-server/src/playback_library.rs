@@ -2101,16 +2101,20 @@ impl PlaybackLibrary {
         if current.state != LibraryState::Ready {
             return false;
         }
-        let id = current
+        let library = current
             .songs
             .iter()
             .find(|song| song.key == song_key && song.status == PlanMatch::Matched)
-            .and_then(|song| song.library.as_ref())
+            .and_then(|song| song.library.as_ref());
+        let id = library
             .and_then(|library| library.setlist_song_id)
             .and_then(|n| u64::try_from(n).ok());
-        match id {
-            Some(id) => self.waveform(settings, id).await.is_ok(),
-            None => false,
+        match (id, library) {
+            (Some(id), Some(library)) => self
+                .waveform(settings, id, library.tempo_factor())
+                .await
+                .is_ok(),
+            _ => false,
         }
     }
 
@@ -2121,6 +2125,7 @@ impl PlaybackLibrary {
         &self,
         settings: &PlaybackLibrarySettings,
         id: u64,
+        tempo_factor: f64,
     ) -> Result<Waveform, WaveformFailure> {
         let base = base_url(&settings.address).ok_or(WaveformFailure::NoWaveform)?;
         let key = (base.clone(), id);
@@ -2138,6 +2143,8 @@ impl PlaybackLibrary {
             return Ok(wave);
         }
         let (step_s, peak) = self.get_waveform(&base, id).await?;
+        // The helper draws the recording; a song made faster or slower is over sooner or later than that.
+        let step_s = step_s * tempo_factor;
         let body = Bytes::from(
             serde_json::to_vec(&json!({"step_s": step_s, "peak": peak}))
                 .map_err(|_| WaveformFailure::NoWaveform)?,
@@ -2628,20 +2635,20 @@ async fn waveform(
         .playback_library
         .plan(&settings, loaded.as_ref(), false)
         .await;
-    let paired = current.state == LibraryState::Ready
-        && current.songs.iter().any(|song| {
-            song.status == PlanMatch::Matched
-                && song
-                    .library
-                    .as_ref()
-                    .and_then(|library| library.setlist_song_id)
-                    .and_then(|n| u64::try_from(n).ok())
-                    == Some(id)
-        });
-    if !paired {
+    let paired = current
+        .songs
+        .iter()
+        .filter(|song| current.state == LibraryState::Ready && song.status == PlanMatch::Matched)
+        .filter_map(|song| song.library.as_ref())
+        .find(|library| library.setlist_song_id.and_then(|n| u64::try_from(n).ok()) == Some(id));
+    let Some(library) = paired else {
         return none();
-    }
-    match rt.playback_library.waveform(&settings, id).await {
+    };
+    match rt
+        .playback_library
+        .waveform(&settings, id, library.tempo_factor())
+        .await
+    {
         Ok(wave) => {
             let not_modified = etag_matches(request_headers.get(header::IF_NONE_MATCH), &wave.etag);
             let mut response = if not_modified {

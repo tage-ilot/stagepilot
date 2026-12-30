@@ -835,10 +835,17 @@ lyric slide, and Play still shows slide #1, whatever it is now; after that nothi
   that were just added; for the song on screen StagePilot then reads `GET /v1/presentation/active`. When neither answers, the file counts.
 - **Check.** A song with added or moved slides says `Following by Playback cues, aligned with extra slides (check the first slide of
   <section>)`. Look at that section's first slide the first time.
-- **A file divided into slides in another way than Playback's cues** (more or fewer slides in three or more places, for example 11 slides in a
-  Chorus where Playback counts 8) is not followed. The sections say which group a cue is in, but nothing says which of its slides is meant.
-  The song says `the song's slides are divided in another way than Playback's cues count them`. Click it by hand; a new import from MultiTracks with
-  Playback's lines per slide may divide it the same way.
+- **A file divided into slides a little differently than Playback's template** (a line cut in two, or two lines on one slide, in a few
+  groups) moves every number after that place. When the rules above and the ones by lines below refuse a song, StagePilot shares the numbers
+  out by group: Playback numbers the groups in the file's order, sends a group's first number when a section of that name begins and the
+  others inside it, so the cue times say how many numbers each group has. In a group that differs, how long a cue stays up against how long
+  the words are (or how long the same words stay up elsewhere in the song) says which slides it stands for, and a slide that starts with a
+  small letter goes with the one before. A cue that stands for two slides shows the second at its share of the time. Slides with no words
+  (blank, or only a note sign) have no number among lyric slides. The song says `Aligned by section (the file is divided into slides
+  differently than Playback)`: look at it once in rehearsal, the place of a joined line is worked out, not known.
+- **When the cue times do not fit the groups either** the song is not followed. It says `the song's slides are divided in another way than
+  Playback's cues count them` (or one of the other reasons). Click it by hand; a new import from MultiTracks with Playback's lines per slide
+  may divide it the same way.
 - **Numbers no way of adding slides explains** say `Not available: the cues do not match the file (cues go to slide N, file has M cues)`, name
   the Playback template that fits the file, and the song is not followed. A 2 or 4 Line template against a 1 Line file is not one of these:
   see the next part.
@@ -868,7 +875,7 @@ groups is Playback's. When no template stands out the song is treated as before 
   file's slides divided by anything (a verse of 8 slides has 4 cues, a chorus 3, a bridge 2, each tag 1). When no template above fits,
   the cues are mapped section by section: Playback's slide `j` of a section that has `c` slides shows the file's slides `[j*m/c,
   (j+1)*m/c)` of the group's `m` text slides (in turn, evenly spaced up to the next cue). The song says
-  `Aligned by section (Playback has fewer slides than the file)` and is followed by cues. This is the last try: it needs every section
+  `Aligned by section (the file is divided into slides differently than Playback)` and is followed by cues. This is the last try: it needs every section
   that has words to have cues, each section's slide numbers to follow one another, a repeated group to start at the same slide again,
   groups to follow each other in the file's order, no section to have more slides than the file's group, and no cue to stand for more
   than 4 file slides.
@@ -1017,7 +1024,7 @@ Each plan song says, in the words of the screen:
 | `cues` | Following by Playback cues |
 | `cues_aligned` | Following by Playback cues, aligned with extra slides (check the first slide of Intro) |
 | `cues_by_lines` | Aligned by lines (Playback 2 per slide, the file 1 per slide) (followed by cues; `advice`: Matching the template is still best: in Playback choose a ProPresenter 1 Line Template for this song) |
-| `cues_by_section` | Aligned by section (Playback has fewer slides than the file) (followed by cues; `advice`: Matching the template is still best: in Playback choose a ProPresenter 1 Line Template for this song) |
+| `cues_by_section` | Aligned by section (the file is divided into slides differently than Playback) (followed by cues; `advice`: Matching the template is still best: in Playback choose a ProPresenter 1 Line Template for this song) |
 | `cues_skipping` | Following by Playback cues (4 cues of a cut section skipped) (followed by cues; also after the base words of an aligned song) |
 | `cues_skipping` | Following by Playback cues (4 cues after the end of the arranged song were left out) (the same code; the cues were beyond the end of an arrangement that is not cut, so Playback never gets there) |
 | `cues_repaired` | Following by Playback cues (the cues were made while this song was not loaded in Playback: times repaired; 1 cue of a cut section skipped) (followed by cues) |

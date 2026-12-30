@@ -384,29 +384,11 @@ fn the_cue_that_fires_before_its_section_ends_stays_with_its_own_section() {
 // ---- what is refused ------------------------------------------------------------------------------------------------------
 
 #[test]
-fn up_to_eight_extra_slides_are_accepted_and_nine_are_refused() {
-    let f = fixture();
-    for count in 1..=8 {
+fn a_group_of_extra_slides_of_any_size_moves_no_lyric() {
+    // Up to eight are settled by the totals; more are told by the groups the cue times fit.
+    for count in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 20] {
         let layout = original().with_new_group(0, count);
         assert_same_slides(&layout, &format!("{count} extras"));
-    }
-    for count in [9, 10, 20] {
-        let layout = original().with_new_group(0, count);
-        let map = SongMap::from_song(&layout.song()).unwrap();
-        assert_eq!(
-            cue_steps(&map, &f.sections, &f.cues),
-            Err(CueProblem::Mismatch {
-                max_slide: 53,
-                file_cues: 54 + count
-            })
-        );
-        assert_eq!(
-            build_schedule(&map, &f.sections, &f.cues),
-            Err(Unfollowable::Cues(CueProblem::Mismatch {
-                max_slide: 53,
-                file_cues: 54 + count,
-            }))
-        );
     }
 }
 
