@@ -35,14 +35,15 @@ export const contentRows = (
 };
 
 // Content-fit rules (owner, 2026-10-14). Their height follows their content, which depends on the width they are given:
-//  - "exact": Now playing and Manual controls are exactly as tall as their content, so a drag can neither cut anything off nor
-//    leave empty space. Dragging the handle up or down does nothing; widening or narrowing changes the height by itself.
-//  - "min": Service plan can be made taller (spare room under the list is fine) but never shorter than its content.
+//  - "exact": Now playing, Manual controls and Service plan are exactly as tall as their content, so a drag can neither cut anything
+//    off nor leave empty space. Dragging the handle up or down does nothing; widening or narrowing changes the height by itself.
+//    A taller saved Service plan height must not prevent the card from shrinking when the details get shorter.
+//  - "min": the song timeline can be made taller but never shorter than its content.
 // Recent Events scrolls inside its own frame, so it stays free-form.
 export const CONTENT_FIT: Partial<Record<DashboardItemId, "exact" | "min">> = {
   "now-playing": "exact",
   "manual-controls": "exact",
-  "service-plan": "min",
+  "service-plan": "exact",
   "song-timeline": "min",
 };
 
