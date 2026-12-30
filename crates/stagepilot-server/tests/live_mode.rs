@@ -26,6 +26,7 @@ use stagepilot_propresenter::pro_file::synthetic::SyntheticSong;
 use stagepilot_server::{build_app, AppOptions, Runtime};
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tower::ServiceExt;
@@ -43,6 +44,8 @@ struct Pco {
     /// Every request that is not a read: method, path and body.
     writes: Arc<Mutex<Vec<(String, String, Value)>>>,
     starts_at: String,
+    /// How long the list of plans takes to come, in milliseconds.
+    slow_ms: Arc<AtomicU64>,
 }
 
 fn item(n: usize, length: i64) -> Value {
@@ -68,6 +71,9 @@ async fn answer(State(pco): State<Pco>, request: AxumRequest) -> Response {
         if let (Some(n), Some(length)) = (one, sent["data"]["attributes"]["length"].as_i64()) {
             pco.lengths.lock().unwrap().insert(IDS[n].into(), length);
         }
+    }
+    if path.ends_with("/plans") {
+        tokio::time::sleep(Duration::from_millis(pco.slow_ms.load(Ordering::SeqCst))).await;
     }
     let lengths = pco.lengths.lock().unwrap().clone();
     let body = if path.ends_with("/service_types") {
@@ -556,6 +562,32 @@ async fn with_no_import_before_the_songs_go_into_a_new_playlist_and_no_other_is_
     tick(400).await;
     assert_eq!(names().await.len(), after.len());
     assert!(rig.api.triggers().is_empty(), "no output was touched");
+    rig.rt.stop().await;
+}
+
+#[tokio::test]
+async fn the_first_run_waits_for_a_service_plan_that_takes_a_while_to_come() {
+    let rig = rig().await;
+    let start = Utc::now();
+    let tick = |s: i64| rig.rt.live_mode_tick_for_test(start + Span::seconds(s));
+    let before = rig.api.playlists().await.unwrap();
+    rig.switch(true).await;
+    rig.pco.slow_ms.store(1500, Ordering::SeqCst);
+    tick(0).await;
+    // One run, with no later one that could make up for it.
+    tick(61).await;
+    let said = rig.said().await;
+    assert!(!said.contains("A song is playing"), "{said}");
+    let after = rig.api.playlists().await.unwrap();
+    let new = after
+        .iter()
+        .find(|p| !before.iter().any(|b| b.uuid == p.uuid))
+        .expect("a playlist of its own");
+    assert_eq!(
+        rig.rows_of(&new.uuid),
+        ["Harbour (1) [Playback]", "Lantern (1) [Playback]"],
+        "{said}"
+    );
     rig.rt.stop().await;
 }
 
