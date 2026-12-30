@@ -152,6 +152,8 @@ pub(crate) const ROUTES: &[(&str, &str, Class, &str)] = &[
     ("GET", "/api/v1/playback-api/events", Class::Read, "get_playback_status"),
     ("POST", "/api/v1/playback-api/find", Class::Action, "no AI path: scans the network for Playback"),
     ("POST", "/api/v1/playback-api/find/cancel", Class::Action, "no AI path: ends that scan"),
+    ("GET", "/api/v1/playback-api/live-mode", Class::Read, "get_connection_details (playback: settings_on.live_mode)"),
+    ("PUT", "/api/v1/playback-api/live-mode", Class::Setting, "no AI path: a person's switch, because Live mode then changes ProPresenter and Planning Center without asking"),
     ("GET", "/api/v1/playback-api/planning-center-lengths/categories", Class::Read, "get_planning_center_lengths_status"),
     ("PUT", "/api/v1/playback-api/planning-center-lengths/category", Class::Setting, "none: the AI names the category in update_planning_center_song_lengths"),
     ("POST", "/api/v1/playback-api/planning-center-lengths/confirm", Class::Action, "no AI path through this route; the checked step update_planning_center_song_lengths (AG-3b) does it"),

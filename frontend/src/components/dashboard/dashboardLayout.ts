@@ -97,6 +97,13 @@ const addBelow = (
   ? items
   : [...items, { ...widgetItem(id, mode), x: 0, y: Math.max(0, ...items.map(({ y, h }) => y + h)) }];
 
+/** The Song timeline of a layout saved before that card existed: full width on top, everything else moved down by its height. */
+const addTimelineOnTop = (items: DashboardLayoutItem[], mode: "desktop" | "tablet"): DashboardLayoutItem[] => {
+  if (items.some((item) => item.id === "song-timeline")) return items;
+  const card = widgetItem("song-timeline", mode);
+  return [...items.map((item) => ({ ...item, y: item.y + card.h })), card];
+};
+
 const validItems = (
   value: unknown,
   columns: number,
@@ -113,7 +120,7 @@ const validItems = (
   // dropped when they saved what was on the grid. Every other card has always been there, so without it the layout is not ours.
   let normalized = items as DashboardLayoutItem[];
   if (eventsHidden) normalized = addBelow(normalized, "events", mode);
-  normalized = addBelow(normalized, "song-timeline", mode);
+  normalized = addTimelineOnTop(normalized, mode);
   const ids = normalized.map(({ id }) => id);
   if (new Set(ids).size !== ids.length) return null;
   if (!DASHBOARD_WIDGET_IDS.every((id) => ids.filter((valueId) => valueId === id).length === 1)) {

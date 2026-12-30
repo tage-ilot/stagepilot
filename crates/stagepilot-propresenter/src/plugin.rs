@@ -448,7 +448,7 @@ impl Inner {
             .set_timer_duration(&timer, i64::from(remaining))
             .await?;
         if run {
-            client.start_timer(&timer.id.uuid).await?;
+            client.start_timer_at(&timer, remaining).await?;
         }
         self.st().timer = Some(timer);
         Ok(())
@@ -544,7 +544,7 @@ impl Inner {
             .set_timer_duration(&timer, i64::from(duration))
             .await?;
         let started_at = Utc::now();
-        client.start_timer(&timer.id.uuid).await?;
+        client.start_timer_at(&timer, duration).await?;
         self.st().timer = Some(timer);
         Ok(started_at)
     }

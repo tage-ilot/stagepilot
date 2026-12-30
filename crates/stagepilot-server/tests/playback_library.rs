@@ -2630,7 +2630,7 @@ async fn every_ask_carries_the_time_and_the_signature_of_the_key_and_never_the_k
         .await
         .expect("the cover is asked for with a signature too");
     library
-        .waveform(&settings, id as u64)
+        .waveform(&settings, id as u64, 1.0)
         .await
         .expect("and the waveform");
     let asked = helper.inner.lock().unwrap().signed.clone();

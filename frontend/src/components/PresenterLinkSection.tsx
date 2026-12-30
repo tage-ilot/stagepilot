@@ -90,7 +90,7 @@ function PresenterLinkBody({ library, link, plan, playing, follow }: { library?:
           {/* The reason is a small neutral pill BESIDE the button (it wraps under it on a phone), so it is not read as a heading. */}
           {!running && !finished ? (
             <ActionRow align="center">
-              <ActionButton aria-describedby={reason ? ids.reason : undefined} busy={working} busyLabel={IMPORTING} disabled={Boolean(add.blockedBy) || working} label={IMPORT_SONGS} onClick={() => void add.run()} tone="presentation" variant="primary" />
+              <ActionButton aria-describedby={reason ? ids.reason : undefined} busy={working} busyLabel={IMPORTING} disabled={Boolean(add.blockedBy) || working} label={add.confirmOutsideSetlist ? "Import all previewed songs" : IMPORT_SONGS} onClick={add.confirmOutsideSetlist ? add.confirmAndAdd : () => void add.run()} tone="presentation" variant="primary" />
               {add.canSkip && <ActionButton label={SKIP_AND_IMPORT} onClick={add.skipAndAdd} tone="presentation" />}
               <Reason id={ids.reason}>{reason}</Reason>
             </ActionRow>

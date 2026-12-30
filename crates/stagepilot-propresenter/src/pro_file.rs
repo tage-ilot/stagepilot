@@ -362,6 +362,15 @@ impl Group {
             .map(|texts| texts.iter().map(|text| words_of(text)).collect())
             .collect()
     }
+
+    /// Per slide, in the order of `cue_ids`: whether its first letter is a small one (the line of the slide before goes on).
+    pub fn cue_goes_on(&self) -> Vec<bool> {
+        self.signature
+            .iter()
+            .map(|texts| texts.iter().find_map(|text| first_letter(text)))
+            .map(|letter| letter.is_some_and(char::is_lowercase))
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -659,6 +668,18 @@ pub fn words_of(text: &[u8]) -> String {
         true
     });
     words
+}
+
+/// The first letter a text shows.
+fn first_letter(text: &[u8]) -> Option<char> {
+    let mut letter = None;
+    walk_rtf(text, |event| {
+        if let RtfEvent::Visible(c) = event {
+            letter = Some(c).filter(|c| c.is_alphabetic());
+        }
+        letter.is_none()
+    });
+    letter
 }
 
 /// The character a byte of an RTF `\'xx` stands for (Windows-1252; only the letters differ from Latin-1 in a way that matters).

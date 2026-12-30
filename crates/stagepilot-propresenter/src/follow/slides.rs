@@ -21,7 +21,9 @@
 //! in file order (checked against 5 real answers of ProPresenter 19.0.1 and their files: 306 slides, all the same), but no ids and
 //! no arrangement.
 
-use super::{arrangement_hash_of, Alignment, CueProblem, FileGroup, Schedule, SongMap, MIN_CUES};
+use super::{
+    arrangement_hash_of, Alignment, CueProblem, FileGroup, Schedule, SlideText, SongMap, MIN_CUES,
+};
 use crate::link::api::LiveGroup;
 use crate::pro_file::{normalise, rtf_visible_lines, words_of, Song};
 use serde::{Deserialize, Serialize};
@@ -81,6 +83,19 @@ fn print_of(words: &str) -> String {
         return String::new();
     }
     hex::encode(&Sha256::digest(words.as_bytes())[..5])
+}
+
+/// What the slides at these places of the file say (nothing for one that is gone).
+fn texts_at(map: &SongMap, at: &[Option<usize>]) -> Vec<SlideText> {
+    if map.texts().is_empty() {
+        return Vec::new();
+    }
+    at.iter()
+        .map(|raw| {
+            raw.and_then(|raw| map.texts().get(raw).cloned())
+                .unwrap_or_default()
+        })
+        .collect()
 }
 
 fn all_words(slides: &[Slide]) -> String {
@@ -309,10 +324,12 @@ impl Own {
             });
         }
         let usual = usual_lines(&groups);
+        let texts = texts_at(map, &at);
         Ok(Self {
             map: SongMap::new(groups, arrangement)
                 .map_err(|_| Unsure::Slides)?
-                .with_lines_per_slide(usual),
+                .with_lines_per_slide(usual)
+                .with_texts(texts),
             file: map.clone(),
             at,
             entry,
@@ -389,7 +406,8 @@ impl Own {
             entry: (in_front..map.arrangement().len()).collect(),
             map: SongMap::new(groups, arrangement)
                 .map_err(|_| Unsure::Slides)?
-                .with_lines_per_slide(map.lines_per_slide()),
+                .with_lines_per_slide(map.lines_per_slide())
+                .with_texts(texts_at(map, &at)),
             file: map.clone(),
             at,
             reflowed: false,

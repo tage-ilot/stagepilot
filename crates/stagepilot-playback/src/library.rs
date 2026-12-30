@@ -479,6 +479,11 @@ pub struct TimeSignature {
 pub const MAX_TIME_SIGNATURES: usize = 8;
 
 impl LibrarySong {
+    /// [`tempo_factor_of`] this song: its lengths and sections are converted already, its waveform is not.
+    pub fn tempo_factor(&self) -> f64 {
+        tempo_factor_of(self.bpm, self.metadata.bpm_original)
+    }
+
     /// Sets the cues and the two numbers that summarise them, so the three never disagree.
     pub fn set_lyric_cues(&mut self, cues: Vec<LyricCue>) {
         self.lyric_cue_count = u32::try_from(cues.len()).unwrap_or(u32::MAX);
@@ -919,14 +924,37 @@ impl RecordingMetadata {
     }
 }
 
+/// Seconds in the room for one second of the helper's section times and lengths: they are on the recording's clock, and a song someone
+/// made faster or slower in Playback plays (and sends its cues) at `bpm / bpm_original` of it. 1 when the tempo is the recording's, or
+/// not known, or no tempo a person would choose.
+fn tempo_factor(object: &Value) -> f64 {
+    tempo_factor_of(
+        number_in(object, "bpm", 1000.0),
+        number_in(object, "bpm_original", 1000.0),
+    )
+}
+
+/// [`tempo_factor`] of a song's tempo now and its recording's.
+pub fn tempo_factor_of(bpm: Option<f64>, bpm_original: Option<f64>) -> f64 {
+    match (bpm, bpm_original) {
+        (Some(now), Some(original)) => {
+            Some(original / now).filter(|factor| (0.4..=2.5).contains(factor))
+        }
+        _ => None,
+    }
+    .unwrap_or(1.0)
+}
+
 /// One item of a setlist or the base fields of its `/songs/{id}` answer.
 fn parse_song(item: &Value, index: usize) -> Option<LibrarySong> {
     if !item.is_object() {
         return None;
     }
     let title = text_of(item, "title")?;
-    let scan_length_s = number_in(item, "scan_length_s", 86_400.0);
-    let resolved = countdown_length(scan_length_s, number_in(item, "length_s", 86_400.0));
+    let tempo_factor = tempo_factor(item);
+    let length = |name: &str| number_in(item, name, 86_400.0).map(|s| s * tempo_factor);
+    let scan_length_s = length("scan_length_s");
+    let resolved = countdown_length(scan_length_s, length("length_s"));
     Some(LibrarySong {
         setlist_song_id: whole_number(item.get("setlist_song_id")),
         content_id: whole_number(item.get("content_id"))
@@ -1163,6 +1191,14 @@ pub fn apply_detail(song: &mut LibrarySong, detail: &Value) {
     if let Some(sections) = arrangement.get("sections").and_then(Value::as_array) {
         song.section_count = u32::try_from(sections.len()).ok();
         song.sections = parse_sections(&arrangement["sections"]);
+        let factor = tempo_factor(detail);
+        for section in &mut song.sections {
+            section.start *= factor;
+            section.end *= factor;
+            section.original = section
+                .original
+                .map(|(from, to)| (from * factor, to * factor));
+        }
     }
     if song.arrangement.is_none() {
         song.arrangement = text_of(arrangement, "title");
@@ -3190,5 +3226,35 @@ mod tests {
         assert_eq!(m.songs[0].confidence, Some(MatchConfidence::ByHand));
         assert!(m.songs[0].candidate.is_none());
         assert!(m.playback_only.is_empty());
+    }
+
+    #[test]
+    fn a_song_made_faster_is_shorter_everywhere() {
+        let mut faster = json!({"title": "T", "bpm": 80.0, "bpm_original": 76.0, "length_s": 400.0, "scan_length_s": 396.0});
+        let mut song = parse_song(&faster, 0).unwrap();
+        assert!((song.scan_length_s.unwrap() - 376.2).abs() < 1e-6);
+        assert!((song.countdown_length_s.unwrap() - 376.2).abs() < 1e-6);
+        assert!((song.tempo_factor() - 0.95).abs() < 1e-9);
+        faster["arrangement_detail"] = json!({"sections": [
+            {"name": "Intro", "performed_start": 0.0, "performed_end": 20.0, "orig_start": 0.0, "orig_end": 20.0},
+            {"name": "Verse", "performed_start": 20.0, "performed_end": 40.0, "orig_start": 60.0, "orig_end": 80.0}]});
+        apply_detail(&mut song, &faster);
+        let verse = &song.sections[1];
+        assert!((verse.start - 19.0).abs() < 1e-6 && (verse.end - 38.0).abs() < 1e-6);
+        let (from, to) = verse.original.unwrap();
+        assert!((from - 57.0).abs() < 1e-6 && (to - 76.0).abs() < 1e-6);
+        for (bpm, original) in [
+            (json!(76.0), json!(76.0)),
+            (json!(null), json!(76.0)),
+            (json!(76.0), json!(null)),
+            (json!(1.0), json!(900.0)),
+        ] {
+            let item =
+                json!({"title": "T", "bpm": bpm, "bpm_original": original, "length_s": 400.0});
+            assert_eq!(
+                parse_song(&item, 0).unwrap().countdown_length_s,
+                Some(400.0)
+            );
+        }
     }
 }

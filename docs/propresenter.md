@@ -120,6 +120,10 @@ other edition; `POST /api/v1/propresenter-link/companion {code}` pairs (the code
 
 ## Adding songs to a playlist
 
+**Live mode** (Configuration > Playback) does this import by itself when the setlist in Playback changes: see `docs/playback-api.md`, "Live
+mode". A song that a person's import takes from the Songs library with `Full` because Playback's setlist does not have it is named in the
+preview (`not_in_setlist`) before you confirm the import. Live mode never adds such a song.
+
 StagePilot can put the songs of the service into one ProPresenter playlist, at a section you choose. The button is **Import songs to ProPresenter**
 in the **Presenter Link** section of the **ProPresenter (Presentation) panel**; it is **not** in the Playback panel any more. The list
 has two sources, and it is ONE list:
@@ -159,8 +163,8 @@ section does not warn about it. Planning Center names go in **as they are** in P
    of what the field held), Cancel is pressed, the panel is closed and nothing more is typed. StagePilot also reads the playlist
    before and after the import step: the song is imported with Playlist "None", so its item count must be the same, and a
    difference is listed in the result.
-3. A **copy** is made in the library named **Playback** (made when it is not there): `<Song> (n).pro`, with the lowest `n` from 1
-   that was never used: no file in any library has it, ProPresenter's own list of the Playback library does not have it, and it is
+3. A **copy** is made in the library named **Playback** (made when it is not there): `<Song> (n).pro`, with an `n` one
+   more than the highest one known for the song: no file in any library has it, ProPresenter's own list of the Playback library does not have it, and it is
    in no song StagePilot remembers and no playlist backup (see "A file name is used once" below). The
    copy keeps **all of the song's own arrangements** (the people running ProPresenter can still change the section order by
    hand), adds one named `Playback` made from the sections Playback plays (repeats stay separate entries; "Count Off" is the
@@ -231,7 +235,7 @@ section does not warn about it. Planning Center names go in **as they are** in P
 
 **A file name is used once.** ProPresenter keeps a song it has opened in memory by its file name, and still lists copies that were
 removed from the folder, until it restarts. A new file with the name of a removed one is then played as the OLD one: its old arrangement,
-under its old presentation uuid. So a new copy gets a name that was never used, and before the playlist is written StagePilot compares the
+under its old presentation uuid. So a new copy gets a number above every number known for the song (a lower free one can be a copy that was removed), and before the playlist is written StagePilot compares the
 uuid ProPresenter lists the copy with to the uuid in the file it wrote. When they differ the copy is made once more under a new name. When
 that does not help, the song is not added (`old_copy_open`) and says: *ProPresenter still plays an older copy of "Song (2)" that it has in
 memory. Restart ProPresenter, then add the song again.* The rows are compared once more when the playlist is read back. A copy that
@@ -835,10 +839,17 @@ lyric slide, and Play still shows slide #1, whatever it is now; after that nothi
   that were just added; for the song on screen StagePilot then reads `GET /v1/presentation/active`. When neither answers, the file counts.
 - **Check.** A song with added or moved slides says `Following by Playback cues, aligned with extra slides (check the first slide of
   <section>)`. Look at that section's first slide the first time.
-- **A file divided into slides in another way than Playback's cues** (more or fewer slides in three or more places, for example 11 slides in a
-  Chorus where Playback counts 8) is not followed. The sections say which group a cue is in, but nothing says which of its slides is meant.
-  The song says `the song's slides are divided in another way than Playback's cues count them`. Click it by hand; a new import from MultiTracks with
-  Playback's lines per slide may divide it the same way.
+- **A file divided into slides a little differently than Playback's template** (a line cut in two, or two lines on one slide, in a few
+  groups) moves every number after that place. When the rules above and the ones by lines below refuse a song, StagePilot shares the numbers
+  out by group: Playback numbers the groups in the file's order, sends a group's first number when a section of that name begins and the
+  others inside it, so the cue times say how many numbers each group has. In a group that differs, how long a cue stays up against how long
+  the words are (or how long the same words stay up elsewhere in the song) says which slides it stands for, and a slide that starts with a
+  small letter goes with the one before. A cue that stands for two slides shows the second at its share of the time. Slides with no words
+  (blank, or only a note sign) have no number among lyric slides. The song says `Aligned by section (the file is divided into slides
+  differently than Playback)`: look at it once in rehearsal, the place of a joined line is worked out, not known.
+- **When the cue times do not fit the groups either** the song is not followed. It says `the song's slides are divided in another way than
+  Playback's cues count them` (or one of the other reasons). Click it by hand; a new import from MultiTracks with Playback's lines per slide
+  may divide it the same way.
 - **Numbers no way of adding slides explains** say `Not available: the cues do not match the file (cues go to slide N, file has M cues)`, name
   the Playback template that fits the file, and the song is not followed. A 2 or 4 Line template against a 1 Line file is not one of these:
   see the next part.
@@ -868,7 +879,7 @@ groups is Playback's. When no template stands out the song is treated as before 
   file's slides divided by anything (a verse of 8 slides has 4 cues, a chorus 3, a bridge 2, each tag 1). When no template above fits,
   the cues are mapped section by section: Playback's slide `j` of a section that has `c` slides shows the file's slides `[j*m/c,
   (j+1)*m/c)` of the group's `m` text slides (in turn, evenly spaced up to the next cue). The song says
-  `Aligned by section (Playback has fewer slides than the file)` and is followed by cues. This is the last try: it needs every section
+  `Aligned by section (the file is divided into slides differently than Playback)` and is followed by cues. This is the last try: it needs every section
   that has words to have cues, each section's slide numbers to follow one another, a repeated group to start at the same slide again,
   groups to follow each other in the file's order, no section to have more slides than the file's group, and no cue to stand for more
   than 4 file slides.
@@ -900,6 +911,11 @@ say), in the status below.
   measured Playback's clock against the wall clock at rate 1.0001 with a residual of 7 ms, so there is no drift to correct. Seeks and
   section loops are therefore followed by themselves, unlike the countdown timer, which ignores loops.
 - **Pause, stop and the end of the song** trigger nothing: the slide stays. On resume the wanted slide is shown if it is another one.
+- **Scrubbing while paused** is followed: when the position was moved by more than a second and rests for 0.3 seconds, the slide of the new
+  place is shown (the first slide after a rewind to the top). A drag shows only the slide where it ends. This is only for a song that was
+  playing, and only while its own slide is still on screen: when a person clicked another slide or opened something else, a scrub changes
+  nothing, and neither does it for a song that is only loaded. After the song's last slide, going back to the top changes nothing. (While a
+  song plays, Playback itself ignores a drag; a double tap on a section and a loop are followed, see above.)
 - **The right song must be on screen.** If another presentation is active when a hold ends, the playlist item is shown again,
   at most once every 2 seconds. ProPresenter answers the item trigger first and switches about 100 ms later, so after the trigger the
   active presentation is asked every 50 ms for up to 0.6 s before the trigger counts as failed; an item that turns up on screen after
@@ -1012,7 +1028,7 @@ Each plan song says, in the words of the screen:
 | `cues` | Following by Playback cues |
 | `cues_aligned` | Following by Playback cues, aligned with extra slides (check the first slide of Intro) |
 | `cues_by_lines` | Aligned by lines (Playback 2 per slide, the file 1 per slide) (followed by cues; `advice`: Matching the template is still best: in Playback choose a ProPresenter 1 Line Template for this song) |
-| `cues_by_section` | Aligned by section (Playback has fewer slides than the file) (followed by cues; `advice`: Matching the template is still best: in Playback choose a ProPresenter 1 Line Template for this song) |
+| `cues_by_section` | Aligned by section (the file is divided into slides differently than Playback) (followed by cues; `advice`: Matching the template is still best: in Playback choose a ProPresenter 1 Line Template for this song) |
 | `cues_skipping` | Following by Playback cues (4 cues of a cut section skipped) (followed by cues; also after the base words of an aligned song) |
 | `cues_skipping` | Following by Playback cues (4 cues after the end of the arranged song were left out) (the same code; the cues were beyond the end of an arrangement that is not cut, so Playback never gets there) |
 | `cues_repaired` | Following by Playback cues (the cues were made while this song was not loaded in Playback: times repaired; 1 cue of a cut section skipped) (followed by cues) |

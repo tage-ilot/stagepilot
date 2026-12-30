@@ -17,10 +17,11 @@ function widget(id: string, node: { h: number; minH?: number; maxH?: number }, n
 }
 
 describe("dashboard content-fit widgets (owner 2026-10-14)", () => {
-  it("Now playing and Manual controls are exact-fit, Service plan can only grow, Recent Events is free", () => {
+  it("every card is exact-fit, only Recent Events is free", () => {
     expect(CONTENT_FIT["now-playing"]).toBe("exact");
     expect(CONTENT_FIT["manual-controls"]).toBe("exact");
-    expect(CONTENT_FIT["service-plan"]).toBe("min");
+    expect(CONTENT_FIT["service-plan"]).toBe("exact");
+    expect(CONTENT_FIT["song-timeline"]).toBe("exact");
     expect(CONTENT_FIT.events).toBeUndefined();
   });
 
@@ -37,14 +38,19 @@ describe("dashboard content-fit widgets (owner 2026-10-14)", () => {
     expect(w.node).toMatchObject({ h: 7, minH: 7, maxH: 7 });
   });
 
-  it("a min-fit widget keeps any extra height the user gave it but never goes below its content", () => {
-    const tall = widget("service-plan", { h: 20, minH: 9 }, 312); // needs 12
-    fitWidgetToContent(tall.grid, tall.element);
-    expect(tall.node).toMatchObject({ h: 20, minH: 12 });
-    expect(tall.node.maxH).toBeUndefined();
-    const short = widget("service-plan", { h: 9, minH: 9 }, 312);
-    fitWidgetToContent(short.grid, short.element);
-    expect(short.node).toMatchObject({ h: 12, minH: 12 });
+  it("Song timeline folds to a line and opens again", () => {
+    const line = widget("song-timeline", { h: 12, minH: 12, maxH: 12 }, 46);
+    fitWidgetToContent(line.grid, line.element);
+    expect(line.node).toMatchObject({ h: 2, minH: 2, maxH: 2 });
+    const open = widget("song-timeline", { h: 2, minH: 2, maxH: 2 }, 320);
+    fitWidgetToContent(open.grid, open.element);
+    expect(open.node).toMatchObject({ h: 12, minH: 12, maxH: 12 });
+  });
+
+  it("Service plan comes back to a shorter plan after a long one", () => {
+    const plan = widget("service-plan", { h: 97, minH: 9 }, 1140); // ceil(1150 / 28) = 42 rows
+    fitWidgetToContent(plan.grid, plan.element);
+    expect(plan.node).toMatchObject({ h: 42, minH: 42, maxH: 42 });
   });
 
   it("leaves Recent Events alone", () => {

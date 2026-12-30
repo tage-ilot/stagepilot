@@ -18,7 +18,7 @@ const ids = (group: string) => Array.from(document.querySelectorAll(`[data-group
 describe("the section gallery page", () => {
   it("shows the five Song timeline samples with no empty strips", () => {
     render(<Frame only={["song-timeline"]} />);
-    expect(ids("song-timeline")).toEqual(["playing", "idle", "no-slides", "no-lights", "no-waveform"]);
+    expect(ids("song-timeline")).toEqual(["playing", "idle", "no-slides", "no-lights", "no-waveform", "folded"]);
     expect(within(sample("song-timeline-playing")).getByTestId("timeline-waveform")).toBeInTheDocument();
     expect(within(sample("song-timeline-no-slides")).queryByTestId("timeline-slides")).not.toBeInTheDocument();
     expect(within(sample("song-timeline-no-lights")).queryByTestId("timeline-lights")).not.toBeInTheDocument();

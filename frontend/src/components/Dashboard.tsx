@@ -73,6 +73,7 @@ import { libraryNotices, libraryPillLine } from "./playbackLibrary";
 import { playbackStreamRows } from "./playbackStatus";
 import { PlanningCenterSetupPanel } from "./PlanningCenterSetupPanel";
 import { ProPresenterSetupPanel } from "./ProPresenterSetupPanel";
+import { useLiveMode } from "../hooks/useLiveMode";
 import { usePresenterFollow } from "../hooks/usePresenterFollow";
 import { useProPresenterLink } from "../hooks/useProPresenterLink";
 import { SetupChecklist } from "./SetupChecklist";
@@ -908,6 +909,7 @@ export function Dashboard({
   const { shown, phase, closeEnded } = usePanelPresence(canConfigure ? activeConnection : null, revealMs, null, { swap: true });
   // The optional ProPresenter Link: asked only while ProPresenter is saved and the Presentation panel (which shows it) is open.
   const propresenterLink = useProPresenterLink(canConfigure && Boolean(propresenter?.enabled), shown === "propresenter");
+  const liveMode = useLiveMode(canConfigure, shown === "midi");
   const presenterFollow = usePresenterFollow(canConfigure && Boolean(propresenter?.enabled), shown === "propresenter", settings, applySettings ?? noSettings);
   const [panelDirty, setPanelDirty] = useState(false);
   // A one-time note about a pick that ended by itself ("Back to the upcoming service"); closing it hides that note.
@@ -1138,6 +1140,7 @@ export function Dashboard({
           <MidiSetupPanel
             playback={lastKnown.playback}
             library={library}
+            live={liveMode}
             plan={state.plan}
             error={midiError}
             onRetryLoad={retryLoads}
@@ -1239,7 +1242,7 @@ export function Dashboard({
       <DashboardGrid
         canEditLayout={canConfigure}
         widgets={{
-          "song-timeline": <SongTimeline plan={plan} playing={state.playing_song} next={state.up_next_song} timer={state.timer} revision={state.song_timeline_revision} silent={silent} />,
+          "song-timeline": <SongTimeline plan={plan} playing={state.playing_song} selected={state.current_song} next={state.up_next_song} timer={state.timer} revision={state.song_timeline_revision} silent={silent} />,
           "service-plan": (
         <Panel className="widget-autosize-target flex h-full min-h-0 flex-col overflow-hidden !p-0">
           <div className="flex flex-wrap items-center justify-between gap-3 p-4">

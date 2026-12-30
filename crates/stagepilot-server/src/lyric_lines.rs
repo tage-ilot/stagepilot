@@ -28,6 +28,20 @@ pub(crate) enum Mode {
     Manual,
     Import,
     LegacyImport,
+    /// Live mode (AG-38): the waits of Check now (30 s stopped, 60 s nobody at the computer), the service window of the automatic check.
+    Live,
+}
+
+/// What a check Live mode asked for came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LiveLines {
+    /// No choice is saved: nothing is asked of Playback.
+    NoChoice,
+    Done,
+    /// Not now; the reason goes away by itself.
+    Waiting(String),
+    /// A person has to look.
+    Stopped(String),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -208,7 +222,7 @@ impl LyricLines {
             self.no_list("Connect the Library Link on the Playback computer.");
             return;
         };
-        let open = if mode == Mode::Manual {
+        let open = if matches!(mode, Mode::Manual | Mode::Live) {
             rt.playback_library.open_setlist_fresh(&settings).await
         } else {
             rt.playback_library.open_setlist(&settings).await
@@ -257,7 +271,7 @@ impl LyricLines {
             inner.message = "Checking Playback’s loaded setlist…";
             failed
         };
-        let mut waiting = if mode == Mode::Automatic {
+        let mut waiting = if matches!(mode, Mode::Automatic | Mode::Live) {
             outside_service(rt, Utc::now()).err().or_else(|| {
                 rt.propresenter_add_songs
                     .job_running()
@@ -328,6 +342,28 @@ impl LyricLines {
         let mut inner = self.inner();
         inner.rows.clear();
         inner.message = message;
+    }
+}
+
+/// One check of the loaded setlist for Live mode, and what it came to.
+pub(crate) async fn check_live(rt: &Runtime) -> LiveLines {
+    let Some(lines) = choice(rt).lyric_lines() else {
+        return LiveLines::NoChoice;
+    };
+    let Ok(_flight) = rt.lyric_lines.flight.try_lock() else {
+        return LiveLines::Waiting("A Lyrics Bus check is already running.".into());
+    };
+    rt.lyric_lines.pass(rt, lines, Mode::Live).await;
+    let inner = rt.lyric_lines.inner();
+    let row = |state: &str| inner.rows.iter().find(|r| r.state == state);
+    if let Some(row) = row("failed") {
+        LiveLines::Stopped(format!("{}: {}", row.title, row.text))
+    } else if let Some(row) = row("waiting") {
+        LiveLines::Waiting(row.text.into())
+    } else if inner.scope.is_none() || inner.message.starts_with("Waiting") {
+        LiveLines::Waiting(inner.message.into())
+    } else {
+        LiveLines::Done
     }
 }
 

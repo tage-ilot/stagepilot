@@ -984,7 +984,9 @@ async fn library_setlists_songs_and_access_read_exactly_what_the_link_shows() {
     assert_eq!(first["key_original"], "A");
     assert_eq!(first["tempo_bpm"], 72.0);
     assert_eq!(first["arrangement"], "Default");
-    assert_eq!(first["length_seconds"], 281.0);
+    // 281 s of the recording at 74.5 bpm, played at 72.
+    let length = first["length_seconds"].as_f64().unwrap();
+    assert!((length - 281.0 * 74.5 / 72.0).abs() < 1e-6, "{length}");
     assert_eq!(first["section_count"], 2);
     assert_eq!(first["has_lyric_cues"], true);
     assert_eq!(first["lyric_cue_count"], 2);
@@ -1037,9 +1039,13 @@ async fn library_setlists_songs_and_access_read_exactly_what_the_link_shows() {
     assert_eq!(song["song"]["time_signatures"].as_array().unwrap().len(), 8);
     assert_eq!(song["song"]["time_signatures_note"], "2 more not shown");
     assert_eq!(song["truncated"], true);
+    let factor = 74.5 / 72.0;
     assert_eq!(
         song["sections"],
-        json!([{"name":"Verse 1","start_seconds":0.0,"end_seconds":30.0},{"name":"Chorus","start_seconds":30.0,"end_seconds":60.0}])
+        json!([
+            {"name":"Verse 1","start_seconds":0.0,"end_seconds":30.0 * factor},
+            {"name":"Chorus","start_seconds":30.0 * factor,"end_seconds":60.0 * factor}
+        ])
     );
     assert_eq!(song["song"]["has_lyric_cues"], true);
     assert_eq!(song["lyric_cue_max_slide"], 2);

@@ -309,12 +309,15 @@ async fn the_real_song_is_followed_through_play_pause_seek_loop_stop_new_song_an
     assert_eq!(log(&rig.api).len(), 3);
     assert_eq!(rig.api.raw_on_screen(), Some(2));
 
-    // A seek back into the verse while paused is followed on resume (the cue at 11.12 s is flat slide 3).
+    // A scrub into the verse while paused shows its slide (the cue at 11.12 s is flat slide 3), and Play shows nothing twice.
     clock.position = 14.0;
     advance(&mut follower, &rig.api, oms, &mut clock, 2.0, false, 0).await;
-    assert_eq!(log(&rig.api).len(), 3, "still paused");
+    assert_eq!(
+        log(&rig.api),
+        strings(&["item:0", "slide:1", "slide:2", "slide:3"])
+    );
     advance(&mut follower, &rig.api, oms, &mut clock, 14.0, true, 0).await;
-    // 3 at once, then 15.13 s, 19.33 s, 23.12 s and 27.48 s (the second Verse 1 starts at 28.23 s).
+    // Then 15.13 s, 19.33 s, 23.12 s and 27.48 s (the second Verse 1 starts at 28.23 s).
     assert_eq!(
         log(&rig.api),
         strings(&[
@@ -339,12 +342,14 @@ async fn the_real_song_is_followed_through_play_pause_seek_loop_stop_new_song_an
         "the loop is followed back to the section's first slide and on"
     );
 
-    // Stop (the position goes back to the top and nothing plays): nothing is triggered, the last slide stays.
+    // Pause and rewind to the top: the song's first slide, once, and not its playlist item.
     let count = log(&rig.api).len();
+    advance(&mut follower, &rig.api, oms, &mut clock, 1.0, false, 0).await;
     clock.position = 0.0;
     advance(&mut follower, &rig.api, oms, &mut clock, 4.0, false, 0).await;
-    assert_eq!(log(&rig.api).len(), count);
-    assert_eq!(rig.api.raw_on_screen(), Some(8));
+    assert_eq!(&log(&rig.api)[count..], strings(&["slide:0"]));
+    assert_eq!(rig.api.raw_on_screen(), Some(0));
+    let count = count + 1;
 
     // A new song starts: its playlist item is shown (item 1) and its cues take over from there (flat slide 1 at 4 s).
     let mut clock = Clock::start(0.0);
@@ -461,6 +466,115 @@ async fn the_offset_moves_every_slide_change() {
             "offset {offset_ms}: the slide is due at {first_at} s"
         );
     }
+}
+
+// ---- scrubbing while paused --------------------------------------------------------------------------------------------
+
+/// `Oh My Soul` played to 12 s (flat slide 3) and paused there for a second.
+async fn paused_at_twelve(rig: &Rig, song: &SongView) -> (Follower, Clock) {
+    let mut follower = Follower::new(Timing::default());
+    let mut clock = Clock::start(10.0);
+    advance(&mut follower, &rig.api, song, &mut clock, 2.0, true, 0).await;
+    advance(&mut follower, &rig.api, song, &mut clock, 1.0, false, 0).await;
+    assert_eq!(log(&rig.api), strings(&["item:0", "slide:2", "slide:3"]));
+    (follower, clock)
+}
+
+#[tokio::test]
+async fn a_drag_shows_only_the_slide_where_it_ends() {
+    let rig = rig();
+    let all = songs(&rig, true).await;
+    let (mut follower, mut clock) = paused_at_twelve(&rig, &all[0]).await;
+    for _ in 0..20 {
+        clock.position += 1.4;
+        advance(&mut follower, &rig.api, &all[0], &mut clock, 0.1, false, 0).await;
+    }
+    assert_eq!(
+        log(&rig.api).len(),
+        3,
+        "still dragging, at {}",
+        clock.position
+    );
+    // 40 s: the cue at 39.3 s is flat slide 10.
+    advance(&mut follower, &rig.api, &all[0], &mut clock, 1.0, false, 0).await;
+    assert_eq!(&log(&rig.api)[3..], strings(&["slide:10"]));
+    // A small step after that is followed too: 38 s is flat slide 9.
+    clock.position = 38.0;
+    advance(&mut follower, &rig.api, &all[0], &mut clock, 1.0, false, 0).await;
+    assert_eq!(&log(&rig.api)[4..], strings(&["slide:9"]));
+}
+
+#[tokio::test]
+async fn a_corrected_position_after_a_pause_is_no_scrub() {
+    let rig = rig();
+    let all = songs(&rig, true).await;
+    let (mut follower, mut clock) = paused_at_twelve(&rig, &all[0]).await;
+    // The cue is at 11.12 s: a report 0.95 s earlier is before it.
+    clock.position = 11.05;
+    advance(&mut follower, &rig.api, &all[0], &mut clock, 3.0, false, 0).await;
+    assert_eq!(log(&rig.api).len(), 3);
+}
+
+#[tokio::test]
+async fn a_scrub_while_paused_never_takes_the_screen_from_a_person() {
+    let rig = rig();
+    let all = songs(&rig, true).await;
+    // Another presentation (a sermon), then another slide of the song. In the last case the click comes just before the scrub.
+    for case in 0..3 {
+        let (mut follower, mut clock) = paused_at_twelve(&rig, &all[0]).await;
+        if case == 0 {
+            assert!(rig.api.open_presentation("Second Song"));
+        } else {
+            rig.api.click_slide(9);
+        }
+        let shown = rig.api.on_screen();
+        if case < 2 {
+            advance(&mut follower, &rig.api, &all[0], &mut clock, 1.0, false, 0).await;
+        }
+        for position in [40.0, 0.0, 30.0, 90.0] {
+            clock.position = position;
+            advance(&mut follower, &rig.api, &all[0], &mut clock, 2.0, false, 0).await;
+        }
+        assert_eq!(log(&rig.api).len(), 3, "case {case}");
+        assert_eq!(rig.api.on_screen(), shown, "case {case}");
+        assert_eq!(follower.handle().status().state, FollowState::Held);
+        // Play in another section than the click's: the song has the screen again.
+        advance(&mut follower, &rig.api, &all[0], &mut clock, 1.0, true, 0).await;
+        assert_eq!(rig.api.active_file().as_deref(), Some("Oh My Soul"));
+        assert_eq!(follower.handle().status().state, FollowState::Following);
+        rig.api.clear_calls();
+    }
+}
+
+#[tokio::test]
+async fn a_song_that_was_only_loaded_shows_nothing_when_it_is_scrubbed() {
+    let rig = rig();
+    let all = songs(&rig, true).await;
+    let mut follower = Follower::new(Timing::default());
+    let mut clock = Clock::start(0.0);
+    for position in [0.0, 40.0, 90.0, 0.0] {
+        clock.position = position;
+        advance(&mut follower, &rig.api, &all[0], &mut clock, 2.0, false, 0).await;
+    }
+    assert!(log(&rig.api).is_empty());
+}
+
+#[tokio::test]
+async fn a_song_that_ended_keeps_its_last_slide_when_playback_goes_back_to_the_top() {
+    let rig = rig();
+    let all = songs(&rig, true).await;
+    let mut follower = Follower::new(Timing::default());
+    let mut clock = Clock::start(11.0);
+    advance(&mut follower, &rig.api, &all[1], &mut clock, 12.0, true, 0).await;
+    assert_eq!(log(&rig.api).last().map(String::as_str), Some("slide:5"));
+    let count = log(&rig.api).len();
+    clock.position = 0.0;
+    advance(&mut follower, &rig.api, &all[1], &mut clock, 3.0, false, 0).await;
+    assert_eq!(log(&rig.api).len(), count);
+    // Back into the song is a person's scrub.
+    clock.position = 13.0;
+    advance(&mut follower, &rig.api, &all[1], &mut clock, 1.0, false, 0).await;
+    assert_eq!(&log(&rig.api)[count..], strings(&["slide:3"]));
 }
 
 // ---- the operator ------------------------------------------------------------------------------------------------------

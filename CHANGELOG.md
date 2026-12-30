@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+### Added
+
+- **The Song timeline is at the top of the dashboard and folds to one line.** The arrow in its top right corner leaves only the song, its section and the clock. A dashboard you arranged yourself with the timeline on it stays as it is; **Reset layout** gives the new arrangement.
+- **Live mode: StagePilot keeps up with Playback by itself.** Switch on **Live mode (follow updates from the Multitracks in real-time)** at the top of Configuration > Playback. When someone loads the coming setlist or changes songs, sections, keys or tempo, StagePilot waits until nothing has changed for a minute and Playback is stopped. It then saves the song order, sets your lyric lines, and imports the songs into the ProPresenter playlist and section you last used. A changed song gets a new copy that takes the old one's place, but only where StagePilot added the old one, and never while it is on screen. Four hours after the last change it writes the song lengths to the Planning Center plan. One line under the switch says what it is doing or what needs you. It is off until you switch it on, and it does nothing from an hour before a service until the service is over. Import songs once by hand first, so it knows the playlist.
+- **An import names the songs that Playback does not have.** They are added from the Songs library with the Full arrangement, in the key of the file, and the preview now says which ones they are.
+- **Auto-Presenter follows a scrub or rewind while the song is paused.** Before, the slide changed only when you pressed Play again. It does this only while the song's own slide is still on screen, so it never takes over from something you clicked.
+
+### Fixed
+
+- **The Song timeline is no longer an empty box when nothing plays.** It shows the song StagePilot is on, also after the last song of the service, at the place it was stopped.
+- **The Service plan card grows and shrinks with the plan.** A taller saved height no longer leaves empty space under the last item or pushes the song timeline farther down.
+- **Auto-Presenter follows songs whose slides are divided a little differently than Playback's.** One line split over two slides, two lines on one slide, or slides that only show a music note used to make the whole song "not available". StagePilot now works out from the sections and the cue times which slides belong together. Watch such a song once in rehearsal: the dashboard says `Aligned by section`.
+- **Countdowns are right when a song's tempo was changed in Playback.** StagePilot used the length at the original tempo, so a song made faster counted down several seconds too long. The lighting timeline and the length sent to Planning Center use the new tempo too.
+- **The song countdown no longer stops working partway through a service.** When the cursor is left in a text field in ProPresenter, macOS can show a spelling suggestion there, and ProPresenter then stores no changes until somebody clicks. StagePilot waited 12 seconds and did not start the countdown, for every song after that. The countdown now starts, at the right time, in that case too.
+- **The lyric lines check now chooses the template.** It opened the list in Playback and pressed a part of the row that ignores the press, so every check ended with "Playback didn’t take the template".
+- **A new copy of a song always gets a higher number.** After several imports and removals, a free lower number could be one that ProPresenter still had an older copy of. The song was then refused until ProPresenter was restarted.
+
 ## [2.48.4-rc.2] - 2026-12-29
 
 ### Fixed

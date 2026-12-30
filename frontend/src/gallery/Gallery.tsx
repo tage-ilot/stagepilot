@@ -12,6 +12,7 @@ import { helperLinkStates } from "./HelperLinkStates";
 import { lightingStates } from "./LightingStates";
 import { backendPages, lightingPages, playbackPages, presentationPages, servicesPages } from "./PageStates";
 import { pairStates } from "./PairStates";
+import { liveModeStates } from "./LiveModeStates";
 import { playbackStates } from "./PlaybackStates";
 import { presentationStates } from "./PresentationStates";
 import { autoPresenterStates } from "./AutoPresenterStates";
@@ -35,6 +36,7 @@ const TEMPLATES_NOTE = "The templates by themselves, in a connection's colour, s
 /** Every group of the gallery, in the order of the page. `lead` is a paragraph that opens a run of groups. */
 const GROUPS: { id: string; title: string; intro: string; states: SampleState[]; lead?: string }[] = [
   { id: "presentation", title: "Connection section: Presentation", intro: "ProPresenter Live Link (Configuration > Presentation): the ProPresenter API and the optional Presenter Link.", states: presentationStates },
+  { id: "live-mode", title: "Live mode switch", intro: "The first thing on Configuration > Playback: the switch and the one line that says what StagePilot is doing.", states: liveModeStates },
   { id: "playback", title: "Connection section: Playback", intro: "Playback Live Link (Configuration > Playback): the Playback API and the optional Library Link.", states: playbackStates },
   { id: "lighting", title: "Connection section: Lighting", intro: "sACN DMX Live Link (Configuration > Lighting): the Lightkey link and its Lighting Link on the Lighting computer.", states: lightingStates },
   { id: "page-presentation", title: "Page: Presentation", intro: "Settings, actions, summary and notices of the Presentation page: clean, held, error, busy, disabled, failed, loading.", states: presentationPages, lead: PAGES_NOTE },
@@ -51,7 +53,7 @@ const GROUPS: { id: string; title: string; intro: string; states: SampleState[];
   { id: "page-connect-ai", title: "Page: Model context protocol access", intro: "One line that copies the prompt for an AI, and MCP Preferences: Revoke MCP Access and two switches.", states: connectAiPages },
   { id: "page-connect-consent", title: "Page: Connect an app (the consent screen)", intro: "Where a web AI app sends a person (/?connect=...): who is asking, where the browser goes back to, what it can do, Allow and Don't allow. Made-up requests; nothing is sent anywhere.", states: consentPages },
   { id: "page-remote", title: "Page: Remote access", intro: "Remote access (inside StagePilot): boxed groups, notices as lines and as named question groups, the remembered open section.", states: remotePages },
-  { id: "song-timeline", title: "Dashboard: Song timeline", intro: "The read-only card at the bottom of the dashboard. Every timing and waveform here is made up.", states: songTimelineStates },
+  { id: "song-timeline", title: "Dashboard: Song timeline", intro: "The read-only card at the top of the dashboard, open and folded to one line. Every timing and waveform here is made up.", states: songTimelineStates },
   { id: "startup-timelines", title: "State group: Startup timelines", intro: "The loading bar at startup, replayed on the real bar with the timings of a normal reopen (0.9 s), a first start after an update (6.5 s), a slow start (2 s, 16 s), a stall and a failure. Pick a speed; the bar paces itself to what this device did last time and never waits for an event to move.", states: startupStates },
   { id: "template-settings", title: "Template: Settings", intro: "SettingsSection: every column set, held, error, hint, busy, boxed.", states: settingsTemplates, lead: TEMPLATES_NOTE },
   { id: "template-actions", title: "Template: Actions", intro: "ActionRow and its buttons: idle, busy, disabled, with the note.", states: actionTemplates },

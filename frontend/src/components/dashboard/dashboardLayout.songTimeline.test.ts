@@ -29,26 +29,29 @@ const SAVED = {
 };
 const without = <T extends { id: string }>(items: readonly T[]) => items.filter(({ id }) => id !== "song-timeline");
 
+/** The new card went in above them: only their row changed, by its height. */
+const lower = <T extends { y: number }>(items: readonly T[]) => items.map((item) => ({ ...item, y: item.y + 12 }));
+
 const memory = (entries: Record<string, string>) => {
   const map = new Map(Object.entries(entries));
   return { map, getItem: (key: string) => map.get(key) ?? null, setItem: (key: string, value: string) => { map.set(key, value); } };
 };
 
 describe("a layout saved before the Song timeline existed", () => {
-  it("keeps every position, size, order, measured height and the hidden event stream", () => {
+  it("keeps every column, size, order, measured height and the hidden event stream", () => {
     const parsed = parseDashboardLayout(SAVED)!;
     expect(parsed).not.toBeNull();
-    expect(without(parsed.desktop)).toEqual(SAVED.desktop);
-    expect(without(parsed.tablet)).toEqual(SAVED.tablet);
+    expect(without(parsed.desktop)).toEqual(lower(SAVED.desktop));
+    expect(without(parsed.tablet)).toEqual(lower(SAVED.tablet));
     expect(parsed.mobileOrder.filter((id) => id !== "song-timeline")).toEqual(SAVED.mobileOrder);
     expect(parsed.mobileHeights).toEqual(SAVED.mobileHeights);
     expect(parsed.eventsHidden).toBe(true);
   });
 
-  it("gets the new card once, shown, full width, below everything", () => {
+  it("gets the new card once, shown, full width, on top", () => {
     const parsed = parseDashboardLayout(SAVED)!;
-    expect(parsed.desktop.filter(({ id }) => id === "song-timeline")).toEqual([expect.objectContaining({ x: 0, y: 54, w: 12 })]);
-    expect(parsed.tablet.filter(({ id }) => id === "song-timeline")).toEqual([expect.objectContaining({ x: 0, y: 65, w: 6 })]);
+    expect(parsed.desktop.filter(({ id }) => id === "song-timeline")).toEqual([expect.objectContaining({ x: 0, y: 0, w: 12, h: 12 })]);
+    expect(parsed.tablet.filter(({ id }) => id === "song-timeline")).toEqual([expect.objectContaining({ x: 0, y: 0, w: 6, h: 12 })]);
     expect(parsed.mobileOrder.at(-1)).toBe("song-timeline");
     expect(parsed.mobileOrder).toHaveLength(5);
     expect(parsed.timelineHidden).toBe(false);
@@ -58,7 +61,7 @@ describe("a layout saved before the Song timeline existed", () => {
     const storage = memory({ [DASHBOARD_LAYOUT_KEY]: JSON.stringify(SAVED) });
     const { layout, source } = loadDashboardLayoutResult(storage);
     expect(source).toBe("saved");
-    expect(without(layout.desktop)).toEqual(SAVED.desktop);
+    expect(without(layout.desktop)).toEqual(lower(SAVED.desktop));
     expect(storage.map.has(DASHBOARD_LAYOUT_INVALID_KEY)).toBe(false);
     expect(parseDashboardLayout(JSON.parse(JSON.stringify(layout)))).toEqual(layout);
   });
@@ -74,7 +77,7 @@ describe("a layout saved before the Song timeline existed", () => {
     ];
     const parsed = parseDashboardLayout({ ...SAVED, eventsHidden: false, desktop })!;
     expect(parsed.desktop.map(({ id, x, y, w, h }) => [id, x, y, w, h])).toEqual([
-      ...desktop.map(({ id, x, y, w, h }) => [id, x, y, w, h]), ["song-timeline", 0, 95, 12, 12],
+      ...lower(desktop).map(({ id, x, y, w, h }) => [id, x, y, w, h]), ["song-timeline", 0, 0, 12, 12],
     ]);
     for (const item of parsed.desktop) expect(item.minH ?? 1).toBeLessThanOrEqual(item.h);
   });
@@ -83,7 +86,7 @@ describe("a layout saved before the Song timeline existed", () => {
     // Earlier versions wrote only what was on the grid, so hiding the event stream dropped its entry.
     const parsed = parseDashboardLayout({ ...SAVED, desktop: SAVED.desktop.filter(({ id }) => id !== "events") })!;
     expect(parsed).not.toBeNull();
-    expect(parsed.desktop.slice(0, 3)).toEqual(SAVED.desktop.slice(0, 3));
+    expect(parsed.desktop.slice(0, 3)).toEqual(lower(SAVED.desktop.slice(0, 3)));
     expect(parsed.desktop.map(({ id }) => id).sort()).toEqual(["events", "manual-controls", "now-playing", "service-plan", "song-timeline"]);
     expect(parsed.eventsHidden).toBe(true);
   });
@@ -102,11 +105,14 @@ describe("a layout saved before the Song timeline existed", () => {
 });
 
 describe("the Song timeline in a new layout", () => {
-  it("starts full width under the other cards, and hiding it is remembered", () => {
+  it("starts full width above the other cards, and hiding it is remembered", () => {
     const layout = createDefaultDashboardLayout();
     const card = layout.desktop.find(({ id }) => id === "song-timeline")!;
-    expect(card).toMatchObject({ x: 0, w: 12 });
-    expect(card.y).toBe(Math.max(...without(layout.desktop).map(({ y, h }) => y + h)));
+    expect(card).toMatchObject({ x: 0, y: 0, w: 12 });
+    for (const mode of ["desktop", "tablet"] as const) {
+      const top = layout[mode].find(({ id }) => id === "song-timeline")!;
+      expect(Math.min(...without(layout[mode]).map(({ y }) => y))).toBe(top.y + top.h);
+    }
     expect(parseDashboardLayout({ ...layout, timelineHidden: true })!.timelineHidden).toBe(true);
   });
 });

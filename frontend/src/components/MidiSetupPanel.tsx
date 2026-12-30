@@ -13,7 +13,9 @@ import type {
 } from "../types";
 import { SetupPanelHeader } from "./SetupPanelHeader";
 import type { PlaybackController } from "../hooks/usePlaybackInput";
+import type { LiveModeController } from "../hooks/useLiveMode";
 import type { PlaybackLibraryController } from "../hooks/usePlaybackLibrary";
+import { LiveModeSwitch } from "./LiveModeSwitch";
 import { PlaybackApiPanel } from "./PlaybackApiPanel";
 import { PlaybackSaveBar, usePlaybackDraft, type PlaybackMethod } from "./PlaybackSaveFooter";
 import { usePlaybackSave } from "./usePlaybackSave";
@@ -68,6 +70,7 @@ export function MidiSetupPanel({
   songs = [],
   playback,
   library,
+  live,
   plan = null,
 }: {
   midi: MidiInputsResponse | null;
@@ -89,6 +92,8 @@ export function MidiSetupPanel({
   songs?: Song[];
   playback?: PlaybackController;
   library?: PlaybackLibraryController;
+  /** Live mode: the first thing on the page, right under its header. */
+  live?: LiveModeController;
   /** The optional Presenter Link (its Import songs to ProPresenter is in the Presentation panel, not here). */
   /** StagePilot's own countdown is running (a song is playing). */
   /** The loaded service plan: the Playback library pairs its songs with Playback's. */
@@ -388,7 +393,7 @@ export function MidiSetupPanel({
           {(settingsError || settingsMessage) && <SectionNotice tone={settingsError ? "danger" : "info"}>{settingsError ?? settingsMessage}</SectionNotice>}
           {!midi && !error && <p className="rounded-ds-lg bg-edge-subtle px-3 py-3 text-sm text-ink-muted">Loading MIDI configuration…</p>}
         </>
-      ) : undefined}
+      ) : live && <LiveModeSwitch live={live} />}
       aria-busy={controlsPending}
       aria-labelledby="midi-setup-heading"
       bodyId={midiView ? "playback-midi-method" : undefined}

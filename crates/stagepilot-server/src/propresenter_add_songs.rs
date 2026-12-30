@@ -43,6 +43,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+pub(crate) mod live;
+
 type Rt = Arc<Runtime>;
 
 /// The playlist list is kept this long.
@@ -292,6 +294,25 @@ impl AddSongsService {
         inner.playlists = None;
     }
 
+    /// For Live mode's own job: how many of its songs it has begun, and its answer once it has ended.
+    fn job_so_far(&self, id: &str) -> (usize, Option<Result<ApplyReport, String>>) {
+        let inner = self.lock();
+        let Some(job) = inner.jobs.iter().find(|j| j.id == id) else {
+            return (0, Some(Err("The import is not known any more.".into())));
+        };
+        let begun: std::collections::BTreeSet<&str> = job
+            .events
+            .iter()
+            .filter_map(|e| e.song.as_deref())
+            .collect();
+        let ended = match (&job.report, &job.stopped) {
+            (Some(report), _) => Some(Ok(report.clone())),
+            (None, Some(why)) => Some(Err(why.clone())),
+            (None, None) => None,
+        };
+        (begun.len(), ended)
+    }
+
     fn job_json(&self, id: &str) -> Option<Value> {
         let inner = self.lock();
         let job = inner.jobs.iter().find(|j| j.id == id)?;
@@ -454,12 +475,29 @@ impl AgentGate {
     }
 }
 
-struct PlayingGuard(Rt, Option<AgentGate>);
+/// Who asked for an import. A person's own may set the Lyrics Bus template and switch the song's own row; the others leave both.
+#[derive(Clone)]
+enum By {
+    Person,
+    /// An approved request, with the fingerprint of the plan that was approved.
+    Agent(String, AgentGate),
+    /// Live mode (AG-38): touches no row StagePilot did not add, and stops when it is switched off or a service comes near.
+    Live,
+}
+
+struct PlayingGuard(Rt, By);
 
 impl Guard for PlayingGuard {
     fn check(&self) -> Result<(), String> {
-        if let Some(gate) = &self.1 {
-            gate.check()?;
+        match &self.1 {
+            By::Person => {}
+            By::Agent(_, gate) => gate.check()?,
+            By::Live => {
+                if !crate::live_mode::is_on(&self.0) {
+                    return Err("Live mode was switched off.".into());
+                }
+                crate::lyric_lines::outside_service(&self.0, chrono::Utc::now())?;
+            }
         }
         if song_is_playing(&self.0) {
             Err(PLAYING_WORDS.to_string())
@@ -1271,6 +1309,14 @@ async fn engine(rt: &Rt, templates: bool) -> Result<AddSongs, Json> {
     Ok(engine)
 }
 
+async fn engine_for(rt: &Rt, by: &By) -> Result<AddSongs, Json> {
+    match by {
+        By::Person => engine(rt, true).await,
+        By::Agent(..) => engine(rt, false).await,
+        By::Live => Ok(engine(rt, false).await?.leaving_other_rows()),
+    }
+}
+
 // ---- the routes -----------------------------------------------------------------------------------------------------
 
 /// `GET /api/v1/propresenter-link/playlists`: every playlist (folders flattened) with the names of its headers.
@@ -1441,6 +1487,14 @@ async fn preview(State(rt): State<Rt>, body: Bytes) -> Json {
 
 async fn preview_for(rt: &Rt, asked: PreviewBody, templates: bool) -> Result<(Plan, Stored), Json> {
     let engine = engine(rt, templates).await?;
+    preview_with(rt, &engine, asked).await
+}
+
+async fn preview_with(
+    rt: &Rt,
+    engine: &AddSongs,
+    asked: PreviewBody,
+) -> Result<(Plan, Stored), Json> {
     let songs = songs_for(rt, &asked.selection, &asked.arrangements).await?;
     let request = PlanRequest {
         songs,
@@ -1449,10 +1503,11 @@ async fn preview_for(rt: &Rt, asked: PreviewBody, templates: bool) -> Result<(Pl
         sources: asked.sources.clone(),
         fallbacks: asked.fallbacks.clone(),
     };
-    let made = engine
+    let mut made = engine
         .preview(&request)
         .await
         .map_err(|error| plan_error(&error))?;
+    name_songs_outside_the_setlist(rt, &mut made).await;
     Ok((
         made,
         Stored {
@@ -1465,6 +1520,20 @@ async fn preview_for(rt: &Rt, asked: PreviewBody, templates: bool) -> Result<(Pl
             at: Instant::now(),
         },
     ))
+}
+
+/// A song that goes in as the library file with `Full`, in the file's own key, while Playback has a setlist for the plan: the setlist does
+/// not have it, so it is named (AG-38: on a rehearsal such songs filled a playlist unnoticed). It still goes in when a person says so.
+async fn name_songs_outside_the_setlist(rt: &Rt, plan: &mut Plan) {
+    let as_is: Vec<String> = plan
+        .songs
+        .iter()
+        .filter(|s| s.action == SongAction::AsIs && !s.already_in_playlist)
+        .map(|s| s.title.clone())
+        .collect();
+    if !as_is.is_empty() && library_plan(rt).await.is_ok_and(|p| p.setlist.is_some()) {
+        plan.not_in_setlist = as_is;
+    }
 }
 
 /// `POST /api/v1/propresenter-link/add-songs/apply` `{plan_id, skip: [...]}`.
@@ -1507,17 +1576,10 @@ async fn apply(State(rt): State<Rt>, body: Bytes) -> Json {
             "That preview is too old or not known. Look at the preview again.",
         );
     };
-    apply_for(&rt, stored, plan_id, &skip, None, None).await
+    apply_for(&rt, stored, plan_id, &skip, By::Person).await
 }
 
-async fn apply_for(
-    rt: &Rt,
-    stored: Stored,
-    plan_id: String,
-    skip: &[String],
-    approved: Option<&str>,
-    gate: Option<AgentGate>,
-) -> Json {
+async fn apply_for(rt: &Rt, stored: Stored, plan_id: String, skip: &[String], by: By) -> Json {
     let service = &rt.propresenter_add_songs;
     let job_id = uuid::Uuid::new_v4().simple().to_string();
     if !service.begin_job(&job_id) {
@@ -1529,18 +1591,10 @@ async fn apply_for(
     }
     // From here every way out must give the place back.
     let started = async {
-        let (engine, prepared) = prepare(
-            rt,
-            &stored,
-            &plan_id,
-            skip,
-            gate.clone(),
-            approved.is_none(),
-        )
-        .await?;
-        if let Some(approved) = approved {
+        let (engine, prepared) = prepare(rt, &stored, &plan_id, skip, by.clone()).await?;
+        if let By::Agent(approved, _) = &by {
             check_agent_plan(rt, &prepared.plan).await?;
-            if agent_plan_digest(&prepared.plan) != approved {
+            if agent_plan_digest(&prepared.plan) != *approved {
                 return Err(coded(409, "plan_changed", AGENT_PLAN_CHANGED));
             }
         }
@@ -1570,14 +1624,17 @@ async fn apply_for(
         stopped: None,
     });
     let task_rt = rt.clone();
-    let task_gate = gate.clone();
     let task_id = job_id.clone();
     let playlist_id = stored.playlist_id.clone();
     let header = match &stored.place {
         Place::AfterHeader(name) => Some(name.clone()),
         Place::End => None,
     };
-    let dashboard = approved.is_none();
+    // Live mode puts the songs where they last went by a person's hand or word.
+    if !matches!(by, By::Live) {
+        crate::live_mode::note_import(rt, &playlist_id, header.as_deref());
+    }
+    let dashboard = matches!(by, By::Person);
     tokio::spawn(async move {
         let mut ending = Ending {
             rt: task_rt.clone(),
@@ -1588,7 +1645,7 @@ async fn apply_for(
             rt: task_rt.clone(),
             id: task_id.clone(),
         };
-        let guard = PlayingGuard(task_rt.clone(), task_gate);
+        let guard = PlayingGuard(task_rt.clone(), by);
         let report = engine.run(&prepared, &guard, &progress).await;
         // Following needs to know where each song went: remembered now, while the playlist is as the job left it.
         let files: std::collections::BTreeSet<String> = report
@@ -1603,6 +1660,8 @@ async fn apply_for(
             })
             .filter_map(|s| s.file.as_ref().map(|f| format!("{f}.pro")))
             .collect();
+        crate::live_mode::note_added(&task_rt, &engine, &playlist_id, &prepared.plan, &report)
+            .await;
         if report.playlist_changed || !files.is_empty() {
             task_rt
                 .propresenter_follow
@@ -1635,13 +1694,12 @@ async fn prepare(
     stored: &Stored,
     plan_id: &str,
     skip: &[String],
-    gate: Option<AgentGate>,
-    templates: bool,
+    by: By,
 ) -> Result<(AddSongs, Prepared), Json> {
     if song_is_playing(rt) {
         return Err(coded(409, "song_playing", PLAYING_WORDS));
     }
-    let engine = engine(rt, templates).await?;
+    let engine = engine_for(rt, &by).await?;
     let songs = songs_for(rt, &stored.selection, &stored.arrangements).await?;
     let request = PlanRequest {
         songs,
@@ -1650,7 +1708,7 @@ async fn prepare(
         sources: stored.sources.clone(),
         fallbacks: stored.fallbacks.clone(),
     };
-    let guard = PlayingGuard(rt.clone(), gate);
+    let guard = PlayingGuard(rt.clone(), by);
     let prepared = engine
         .begin(&request, plan_id, skip, &guard)
         .await
@@ -1959,11 +2017,7 @@ pub(crate) async fn agent_add_start(
         stored,
         plan.plan_id,
         &[],
-        Some(&fingerprint),
-        Some(AgentGate {
-            rt: rt.clone(),
-            run: run.to_string(),
-        }),
+        By::Agent(fingerprint, AgentGate::new(rt, run)),
     )
     .await;
     if !response.0.is_success() {
@@ -2123,7 +2177,7 @@ mod tests {
             rt: rt.clone(),
             run: made.id.clone(),
         };
-        let guard = PlayingGuard(rt.clone(), Some(gate.clone()));
+        let guard = PlayingGuard(rt.clone(), By::Agent(String::new(), gate.clone()));
         assert_eq!(guard.check(), Ok(()), "before the owner cut it off");
         store.set_mcp_actions(false, "dashboard", now()).unwrap();
         assert_eq!(gate.check(), Err(MCP_STOPPED.to_string()));
@@ -2132,7 +2186,7 @@ mod tests {
         store.revoke_all(now()).unwrap();
         assert_eq!(guard.check(), Err(REVOKED_STOPPED.to_string()));
         // A dashboard job (no gate) is untouched by any of this.
-        assert_eq!(PlayingGuard(rt, None).check(), Ok(()));
+        assert_eq!(PlayingGuard(rt, By::Person).check(), Ok(()));
     }
 
     fn body(value: Value) -> Bytes {

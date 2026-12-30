@@ -409,7 +409,7 @@ async fn an_old_binding_learns_the_slides_only_from_a_file_that_was_not_changed(
 }
 
 #[tokio::test]
-async fn a_song_first_seen_with_an_added_text_slide_is_settled_by_the_sections_or_refused() {
+async fn a_song_first_seen_with_an_added_text_slide_shows_every_other_lyric_right() {
     let (_, _, song) = fixture();
     let found = |edited: Layout| async move {
         let store = Arc::new(MemoryBindingStore::default());
@@ -417,8 +417,22 @@ async fn a_song_first_seen_with_an_added_text_slide_is_settled_by_the_sections_o
     };
     let (status, edited) = found(song.add(0, 1, &[TEXT])).await;
     assert_right(&status, &song, &edited, "every section says the same");
-    let (status, _) = found(song.add(1, 0, &[TEXT])).await;
-    assert!(status.prepared.is_none(), "{}", status.readiness.text());
+    let (status, edited) = found(song.add(1, 0, &[TEXT])).await;
+    // Which slide of that group is the added one is not known: it may show for a moment before the lyric it stands next to. No other
+    // cue shows another slide than Playback meant.
+    let (cues, _, _) = fixture();
+    let (meant, shown) = (song.raw(), edited.flat());
+    let steps = &status.prepared.as_ref().expect("followed").schedule.steps;
+    let other: Vec<u32> = cues
+        .iter()
+        .filter(|c| {
+            !steps
+                .iter()
+                .any(|s| s.time_s == c.time_s && shown[s.flat_index] == meant[c.slide as usize])
+        })
+        .map(|c| c.slide)
+        .collect();
+    assert!(other.len() <= 1, "{other:?}");
 }
 
 // ---- 3. the arrangement ----------------------------------------------------------------------------------------------------------

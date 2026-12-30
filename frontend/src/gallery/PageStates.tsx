@@ -124,6 +124,7 @@ const songOrderStatus = () => playbackOf({ song_order: [101, 202, 303], song_cou
 const playbackPage = (method: "playback_api" | "real", withStatus = true) => (
   <MidiSetupPanel
     library={libraryController(libraryOf("ready"))}
+    live={{ status: { enabled: true, state: "ready", text: "Ready: 3 songs in ProPresenter. Lengths go to Planning Center at 1:40 AM.", notes: [] }, error: null, pending: false, setEnabled: nothing }}
     message={null}
     messages={[]}
     midi={madeUpMidi()}
@@ -139,7 +140,7 @@ const playbackPage = (method: "playback_api" | "real", withStatus = true) => (
 );
 
 export const playbackPages: SampleState[] = [
-  { id: "api-open", label: "Playback: Song order open (remembered)", look: "The Live Link block first, then the Song order band: toggle (chevron, heading, one-line summary) and its button on one row; the Save bar under it.", render: () => page([], playbackPage("playback_api")) },
+  { id: "api-open", label: "Playback: Song order open (remembered)", look: "The Live mode switch right under the header, then the Live Link block, then the Song order band: toggle (chevron, heading, one-line summary) and its button on one row; the Save bar under it.", render: () => page([], playbackPage("playback_api")) },
   { id: "api-closed", label: "Playback: Song order closed (remembered)", look: "Only the header row stays; the body is folded away and out of the tab order.", render: () => page([{ press: "Song order" }], playbackPage("playback_api")) },
   { id: "midi", label: "MIDI: clean", look: "The input row (Refresh inputs, Connect, Disconnect as an action row), the status chips, the velocities (advanced, closed), the monitor.", render: () => page([], playbackPage("real", false)) },
   { id: "midi-held", label: "MIDI: velocities open, held change", look: "Nine fields in three columns; 'Not saved yet' on the channel; the one note under them.", render: () => page([{ press: "Playback song velocities" }, { type: ["MIDI channel", "3"] }], playbackPage("real", false)) },

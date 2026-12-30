@@ -432,6 +432,7 @@ fn restart_relevant(settings: &PersistentSettings) -> Value {
             "midi",
             "playback_api",
             "playback_library",
+            "live_mode",
             "integration_modes",
             "propresenter",
             "planning_center_length_undo",
@@ -573,6 +574,8 @@ async fn apply_settings_now(
     requested.playback_library = base.playback_library.clone();
     // The automatic helper update is switched in the settings file only (`helper_auto_update`, docs/configuration.md): no window changes it.
     requested.helper_auto_update = base.helper_auto_update;
+    // Live mode is a person's switch with a route of its own (`PUT /api/v1/playback-api/live-mode`).
+    requested.live_mode = base.live_mode;
     let previous = rt.settings_service.effective_runtime_settings();
     let previous_effective = rt.settings_service.effective_snapshot();
     let timer_running = rt.store.snapshot().timer.status == TimerStatus::Running;

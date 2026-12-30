@@ -15,7 +15,9 @@ template (Edit, the song's card, MIDI Out, Lyrics Bus, the template, Update) thr
 Playback is stopped, and reads the cue events back from the database; it never writes Playback's data; see docs/playback-api.md. 0.6.1: a connection that sends nothing for 60 s is closed, so a client that went away without closing cannot hold a thread and a file for ever; on the rig 242 such connections had used up the 256 files the helper may open and every request failed with "Too many open files". 0.6.2: it can no longer run out of files: more room at start, a cap on open connections, a watchdog that cleans and, as the last step, restarts it, and a signed POST /restart. 0.7.0: POST /lyrics-bus can also change a song from one ProPresenter template to another
 (`replace_template`), and never touches User Cues that hold a person's own cues. 0.7.1: it scrolls a song's settings to the Lyrics Bus row
 (Playback only tells about the rows that are in view), a person's Check now may try a song again at once (`check_now`), and `recent` says for
-how long and how the last try ended. Its own click no longer counts as somebody using the Mac, so a setlist is done in one go.)
+how long and how the last try ended. Its own click no longer counts as somebody using the Mac, so a setlist is done in one go. 0.7.2: it presses
+the text of a template row, not the row around it, waits for the song's name after that, and does
+not press Update while the page still moves.)
 
 With a key in config.json (0.3.0), every request except the bare /health must be signed with it (docs/api.md, "Key"); any network
 path then works. Without a key it behaves as 0.2.0.
@@ -54,7 +56,7 @@ import urllib.parse
 import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-__version__ = "0.7.1"
+__version__ = "0.7.2"
 
 HOME = os.path.expanduser("~")
 BUNDLE_ID = "com.multitracks.custommixplayer"
@@ -3253,6 +3255,12 @@ class AXLyricsBus:
         fold = lambda t: " ".join((t or "").split()).casefold()      # noqa: E731
         return bool(fold(a)) and fold(a) == fold(b)
 
+    def titled(self, title, seconds=2.0):
+        """Waits until the settings window names this song. The name comes a moment after the page (0.3 s measured); until then the first
+        heading is a part of the settings ("Duration"). False when the window never names it: it is another song's."""
+        return self.wait(lambda w: True if self.same_title(self.popover_title(w, self.popover(w)) if self.popover(w) is not None else None,
+                                                           title) else None, seconds) is not None
+
     def lyrics_value(self, walk, pop):
         """(button, what it says Lyrics Bus is): the button reads `Lyrics Bus, <choice>`."""
         button = self.first(walk, role=AX_ROLE_BUTTON, ident=LB_LYRICS_BUTTON, under=pop)
@@ -3490,8 +3498,7 @@ class AXLyricsBus:
         if walk is None:
             return "no_popover"
         self.begin("verify_title")
-        pop = self.popover(walk)
-        if not self.same_title(self.popover_title(walk, pop), title):
+        if not self.titled(title):
             return "wrong_song"
         walk, button, why = self.reveal(self.bus_button, LB_LIST, title)
         if why or button is None:
@@ -3534,34 +3541,41 @@ class AXLyricsBus:
         if named is None:
             return "no_template_row" if offered or offers(walk) else "no_templates_offered"
         self.begin("choose")
-        row = walk["nodes"][named][4]
-        target = row if walk["nodes"][row][1] == LB_ROLE_GROUP else named
+        # Pressed is the text itself. The cell around it answers AXPress with success and does nothing: it has no such action
+        # (measured in Playback 8.5.4 on the tracks Mac).
         view = self.list_view(walk, LB_PICKER_LIST)[1]
-        self.press(walk, target, click_when_refused=view is None or self.row_in_view(walk, target, view))
+        self.press(walk, named, click_when_refused=view is None or self.row_in_view(walk, named, view))
         if self.wait(lambda w: self.settings_page(w) is not None or self.bus_button(w) is not None, 4.0) is None:
             return "template_not_chosen"
+        if not self.titled(title):
+            return "wrong_song"
         self.wait(lambda w: self.bus_button(w) is not None, 1.0)      # the settings can come back at their top, with the row out of view again
         walk, button, why = self.reveal(self.bus_button, LB_LIST, title)
         if why:
             return why
         if button is None:
             return "template_not_chosen"
-        pop = self.popover(walk)
-        if not self.same_title(self.popover_title(walk, pop), title):
-            return "wrong_song"
-        button, current = self.lyrics_value(walk, pop) if pop is not None else (None, None)
-        if current != wanted:
-            return "template_not_chosen"
-        self.begin("update")
-        done = self.first(walk, role=AX_ROLE_BUTTON, ident=LB_DONE, under=pop)
-        if done is None or not api.enabled(self.element(walk, done)) or "Update" not in self.labels(walk, done):
-            return "no_update"
-        if not self.press(walk, done, click_when_refused=False):
-            return "no_update"
-        if self.wait(lambda w: True if self.popover(w) is None else None, 5.0) is None:
-            return "no_update"                                   # the window is still there: it was not saved (Cancel follows)
-        self.updated = True
-        return "updated"
+        # A press while the page still slides in is accepted and lost (measured), so: a moment first, and once more when the window stays
+        # as it was. Everything is checked again before each press; Update closes the window in 0.7 s.
+        for _ in range(2):
+            self.begin("update")
+            self.pause(0.5)
+            self.changed()
+            walk = self.walk()
+            pop = self.popover(walk)
+            if not self.same_title(self.popover_title(walk, pop) if pop is not None else None, title):
+                return "wrong_song"
+            if self.lyrics_value(walk, pop)[1] != wanted:
+                return "template_not_chosen"
+            done = self.first(walk, role=AX_ROLE_BUTTON, ident=LB_DONE, under=pop)
+            if done is None or not api.enabled(self.element(walk, done)) or "Update" not in self.labels(walk, done):
+                return "no_update"
+            if not self.press(walk, done, click_when_refused=False):
+                return "no_update"
+            if self.wait(lambda w: True if self.popover(w) is None else None, 5.0) is not None:
+                self.updated = True
+                return "updated"
+        return "no_update"                                       # the window is still there: it was not saved (Cancel follows)
 
     def put_back(self):
         """Cancel (or Back, then Cancel) until no settings window is open; Edit off when this run turned it on. Returns the screen word."""

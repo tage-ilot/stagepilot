@@ -193,7 +193,7 @@ async fn a_new_copy_never_gets_the_name_of_a_removed_one() {
     let write = |name: &str, text: &str| std::fs::write(saved.backups.path().join(name), text);
     write("Sunday-20260101-100000.json", &backup.to_string()).unwrap();
     write("Sunday-20260101-110000.json", "{ half").unwrap();
-    assert_eq!(saved.planned_name(&saved.engine()).await, "Harbour (2)");
+    assert_eq!(saved.planned_name(&saved.engine()).await, "Harbour (4)");
 
     // Nothing was ever there: the first number.
     let clean = rig(&[], false);

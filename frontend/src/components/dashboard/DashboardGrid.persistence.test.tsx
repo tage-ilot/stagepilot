@@ -91,7 +91,7 @@ describe("a restored custom layout is not overwritten during startup sizing", ()
     Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
       configurable: true,
       get() {
-        // 200px of content needs 8 rows: the saved 11 rows are taller than needed and must be kept, not auto-fit down to 8.
+        // 200px of content needs 8 rows.
         return this.className?.includes("widget-autosize-target") ? 200 : 0;
       },
     });
@@ -103,7 +103,7 @@ describe("a restored custom layout is not overwritten during startup sizing", ()
     Reflect.deleteProperty(HTMLElement.prototype, "scrollHeight");
   });
 
-  it("keeps a user-resized widget after the delayed mount-time pass", async () => {
+  it("brings Service plan back from a saved height its content does not need (owner 2026-12-29)", async () => {
     const custom = createDefaultDashboardLayout();
     custom.desktop = custom.desktop.map((item) => (
       item.id === "service-plan" ? { ...item, h: 11 } : item
@@ -114,10 +114,13 @@ describe("a restored custom layout is not overwritten during startup sizing", ()
     await vi.advanceTimersByTimeAsync(400);
 
     const restored = loadDashboardLayout(durableStorage);
-    expect(restored.desktop.find((item) => item.id === "service-plan")?.h).toBe(11);
+    expect(restored.desktop.find((item) => item.id === "service-plan")?.h).toBe(8);
+    // Its place is not touched: in its column, right under the Song timeline.
+    const timeline = restored.desktop.find((item) => item.id === "song-timeline")!;
+    expect(restored.desktop.find((item) => item.id === "service-plan")).toMatchObject({ x: 0, y: timeline.y + timeline.h });
   });
 
-  it("raises a saved height that would cut the content off (owner 2026-10-14), but never lowers a taller one", async () => {
+  it("raises a saved height that would cut the content off (owner 2026-10-14)", async () => {
     const custom = createDefaultDashboardLayout();
     custom.desktop = custom.desktop.map((item) => (
       item.id === "service-plan" ? { ...item, h: 3, minH: 1 } : item
@@ -129,12 +132,12 @@ describe("a restored custom layout is not overwritten during startup sizing", ()
 
     const restored = loadDashboardLayout(durableStorage);
     const height = restored.desktop.find((item) => item.id === "service-plan")?.h ?? 0;
-    // Raised from the 3 rows that cut the content off to what it needs (about 8-9 rows for 200px), well under the 11 kept above.
+    // Raised from the 3 rows that cut the content off to what it needs (about 8-9 rows for 200px).
     expect(height).toBeGreaterThanOrEqual(8);
     expect(height).toBeLessThan(11);
   });
 
-  it("keeps the restored height after the widget content changes", async () => {
+  it("keeps the fitted height when the content changes but needs as many rows", async () => {
     const custom = createDefaultDashboardLayout();
     custom.desktop = custom.desktop.map((item) => (
       item.id === "service-plan" ? { ...item, h: 11 } : item
@@ -145,7 +148,7 @@ describe("a restored custom layout is not overwritten during startup sizing", ()
     await vi.advanceTimersByTimeAsync(400);
     const servicePlan = screen.getByTestId("dashboard-widget-service-plan")
       .closest(".grid-stack-item")!;
-    expect(servicePlan.getAttribute("gs-h")).toBe("11");
+    expect(servicePlan.getAttribute("gs-h")).toBe("8");
 
     view.rerender(<DashboardGrid widgets={{
       ...widgets,
@@ -157,9 +160,9 @@ describe("a restored custom layout is not overwritten during startup sizing", ()
     }} />);
     await vi.advanceTimersByTimeAsync(100);
 
-    expect(servicePlan.getAttribute("gs-h")).toBe("11");
+    expect(servicePlan.getAttribute("gs-h")).toBe("8");
     const restored = loadDashboardLayout(durableStorage);
-    expect(restored.desktop.find((item) => item.id === "service-plan")?.h).toBe(11);
+    expect(restored.desktop.find((item) => item.id === "service-plan")?.h).toBe(8);
   });
 });
 
@@ -241,7 +244,8 @@ describe("a fresh install's first render matches clicking Reset Layout", () => {
     // The default arrangement itself.
     const defaults = createDefaultDashboardLayout().desktop;
     const column = (id: string) => defaults.find((item) => item.id === id)!;
-    expect(column("now-playing").y).toBe(0);
+    expect(column("now-playing").y).toBe(column("service-plan").y);
+    expect(column("now-playing").y).toBe(column("song-timeline").y + column("song-timeline").h);
     expect(column("manual-controls").y).toBeGreaterThanOrEqual(column("now-playing").y + column("now-playing").h);
     expect(column("events").y).toBeGreaterThanOrEqual(column("manual-controls").y + column("manual-controls").h);
     for (const id of ["manual-controls", "events"]) {

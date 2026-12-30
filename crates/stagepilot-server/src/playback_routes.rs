@@ -38,6 +38,10 @@ pub fn routes() -> Router<Rt> {
     Router::new()
         .route("/api/v1/playback-api/status", get(status))
         .route("/api/v1/playback-api/connection", get(connection))
+        .route(
+            "/api/v1/playback-api/live-mode",
+            get(crate::live_mode::status).put(crate::live_mode::save),
+        )
         .route("/api/v1/playback-api/events", get(events))
         .route("/api/v1/playback-api/arrangement", put(arrangement))
         .route("/api/v1/playback-api/find", post(find))
