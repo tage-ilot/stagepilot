@@ -2,11 +2,64 @@
 
 ## [Unreleased]
 
-## [2.48.4-rc.6] - 2026-12-30
+## [2.48.4] - 2026-12-30
+
+### Added
+
+- **Song timeline on the dashboard.** See the sections, waveform, slide changes and light activity together for the song playing or up next, or look ahead at another song without changing the show. It is at the top, and the arrow in its corner folds it to one line. A dashboard you arranged yourself keeps its layout; **Reset layout** gives the new one.
+- **Live mode: StagePilot keeps up with Playback by itself.** Switch on **Live mode (follow updates from the Multitracks in real-time)** in Configuration > Playback. When the coming setlist changes and Playback has been stopped for a minute, StagePilot saves the song order, sets your lyric lines and adds the songs to ProPresenter: in the playlist and section you last imported into, or in a new playlist named after the setlist. Four hours after the last change it writes the song lengths to Planning Center. It is off until you switch it on, and it does nothing from an hour before a service until the service is over.
+- **Keep Playback on your preferred lyric lines per slide.** Choose Off, 1, 2 or 4 under Presenter Link. StagePilot sets it for later setlists when it's safe, leaves your own cues alone and says which songs need a look.
+- **Keep the countdown running after a song ends**, a switch in Configuration > Presentation. It's on by default: ProPresenter's song countdown goes on past zero until the next one starts. Switch it off to stop the countdown when Playback ends the song.
+- **Auto-Presenter follows a scrub or rewind while the song is paused.** Before, the slide changed only when you pressed Play again.
+- **You can connect the web or mobile version of other AI apps, such as Hermes.** If StagePilot refuses an app because of its return address, add that address in StagePilot configuration > Model context protocol access > Webpage AI Plugin > Other app addresses. Only add an address the app itself shows you.
+- **Your AI can put sermon notes, verses and points into a presentation that already exists**, with a backup and undo. It is refused while that presentation is on screen.
+
+### Changed
+
+- **Songs you add get a Playback arrangement built from the tracks**, also when they are asked for by title. A section with no group of that name uses the most similar one and says so. Songs that Playback does not have are named in the preview and added with the Full arrangement.
+- **The song import remembers the playlist and section you choose.** For a playlist you have not used before, it starts at the section named Worship, Songs, Praise or Music.
+- **Songs can be added while a background is on screen**, when nobody has used the computer for a minute.
 
 ### Fixed
 
-- **Live mode no longer talks about songs in a playlist that is gone.** When its playlist was deleted before ProPresenter had opened the songs, it added them again but kept saying that the old ones were not opened yet.
+**Lyrics and slides**
+
+- **Auto-Presenter shows the right lyrics after you add, delete or move slides in a song**, and after a section that is played twice or cut out.
+- **It follows songs whose slides are divided a little differently than Playback's**, instead of switching the whole song off. A song it can't follow safely says **Not available**, with the reason and what to do.
+- **Lyrics come back when you start the same song again** after ProPresenter was away, and a song changed shortly before it is played is noticed.
+- **Auto-Presenter leaves the screen alone when you open something else**, and nothing more appears after you switch it off.
+
+**Playlists and songs in ProPresenter**
+
+- **Moving, removing, adding or restoring a playlist entry keeps the arrangement you chose** for it and for the other songs.
+- **Adding songs works with a large library and after a presentation that was just made**, such as sermon notes. Before, it could give up or blame the wrong song.
+- **ProPresenter plays the copy StagePilot made, not an older one with the same name.** New copies always get a new, higher number.
+- **Sermon notes, verses and points land in the playlist and under the header you named.**
+
+**Countdown and service**
+
+- **The song countdown no longer stops working partway through a service** when a spelling suggestion is open in ProPresenter.
+- **Countdowns are right when a song's tempo was changed in Playback.** The lighting timeline and the length sent to Planning Center use the new tempo too.
+- **Midnight no longer takes your service away** while a song plays or the timer runs.
+- **Start next pressed on two devices starts one song.** The second press used to skip a song.
+
+**Lighting**
+
+- **Lights no longer stay stuck after a crash.** StagePilot lets go of exactly the lights it held at the next start.
+- **Songs played back to back are recorded from their first second.**
+- **StagePilot no longer freezes when the lighting status is asked for twice at the same moment.**
+
+**Dashboard and settings**
+
+- **The header says when StagePilot has stopped answering** instead of staying on Ready, and an open window shows what is true after a restart.
+- **Settings changed on two devices are both kept.**
+- **The Service plan card grows and shrinks with the plan**, and hiding the event stream no longer resets your layout.
+
+### Security
+
+- **StagePilot answers only to its own names**: this computer's IP address, its name, its `.local` name and `localhost`. If you reach it by a name in your own DNS or over a VPN, list that name in `STAGEPILOT_ALLOWED_HOSTS` (see the configuration guide).
+- **Somebody guessing passwords can no longer lock everybody out of Remote Access.**
+- **Libraries with known security fixes are updated**, and a weekly check looks for new ones.
 
 ## [2.48.4-rc.5] - 2026-12-30
 
