@@ -62,18 +62,25 @@ This helper releases `tage-ilot/stagepilot` only, with plain `X.Y.Z` versions
 `X.Y.Z-rc.N` release candidates (see below).
 The helper functions are tested with `pwsh -NoProfile -File scripts/release-helpers.test.ps1`.
 
-## Dry-run the validation before any tag
+## Test once, then release exactly that commit
 
-Run **Release validation (dry run)** (`release-validate.yml`) on `main` before cutting any
-tag: Actions tab -> *Release validation (dry run)* -> *Run workflow*. It has no secrets, no
-environment and publishes nothing. It runs `scripts/validate_application.sh` (the single
-copy of the release's "Validate application" commands, also used by `release-macos.yml`,
-`release-windows.yml` and `create-release.ps1`) on three legs: macOS Apple Silicon
-(`macos-15`), macOS Intel (`macos-15-intel`) and Windows x64 (`windows-latest`). Each leg
-checks frontend lint, typecheck, tests and build, the runtime staging, the desktop crate's
-`cargo fmt`, `clippy` and `test`, and `npm --prefix desktop run release:test`.
-**A green dry run on all three legs is the gate: do not tag until it is.** The Rust
-workspace has its own gate: the `rust` workflow (`rust.yml`) must be green on the branch.
+**A green pull request is the gate: do not tag until `CI` and `rust` are green on its last commit.** `CI` runs
+`scripts/validate_application.sh` (the single copy of the release's "Validate application" commands, also used by
+`release-macos.yml`, `release-windows.yml` and `create-release.ps1`) on macOS Apple Silicon (`macos-15`), macOS Intel
+(`macos-15-intel`) and Windows x64 (`windows-latest`): frontend lint, typecheck, tests and build, the runtime staging, the
+desktop crate's `cargo fmt`, `clippy` and `test`, and `npm --prefix desktop run release:test`. `rust` tests the Rust
+workspace, with the big-song tests in full.
+
+1. The branch must contain all of `main`. Then move `main` forward to exactly that commit
+   (`git push origin <commit>:main`; GitHub marks the pull request as merged). `scripts/ci/already_tested.sh` sees the green
+   run and nothing is tested twice. A merge commit is another commit, so it is tested again.
+2. Push the release commit (versions, changelog, helper signatures only) and the tag. For such a commit the macOS and Windows
+   jobs of `CI` and `rust` are left out: `release-macos.yml` validates the tag on all three, next to the build. It publishes
+   only when both are green.
+
+`rust` still runs on `main` when a cache has to be saved (a changed `Cargo.lock`, or a cache GitHub dropped).
+**Release validation (dry run)** (`release-validate.yml`) runs the same script on any branch by hand, with no secrets and no
+environment, and publishes nothing.
 
 ## Cutting a release candidate
 

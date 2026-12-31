@@ -29,6 +29,7 @@ EXPECTED_NATIVE = {
     "ci.yml:desktop",
     "ci.yml:desktop-macos-lifecycle",
     "release-macos.yml:build",
+    "release-macos.yml:checks",
     "macos-signing-stability.yml:stability",
     "release-windows.yml:build",
     "release-validate.yml:validate",

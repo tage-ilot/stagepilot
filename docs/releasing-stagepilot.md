@@ -221,5 +221,5 @@ on the same commit, because the release workflows ran a different command sequen
 (a macOS-only Tauri overlay needing a sidecar the Rust build does not have, an Intel
 timing-dependent test, a POSIX-only call that failed type checking on Windows). The release
 validation is now one script, `scripts/validate_application.sh`, called by
-`release-macos.yml`, `release-windows.yml`, `create-release.ps1` and the no-tag dry run
-`release-validate.yml`. Run the dry run on `main` before every tag.
+`ci.yml`, `release-macos.yml`, `release-windows.yml`, `create-release.ps1` and the no-tag dry run
+`release-validate.yml`. Every pull request runs it on macOS and Windows, so no separate dry run is needed before a tag.

@@ -100,7 +100,7 @@ of the guard wraps the call in `expecting_refusal` to get the error back. A new 
 start these managers lists `stagepilot-remote` / `stagepilot-pco` in its own `[dev-dependencies]`
 with `features = ["forbid-production"]`.
 
-### Quick big-song tests (pull requests only)
+### Quick big-song tests (local only)
 
 A handful of tests guard the Lightkey save caps and time budgets with very large songs
 (`stagepilot-lights/tests/lightkey_big_songs.rs`, and `big_song_caps.rs` and `cue_map_scale.rs` in
@@ -109,9 +109,9 @@ A handful of tests guard the Lightkey save caps and time budgets with very large
 and addresses, with the caps scaled by the same factor and the same assertions) or print
 `skipped (quick mode): <name>` when scaling would stop them testing what they are for.
 
-- Unset (the default), everything runs in full: a plain `cargo test`, `cargo nextest run`, pushes
-  to `main`, a manual run of `rust.yml` and every release path.
-- `.github/workflows/rust.yml` sets it to `1` only for the `pull_request` event.
+- Unset (the default), everything runs in full: a plain `cargo test`, `cargo nextest run` and every
+  CI run. CI never sets it: `main` does not repeat what a pull request already passed
+  (`scripts/ci/already_tested.sh`), so the pull request run must be the full one.
 - To try the quick version locally: `STAGEPILOT_QUICK_SONG_TESTS=1 cargo test -p stagepilot-lights
   --test lightkey_big_songs`. Run the full ones (variable unset) before a release or when you
   change the fit, the caps or the replay engine.

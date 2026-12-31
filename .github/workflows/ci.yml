@@ -10,8 +10,31 @@ permissions:
   contents: read
 
 jobs:
+  already-tested:
+    name: What is left to test
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      skip: ${{ steps.look.outputs.skip }}
+      native: ${{ steps.look.outputs.native }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Look for a green run of this commit
+        id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: bash scripts/ci/already_tested.sh ci.yml
+
   frontend:
     name: Frontend — Node 22
+    needs: already-tested
+    if: needs.already-tested.outputs.skip != 'true'
     runs-on: ubuntu-24.04
 
     steps:
@@ -48,6 +71,8 @@ jobs:
 
   helper-update:
     name: Helper self-update — Python ${{ matrix.python }}, Node 22
+    needs: already-tested
+    if: needs.already-tested.outputs.skip != 'true'
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -98,6 +123,8 @@ jobs:
 
   multitracks-cues:
     name: MultiTracks cues — Node 22
+    needs: already-tested
+    if: needs.already-tested.outputs.skip != 'true'
     runs-on: ubuntu-24.04
 
     steps:
@@ -128,6 +155,8 @@ jobs:
 
   desktop-linux-checks:
     name: Desktop shell checks — Linux
+    needs: already-tested
+    if: needs.already-tested.outputs.skip != 'true'
     runs-on: ubuntu-24.04
 
     steps:
@@ -200,6 +229,8 @@ jobs:
 
   updater-chain:
     name: Updater chain — Linux-provable
+    needs: already-tested
+    if: needs.already-tested.outputs.skip != 'true'
     runs-on: ubuntu-24.04
 
     steps:
@@ -230,6 +261,8 @@ jobs:
 
   desktop:
     name: Desktop installer — Windows x64
+    needs: already-tested
+    if: needs.already-tested.outputs.skip != 'true' && needs.already-tested.outputs.native != 'false'
     runs-on: windows-latest
 
     steps:
@@ -260,17 +293,10 @@ jobs:
           rustup update stable
           rustup default stable
 
-      - name: Check Rust formatting
-        run: cargo fmt --manifest-path desktop/src-tauri/Cargo.toml --check
-
-      - name: Compile-check desktop shell
-        run: cargo check --manifest-path desktop/src-tauri/Cargo.toml
-
-      - name: Run desktop lifecycle tests
-        run: cargo test --manifest-path desktop/src-tauri/Cargo.toml
-
-      - name: Validate updater and release configuration
-        run: npm --prefix desktop run release:test
+      # The same script the release runs, so a tag cannot fail on something this run did not see.
+      - name: Validate application
+        shell: bash
+        run: bash scripts/validate_application.sh
 
       - name: Build packaged application and installer
         run: npm --prefix desktop run build:ci
@@ -284,6 +310,8 @@ jobs:
 
   desktop-macos-lifecycle:
     name: Desktop lifecycle — ${{ matrix.name }}
+    needs: already-tested
+    if: needs.already-tested.outputs.skip != 'true' && needs.already-tested.outputs.native != 'false'
     strategy:
       fail-fast: false
       matrix:
@@ -293,6 +321,8 @@ jobs:
           - name: macOS Intel
             runner: macos-15-intel
     runs-on: ${{ matrix.runner }}
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
 
     steps:
       - name: Check out repository
@@ -303,12 +333,14 @@ jobs:
         with:
           node-version: "22"
           cache: npm
-          cache-dependency-path: frontend/package-lock.json
+          cache-dependency-path: |
+            frontend/package-lock.json
+            desktop/package-lock.json
 
-      - name: Build frontend assets
+      - name: Install frontend and desktop dependencies
         run: |
           npm ci --prefix frontend
-          npm --prefix frontend run build
+          npm ci --prefix desktop
 
       - name: Install Python (build scripts)
         uses: actions/setup-python@v6
@@ -320,24 +352,14 @@ jobs:
           rustup update stable
           rustup default stable
 
-      - name: Stage packaged desktop runtime
-        run: npm --prefix desktop run build:runtime
-
       - name: Generate macOS Help Book
         run: npm --prefix desktop run build:help
 
-      - name: Check Rust formatting
-        run: cargo fmt --manifest-path desktop/src-tauri/Cargo.toml --check
-
-      - name: Compile-check macOS desktop shell
-        run: cargo check --manifest-path desktop/src-tauri/Cargo.toml
-
-      - name: Run macOS desktop lifecycle tests
-        run: cargo test --manifest-path desktop/src-tauri/Cargo.toml
+      # The same script the release runs, so a tag cannot fail on something this run did not see. It needs the Help Book above and stages the
+      # desktop runtime itself.
+      - name: Validate application
+        run: bash scripts/validate_application.sh
 
       # The Mac App Store flavor on a real Mac: its bookmark calls (src/mas_bookmark.rs) are macOS-only code.
-      - name: Compile-check the Mac App Store flavor on macOS
-        run: cargo check --manifest-path desktop/src-tauri/Cargo.toml --no-default-features --features mas
-
       - name: Run the Mac App Store flavor's desktop tests (bookmark round trip)
         run: cargo test --manifest-path desktop/src-tauri/Cargo.toml --no-default-features --features mas

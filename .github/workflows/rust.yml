@@ -63,15 +63,35 @@ env:
   # No incremental state in CI: nothing reuses it, and it only makes the target directory (and so
   # the cache) bigger.
   CARGO_INCREMENTAL: "0"
-  # Scaled-down big-song tests on pull requests only; main, a manual dispatch and every release
-  # path run them in full (see CONTRIBUTING.md).
-  STAGEPILOT_QUICK_SONG_TESTS: ${{ github.event_name == 'pull_request' && '1' || '' }}
 
 jobs:
+  already-tested:
+    name: What is left to test
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      skip: ${{ steps.look.outputs.skip }}
+      native: ${{ steps.look.outputs.native }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Look for a green run of this commit
+        id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: bash scripts/ci/already_tested.sh rust.yml rust-v3-macos-15- rust-v3-macos-15-intel- rust-v3-windows-latest-
+
   # Windows, macOS Apple Silicon, macOS Intel. Linux has its own job below because it must run on
   # the Linux CI runner (scripts/validate_workflow_runners.py).
   rust:
     name: Rust — ${{ matrix.name }}
+    needs: already-tested
+    if: needs.already-tested.outputs.skip != 'true' && needs.already-tested.outputs.native != 'false'
     strategy:
       fail-fast: false
       matrix:
@@ -94,15 +114,16 @@ jobs:
 
       # The key names the files that change what is built (the dev profile lives in Cargo.toml), so a
       # profile change starts a fresh cache instead of restoring a target directory built another way.
+      # Only a run on main saves it (last step): a cache of a pull request helps no other branch and pushes main's out.
       - name: Restore cargo cache
         id: cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: rust-v2-${{ matrix.runner }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', '.cargo/config.toml', 'rust-toolchain.toml') }}
+          key: rust-v3-${{ matrix.runner }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', '.cargo/config.toml', 'rust-toolchain.toml') }}
 
       - name: cargo fmt --check
         run: cargo fmt --all --check
@@ -186,8 +207,25 @@ jobs:
           if-no-files-found: ignore
           retention-days: 3
 
+      - name: Keep only the dependencies for the cache
+        if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: bash scripts/ci/prune_cargo_target.sh
+
+      - name: Save cargo cache
+        if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
   rust-linux:
     name: Rust — Linux
+    needs: already-tested
+    if: needs.already-tested.outputs.skip != 'true'
     runs-on: ubuntu-24.04
     steps:
       - name: Check out repository
@@ -241,6 +279,8 @@ jobs:
 
   contract:
     name: Contract replay (Linux)
+    needs: already-tested
+    if: needs.already-tested.outputs.skip != 'true'
     runs-on: ubuntu-24.04
     steps:
       - name: Check out repository

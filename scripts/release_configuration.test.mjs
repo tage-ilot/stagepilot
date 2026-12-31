@@ -131,7 +131,7 @@ test("release workflow requires secrets and publishes latest.json last", () => {
   assert.match(workflow, /audit_release\.mjs source/);
   assert.match(workflow, /audit_release\.mjs assets/);
   assert.match(workflow, /node scripts\/publish_release\.mjs "\$RELEASE_TAG" release-assets/);
-  assert.equal((workflow.match(/ref: \$\{\{ inputs\.release_tag \|\| github\.ref \}\}/g) ?? []).length, 3);
+  assert.equal((workflow.match(/ref: \$\{\{ inputs\.release_tag \|\| github\.ref \}\}/g) ?? []).length, 4);
   assert.match(workflow, /refs\/tags\/\$RELEASE_TAG\^\{commit\}/);
   assert.match(workflow, /MACOSX_DEPLOYMENT_TARGET: "12\.0"/);
   assert.match(workflow, /verify_macos_release_bundle\.sh --app/);
@@ -199,7 +199,7 @@ test("macOS lifecycle CI generates bundled Help before Cargo compilation", () =>
   assert.ok(macOSJob.includes("Generate macOS Help Book"));
   assert.ok(
     macOSJob.indexOf("Generate macOS Help Book") <
-      macOSJob.indexOf("Compile-check macOS desktop shell"),
+      macOSJob.indexOf("scripts/validate_application.sh"),
   );
   assert.match(
     macOSJob,
@@ -346,7 +346,7 @@ test("release workflow builds the same app for stable and pre-release tags", () 
   const validation = read("scripts/validate_application.sh");
   assert.match(validation, /npm --prefix desktop run build:runtime\n/);
   assert.doesNotMatch(validation, /uv run|pytest|ruff|mypy|backend\//);
-  for (const file of ["release-macos.yml", "release-windows.yml", "release-validate.yml"]) {
+  for (const file of ["release-macos.yml", "release-windows.yml", "release-validate.yml", "ci.yml"]) {
     assert.match(read(`.github/workflows/${file}`), /scripts\/validate_application\.sh/, file);
   }
   assert.match(read("scripts/create-release.ps1"), /validate_application\.sh/);
