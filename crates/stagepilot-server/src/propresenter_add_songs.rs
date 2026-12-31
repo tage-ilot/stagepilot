@@ -483,7 +483,7 @@ enum By {
     Person,
     /// An approved request, with the fingerprint of the plan that was approved.
     Agent(String, AgentGate),
-    /// Live mode (AG-38): touches no row StagePilot did not add, and stops when it is switched off or a service comes near.
+    /// Live mode (AG-38): touches no row StagePilot did not add, and stops when it is switched off or a service starts.
     Live,
 }
 
@@ -498,7 +498,7 @@ impl Guard for PlayingGuard {
                 if !crate::live_mode::is_on(&self.0) {
                     return Err("Live mode was switched off.".into());
                 }
-                crate::lyric_lines::outside_service(&self.0, chrono::Utc::now())?;
+                crate::lyric_lines::outside_service_live(&self.0, chrono::Utc::now())?;
             }
         }
         if song_is_playing(&self.0) {

@@ -272,7 +272,7 @@ impl LyricLines {
             failed
         };
         let mut waiting = if matches!(mode, Mode::Automatic | Mode::Live) {
-            outside_service(rt, Utc::now()).err().or_else(|| {
+            outside_service_for(rt, Utc::now(), mode).err().or_else(|| {
                 rt.propresenter_add_songs
                     .job_running()
                     .then_some("The ProPresenter import is running.")
@@ -407,7 +407,41 @@ pub(crate) async fn check_now(State(rt): State<Arc<Runtime>>) -> Json {
 const SERVICE_UNKNOWN: &str =
     "StagePilot can’t tell when the service is. Check now only when it’s safe.";
 
+/// How long before a service the automatic checks stop.
+const CHECKS_STOP_BEFORE: Span = Span::hours(1);
+const CHECKS_WAIT: &str =
+    "Waiting until the service is over (automatic checks stop an hour before it starts).";
+/// Live mode follows Playback until the service starts: a person switched it on for the last changes.
+const LIVE_WAIT: &str = "Waiting until the service is over (Live mode stops when it starts).";
+
+/// Whether the automatic checks may work now.
 pub(crate) fn outside_service(rt: &Runtime, now: DateTime<Utc>) -> Result<(), &'static str> {
+    window(rt, now, CHECKS_STOP_BEFORE, CHECKS_WAIT)
+}
+
+/// Whether Live mode may work now.
+pub(crate) fn outside_service_live(rt: &Runtime, now: DateTime<Utc>) -> Result<(), &'static str> {
+    window(rt, now, Span::zero(), LIVE_WAIT)
+}
+
+/// The one that goes for what `mode` does.
+pub(crate) fn outside_service_for(
+    rt: &Runtime,
+    now: DateTime<Utc>,
+    mode: Mode,
+) -> Result<(), &'static str> {
+    match mode {
+        Mode::Live => outside_service_live(rt, now),
+        _ => outside_service(rt, now),
+    }
+}
+
+fn window(
+    rt: &Runtime,
+    now: DateTime<Utc>,
+    before: Span,
+    wait: &'static str,
+) -> Result<(), &'static str> {
     // Demo times are samples, not permission to use a real Playback computer outside a service.
     if rt.plugins.has("demo") || !rt.plugins.has(stagepilot_pco::plugin::PLUGIN_NAME) {
         return Err(SERVICE_UNKNOWN);
@@ -415,16 +449,17 @@ pub(crate) fn outside_service(rt: &Runtime, now: DateTime<Utc>) -> Result<(), &'
     let zone = rt
         .settings_service
         .with_persistent(|s| s.timezone.parse::<chrono_tz::Tz>().ok());
-    rt.store.with_state(|s| service_window(s, zone, now))
+    rt.store
+        .with_state(|s| service_window(s, zone, now, before, wait))
 }
 
 fn service_window(
     s: &ApplicationState,
     zone: Option<chrono_tz::Tz>,
     now: DateTime<Utc>,
+    before: Span,
+    wait: &'static str,
 ) -> Result<(), &'static str> {
-    const IN_SERVICE: &str =
-        "Waiting until the service is over (automatic checks stop an hour before it starts).";
     if s.timer.song_runs() {
         return Err("A service timer is running.");
     }
@@ -460,7 +495,7 @@ fn service_window(
             .single()
             .ok_or(SERVICE_UNKNOWN)?
             .with_timezone(&Utc);
-        if now < start - Span::hours(1) {
+        if now < start - before {
             continue;
         }
         // No guess at the end of a service: the last item ran out, and it started in this service (not an earlier one).
@@ -474,7 +509,7 @@ fn service_window(
             && s.timer.remaining_seconds == Some(0)
             && last_start.is_some_and(|t| t >= start && t <= now);
         if !finished {
-            return Err(IN_SERVICE);
+            return Err(wait);
         }
     }
     Ok(())
@@ -487,6 +522,12 @@ mod tests {
 
     #[test]
     fn a_service_window_uses_local_times_and_needs_evidence_that_the_final_item_finished() {
+        let service_window = |s: &ApplicationState, zone, now| {
+            super::service_window(s, zone, now, CHECKS_STOP_BEFORE, CHECKS_WAIT)
+        };
+        let live = |s: &ApplicationState, zone, now| {
+            super::service_window(s, zone, now, Span::zero(), LIVE_WAIT)
+        };
         let zone = Some(chrono_tz::America::Los_Angeles);
         let start = Utc.with_ymd_and_hms(2026, 12, 27, 17, 0, 0).unwrap();
         let mut state = ApplicationState::default();
@@ -508,6 +549,9 @@ mod tests {
             Ok(())
         );
         assert!(service_window(&state, zone, start - Span::minutes(60)).is_err());
+        // Live mode goes on until the service starts.
+        assert_eq!(live(&state, zone, start - Span::seconds(1)), Ok(()));
+        assert_eq!(live(&state, zone, start), Err(LIVE_WAIT));
         let after = start + Span::minutes(30);
         state.current_song = Some(last.clone()); // Moving the cursor is not evidence it played.
         state.timer.status = TimerStatus::Stopped;
@@ -522,6 +566,8 @@ mod tests {
         assert!(service_window(&state, zone, after).is_err());
         state.playing_song = Some(last);
         assert_eq!(service_window(&state, zone, after), Ok(()));
+        assert_eq!(live(&state, zone, start + Span::minutes(119)), Ok(()));
+        assert_eq!(live(&state, zone, start + Span::hours(2)), Err(LIVE_WAIT));
         assert!(
             service_window(&state, zone, start + Span::minutes(60)).is_err(),
             "the next service has its own hour before it"

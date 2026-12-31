@@ -137,7 +137,7 @@ pub(crate) async fn change(
         return Change::Stop(RowState::Waiting("The ProPresenter import is running."));
     }
     if matches!(mode, Mode::Automatic | Mode::Live) {
-        if let Err(why) = crate::lyric_lines::outside_service(rt, chrono::Utc::now()) {
+        if let Err(why) = crate::lyric_lines::outside_service_for(rt, chrono::Utc::now(), mode) {
             return Change::Stop(RowState::Waiting(why));
         }
     }

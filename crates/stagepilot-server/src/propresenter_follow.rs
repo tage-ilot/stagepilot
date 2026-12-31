@@ -2,8 +2,9 @@
 //! `stagepilot_propresenter::follow` (the schedule, the preparer that reads ProPresenter's playlists and song files, and the
 //! follower that triggers slides); this module gives them a clock, Playback's position, the settings and two tasks.
 //!
-//! * `propresenter.presenter_follow` in the settings is the master switch (off) and the offset. With it off nothing is read from
-//!   or sent to ProPresenter, Playback's library is not asked for this and the app behaves as before.
+//! * `propresenter.presenter_follow` in the settings is the master switch (off) and the offset. With it off nothing is ever sent to
+//!   ProPresenter. The songs are still read, less often, so that the dashboard's timeline can show the slide changes; nothing is
+//!   done with what was read while it was off ([`FollowService::read_while_on`]).
 //! * Two tasks of their own, never the timer's or the lights': the FOLLOWER ticks every 100 ms and only reads what the other task
 //!   last worked out; the READER (slow: the Playback library, ProPresenter's playlist and song files) works out which plan songs
 //!   can be followed and how. A slow ProPresenter delays a slide at most; it can delay no timer.
@@ -55,6 +56,8 @@ pub const TICK: Duration = Duration::from_millis(100);
 pub const READ_EVERY: Duration = Duration::from_millis(500);
 /// While no song plays, the songs are worked out again at least this often (ProPresenter or Playback may have changed).
 pub const READ_AGAIN: Duration = Duration::from_secs(15);
+/// The same with the switch off, when only the dashboard's timeline uses it and it has slide changes to show.
+pub const READ_AGAIN_OFF: Duration = Duration::from_secs(60);
 /// The song that comes next is looked at again this often: the loaded one while nothing plays, the one after it while a song plays. Any
 /// song is also looked at once when it starts, by the reader and never in the follower's step: its first slide is not waiting for it, and
 /// the answer is there before the first lyric.
@@ -62,6 +65,11 @@ pub const READ_NEXT: Duration = Duration::from_secs(5);
 
 /// Playback's song, position and whether it plays: what the follower follows. Tests give their own.
 pub type Probe = Arc<dyn Fn() -> Option<(i64, f64, bool)> + Send + Sync>;
+
+const CHECKING: &str = "Auto-Presenter is checking this song.";
+const CHECKING_OFF: &str = "Looking up the slide changes.";
+const NO_SLIDES_OFF: &str =
+    "None to show for this song. Turn on Auto-Presenter to see what it needs.";
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -138,6 +146,8 @@ impl Snapshot {
 #[derive(Default)]
 struct Inner {
     snapshot: Arc<Snapshot>,
+    /// The switch was on when `snapshot` was read. Only then may a slide be shown from it.
+    on: bool,
     /// What the last reading was made for.
     key: String,
     at: Option<Instant>,
@@ -312,6 +322,16 @@ impl FollowService {
         }
     }
 
+    /// What was read with the switch on: only that may be acted on. What is read while it is off is for the dashboard's timeline.
+    fn read_while_on(&self) -> Arc<Snapshot> {
+        let inner = lock(&self.inner);
+        if inner.on {
+            inner.snapshot.clone()
+        } else {
+            Arc::default()
+        }
+    }
+
     /// The settings the follower needs: a copy of ProPresenter's section, made again only after a save.
     fn config(&self, rt: &Runtime) -> Arc<Config> {
         let revision = rt.settings_service.revision();
@@ -384,7 +404,7 @@ impl FollowService {
             return;
         }
         let playing = self.playback_now(rt);
-        let snapshot = lock(&self.inner).snapshot.clone();
+        let snapshot = self.read_while_on();
         let song = playing.as_ref().and_then(|(id, _)| snapshot.views.get(id));
         let api = self.api_for(rt);
         let input = Input {
@@ -472,28 +492,45 @@ impl FollowService {
     }
 
     async fn read_if_due(&self, rt: &Runtime) {
-        if !self.config(rt).settings.presenter_follow.enabled {
-            // Off: nothing is read. What was read is forgotten so that turning it on works the songs out afresh.
+        let on = self.config(rt).settings.presenter_follow.enabled;
+        let turned = {
             let mut inner = lock(&self.inner);
-            if inner.at.is_some() {
+            let turned = inner.on != on && inner.at.is_some();
+            if turned {
+                // What was read is forgotten, so that turning it on works the songs out afresh.
                 *inner = Inner::default();
-                drop(inner);
                 self.force.store(true, Ordering::SeqCst);
-                crate::song_timeline::invalidate(rt);
             }
+            inner.on = on;
+            turned
+        };
+        if turned {
+            crate::song_timeline::invalidate(rt);
+        }
+        // Off, and the Library Link was never set up: there is nothing to show, and nobody is asked.
+        if !on
+            && !rt.playback_library.is_paired()
+            && rt.propresenter_add_songs.plan_stand_in().is_none()
+        {
             return;
         }
         let key = self.reading_key(rt);
-        let (same, age) = {
+        let (same, age, found) = {
             let inner = lock(&self.inner);
-            (inner.key == key, inner.at.map(|at| at.elapsed()))
+            let found = inner.snapshot.songs.iter().any(|s| s.prepared.is_some());
+            (inner.key == key, inner.at.map(|at| at.elapsed()), found)
         };
         let forced = self.force.swap(false, Ordering::SeqCst);
         let playback = self.playback_now(rt);
         let song_playing = playback.is_some_and(|(_, now)| now.playing);
-        let due = forced || !same || age.is_none_or(|age| age >= READ_AGAIN && !song_playing);
+        let again = if found && !on {
+            READ_AGAIN_OFF
+        } else {
+            READ_AGAIN
+        };
+        let due = forced || !same || age.is_none_or(|age| age >= again && !song_playing);
         if !due {
-            if let Some(index) = self.song_to_look_at(playback) {
+            if let Some(index) = on.then(|| self.song_to_look_at(playback)).flatten() {
                 self.read_one(rt, index).await;
             }
             return;
@@ -640,7 +677,8 @@ impl FollowService {
     }
 
     /// The exact plan the follower consumes, not a fresh interpretation of the raw lyric cues. Only this one song leaves
-    /// the snapshot. The settings, snapshot and follower status are each read separately.
+    /// the snapshot. The settings, snapshot and follower status are each read separately. With the switch off a song without slide
+    /// changes is no problem anyone has to solve, so it gets plain words instead of the reason.
     pub(crate) fn timeline_steps(
         &self,
         rt: &Runtime,
@@ -650,9 +688,7 @@ impl FollowService {
     ) -> Result<(Arc<stagepilot_propresenter::follow::prepare::Prepared>, i32), String> {
         let config = self.config(rt);
         let follow = &config.settings.presenter_follow;
-        if !follow.enabled {
-            return Err(format!("Auto-Presenter: {}", Readiness::SwitchOff.text()));
-        }
+        let on = follow.enabled;
         let snapshot = lock(&self.inner).snapshot.clone();
         let Some(song) = snapshot
             .songs
@@ -663,20 +699,27 @@ impl FollowService {
                     && snapshot.library_revision == rt.playback_library.plan_revision()
             })
         else {
-            return Err("Auto-Presenter is checking this song.".into());
+            return Err(if on { CHECKING } else { CHECKING_OFF }.into());
         };
-        if self
-            .handle
-            .not_shown_songs()
-            .iter()
-            .any(|(key, _)| key == song_key)
+        if on
+            && self
+                .handle
+                .not_shown_songs()
+                .iter()
+                .any(|(key, _)| key == song_key)
         {
             return Err(not_shown_words(&song.title));
         }
         song.prepared
             .clone()
             .map(|prepared| (prepared, follow.offset_ms))
-            .ok_or_else(|| song.readiness.text())
+            .ok_or_else(|| {
+                if on {
+                    song.readiness.text()
+                } else {
+                    NO_SLIDES_OFF.into()
+                }
+            })
     }
 
     pub(crate) fn current_status(&self) -> stagepilot_propresenter::follow::engine::FollowStatus {
@@ -907,7 +950,7 @@ async fn reimport_song(State(rt): State<Rt>, body: Bytes) -> Json {
         Err(error) => return error,
     };
     let follow = &rt.propresenter_follow;
-    let snapshot = lock(&follow.inner).snapshot.clone();
+    let snapshot = follow.read_while_on();
     let found = snapshot.songs.iter().zip(&snapshot.inputs);
     let Some((status, input)) = found.into_iter().find(|(song, _)| song.key == key) else {
         return coded(

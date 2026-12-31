@@ -237,7 +237,7 @@ pub(crate) trait Hands: Send + Sync {
     fn clock(&self, at: DateTime<Utc>) -> String;
     /// `None`: StagePilot is not connected to Playback and cannot tell.
     fn playing(&self) -> Option<bool>;
-    /// The service window: nothing is done by itself from an hour before a service until it is over.
+    /// The service window: nothing is done by itself from the start of a service until it is over.
     fn window(&self, now: DateTime<Utc>) -> Result<(), String>;
     /// `Err`: the setlist cannot be read now. `fresh` asks Playback again whatever is held.
     async fn look(&self, fresh: bool) -> Result<Look, String>;

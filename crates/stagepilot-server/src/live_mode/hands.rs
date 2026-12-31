@@ -5,7 +5,7 @@ use super::{
     Counting, Hands, Imported, LastImport, Lengths, Look, Open, OwnRow, SeenPlan, SeenSong, Stop,
     Swap, Written,
 };
-use crate::lyric_lines::{outside_service, LiveLines};
+use crate::lyric_lines::{outside_service_live, LiveLines};
 use crate::playback_order::Pressed;
 use crate::playback_routes::LengthsRunning;
 use crate::propresenter_add_songs as add_songs;
@@ -182,13 +182,13 @@ impl Real {
             .unwrap_or(chrono_tz::UTC)
     }
 
-    /// Asked before every single length: a song that starts or a service that comes near ends the write there.
+    /// Asked before every single length: a song or a service that starts ends the write there.
     fn may_write_lengths(rt: &Runtime) -> bool {
         super::is_on(rt)
             && crate::pco_order::timer_idle(rt)
             && !rt.playback.status().heartbeat.is_some_and(|h| h.playing)
             && rt.playback.discovery_snapshot().state.as_str() != "running"
-            && outside_service(rt, Utc::now()).is_ok()
+            && outside_service_live(rt, Utc::now()).is_ok()
     }
 }
 
@@ -231,7 +231,7 @@ impl Hands for Real {
     }
 
     fn window(&self, now: DateTime<Utc>) -> Result<(), String> {
-        outside_service(&self.0, now).map_err(str::to_string)
+        outside_service_live(&self.0, now).map_err(str::to_string)
     }
 
     async fn look(&self, fresh: bool) -> Result<Look, String> {

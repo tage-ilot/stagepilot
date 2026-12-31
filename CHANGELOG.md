@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **The Song timeline shows the slide changes also when Auto-Presenter is off.** When a song has none to show, the card says so in plain words; what the song needs is shown only when Auto-Presenter is on.
+- **Live mode follows Playback until the service starts.** It used to stop an hour before.
+
 ### Fixed
 
 - Auto-Presenter: when a part of a song is played more than once in a row, ProPresenter now moves on to its next place in the arrangement. The current line was always right, but a stage screen that also shows the next line could show the start of the part that had just ended.

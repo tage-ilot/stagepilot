@@ -649,16 +649,30 @@ async fn nothing_is_done_in_the_service_window() {
     rig.import_by_hand(12).await;
     rig.switch(true).await;
     let before = rig.rows();
-    let near = rig.service - Span::minutes(50);
     for minutes in [0, 2, 30, 60] {
         rig.rt
-            .live_mode_tick_for_test(near + Span::minutes(minutes))
+            .live_mode_tick_for_test(rig.service + Span::minutes(minutes))
             .await;
     }
     assert_eq!(rig.rows(), before);
     assert_eq!(rig.writes(), []);
     let said = rig.said().await;
     assert!(said.contains("Waiting until the service is over"), "{said}");
+    rig.rt.stop().await;
+}
+
+/// The last changes before a service count too: Live mode goes on until it starts.
+#[tokio::test]
+async fn a_change_in_the_last_hour_before_the_service_still_goes_in() {
+    let rig = rig().await;
+    rig.switch(true).await;
+    for minutes in [20, 18] {
+        rig.rt
+            .live_mode_tick_for_test(rig.service - Span::minutes(minutes))
+            .await;
+    }
+    let said = rig.said().await;
+    assert!(said.contains("Ready: 2 songs in ProPresenter"), "{said}");
     rig.rt.stop().await;
 }
 

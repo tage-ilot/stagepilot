@@ -523,8 +523,8 @@ Link, the Presenter Link and a connected Playback.
 `{"enabled": true}` or `{"enabled": false}`.
 
 **When it acts.** It looks every 5 seconds at Playback's open setlist: its songs, sections, keys and tempo. It acts when that picture has
-been the same for 60 seconds, Playback says it is stopped, and it is outside the service window (the one of the automatic lyric check: from
-an hour before a service until it is over). Any change starts the minute again. It follows only the setlist that goes with the loaded service
+been the same for 60 seconds, Playback says it is stopped, and it is outside the service (from
+its planned start until it is over; the automatic lyric check stops an hour earlier). Any change starts the minute again. It follows only the setlist that goes with the loaded service
 plan (by its date, or because a person chose it for the plan) when at least one song is in the plan. A setlist or plan with a past date is
 left alone.
 
@@ -552,7 +552,7 @@ One song that fails does not stop the others. An import is tried 3 times in all,
 **Song lengths.** 4 hours after the last change in the setlist, or after Playback last played, the lengths go to the plan they were read for,
 through the code of the next section: the length field only, the lengths from before kept for **Restore**, each item checked again before it
 is written. Songs with no sure match are left out and named. It happens once for each change; a restart neither loses nor repeats it; it
-never happens in the service window or after the day of the service.
+never happens during the service or after the day of the service.
 
 ## Local Network access on macOS
 

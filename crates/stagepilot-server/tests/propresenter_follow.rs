@@ -431,18 +431,20 @@ async fn an_offset_outside_two_seconds_is_refused_and_changes_nothing() {
 // ---- the switch off -------------------------------------------------------------------------------------------------------
 
 #[tokio::test]
-async fn with_the_switch_off_nothing_is_asked_of_propresenter_while_a_song_plays() {
+async fn with_the_switch_off_nothing_is_shown_in_propresenter_while_a_song_plays() {
     let w = world(true).await;
     w.api.clear_calls();
     w.start();
     w.play(12.0);
     tokio::time::sleep(Duration::from_millis(900)).await;
-    assert!(w.api.calls().is_empty(), "{:?}", w.api.calls());
+    // The songs are read for the dashboard's timeline, and that is all.
+    assert!(!w.api.calls().is_empty());
+    assert!(w.api.triggers().is_empty() && w.api.puts().is_empty());
     let status = w.status().await;
     assert_eq!(status["state"], "off");
     assert_eq!(status["message"], "Switch is off");
     assert_eq!(status["slide"], Value::Null);
-    // Switched on, it follows; switched off again, it stops asking.
+    // Switched on, it follows; switched off again, it stops.
     w.switch(true, 0).await;
     until("a slide", || !w.api.slides_triggered().is_empty()).await;
     w.switch(false, 0).await;
@@ -459,7 +461,7 @@ async fn with_the_switch_off_nothing_is_asked_of_propresenter_while_a_song_plays
     w.api.clear_calls();
     w.play(30.0);
     tokio::time::sleep(Duration::from_millis(700)).await;
-    assert!(w.api.calls().is_empty(), "{:?}", w.api.calls());
+    assert!(w.api.triggers().is_empty() && w.api.puts().is_empty());
     assert_eq!(w.status().await["state"], "off");
 }
 
@@ -1521,6 +1523,61 @@ async fn song_timeline_says_the_existing_reason_when_auto_presenter_cannot_follo
         .0,
         StatusCode::NOT_FOUND
     );
+}
+
+#[tokio::test]
+async fn song_timeline_shows_the_slide_changes_with_auto_presenter_off_and_shows_none_of_them_in_propresenter(
+) {
+    let w = world(true).await;
+    timeline_plan(&w, 60);
+    let timeline = || async { call(&w.app, "GET", SONG_TIMELINE, None).await.1 };
+    assert_eq!(
+        timeline().await["slides_reason"],
+        "Looking up the slide changes."
+    );
+    w.rt.propresenter_follow.read_if_due_for_test(&w.rt).await;
+    let off = timeline().await;
+    assert!(!off["slides"].as_array().unwrap().is_empty(), "{off}");
+    assert_eq!(off["slides_reason"], Value::Null);
+    w.play(12.0);
+    w.rt.propresenter_follow.tick_for_test(&w.rt).await;
+    assert_eq!(w.status().await["songs"][0]["code"], "switch_off");
+
+    // Just switched on, and not read again yet: what was read while it was off is not followed.
+    w.switch_direct(true, 0);
+    w.rt.propresenter_follow.tick_for_test(&w.rt).await;
+    assert!(w.api.triggers().is_empty() && w.api.puts().is_empty());
+    w.rt.propresenter_follow.read_if_due_for_test(&w.rt).await;
+    assert_eq!(timeline().await["slides"], off["slides"]);
+    w.rt.propresenter_follow.tick_for_test(&w.rt).await;
+    assert!(!w.api.triggers().is_empty());
+
+    // Off again: the slide changes stay on the card.
+    w.switch_direct(false, 0);
+    w.api.clear_calls();
+    w.rt.propresenter_follow.read_if_due_for_test(&w.rt).await;
+    w.rt.propresenter_follow.tick_for_test(&w.rt).await;
+    assert_eq!(timeline().await["slides"], off["slides"]);
+    assert!(w.api.triggers().is_empty() && w.api.puts().is_empty());
+}
+
+#[tokio::test]
+async fn song_timeline_calls_missing_slide_changes_a_problem_only_with_auto_presenter_on() {
+    let w = world(false).await;
+    timeline_plan(&w, 60);
+    let timeline = || async { call(&w.app, "GET", SONG_TIMELINE, None).await.1 };
+    w.rt.propresenter_follow.read_if_due_for_test(&w.rt).await;
+    let off = timeline().await;
+    assert_eq!(off["slides"], json!([]));
+    assert_eq!(
+        off["slides_reason"],
+        "None to show for this song. Turn on Auto-Presenter to see what it needs."
+    );
+    w.switch_direct(true, 0);
+    w.rt.propresenter_follow.read_if_due_for_test(&w.rt).await;
+    let on = timeline().await;
+    assert_eq!(on["slides_reason"], w.status().await["songs"][0]["text"]);
+    assert_ne!(on["slides_reason"], off["slides_reason"]);
 }
 
 #[tokio::test]

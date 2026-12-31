@@ -725,7 +725,8 @@ StagePilot can show a song's lyrics in ProPresenter while Playback plays the son
 matching slide over ProPresenter's HTTP API. **Auto-Presenter is off until you turn it on.** It needs both the Presenter Link and
 Playback's Library Link. It never sends MIDI to ProPresenter or writes anything in Playback. **If a song cannot be followed,
 Auto-Presenter does not trigger its playlist item, show a slide or clear the screen.** The slide already on screen stays, and the
-next song with usable cues follows normally. You can still run any song by hand.
+next song with usable cues follows normally. You can still run any song by hand. While it is off, StagePilot sends nothing to
+ProPresenter for it. It only reads the songs, about once a minute, to show their slide changes on the dashboard's Song timeline.
 
 ### What is followed
 
