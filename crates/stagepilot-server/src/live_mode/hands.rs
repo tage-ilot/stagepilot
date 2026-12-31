@@ -13,7 +13,7 @@ use crate::runtime::Runtime;
 use async_trait::async_trait;
 use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::{json, Value};
-use stagepilot_core::state::ServicePlan;
+use stagepilot_core::state::{ServiceLoadStatus, ServicePlan};
 use stagepilot_pco::errors::PcoError;
 use stagepilot_pco::lengths::{
     ItemStatus, LengthError, LengthItemResult, RunStatus, DENIED_MESSAGE,
@@ -96,6 +96,10 @@ pub(crate) async fn note_added(
 }
 
 pub(crate) struct Real(pub Arc<Runtime>);
+
+/// How long a run waits for the service plan it asked for: 20 seconds.
+const PLAN_POLL: std::time::Duration = std::time::Duration::from_millis(250);
+const PLAN_POLLS: u32 = 80;
 
 fn seen(song: &LibrarySong, plan_item: Option<String>, skipped: bool) -> SeenSong {
     let sections: Vec<Value> = song
@@ -297,7 +301,17 @@ impl Hands for Real {
             .state_service
             .dispatch(stagepilot_core::events::ActionName::ReloadPlan, "live_mode")
             .await;
-        done.accepted.then_some(()).ok_or(done.message)
+        if !done.accepted {
+            return Err(done.message);
+        }
+        // The answer comes while the plan is still read. Until it is there nobody can say when the service is, so an import would be refused.
+        for _ in 0..PLAN_POLLS {
+            tokio::time::sleep(PLAN_POLL).await;
+            if self.0.store.with_state(|s| s.service_load.status) != ServiceLoadStatus::Loading {
+                break;
+            }
+        }
+        Ok(())
     }
 
     async fn save_order(&self) -> Result<(), String> {

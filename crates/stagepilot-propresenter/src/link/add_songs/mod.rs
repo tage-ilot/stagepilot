@@ -33,6 +33,7 @@ pub use fallback::{CheckState, Preflight, PreflightCheck};
 pub use old_copy::OLD_COPY_CODE;
 pub use own_rows::{Opened, OwnRow, Swapped};
 pub use plan::{clean_name, copy_file_name, PlanError};
+pub use screen_add::unconfirmed_words;
 pub use screen_reason::{LOCKED_WORDS, NO_WINDOW_WORDS};
 pub use template::{
     could_set_words, template_id, will_set_words, TemplateOutcome, TemplateResult, TemplateSetter,

@@ -3,7 +3,9 @@
 
 use super::*;
 use crate::live_mode::{Counting, Imported, LastImport, Open, OwnRow, Placed, Stop, Swap};
-use stagepilot_propresenter::link::add_songs::{ApplyOutcome, Opened, SongStatus, Swapped};
+use stagepilot_propresenter::link::add_songs::{
+    unconfirmed_words, ApplyOutcome, Opened, SongStatus, Swapped,
+};
 
 /// The one place for a job, held for a short step on the playlist and given back whatever happens.
 struct JobPlace<'a>(&'a AddSongsService, String);
@@ -205,8 +207,12 @@ fn read_report(mut out: Imported, plan: &Plan, report: ApplyReport) -> Result<Im
             .and_then(|p| p.content_id);
         match (song.status, content_id, song.file) {
             (SongStatus::Added | SongStatus::AlreadyThere, Some(content_id), Some(file)) => {
-                if let Some(warning) = song.warning {
-                    out.left.push(format!("“{}”: {warning}", song.title));
+                // Live mode opens its new rows itself and says so when it cannot, so the import's own words about that are left out.
+                let warning = song.warning.unwrap_or_default();
+                let warning = warning.replace(&unconfirmed_words(&song.title), "");
+                if !warning.trim().is_empty() {
+                    out.left
+                        .push(format!("“{}”: {}", song.title, warning.trim()));
                 }
                 if !out.placed.iter().any(|p| p.file == file) {
                     out.placed.push(Placed {

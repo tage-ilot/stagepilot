@@ -900,7 +900,7 @@ impl LiveMode {
         with_notes(text, notes)
     }
 
-    /// Nothing changed since the last run: only rows that wait are looked at.
+    /// Nothing changed since the last run: only the playlist and rows that wait are looked at.
     async fn ready(
         &self,
         mem: &mut Mem,
@@ -913,11 +913,22 @@ impl LiveMode {
             .rows
             .iter()
             .any(|r| r.setlist_id == look.setlist_id && row_waits(r));
-        if let (true, Some(to)) = (waits, &saved.place(look.setlist_id)) {
+        if let Some(to) = &saved.place(look.setlist_id) {
             let quiet = hands.playing() == Some(false) && hands.window(now).is_ok();
             if quiet && mem.care.is_none_or(|at| now >= at) {
                 mem.care = Some(now + Span::seconds(CARE_S));
-                if self.care_for_rows(hands, look.setlist_id, to).await {
+                if !to.playlist_id.is_empty()
+                    && hands.has_playlist(&to.playlist_id).await == Ok(false)
+                {
+                    // The songs went with it: the next look puts them in again.
+                    self.keep(|s| s.done = None);
+                    mem.forget_run();
+                    return line(
+                        Phase::Waiting,
+                        "The playlist is not in ProPresenter any more. StagePilot adds the songs again.",
+                    );
+                }
+                if waits && self.care_for_rows(hands, look.setlist_id, to).await {
                     let files = self
                         .saved()
                         .rows
@@ -1020,7 +1031,11 @@ impl LiveMode {
         for row in new {
             match hands.open(row).await {
                 Open::Done => set(row, &|r| r.opened = true),
-                Open::Later(why) | Open::Unsure(why) => {
+                // Nothing was clicked (something is on screen): it waits as long as it takes and is no try.
+                Open::Later(why) => {
+                    tracing::debug!(row = %row.file, why, "live_mode_open_later");
+                }
+                Open::Unsure(why) => {
                     tracing::info!(row = %row.file, why, "live_mode_open_unsure");
                     set(row, &|r| r.tries += 1);
                 }

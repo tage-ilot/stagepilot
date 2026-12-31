@@ -559,6 +559,30 @@ async fn a_playlist_that_is_gone_is_replaced_by_one_of_its_own_but_not_while_it_
 }
 
 #[tokio::test]
+async fn a_playlist_deleted_after_the_songs_were_added_is_noticed_with_nothing_else_changed() {
+    let (live, hands) = (LiveMode::new(None), Fake::new(two()));
+    hands.set(|s| s.playlists = vec!["somebodys".into()]);
+    ticks(&live, &hands, 0, 300).await;
+    let makes = |did: &[String]| did.iter().filter(|d| d.starts_with("make")).count();
+    assert_eq!(makes(&hands.did()), 1);
+    // An answer that cannot be read is no proof.
+    hands.set(|s| {
+        s.playlists.pop();
+        s.unreadable = true;
+    });
+    ticks(&live, &hands, 305, 500).await;
+    assert_eq!(makes(&hands.did()), 0);
+    assert!(text(&live).starts_with("Ready"));
+    hands.set(|s| s.unreadable = false);
+    ticks(&live, &hands, 505, 700).await;
+    let did = hands.did();
+    assert_eq!(makes(&did), 1, "{did:?}");
+    let imports = did.iter().filter(|d| d.starts_with("import")).count();
+    assert_eq!(imports, 1, "{did:?}");
+    assert!(text(&live).starts_with("Ready"));
+}
+
+#[tokio::test]
 async fn no_playlist_is_made_when_there_is_no_song_for_it() {
     let mut look = two();
     look.songs.iter_mut().for_each(|s| s.has_sections = false);
@@ -701,6 +725,22 @@ async fn a_new_copy_is_opened_with_a_bounded_number_of_clicks() {
     let opens = hands.did().iter().filter(|d| d.starts_with("open")).count();
     assert_eq!(opens, OPEN_TRIES as usize);
     assert!(notes(&live).contains("Click “Harbour"));
+}
+
+#[tokio::test]
+async fn while_something_is_on_screen_a_new_copy_waits_and_is_opened_afterwards() {
+    let (live, hands) = (live(), Fake::new(two()));
+    live.remember_rows(vec![OwnRow {
+        opened: false,
+        ..own(&two().songs[0])
+    }]);
+    hands.set(|s| s.open = Some(Open::Later("Slides are on screen.".into())));
+    ticks(&live, &hands, 0, 1800).await;
+    assert!(notes(&live).contains("StagePilot does it when nothing is on screen"));
+    assert!(!notes(&live).contains("Click “Harbour"));
+    hands.set(|s| s.open = None);
+    ticks(&live, &hands, 1805, 1900).await;
+    assert!(!notes(&live).contains("Harbour"), "{}", notes(&live));
 }
 
 #[tokio::test]
