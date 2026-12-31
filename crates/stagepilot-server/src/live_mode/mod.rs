@@ -382,6 +382,15 @@ impl Saved {
                 .map(|own| LastImport::end_of(own.playlist_id.clone()))
         })
     }
+
+    /// The setlist's rows in the playlist its songs go to now. Rows in another one (deleted, or used before a person chose this one) are
+    /// not Live mode's business any more.
+    fn rows_here(&self, setlist_id: i64) -> impl Iterator<Item = &OwnRow> {
+        let to = self.place(setlist_id).map(|to| to.playlist_id);
+        self.rows.iter().filter(move |r| {
+            r.setlist_id == setlist_id && to.as_deref() == Some(r.playlist_id.as_str())
+        })
+    }
 }
 
 /// What only this run knows.
@@ -909,10 +918,7 @@ impl LiveMode {
         now: DateTime<Utc>,
     ) -> Line {
         let saved = self.saved();
-        let waits = saved
-            .rows
-            .iter()
-            .any(|r| r.setlist_id == look.setlist_id && row_waits(r));
+        let waits = saved.rows_here(look.setlist_id).any(row_waits);
         if let Some(to) = &saved.place(look.setlist_id) {
             let quiet = hands.playing() == Some(false) && hands.window(now).is_ok();
             if quiet && mem.care.is_none_or(|at| now >= at) {
@@ -931,9 +937,8 @@ impl LiveMode {
                 if waits && self.care_for_rows(hands, look.setlist_id, to).await {
                     let files = self
                         .saved()
-                        .rows
-                        .into_iter()
-                        .filter(|r| r.setlist_id == look.setlist_id && r.replaced_by.is_none())
+                        .rows_here(look.setlist_id)
+                        .filter(|r| r.replaced_by.is_none())
                         .map(|r| format!("{}.pro", r.file))
                         .collect();
                     hands.prepare_follow(&to.playlist_id, files).await;
@@ -1046,9 +1051,7 @@ impl LiveMode {
 
     fn row_notes(&self, setlist_id: i64) -> Vec<String> {
         self.saved()
-            .rows
-            .iter()
-            .filter(|r| r.setlist_id == setlist_id)
+            .rows_here(setlist_id)
             .filter_map(|r| match (&r.left, &r.replaced_by) {
                 (Some(why), _) => Some(format!(
                     "The older row “{}” is still in the playlist: {why} Take it out by hand if you don’t need it.",

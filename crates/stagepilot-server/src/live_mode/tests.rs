@@ -583,6 +583,33 @@ async fn a_playlist_deleted_after_the_songs_were_added_is_noticed_with_nothing_e
 }
 
 #[tokio::test]
+async fn songs_that_waited_in_a_deleted_playlist_are_not_spoken_of_any_more() {
+    let (live, hands) = (LiveMode::new(None), Fake::new(two()));
+    hands.set(|s| {
+        s.playlists = vec!["somebodys".into()];
+        s.open = Some(Open::Later("Slides are on screen.".into()));
+    });
+    ticks(&live, &hands, 0, 100).await;
+    live.remember_rows(vec![OwnRow {
+        playlist_id: "made-1".into(),
+        opened: false,
+        ..own(&two().songs[0])
+    }]);
+    ticks(&live, &hands, 105, 200).await;
+    assert!(notes(&live).contains("has not opened “Harbour"));
+    // The next one gets an id of its own, as in ProPresenter.
+    hands.set(|s| {
+        s.playlists.retain(|p| p != "made-1");
+        s.playlists.push("made-by-somebody".into());
+    });
+    ticks(&live, &hands, 205, 500).await;
+    assert!(text(&live).starts_with("Ready"), "{}", text(&live));
+    let made = hands.did();
+    assert!(made.contains(&"import [1, 2] into made-2 end".into()));
+    assert!(!notes(&live).contains("Harbour"), "{}", notes(&live));
+}
+
+#[tokio::test]
 async fn no_playlist_is_made_when_there_is_no_song_for_it() {
     let mut look = two();
     look.songs.iter_mut().for_each(|s| s.has_sections = false);
