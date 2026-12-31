@@ -18,9 +18,12 @@
 //!   nothing here changes the header's Ready or Check-system verdict.
 
 use crate::playback_library::effective_settings;
+use crate::propresenter_add_songs::{coded, parse_object, plain_text, reimport};
 use crate::runtime::Runtime;
 use crate::validation::{ok, Json};
+use axum::body::Bytes;
 use axum::extract::State;
+use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::Router;
 use serde_json::{json, Value};
@@ -31,6 +34,7 @@ use stagepilot_propresenter::follow::engine::{
     not_shown_words, FollowHandle, FollowState, Follower, Input, PlaybackNow, SongView, Timing,
     NOT_SHOWN_ADVICE, NOT_SHOWN_CODE,
 };
+use stagepilot_propresenter::follow::key::SongKey;
 use stagepilot_propresenter::follow::prepare::{
     template_name, AutoPresenterVerdict, FollowSummary, NotAvailableSong, Preparer, Readiness,
     SongInput, SongStatus,
@@ -246,6 +250,26 @@ impl FollowService {
         &self,
     ) -> std::collections::BTreeMap<u64, stagepilot_propresenter::follow::binding::Binding> {
         self.preparer.store().all()
+    }
+
+    /// What was learned of how Playback counts the songs (`follow::key`).
+    pub(crate) fn song_keys(&self) -> Vec<SongKey> {
+        self.preparer.store().keys()
+    }
+
+    /// Keeps a key and works the songs out again; both are done when this returns.
+    pub(crate) async fn learn(&self, rt: &Runtime, key: SongKey) -> Result<(), String> {
+        self.preparer.store().learn(key)?;
+        self.read_all(rt).await;
+        Ok(())
+    }
+
+    /// Whether the song with this MultiTracks number was followable at the last look.
+    pub(crate) fn follows(&self, content_id: u64) -> bool {
+        let snapshot = lock(&self.inner).snapshot.clone();
+        let own = |(input, _): &(&SongInput, &SongStatus)| input.content_id == Some(content_id);
+        let mut songs = snapshot.inputs.iter().zip(&snapshot.songs).filter(own);
+        songs.any(|(_, song)| song.readiness.following().is_some())
     }
 
     /// Asks the reader to work the songs out again at once.
@@ -474,6 +498,12 @@ impl FollowService {
             }
             return;
         }
+        self.read_all(rt).await;
+    }
+
+    /// Works all songs out now.
+    async fn read_all(&self, rt: &Runtime) {
+        let key = self.reading_key(rt);
         let snapshot = self.read(rt).await;
         let mut inner = lock(&self.inner);
         let snapshot = snapshot.keeping(&inner.snapshot, self.song_under_way(rt));
@@ -659,7 +689,13 @@ impl FollowService {
         let status = self.current_status();
         let (mut songs, mut summary) = if follow.enabled {
             let snapshot = lock(&self.inner).snapshot.clone();
-            status_songs(snapshot.songs.iter())
+            let (mut songs, summary) = status_songs(snapshot.songs.iter());
+            for (i, song) in songs.iter_mut().enumerate() {
+                let service = &rt.propresenter_add_songs;
+                let said = service.reimport_status(&snapshot.songs[i], snapshot.inputs.get(i));
+                song["reimport"] = serde_json::to_value(said).unwrap_or(Value::Null);
+            }
+            (songs, summary)
         } else {
             // Off: nothing is read, so the songs are the plan's own, all saying so.
             rt.store.with_state(|state| {
@@ -675,6 +711,7 @@ impl FollowService {
                         prepared: None,
                         not_authorised: false,
                         judged: None,
+                        worth_importing: Vec::new(),
                     })
                     .collect();
                 status_songs(songs.iter())
@@ -858,10 +895,38 @@ async fn try_again(State(rt): State<Rt>) -> Json {
     ok(rt.propresenter_follow.status_json(&rt))
 }
 
+/// `POST /api/v1/propresenter-follow/reimport` `{song: "<key>"}`: **Reimport song** for a song of the status that offers it. Answers with the
+/// status, in which the song says how it goes.
+async fn reimport_song(State(rt): State<Rt>, body: Bytes) -> Json {
+    let key = parse_object(&body, &["song"]).and_then(|map| {
+        let song = map.get("song").unwrap_or(&Value::Null);
+        plain_text(song, "song", 200)
+    });
+    let key = match key {
+        Ok(key) => key,
+        Err(error) => return error,
+    };
+    let follow = &rt.propresenter_follow;
+    let snapshot = lock(&follow.inner).snapshot.clone();
+    let found = snapshot.songs.iter().zip(&snapshot.inputs);
+    let Some((status, input)) = found.into_iter().find(|(song, _)| song.key == key) else {
+        return coded(
+            404,
+            "unknown_song",
+            "That song is not in the plan now. Look at the list again.",
+        );
+    };
+    match reimport::start(&rt, status, input).await {
+        Ok(()) => Json(StatusCode::ACCEPTED, follow.status_json(&rt)),
+        Err(error) => error,
+    }
+}
+
 pub fn routes() -> Router<Rt> {
     Router::new()
         .route("/api/v1/propresenter-follow/status", get(status))
         .route("/api/v1/propresenter-follow/try-again", post(try_again))
+        .route("/api/v1/propresenter-follow/reimport", post(reimport_song))
         .route(
             "/api/v1/propresenter-follow/check-lyrics",
             post(crate::lyric_lines::check_now),

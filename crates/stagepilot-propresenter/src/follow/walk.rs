@@ -66,7 +66,7 @@ pub fn walk(
 }
 
 /// The steps for placed cues, and how many were left out. `raw_of` is the file's cue index a cue's slide number stands for.
-fn steps_of(
+pub(super) fn steps_of(
     map: &SongMap,
     sections: &[Section],
     sorted: &[LyricCue],
@@ -95,7 +95,11 @@ fn steps_of(
 
 /// What a song needs when cues were left out: not more than half of them (more is a template that does not fit the file, not an
 /// Intro the arrangement cut), and enough left to follow.
-fn enough(steps: &[Step], strays: usize, mismatch: CueProblem) -> Result<(), CueProblem> {
+pub(super) fn enough(
+    steps: &[Step],
+    strays: usize,
+    mismatch: CueProblem,
+) -> Result<(), CueProblem> {
     if strays * 2 > steps.len() + strays {
         return Err(mismatch);
     }

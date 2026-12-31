@@ -3594,3 +3594,39 @@ async fn a_slide_playback_does_not_number_does_not_shift_the_arrangement_of_the_
     let plan = rig.engine.preview(&req).await.unwrap();
     assert_eq!(plan.songs[0].action, SongAction::Reuse);
 }
+
+/// AG-40: a file that was imported only as a key carries the song's number and lies in the Songs library, and is never its source.
+#[tokio::test]
+async fn a_key_file_is_never_the_source_of_a_song_nor_a_choice() {
+    const KEY: &str = "Beta (StagePilot key, 2 lines).pro";
+    let song = || wanted("1", "Beta", 1, Some(1002), &["Intro", "Verse 1", "Chorus"]);
+    let key = song_numbered("Beta", 1002, 0xC2000000);
+    // Beside the song's own file: that one is used, and nobody is asked which.
+    let rig = rig(Loading::Immediately);
+    rig.host.change_file("Songs", KEY, Some(key.clone()));
+    let req = request(&rig, vec![song()], Place::End);
+    let plan = rig.engine.preview(&req).await.unwrap();
+    assert_eq!(plan.songs[0].action, SongAction::Copy);
+    assert_eq!(plan.songs[0].source.as_deref(), Some("Songs / Beta.pro"));
+    let asked = plan.plan_id.clone();
+    // Not even when a person's old choice names it.
+    let mut picked = request(&rig, vec![song()], Place::End);
+    picked.sources = [("1".to_string(), format!("Songs / {KEY}"))].into();
+    let plan = rig.engine.preview(&picked).await.unwrap();
+    assert_eq!(plan.songs[0].source.as_deref(), Some("Songs / Beta.pro"));
+    // Whether it is there changes no plan.
+    rig.host.change_file("Songs", KEY, None);
+    assert_eq!(rig.engine.preview(&req).await.unwrap().plan_id, asked);
+
+    // Alone: the song is not in ProPresenter, so it is imported.
+    rig.host.change_file("Songs", KEY, Some(key));
+    rig.host.change_file("Songs", "Beta.pro", None);
+    let plan = rig.engine.preview(&req).await.unwrap();
+    assert_eq!(plan.songs[0].action, SongAction::ImportThenCopy);
+    assert!(!format!("{plan:?}").contains("StagePilot key"), "{plan:?}");
+    // By its title: not found, and not offered.
+    let title = "Beta (StagePilot key, 2 lines)";
+    let req = request(&rig, vec![titled("t", title, 1)], Place::End);
+    let plan = rig.engine.preview(&req).await.unwrap();
+    assert_eq!(plan.songs[0].action, SongAction::Blocked, "{plan:?}");
+}

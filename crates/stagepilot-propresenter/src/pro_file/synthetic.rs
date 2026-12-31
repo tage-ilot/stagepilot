@@ -304,3 +304,212 @@ impl SyntheticSong {
         out
     }
 }
+
+/// A made-up song with the shape of a real one that Playback counts two lines per slide while the church has one (AG-40): the pairs are
+/// not regular, so only an import with two lines per slide says which lines share a number.
+#[derive(Debug, Clone)]
+pub struct PairedSong {
+    pub title: &'static str,
+    pub id: u64,
+}
+
+/// Group, its lines, and how many of them each slide of the 2-line import has.
+type Lines = (&'static str, &'static [&'static str], &'static [usize]);
+
+const PAIRED: [Lines; 6] = [
+    (
+        "Verse 1",
+        &[
+            "Lanterns over the harbour",
+            "Carry the evening home",
+            "Copper and cloud",
+            "Seven grey boats are turning",
+            "Slow on the silver foam",
+            "Paper and pine",
+            "Somebody left a window",
+            "Open against the cold",
+        ],
+        &[2, 1, 2, 1, 2],
+    ),
+    (
+        "Chorus",
+        &[
+            "Ring it across the valley",
+            "Ring it across the snow",
+            "Every bell in the lowland",
+            "Knows the way to go",
+        ],
+        &[2, 2],
+    ),
+    (
+        "Verse 2",
+        &[
+            "Gravel beneath the lamplight",
+            "Thistle along the wall",
+            "Barley and rain",
+            "Nobody counts the footsteps",
+            "Down in the market hall",
+            "Kettle and coal and candle",
+            "Ready before the call",
+        ],
+        &[2, 1, 2, 1, 1],
+    ),
+    (
+        "Verse 3",
+        &[
+            "Winter has kept the ladder",
+            "Leaning against the barn",
+            "Feather and frost",
+            "Letters are in the kitchen",
+            "Knitted in yellow yarn",
+            "Marble and moss",
+            "Early the road is singing",
+            "Under a single star",
+        ],
+        &[2, 1, 2, 1, 2],
+    ),
+    (
+        "Bridge",
+        &[
+            "Higher than chimney smoke",
+            "Wider than orchard ground",
+            "Turn it around",
+            "Further than ferry lights",
+            "Deeper than river sound",
+            "Turn it back round",
+        ],
+        &[2, 1, 2, 1],
+    ),
+    ("Ending", &["Knows the way"], &[1]),
+];
+/// The groups Playback plays, after the Count Off, and the seconds without words behind each.
+const PLAYED: [(usize, f64); 8] = [
+    (0, 1.0),
+    (1, 2.0),
+    (2, 1.0),
+    (1, 1.0),
+    (3, 24.0),
+    (4, 1.5),
+    (1, 2.0),
+    (5, 5.0),
+];
+/// How long before its words a slide comes.
+const AHEAD_S: f64 = 0.4;
+
+impl PairedSong {
+    /// The song's file in the Playback library: one line per slide, with the blank Count Off and the arrangement Playback plays.
+    pub fn copy(&self, seed: u32) -> SyntheticSong {
+        let played: Vec<usize> = PLAYED.iter().map(|(g, _)| g + 1).collect();
+        self.copy_playing(seed, &[vec![0], played].concat())
+    }
+
+    /// [`Self::copy`] with another arrangement (positions in the file's groups; 0 is the Count Off).
+    pub fn copy_playing(&self, seed: u32, played: &[usize]) -> SyntheticSong {
+        self.copy_edited(seed, played, |_, _| ())
+    }
+
+    /// [`Self::copy_playing`] after a person changed the slides of its groups: `edit(group, slides)`.
+    pub fn copy_edited(
+        &self,
+        seed: u32,
+        played: &[usize],
+        edit: impl Fn(&str, &mut Vec<Option<&'static str>>),
+    ) -> SyntheticSong {
+        let mut song = self.start(seed);
+        let blank: Lines = ("", &[], &[]);
+        for (name, lines, _) in std::iter::once(blank).chain(PAIRED) {
+            let mut slides: Vec<_> = lines.iter().copied().map(Some).collect();
+            if name.is_empty() {
+                slides.push(None);
+            }
+            edit(name, &mut slides);
+            song = song.group_with_blanks(name, &slides);
+        }
+        song.arrangement("Playback", played).selected(0)
+    }
+
+    /// What ProPresenter's import makes of the song with 1, 2 or 4 lines per slide: no Count Off.
+    pub fn import(&self, lines: u8, seed: u32) -> Vec<u8> {
+        self.import_with(lines, seed, |_, line| line.to_string())
+    }
+
+    /// [`Self::import`] with other lines: `change(group, line)`.
+    pub fn import_with(
+        &self,
+        lines: u8,
+        seed: u32,
+        change: impl Fn(&str, &str) -> String,
+    ) -> Vec<u8> {
+        let mut song = self.start(seed);
+        for (name, all, pairs) in PAIRED {
+            let sizes: Vec<usize> = match lines {
+                1 => vec![1; all.len()],
+                2 => pairs.to_vec(),
+                n => all.chunks(usize::from(n)).map(<[&str]>::len).collect(),
+            };
+            let mut rest = all.iter().map(|line| change(name, line));
+            let slides: Vec<String> = sizes
+                .iter()
+                .map(|n| rest.by_ref().take(*n).collect::<Vec<_>>().join("\n"))
+                .collect();
+            let slides: Vec<&str> = slides.iter().map(String::as_str).collect();
+            song = song.group(name, &slides);
+        }
+        let full: Vec<usize> = (0..PAIRED.len()).collect();
+        song.arrangement("Full", &full).selected(0).build()
+    }
+
+    fn start(&self, seed: u32) -> SyntheticSong {
+        SyntheticSong::new(self.title).id(self.id).seed(seed)
+    }
+
+    /// When every line is shown when each has its own cue: its section in `sections` and its words. Lines are sung at a pace of their own,
+    /// up to a fifth quicker or slower than the song.
+    pub fn sung(&self) -> Vec<(f64, usize, &'static str)> {
+        self.timed().1
+    }
+
+    /// Playback's sections: name, start, end.
+    pub fn sections(&self) -> Vec<(&'static str, f64, f64)> {
+        self.timed().0
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn timed(
+        &self,
+    ) -> (
+        Vec<(&'static str, f64, f64)>,
+        Vec<(f64, usize, &'static str)>,
+    ) {
+        let mut sections = vec![("Count Off", 0.0, 4.0)];
+        let mut sung = Vec::new();
+        let mut at = 4.0;
+        for (g, silent) in PLAYED {
+            let (name, lines, _) = PAIRED[g];
+            let start = at;
+            for (i, line) in lines.iter().enumerate() {
+                sung.push((at - AHEAD_S, sections.len(), *line));
+                let slower = [1.0, 1.2, 0.9, 1.1, 0.8][(i + sections.len()) % 5];
+                at += line.len() as f64 * 0.15 * slower;
+            }
+            at += silent;
+            sections.push((name, start, at));
+        }
+        (sections, sung)
+    }
+
+    /// Playback's cues: the times of the first line of each slide of the import with two lines, numbered as that import is (Count Off: 0).
+    pub fn cues(&self) -> Vec<(f64, u32)> {
+        let sung = self.sung();
+        let mut line = 0;
+        let mut out = vec![(0.0, 0)];
+        for (g, _) in PLAYED {
+            let before: usize = PAIRED[..g].iter().map(|(.., pairs)| pairs.len()).sum();
+            for (j, size) in PAIRED[g].2.iter().enumerate() {
+                out.push((sung[line].0, u32::try_from(1 + before + j).unwrap_or(0)));
+                line += size;
+            }
+        }
+        out
+    }
+}

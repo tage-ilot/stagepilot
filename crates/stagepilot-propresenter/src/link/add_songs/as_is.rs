@@ -48,7 +48,7 @@ fn songs_titled<'a>(index: &'a [IndexEntry], title: &str) -> Vec<&'a IndexEntry>
 impl AddSongs {
     /// Which of these titles ProPresenter's Songs library has. Reads the files only; nothing is written or asked of the screen.
     pub async fn find_titles(&self, titles: &[String]) -> Result<Vec<TitleMatch>, PlanError> {
-        let index = self.host.song_index().await.map_err(PlanError::Host)?;
+        let index = self.songs_index().await.map_err(PlanError::Host)?.0;
         Ok(titles
             .iter()
             .map(|title| TitleMatch {

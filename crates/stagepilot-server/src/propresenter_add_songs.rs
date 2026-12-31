@@ -43,6 +43,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub(crate) mod live;
+pub(crate) mod reimport;
 
 type Rt = Arc<Runtime>;
 
@@ -105,6 +106,8 @@ struct Inner {
     jobs: VecDeque<Job>,
     running: Option<String>,
     playlists: Option<(Instant, String, Vec<PlaylistInfo>)>,
+    /// **Reimport song** by MultiTracks number, until StagePilot is closed.
+    reimports: BTreeMap<u64, reimport::Reimport>,
 }
 
 /// The state of this feature: previews waiting to be applied, the jobs, the playlist list.
@@ -538,7 +541,7 @@ impl Drop for Ending {
 
 // ---- answers ---------------------------------------------------------------------------------------------------------
 
-fn coded(status: u16, code: &str, detail: &str) -> Json {
+pub(crate) fn coded(status: u16, code: &str, detail: &str) -> Json {
     Json(
         StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
         json!({"detail": detail, "code": code}),
@@ -581,7 +584,7 @@ fn refusal(error: &ApplyRefusal) -> Json {
 
 // ---- reading a request -----------------------------------------------------------------------------------------------
 
-fn parse_object(body: &Bytes, allowed: &[&str]) -> Result<Map<String, Value>, Json> {
+pub(crate) fn parse_object(body: &Bytes, allowed: &[&str]) -> Result<Map<String, Value>, Json> {
     if body.len() > MAX_BODY {
         return Err(coded(413, "too_large", "That request is too large."));
     }
@@ -596,7 +599,7 @@ fn parse_object(body: &Bytes, allowed: &[&str]) -> Result<Map<String, Value>, Js
     Ok(map)
 }
 
-fn plain_text(value: &Value, what: &str, max: usize) -> Result<String, Json> {
+pub(crate) fn plain_text(value: &Value, what: &str, max: usize) -> Result<String, Json> {
     let text = value
         .as_str()
         .ok_or_else(|| invalid(&format!("{what} must be text.")))?;
@@ -1289,7 +1292,8 @@ async fn engine(rt: &Rt, templates: bool) -> Result<AddSongs, Json> {
             .into_values()
             .map(|b| b.file)
             .collect(),
-    );
+    )
+    .with_song_keys(rt.propresenter_follow.song_keys());
     let follow = settings.presenter_follow;
     let mut engine = engine;
     if templates {

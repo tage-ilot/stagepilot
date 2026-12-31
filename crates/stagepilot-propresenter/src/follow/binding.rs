@@ -9,6 +9,7 @@
 //!
 //! The arrangement hash is part of the binding: a file whose arrangement is not the one that was remembered is not followed.
 
+use super::key::SongKey;
 use super::slides::{bound_groups, file_slides, BoundGroup, Own, Slide, Unsure};
 use super::{arrangement_hash_of, MapError, SongMap, HASH_VERSION};
 use crate::link::api::{ApiError, ProPresenterApi};
@@ -53,12 +54,13 @@ impl Binding {
     /// The song's own slides in its file as it is now.
     pub fn own(&self, map: &SongMap, slides: &[Vec<Slide>]) -> Result<Own, Unsure> {
         let known = self.hash_version >= HASH_VERSION;
-        if known && !self.slides.is_empty() {
+        let own = if known && !self.slides.is_empty() {
             Own::from_bound(&self.slides, &self.arrangement_hash, map, slides)
         } else {
             let hash = known.then_some(self.arrangement_hash.as_str());
             Own::from_counts(&self.group_cues, hash, map)
-        }
+        };
+        own.map(|own| own.saying(slides))
     }
 
     /// Brings a binding saved by an older StagePilot up to date, as far as the file still says what it was: the fingerprint of the
@@ -123,6 +125,9 @@ impl Binding {
     }
 }
 
+/// The most keys that are kept, for all songs together.
+const MAX_KEYS: usize = 400;
+
 /// What is remembered between runs.
 pub trait BindingStore: Send + Sync {
     /// Every remembered binding by MultiTracks number. A file that is missing or damaged remembers nothing.
@@ -130,12 +135,24 @@ pub trait BindingStore: Send + Sync {
     /// Remembers (or replaces) the binding of a song.
     fn remember(&self, binding: Binding) -> Result<(), String>;
     fn forget(&self, content_id: u64);
+    /// The keys learned for songs ([`SongKey`]), the newest first.
+    fn keys(&self) -> Vec<SongKey>;
+    /// Keeps a key. One for the same song and lines per slide is replaced.
+    fn learn(&self, key: SongKey) -> Result<(), String>;
+}
+
+/// `keys` with a new one in front, in place of an older one for the same song and lines per slide.
+fn with_key(keys: Vec<SongKey>, key: SongKey) -> Vec<SongKey> {
+    let other = |k: &SongKey| (k.content_id, k.lines) != (key.content_id, key.lines);
+    let older: Vec<SongKey> = keys.into_iter().filter(other).collect();
+    std::iter::once(key).chain(older).take(MAX_KEYS).collect()
 }
 
 /// Bindings kept in memory only (tests, the demo).
 #[derive(Default)]
 pub struct MemoryBindingStore {
     songs: Mutex<BTreeMap<u64, Binding>>,
+    keys: Mutex<Vec<SongKey>>,
 }
 
 impl BindingStore for MemoryBindingStore {
@@ -157,19 +174,33 @@ impl BindingStore for MemoryBindingStore {
             .unwrap_or_else(|p| p.into_inner())
             .remove(&content_id);
     }
+
+    fn keys(&self) -> Vec<SongKey> {
+        self.keys.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    fn learn(&self, key: SongKey) -> Result<(), String> {
+        let mut keys = self.keys.lock().unwrap_or_else(|p| p.into_inner());
+        *keys = with_key(std::mem::take(&mut *keys), key);
+        Ok(())
+    }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 struct FileBody {
     schema_version: u8,
     songs: Vec<Binding>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    keys: Vec<SongKey>,
 }
 
 /// `presenter-follow-bindings.json` beside the settings file, replaced atomically (temp file, then rename). Holds ids, file
-/// and group names, counts and fingerprints of slides, never a lyric and never a key.
+/// and group names, counts and fingerprints of slides (also those of [`SongKey`]), never a lyric and never a secret.
 pub struct FileBindingStore {
     path: PathBuf,
     warned: Mutex<bool>,
+    /// Held from reading the file to writing it: the reader and a job both keep things in it.
+    changing: Mutex<()>,
 }
 
 impl FileBindingStore {
@@ -177,6 +208,7 @@ impl FileBindingStore {
         Self {
             path: path.into(),
             warned: Mutex::new(false),
+            changing: Mutex::new(()),
         }
     }
 
@@ -184,13 +216,35 @@ impl FileBindingStore {
         &self.path
     }
 
-    fn write(&self, all: &BTreeMap<u64, Binding>) -> Result<(), String> {
-        let body = FileBody {
-            schema_version: 1,
-            songs: all.values().cloned().collect(),
+    /// What the file holds; nothing when it is missing or damaged.
+    fn body(&self) -> FileBody {
+        let Ok(text) = std::fs::read_to_string(&self.path) else {
+            return FileBody::default();
         };
+        serde_json::from_str(&text).unwrap_or_else(|_| {
+            let mut warned = self.warned.lock().unwrap_or_else(|p| p.into_inner());
+            if !std::mem::replace(&mut *warned, true) {
+                tracing::warn!("presenter_follow_bindings_unreadable");
+            }
+            FileBody::default()
+        })
+    }
+
+    /// Changes the file; it is written only when `change` says that something is another one now.
+    fn change(&self, change: impl FnOnce(&mut FileBody) -> bool) -> Result<(), String> {
+        let _changing = self.changing.lock().unwrap_or_else(|p| p.into_inner());
+        let mut body = self.body();
+        body.schema_version = 1;
+        if change(&mut body) {
+            self.write(&body)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn write(&self, body: &FileBody) -> Result<(), String> {
         // In one line: with every song's slides in it the file is read often and by nobody.
-        let text = serde_json::to_string(&body).map_err(|e| e.to_string())?;
+        let text = serde_json::to_string(body).map_err(|e| e.to_string())?;
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir)
                 .map_err(|e| format!("the folder could not be made: {e}"))?;
@@ -203,34 +257,36 @@ impl FileBindingStore {
 
 impl BindingStore for FileBindingStore {
     fn all(&self) -> BTreeMap<u64, Binding> {
-        let text = match std::fs::read_to_string(&self.path) {
-            Ok(text) => text,
-            Err(_) => return BTreeMap::new(),
-        };
-        match serde_json::from_str::<FileBody>(&text) {
-            Ok(body) => body.songs.into_iter().map(|b| (b.content_id, b)).collect(),
-            Err(_) => {
-                let mut warned = self.warned.lock().unwrap_or_else(|p| p.into_inner());
-                if !*warned {
-                    *warned = true;
-                    tracing::warn!("presenter_follow_bindings_unreadable");
-                }
-                BTreeMap::new()
-            }
-        }
+        let songs = self.body().songs.into_iter();
+        songs.map(|b| (b.content_id, b)).collect()
     }
 
     fn remember(&self, binding: Binding) -> Result<(), String> {
-        let mut all = self.all();
-        all.insert(binding.content_id, binding);
-        self.write(&all)
+        self.change(|body| {
+            body.songs.retain(|b| b.content_id != binding.content_id);
+            body.songs.push(binding);
+            body.songs.sort_by_key(|b| b.content_id);
+            true
+        })
     }
 
     fn forget(&self, content_id: u64) {
-        let mut all = self.all();
-        if all.remove(&content_id).is_some() {
-            let _ = self.write(&all);
-        }
+        let _ = self.change(|body| {
+            let before = body.songs.len();
+            body.songs.retain(|b| b.content_id != content_id);
+            body.songs.len() < before
+        });
+    }
+
+    fn keys(&self) -> Vec<SongKey> {
+        self.body().keys
+    }
+
+    fn learn(&self, key: SongKey) -> Result<(), String> {
+        self.change(|body| {
+            body.keys = with_key(std::mem::take(&mut body.keys), key);
+            true
+        })
     }
 }
 

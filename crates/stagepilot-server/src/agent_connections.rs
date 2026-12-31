@@ -130,6 +130,7 @@ pub(crate) const ROUTES: &[(&str, &str, Class, &str)] = &[
     ("POST", "/api/v1/propresenter/scan/cancel", Class::Action, "no AI path: ends a network scan"),
     ("GET", "/api/v1/propresenter-follow/status", Class::Read, "get_auto_presenter_status (per_song)"),
     ("POST", "/api/v1/propresenter-follow/try-again", Class::Action, "no AI path: starts following Playback"),
+    ("POST", "/api/v1/propresenter-follow/reimport", Class::Action, "no AI path: a person's press, because it imports a song on ProPresenter's screen"),
     ("POST", "/api/v1/propresenter-follow/check-lyrics", Class::Action, "no AI path: can change Playback’s screen"),
     ("POST", "/api/v1/propresenter-link/add-songs/apply", Class::Action, "no AI path through this route; the checked step add_songs_to_propresenter_playlist (AG-3b) writes the playlist"),
     ("GET", "/api/v1/propresenter-link/add-songs/jobs/{id}", Class::Read, "get_proposal"),

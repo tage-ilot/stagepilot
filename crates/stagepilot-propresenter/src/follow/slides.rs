@@ -78,7 +78,7 @@ pub struct BoundGroup {
 }
 
 /// A short fingerprint of a slide's words; empty for none.
-fn print_of(words: &str) -> String {
+pub(super) fn print_of(words: &str) -> String {
     if words.is_empty() {
         return String::new();
     }
@@ -145,6 +145,8 @@ pub struct Own {
     entry: Vec<usize>,
     /// A group is cut into slides in another way than it was.
     reflowed: bool,
+    /// What each slide of `map` says now (nothing for one that is gone).
+    pub words: Vec<String>,
     /// Worth a look although nothing was added: ProPresenter has the song open in another state than its file.
     pub check: bool,
 }
@@ -334,6 +336,7 @@ impl Own {
             at,
             entry,
             reflowed: recut.iter().any(Option::is_some),
+            words: Vec::new(),
             check: false,
         })
     }
@@ -411,8 +414,21 @@ impl Own {
             file: map.clone(),
             at,
             reflowed: false,
+            words: Vec::new(),
             check: false,
         })
+    }
+
+    /// This song knowing what the slides of the file say.
+    pub fn saying(mut self, slides: &[Vec<Slide>]) -> Self {
+        let file: Vec<&str> = slides.iter().flatten().map(|s| s.words.as_str()).collect();
+        let words = |at: &Option<usize>| at.and_then(|raw| file.get(raw).copied());
+        self.words = self
+            .at
+            .iter()
+            .map(|at| words(at).unwrap_or_default().to_string())
+            .collect();
+        self
     }
 
     /// Whether the file is laid out as it was: nothing added, moved or gone.

@@ -105,6 +105,7 @@ struct Rig {
     app: axum::Router,
     pco: Pco,
     api: Arc<FakeApi>,
+    host: Arc<FakeHost>,
     playlist: String,
     /// The service: tomorrow at noon.
     service: DateTime<Utc>,
@@ -284,7 +285,7 @@ async fn rig() -> Rig {
     );
     rt.propresenter_link
         .set_own_address_check(Arc::new(|_| true));
-    rt.propresenter_link.set_local_host_for_test(host);
+    rt.propresenter_link.set_local_host_for_test(host.clone());
     let backups = tempfile::tempdir().unwrap();
     let songs = &rt.propresenter_add_songs;
     songs.set_api_for_test(Some(api.clone()));
@@ -298,6 +299,7 @@ async fn rig() -> Rig {
         app,
         pco,
         api,
+        host,
         playlist,
         service,
         _playback: FakePlayback::start().await,
@@ -678,4 +680,30 @@ async fn a_persons_import_names_the_songs_that_are_not_in_the_setlist_and_still_
         .await;
     assert_eq!(plan.get("not_in_setlist"), None);
     rig.rt.stop().await;
+}
+
+/// AG-40: a file that was imported only as a key lies beside the song, whose own file has another name. Live mode takes the song without
+/// asking which, and it never imports a key by itself.
+#[tokio::test]
+async fn a_key_file_is_no_song_for_live_mode() {
+    let rig = rig().await;
+    let lantern = file("Lantern", 1002);
+    let put = |name: &str, bytes| rig.host.change_file("Songs", name, bytes);
+    put("Lantern.pro", None);
+    put("Lantern Acoustic.pro", Some(lantern.clone()));
+    put("Lantern (StagePilot key, 2 lines).pro", Some(lantern));
+    let start = Utc::now();
+    rig.switch(true).await;
+    for s in [0, 65] {
+        rig.rt
+            .live_mode_tick_for_test(start + Span::seconds(s))
+            .await;
+    }
+    let said = rig.said().await;
+    assert!(said.contains("Ready: 2 songs in ProPresenter"), "{said}");
+    assert!(!said.contains("StagePilot key"), "{said}");
+    let made = rig.host.files_of("Playback");
+    let made: Vec<&str> = made.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(made, ["Harbour (1).pro", "Lantern Acoustic (1).pro"]);
+    assert!(rig.host.import_requests().is_empty());
 }

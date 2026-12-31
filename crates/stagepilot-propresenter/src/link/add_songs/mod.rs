@@ -17,6 +17,7 @@
 mod apply;
 mod as_is;
 mod fallback;
+mod key_import;
 mod old_copy;
 mod own_rows;
 mod plan;
@@ -30,6 +31,7 @@ pub use apply::{
 };
 pub use as_is::{TitleFound, TitleMatch};
 pub use fallback::{CheckState, Preflight, PreflightCheck};
+pub use key_import::{is_key_file, KeyImport};
 pub use old_copy::OLD_COPY_CODE;
 pub use own_rows::{Opened, OwnRow, Swapped};
 pub use plan::{clean_name, copy_file_name, PlanError};
@@ -54,6 +56,7 @@ pub const PLAYBACK_ARRANGEMENT: &str = "Playback";
 /// At most this many songs in one change.
 pub const MAX_SONGS: usize = 60;
 
+use crate::follow::key::SongKey;
 use crate::follow::prepare::{AutoPresenterVerdict, SongInput};
 use crate::follow::TimedCues;
 use crate::pro_file::CopyCues;
@@ -511,6 +514,8 @@ pub struct AddSongs {
     pub(crate) used_names: Vec<String>,
     /// The song's own `Songs` row is switched to its copy (a person's add). Off for Live mode, which touches no row it did not add.
     pub(crate) switch_originals: bool,
+    /// What StagePilot learned of how Playback counts its songs: the verdict of a copy is the follower's.
+    pub(crate) song_keys: Vec<SongKey>,
 }
 
 impl AddSongs {
@@ -534,6 +539,7 @@ impl AddSongs {
             preferred_template: None,
             used_names: Vec::new(),
             switch_originals: true,
+            song_keys: Vec::new(),
         }
     }
 
@@ -548,6 +554,13 @@ impl AddSongs {
     #[must_use]
     pub fn with_used_names(mut self, files: Vec<String>) -> Self {
         self.used_names = files;
+        self
+    }
+
+    /// The keys the follower knows (`follow::key`), so that the preview and the report say of a song what the follower will.
+    #[must_use]
+    pub fn with_song_keys(mut self, keys: Vec<SongKey>) -> Self {
+        self.song_keys = keys;
         self
     }
 

@@ -1,4 +1,5 @@
 import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as api from "../api";
@@ -45,6 +46,28 @@ describe("the song list of the Auto-Presenter", () => {
       expect(screen.queryByTestId("auto-presenter-song-summary")).toBeNull();
       expect(screen.getByTestId("auto-presenter-empty")).toBeVisible();
     }
+  });
+  it("offers Reimport song only where the backend does, says how it goes, and says a refusal next to the song", async () => {
+    const off = { code: "cues_do_not_match", text: "Not available: the cues do not match the file", following: null } as const;
+    const songs = followSongs(
+      { ...off, reimport: { offered: true, running: false, text: null } },
+      { ...off, reimport: { offered: false, running: true, text: "Getting the song from MultiTracks" } },
+      { ...off },
+      { reimport: { offered: false, running: false, text: "It is there." } },
+    );
+    const follow = followController({ status: followStatus({ songs }) });
+    const { rerender } = draw(follow);
+    const button = (title: string) => within(row(title)).queryByRole("button", { name: "Reimport song" });
+    expect(TITLES.map((title) => button(title) !== null)).toEqual([true, false, false, false]);
+    const said = (title: string) => within(row(title)).getByTestId("follow-song-reimport").textContent;
+    expect(TITLES.map(said)).toEqual(["", "Getting the song from MultiTracks\u2026", "", "It is there."]);
+    await userEvent.setup().click(button("Holy Forever")!);
+    expect(follow.reimport).toHaveBeenCalledWith("k1");
+    const refused = { ...follow, reimportError: { song: "k1", text: "A song is playing." } };
+    rerender(<AutoPresenterSection follow={refused} library={libraryController("ready", { plan: plan() })} link={linkController(helperStatus("ready"))} />);
+    expect(TITLES.map(said)).toEqual(["A song is playing.", "Getting the song from MultiTracks\u2026", "", "It is there."]);
+    rerender(<AutoPresenterSection follow={{ ...follow, pending: "reimport" }} library={libraryController("ready", { plan: plan() })} link={linkController(helperStatus("ready"))} />);
+    expect(button("Holy Forever")).toBeDisabled();
   });
   it("shows the first unavailable reason without disabling the master switch", () => {
     draw(followController({ status: followStatus({ state: "ready", songs: followSongs(NO_CUES_SONG) }) }));

@@ -5,7 +5,7 @@ use super::{
     guesses_of, AddSongs, ChosenBy, Fallback, MappingLine, Place, Plan, PlanRequest, PlaylistPlan,
     SongAction, SongPlan, WantedSong, MAX_SONGS,
 };
-use crate::follow::prepare::{assess, AutoPresenterVerdict, Readiness};
+use crate::follow::prepare::{assess_keyed, AutoPresenterVerdict, Readiness};
 use crate::follow::{CueProblem, SongMap};
 use crate::link::api::{ApiError, LibraryEntry, PlaylistRef};
 use crate::link::{HostInfo, IndexEntry, LibraryFile, LinkError, PLAYBACK_LIBRARY, SONGS_LIBRARY};
@@ -296,7 +296,10 @@ fn items_hash(items: &[Value]) -> String {
 
 pub(crate) struct World {
     pub info: HostInfo,
+    /// Every song file but the ones that are only a key ([`super::key_import`]): no song is ever made from one.
     pub index: Vec<IndexEntry>,
+    /// The names of those, which are taken all the same.
+    pub keys: Vec<String>,
     /// The files of the Playback library with their times.
     pub playback: Vec<LibraryFile>,
     pub playlist: PlaylistRef,
@@ -314,7 +317,7 @@ pub(crate) struct World {
 impl AddSongs {
     pub(crate) async fn world(&self, playlist_id: &str) -> Result<World, PlanError> {
         let info = self.host.info().await.map_err(PlanError::Host)?;
-        let index = self.host.song_index().await.map_err(PlanError::Host)?;
+        let (index, keys) = self.songs_index().await.map_err(PlanError::Host)?;
         let playback = if info.libraries.iter().any(|l| l == PLAYBACK_LIBRARY) {
             self.host
                 .list_library(PLAYBACK_LIBRARY)
@@ -346,6 +349,7 @@ impl AddSongs {
         Ok(World {
             info,
             index,
+            keys,
             playback,
             playlist,
             same_name,
@@ -411,6 +415,7 @@ impl AddSongs {
         // ProPresenter may still have in memory.
         let mut taken: BTreeSet<String> =
             world.index.iter().map(|e| lower(stem(&e.file))).collect();
+        taken.extend(world.keys.iter().map(|file| lower(stem(file))));
         taken.extend(self.used_copy_names(&world.entries));
         let mut songs: Vec<SongPlan> = Vec::new();
         let mut ordered: Vec<&WantedSong> = request.songs.iter().collect();
@@ -772,7 +777,7 @@ impl AddSongs {
                     plan.action = SongAction::Reuse;
                     describe_song(&mut plan, &song);
                     plan.arrangement_name = Some(wanted.arrangement_name().to_string());
-                    plan.auto_presenter = follow_copy(wanted, &song);
+                    plan.auto_presenter = self.follow_copy(wanted, &song);
                     plan.file = Some(stem(&copy.file).to_string());
                     plan.source = Some(format!("{PLAYBACK_LIBRARY} / {}", copy.file));
                     let wanted_name = format!("{} - [ {PLAYBACK_LIBRARY} ]", stem(&copy.file));
@@ -1085,7 +1090,7 @@ impl AddSongs {
             .filter(|name| !name.is_empty());
         plan.action = SongAction::Copy;
         plan.metadata = metadata_lines(wanted, Some(&chosen.bytes));
-        plan.auto_presenter = preview_follow_copy(wanted, &chosen.bytes, None);
+        plan.auto_presenter = self.preview_follow_copy(wanted, &chosen.bytes, None);
         plan.file = Some(claim_copy_name(named.as_deref().unwrap_or(base), taken));
         plan.source = Some(format!("{} / {}", chosen.entry.library, chosen.entry.file));
         plan.source_file = Some((chosen.entry.library.clone(), chosen.entry.file.clone()));
@@ -1195,51 +1200,54 @@ fn follow_before_copy(wanted: &WantedSong) -> AutoPresenterVerdict {
     AutoPresenterVerdict::new(&readiness, None)
 }
 
-pub(super) fn follow_copy(wanted: &WantedSong, copy: &Song) -> AutoPresenterVerdict {
-    if wanted.custom.is_some() {
-        return follow_before_copy(wanted);
+impl AddSongs {
+    pub(super) fn follow_copy(&self, wanted: &WantedSong, copy: &Song) -> AutoPresenterVerdict {
+        if wanted.custom.is_some() {
+            return follow_before_copy(wanted);
+        }
+        let Some(input) = &wanted.follow else {
+            return follow_before_copy(wanted);
+        };
+        let Ok(map) = SongMap::from_song(copy) else {
+            return AutoPresenterVerdict::new(&Readiness::ArrangementChanged, None);
+        };
+        let (readiness, _) = assess_keyed(&map, input, &self.song_keys);
+        AutoPresenterVerdict::new(&readiness, map.lines_per_slide())
     }
-    let Some(input) = &wanted.follow else {
-        return follow_before_copy(wanted);
-    };
-    let Ok(map) = SongMap::from_song(copy) else {
-        return AutoPresenterVerdict::new(&Readiness::ArrangementChanged, None);
-    };
-    let (readiness, _) = assess(&map, input);
-    AutoPresenterVerdict::new(&readiness, map.lines_per_slide())
-}
 
-/// Run the real copy builder in memory: its selected arrangement (including any blank Count Off) is what the follower will see.
-/// No generated names, dates or IDs escape this check; the preview still does not write or change any song.
-pub(super) fn preview_follow_copy(
-    wanted: &WantedSong,
-    source: &[u8],
-    licence: Option<u64>,
-) -> AutoPresenterVerdict {
-    if wanted.follow.is_none() || wanted.custom.is_some() {
-        return follow_before_copy(wanted);
+    /// Run the real copy builder in memory: its selected arrangement (including any blank Count Off) is what the follower will see.
+    /// No generated names, dates or IDs escape this check; the preview still does not write or change any song.
+    pub(super) fn preview_follow_copy(
+        &self,
+        wanted: &WantedSong,
+        source: &[u8],
+        licence: Option<u64>,
+    ) -> AutoPresenterVerdict {
+        if wanted.follow.is_none() || wanted.custom.is_some() {
+            return follow_before_copy(wanted);
+        }
+        let mut id = 0u64;
+        let copy = build_copy_cued(
+            source,
+            &CopyRequest {
+                sections: &wanted.copy_sections(),
+                key: wanted.key.as_deref(),
+                arrangement_name: wanted.arrangement_name(),
+                now: 0,
+                metadata: None,
+            },
+            licence,
+            wanted.copy_cued(),
+            &mut || {
+                id += 1;
+                format!("00000000-0000-4000-8000-{id:012X}")
+            },
+        );
+        let Ok(copy) = copy.and_then(|copy| Song::read(&copy.bytes)) else {
+            return AutoPresenterVerdict::new(&Readiness::ArrangementChanged, None);
+        };
+        self.follow_copy(wanted, &copy)
     }
-    let mut id = 0u64;
-    let copy = build_copy_cued(
-        source,
-        &CopyRequest {
-            sections: &wanted.copy_sections(),
-            key: wanted.key.as_deref(),
-            arrangement_name: wanted.arrangement_name(),
-            now: 0,
-            metadata: None,
-        },
-        licence,
-        wanted.copy_cued(),
-        &mut || {
-            id += 1;
-            format!("00000000-0000-4000-8000-{id:012X}")
-        },
-    );
-    let Ok(copy) = copy.and_then(|copy| Song::read(&copy.bytes)) else {
-        return AutoPresenterVerdict::new(&Readiness::ArrangementChanged, None);
-    };
-    follow_copy(wanted, &copy)
 }
 
 /// What the preview says when the copy's arrangement comes from Playback's lyric cues.

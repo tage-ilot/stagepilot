@@ -21,7 +21,7 @@ describe("the Auto-Presenter states", { timeout: 120000 }, () => {
   it("lists every state, as the task names them", () => {
     draw();
     const ids = Array.from(document.querySelectorAll('[data-group="auto-presenter"] [data-sample]')).map((node) => node.getAttribute("data-sample")?.replace("auto-presenter-", ""));
-    expect(ids).toEqual(["off", "starts-folded", "following", "folded", "held", "paused", "no-cues", "mismatch", "aligned", "repaired", "not-authorised", "not-followed", "locked-library", "locked-keychain", "locked-link", "waiting", "timing-changed", "timing", "timing-error"]);
+    expect(ids).toEqual(["off", "starts-folded", "following", "folded", "held", "paused", "no-cues", "mismatch", "reimport", "aligned", "repaired", "not-authorised", "not-followed", "locked-library", "locked-keychain", "locked-link", "waiting", "timing-changed", "timing", "timing-error"]);
   });
 
   it("a song MultiTracks has not authorised: a warning chip and one sentence on its row, the song still followed", async () => {
@@ -72,6 +72,17 @@ describe("the Auto-Presenter states", { timeout: 120000 }, () => {
     await waitFor(() => expect(chips("mismatch")).toEqual(["Not available: the cues do not match the file (cues go to slide 30, file has 54 cues)", "Arrangement was changed in ProPresenter", "Not in the ProPresenter playlist", "Following by Playback cues"]), WAIT);
     expect(within(sample("mismatch")).getByTestId("follow-song-fix")).toHaveTextContent("ProPresenter 2 Line Template");
     await waitFor(() => expect(chips("aligned")[1]).toBe("Following by Playback cues, aligned with extra slides (check the first slide of Verse 1)"), WAIT);
+  });
+
+  it("reimport: one button on the song it can help, and how it went on the others", async () => {
+    draw();
+    await waitFor(() => expect(chips("reimport")[2]).toBe("Following by Playback cues; some lines are timed by their words, check them once in rehearsal"), WAIT);
+    const rows = within(sample("reimport")).getAllByTestId("auto-presenter-song");
+    expect(rows.map((row) => within(row).queryAllByRole("button", { name: "Reimport song" }).length)).toEqual([1, 0, 0, 0]);
+    const said = within(sample("reimport")).getAllByTestId("follow-song-reimport").map((line) => line.textContent);
+    expect(said.slice(0, 2)).toEqual(["", "Getting the song from MultiTracks\u2026"]);
+    expect(said[2]).toContain("you can delete it");
+    expect(said[3]).toContain("do not fit Playback\u2019s cues either");
   });
 
   it("repaired: the chip says what was done to the cues, in brackets, with a ! mark and no template tip", async () => {

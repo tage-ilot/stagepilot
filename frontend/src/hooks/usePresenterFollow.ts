@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { checkPlaybackLyrics, getPresenterFollowStatus, getSettings, presenterFollowTryAgain, updateSettings } from "../api";
+import { checkPlaybackLyrics, getPresenterFollowStatus, getSettings, presenterFollowTryAgain, reimportFollowSong, updateSettings } from "../api";
 import { describeError } from "../errorText";
 import { OFFSET_MAX_MS, OFFSET_MIN_MS, type FollowStatus, type LyricLines } from "../presenterFollow";
 import type { SettingsResponse } from "../types";
@@ -20,7 +20,9 @@ export interface PresenterFollowController {
   lyricLines: LyricLines;
   legacyImportOnly: boolean;
   lyricError: string | null;
-  pending: "switch" | "offset" | "template" | "check" | "retry" | null;
+  pending: "switch" | "offset" | "template" | "check" | "retry" | "reimport" | null;
+  /** Why **Reimport song** could not start, and for which song (its key). */
+  reimportError: { song: string; text: string } | null;
   /** Turns following on or off. Resolves true when it was saved. */
   setEnabled: (on: boolean) => Promise<boolean>;
   /** Saves the timing offset (a whole number from -2000 to 2000). Resolves true when it was saved. */
@@ -29,6 +31,8 @@ export interface PresenterFollowController {
   checkLyrics: () => void;
   /** After following was paused by failures: tries ProPresenter again. */
   tryAgain: () => void;
+  /** **Reimport song** for one plan song that offers it. How it goes is in the status. */
+  reimport: (song: string) => void;
 }
 
 /**
@@ -53,6 +57,7 @@ export function usePresenterFollow(
   const lyricLines = status?.lyric_lines?.lines ?? saved?.lyric_lines_per_slide ?? 0;
   const legacyImportOnly = status?.lyric_lines?.legacy_import_only ?? (saved?.lyric_lines_per_slide === undefined && !!saved?.allow_template_change);
   const [lyricError, setLyricError] = useState<string | null>(null);
+  const [reimportError, setReimportError] = useState<PresenterFollowController["reimportError"]>(null);
   const active = canConfigure && wanted;
   // A save that is running. The reading stops looking while it runs (and once after), so an old answer never overwrites a newer one.
   const saving = useRef(false);
@@ -137,6 +142,17 @@ export function usePresenterFollow(
       .finally(() => { saving.current = false; setPending(null); });
   }, [canConfigure]);
 
+  const reimport = useCallback((song: string) => {
+    if (!canConfigure || saving.current) return;
+    saving.current = true;
+    setPending("reimport");
+    setReimportError(null);
+    void reimportFollowSong(song)
+      .then((next) => setStatus(next))
+      .catch((cause) => setReimportError({ song, text: describeError(cause, "The song could not be imported again.") }))
+      .finally(() => { saving.current = false; setPending(null); });
+  }, [canConfigure]);
+
   const tryAgain = useCallback(() => {
     if (!canConfigure) return;
     setPending("retry");
@@ -147,5 +163,5 @@ export function usePresenterFollow(
       .finally(() => setPending(null));
   }, [canConfigure]);
 
-  return { status, error, enabled, offsetMs, lyricLines, legacyImportOnly, lyricError, pending, setEnabled, setOffset, setLyricLines, checkLyrics, tryAgain };
+  return { status, error, enabled, offsetMs, lyricLines, legacyImportOnly, lyricError, reimportError, pending, setEnabled, setOffset, setLyricLines, checkLyrics, tryAgain, reimport };
 }

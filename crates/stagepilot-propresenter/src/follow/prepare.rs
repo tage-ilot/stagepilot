@@ -7,10 +7,11 @@ use super::binding::{
     bindings_of_items, playlist_items, stated_uuids, Binding, BindingStore, FileCache, LookError,
     PlaylistItem,
 };
+use super::key::{words_of_map, worth_importing, SongKey};
 use super::slides::{merge_live, Live, Own, Unsure};
 use super::{
-    build_schedule_in, Alignment, CueProblem, LyricCue, Schedule, Section, SongMap, Unfollowable,
-    MIN_CUES,
+    build_schedule_in, Alignment, CueProblem, LyricCue, Schedule, Section, SongMap, TimedCues,
+    Unfollowable, MIN_CUES,
 };
 use crate::link::api::{ApiError, LiveGroup, ProPresenterApi};
 use crate::link::ProPresenterHost;
@@ -24,6 +25,9 @@ pub const FOLLOWING_BY_CUES: &str = "Following by Playback cues";
 /// A series whose cues per section are not the file's slides (a real 4 Line template): each section is spread over its slides.
 pub const CUES_BY_SECTION: &str =
     "Aligned by section (the file is divided into slides differently than Playback)";
+/// Which slides a number stands for is known from another import of the song ([`super::key`]); lines that share a number are timed.
+pub const TIMED_BY_WORDS: &str =
+    "Following by Playback cues; some lines are timed by their words, check them once in rehearsal";
 pub const NO_CUES_TEXT: &str = "Not available: Playback has no lyric cues for this song";
 /// The Lyrics Bus template that fits a file whose text slides usually have `lines` lines (what the advice names).
 pub fn template_phrase(lines: Option<usize>) -> String {
@@ -84,6 +88,16 @@ pub struct SongInput {
     pub cues: Vec<LyricCue>,
 }
 
+impl SongInput {
+    fn timed(&self) -> TimedCues<'_> {
+        TimedCues {
+            sections: &self.sections,
+            original: &self.original,
+            cues: &self.cues,
+        }
+    }
+}
+
 /// Whether and how a song is followed.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Readiness {
@@ -101,6 +115,10 @@ pub enum Readiness {
     /// Followed by cues whose count per section is not the file's, whatever the lines (a real 4 Line series): each section's
     /// slides are spread over the file's slides of that section. Check.
     CuesBySection,
+    /// Followed by cues and the song's key ([`super::key`]): `timed` slides share a number with the one before. Check once.
+    CuesByKey {
+        timed: usize,
+    },
     /// Followed by cues, with something to say about them: the list was on the original recording's clock and its times were
     /// repaired, and/or `skipped` cues were left out (their slide is in no entry of the arrangement, like a cut Intro's lyrics, or
     /// they lie inside a cut): those are not fired and the slide before stays up. `base` is how the cues were matched to the file.
@@ -196,6 +214,8 @@ impl Readiness {
                 "Aligned by lines (Playback {playback} per slide, the file {file} per slide)"
             ),
             Self::CuesBySection => CUES_BY_SECTION.to_string(),
+            Self::CuesByKey { timed: 0 } => FOLLOWING_BY_CUES.to_string(),
+            Self::CuesByKey { .. } => TIMED_BY_WORDS.to_string(),
             Self::CuesNoted { base, notes } => format!("{} ({})", base.text(), notes.words()),
             Self::SlidesGone { base, gone } => format!(
                 "{} ({gone} lyric slide{} no longer in the song: the slide before stays up)",
@@ -261,6 +281,12 @@ impl Readiness {
         }
     }
 
+    /// Whether the song is refused for a reason a key can help with ([`CueProblem::a_key_can_help`]).
+    fn a_key_can_help(&self, song: &SongInput) -> bool {
+        let clocked = song.original.iter().any(Option::is_some);
+        matches!(self, Self::CuesUnavailable { problem, .. } if problem.a_key_can_help(clocked))
+    }
+
     /// `cues` when the song is followed, else `None`.
     pub fn following(&self) -> Option<&'static str> {
         match self {
@@ -268,6 +294,7 @@ impl Readiness {
             | Self::CuesAligned { .. }
             | Self::CuesByLines { .. }
             | Self::CuesBySection
+            | Self::CuesByKey { .. }
             | Self::CuesNoted { .. }
             | Self::SlidesGone { .. } => Some("cues"),
             _ => None,
@@ -281,6 +308,8 @@ impl Readiness {
             Self::CuesAligned { .. } => "cues_aligned",
             Self::CuesByLines { .. } => "cues_by_lines",
             Self::CuesBySection => "cues_by_section",
+            Self::CuesByKey { timed: 0 } => "cues",
+            Self::CuesByKey { .. } => "cues_by_key",
             Self::CuesNoted { notes, .. } if notes.repaired => "cues_repaired",
             Self::CuesNoted { .. } | Self::SlidesGone { .. } => "cues_skipping",
             Self::CuesUnavailable { problem, .. } => match problem {
@@ -368,14 +397,61 @@ pub struct NotAvailableSong {
     pub advice: Option<String>,
 }
 
+/// What the window shows of **Reimport song** next to a song.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[ts(export)]
+pub struct ReimportStatus {
+    /// The button is there: another import may say how Playback counts this song.
+    pub offered: bool,
+    pub running: bool,
+    /// What is happening, or how it ended.
+    pub text: Option<String>,
+}
+
 /// Judge exactly the same arrangement and cue data, whether preparing the live schedule or previewing an import.
 pub(crate) fn assess(map: &SongMap, song: &SongInput) -> (Readiness, Option<Schedule>) {
     let schedule = build_schedule_in(map, &song.sections, &song.original, &song.cues);
     verdict_of(schedule, map.lines_per_slide(), song)
 }
 
+/// [`assess`], and when the cues do not fit the file, the keys the song has ([`super::key`]).
+pub(crate) fn assess_keyed(
+    map: &SongMap,
+    song: &SongInput,
+    keys: &[SongKey],
+) -> (Readiness, Option<Schedule>) {
+    let (readiness, schedule) = assess(map, song);
+    match by_key(&readiness, map, &words_of_map(map), song, &|| keys.to_vec()) {
+        Some((base, schedule)) => (noted(base, &schedule), Some(schedule)),
+        None => (readiness, schedule),
+    }
+}
+
+/// What the first key that fits says, for a song whose cues were refused for a reason a key can help with.
+fn by_key(
+    refused: &Readiness,
+    map: &SongMap,
+    words: &[String],
+    song: &SongInput,
+    keys: &dyn Fn() -> Vec<SongKey>,
+) -> Option<(Readiness, Schedule)> {
+    if !refused.a_key_can_help(song) {
+        return None;
+    }
+    let own = |key: &&SongKey| Some(key.content_id) == song.content_id;
+    let read = |key: &SongKey| key.read(map, words, song.timed()).ok();
+    keys().iter().filter(own).find_map(read).map(|keyed| {
+        let timed = keyed.timed;
+        (Readiness::CuesByKey { timed }, keyed.schedule)
+    })
+}
+
 /// [`assess`] for a file someone may have changed: the song is judged on its own slides, then pointed at where they are now.
-fn assess_own(own: &Own, song: &SongInput) -> (Readiness, Option<Schedule>) {
+fn assess_own(
+    own: &Own,
+    song: &SongInput,
+    keys: &dyn Fn() -> Vec<SongKey>,
+) -> (Readiness, Option<Schedule>) {
     let mut gone = 0;
     let schedule = build_schedule_in(&own.map, &song.sections, &song.original, &song.cues)
         .and_then(|schedule| {
@@ -383,7 +459,14 @@ fn assess_own(own: &Own, song: &SongInput) -> (Readiness, Option<Schedule>) {
             gone = missing;
             Ok(schedule)
         });
-    let (readiness, schedule) = verdict_of(schedule, own.map.lines_per_slide(), song);
+    let (mut readiness, mut schedule) = verdict_of(schedule, own.map.lines_per_slide(), song);
+    let keyed = by_key(&readiness, &own.map, &own.words, song, keys)
+        .and_then(|(base, schedule)| Some((base, own.translate(schedule).ok()?)));
+    if let Some((base, (steps, missing))) = keyed {
+        gone = missing;
+        readiness = noted(base, &steps);
+        schedule = Some(steps);
+    }
     if gone == 0 {
         return (readiness, schedule);
     }
@@ -427,21 +510,25 @@ fn verdict_of(
                 .unwrap_or_default(),
         },
     };
+    (noted(base, &schedule), Some(schedule))
+}
+
+/// `base` with what was done to the cue list.
+fn noted(base: Readiness, schedule: &Schedule) -> Readiness {
     let notes = CueNotes {
         repaired: schedule.clock_repaired,
         // `skipped_cues` counts the cues after the arranged end too; they have their own words.
         skipped: schedule.skipped_cues - schedule.after_end_cues,
         after_end: schedule.after_end_cues,
     };
-    let readiness = if notes == CueNotes::default() {
+    if notes == CueNotes::default() {
         base
     } else {
         Readiness::CuesNoted {
             base: Box::new(base),
             notes,
         }
-    };
-    (readiness, Some(schedule))
+    }
 }
 
 /// Everything the follower needs for one followable song.
@@ -474,6 +561,9 @@ pub struct SongStatus {
     pub not_authorised: bool,
     /// What the cues were judged on, when it came to that.
     pub judged: Option<Arc<Judged>>,
+    /// The lines per slide worth another import to learn how Playback counts this song, the likeliest first. Empty: **Reimport song** is
+    /// not offered.
+    pub worth_importing: Vec<u8>,
 }
 
 /// The presentation and its slides that a song's cues were judged on.
@@ -482,6 +572,17 @@ pub struct Judged {
     presentation_uuid: String,
     file: String,
     own: Own,
+}
+
+impl Judged {
+    /// Whether `key` makes this song one that is followed, or why not.
+    pub fn fits(&self, key: &SongKey, song: &SongInput) -> Result<(), super::key::KeyMiss> {
+        let keyed = key.read(&self.own.map, &self.own.words, song.timed())?;
+        self.own
+            .translate(keyed.schedule)
+            .map(|_| ())
+            .map_err(super::key::KeyMiss::Cues)
+    }
 }
 
 impl SongStatus {
@@ -612,6 +713,7 @@ impl Preparer {
                 prepared: None,
                 not_authorised: false,
                 judged: None,
+                worth_importing: Vec::new(),
             })
             .collect()
     }
@@ -632,6 +734,7 @@ impl Preparer {
             prepared: None,
             not_authorised: false,
             judged: None,
+            worth_importing: Vec::new(),
         };
         if !link_ready {
             return Self::unavailable(songs, Readiness::LinkNotReady);
@@ -685,6 +788,7 @@ impl Preparer {
                 .await
             {
                 Ok((readiness, prepared, not_authorised, judged)) => {
+                    let wants_key = readiness.a_key_can_help(song);
                     out.push(SongStatus {
                         key: song.key.clone(),
                         title: song.title.clone(),
@@ -692,6 +796,11 @@ impl Preparer {
                         readiness,
                         prepared: prepared.map(Arc::new),
                         not_authorised,
+                        worth_importing: judged
+                            .as_ref()
+                            .filter(|j| !j.own.check && wants_key)
+                            .map(|j| worth_importing(&j.own.map, &song.cues))
+                            .unwrap_or_default(),
                         judged: judged.map(Arc::new),
                     });
                 }
@@ -857,7 +966,7 @@ impl Preparer {
             Err(Unsure::Arrangement) => return Err(Readiness::ArrangementChanged),
             Err(Unsure::Slides) => return cannot(CueProblem::AddedText),
         };
-        let (readiness, schedule) = assess_own(&own, song);
+        let (readiness, schedule) = assess_own(&own, song, &|| self.store.keys());
         let judged = Judged {
             presentation_uuid: binding.presentation_uuid.clone(),
             file: binding.file.clone(),

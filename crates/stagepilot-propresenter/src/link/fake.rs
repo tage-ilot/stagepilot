@@ -52,6 +52,8 @@ struct State {
     /// What an import writes: the bytes of the new file (default: a few bytes).
     import_bytes: Vec<u8>,
     import_by_id: BTreeMap<String, Vec<u8>>,
+    /// What the import of a song with that many lines per slide writes.
+    import_versions: BTreeMap<(String, u8), Vec<u8>>,
     imports: Vec<(String, String, Option<String>)>,
     /// The operating system the host says it has (`macOS` unless a test says another).
     os: Option<String>,
@@ -180,6 +182,14 @@ impl FakeHost {
         self.lock()
             .import_by_id
             .insert(multitracks_id.to_string(), bytes.to_vec());
+    }
+
+    /// What the import of a song with `lines` per slide writes. Once one is given, the song has no version with other lines: the dialog
+    /// refuses them, as the real one does.
+    pub fn set_import_version(&self, multitracks_id: u64, lines: u8, bytes: &[u8]) {
+        self.lock()
+            .import_versions
+            .insert((multitracks_id.to_string(), lines), bytes.to_vec());
     }
 
     /// Every import fails with this error from now on (`None` clears it); the call is still logged.
@@ -565,9 +575,22 @@ impl ProPresenterHost for FakeHost {
             )));
         }
         let file = format!("{name}.pro");
-        let bytes = s
-            .import_by_id
-            .get(&id)
+        let version = request.lines_per_slide.map(|lines| (id.clone(), lines));
+        let version = version.filter(|_| s.import_versions.keys().any(|(song, _)| *song == id));
+        if let Some((_, lines)) = version
+            .as_ref()
+            .filter(|v| !s.import_versions.contains_key(*v))
+        {
+            return Err(LinkError::Screen {
+                step: "Import song".into(),
+                message: format!(
+                    "The Lines Per Slide could not be set to {lines}. Nothing was imported."
+                ),
+            });
+        }
+        let bytes = version
+            .and_then(|v| s.import_versions.get(&v))
+            .or_else(|| s.import_by_id.get(&id))
             .cloned()
             .unwrap_or_else(|| s.import_bytes.clone());
         let songs = s.libraries.entry(SONGS_LIBRARY.to_string()).or_default();

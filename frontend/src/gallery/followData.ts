@@ -30,6 +30,12 @@ const SKIPPING: Verdict = { code: "cues_skipping", text: "Following by Playback 
 const BY_LINES: Verdict = { code: "cues_by_lines", text: "Aligned by lines (Playback 2 per slide, the file 1 per slide)", following: "cues", advice: "Matching the template is still best: in Playback choose a ProPresenter 1 Line Template for this song", lines_per_slide: 1, playback_lines: 2, template: "ProPresenter 1 Line Template" };
 /** MultiTracks has not authorised the file: ProPresenter answers 403. A warning on the row; the song is still followed by cues. */
 const NOT_AUTHORISED: Verdict = { ...CUES, not_authorised: true };
+/** Cues that count two lines per slide in a file with one (AG-40): another import tells which lines share a number. */
+const COUNTS_OTHERWISE: Verdict = { ...MISMATCH, text: "Not available: the cues do not match the file (cues go to slide 27, file has 45 cues)", advice: "In Playback choose the ProPresenter 1 Line Template for this song", lines_per_slide: 1, template: "ProPresenter 1 Line Template" };
+const REIMPORT: Verdict = { ...COUNTS_OTHERWISE, reimport: { offered: true, running: false, text: null } };
+const REIMPORTING: Verdict = { ...COUNTS_OTHERWISE, reimport: { offered: false, running: true, text: "Getting the song from MultiTracks" } };
+const REIMPORTED: Verdict = { code: "cues_by_key", text: "Following by Playback cues; some lines are timed by their words, check them once in rehearsal", following: "cues", reimport: { offered: false, running: false, text: "\u201CGratitude (StagePilot key, 2 lines)\u201D is now in ProPresenter\u2019s Songs library. StagePilot does not need it any more, so you can delete it." } };
+const NO_VERSION: Verdict = { ...COUNTS_OTHERWISE, reimport: { offered: false, running: false, text: "MultiTracks\u2019 versions of this song do not fit Playback\u2019s cues either. The song stays as it is. \u201CFirm Foundation (StagePilot key, 2 lines)\u201D is now in ProPresenter\u2019s Songs library. StagePilot does not need it any more, so you can delete it." } };
 const CHANGED: Verdict = { code: "arrangement_changed", text: "Arrangement was changed in ProPresenter" };
 const NOT_IN_LIST: Verdict = { code: "not_in_playlist", text: "Not in the ProPresenter playlist" };
 const SWITCH_OFF: Verdict = { code: CUES_OFF, text: "Switch is off" };
@@ -59,6 +65,7 @@ export const FOLLOW_STATUS = {
   aligned: status({ ...playing, state: "following", message: "Following by Playback cues", slide: 2, songs: songs(CUES, ALIGNED, BY_LINES, CUES) }),
   repaired: status({ ...playing, state: "following", message: "Following by Playback cues", slide: 2, songs: songs(CUES, SKIPPING, REPAIRED, CUES) }),
   mismatch: status({ state: "idle", songs: songs(MISMATCH, CHANGED, NOT_IN_LIST, CUES) }),
+  reimport: status({ state: "ready", songs: songs(REIMPORT, REIMPORTING, REIMPORTED, NO_VERSION) }),
   notFollowed: status({ state: "not_followed", message: "Arrangement was changed in ProPresenter", song: { key: "k2", title: "Battle Belongs" }, songs: songs(CUES, CHANGED, CUES, NO_CUES) }),
   linkGone: status({ enabled: false, state: "off", message: "Switch is off", songs: songs(LINK_GONE) }),
   libraryGone: status({ enabled: false, state: "off", message: "Switch is off", songs: songs(LIBRARY_GONE) }),
@@ -72,10 +79,10 @@ export function useMadeUpFollow({ on, off = FOLLOW_STATUS.off, enabled, offsetMs
   const now = isOn ? on : off;
   return {
     status: { ...now, enabled: isOn, offset_ms: offset }, error, enabled: isOn, offsetMs: offset, pending: null,
-    lyricLines: lines, legacyImportOnly: false, lyricError: null,
+    lyricLines: lines, legacyImportOnly: false, lyricError: null, reimportError: null,
     setLyricLines: async (next) => { setLines(next); return true; }, checkLyrics: () => undefined,
     setEnabled: async (next) => { setOn(next); return true; },
     setOffset: async (ms) => { setOffsetMs(ms); return true; },
-    tryAgain: () => undefined,
+    tryAgain: () => undefined, reimport: () => undefined,
   };
 }

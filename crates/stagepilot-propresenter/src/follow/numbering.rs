@@ -38,7 +38,9 @@ const LEAD_S: f64 = 5.0;
 /// The most slides one number may stand for.
 const MAX_JOINED: usize = 4;
 /// How long the last cue is taken to stay up.
-const LAST_S: f64 = 8.0;
+pub(super) const LAST_S: f64 = 8.0;
+/// How long a letter is sung when the song does not say, in seconds.
+pub(super) const PER_LETTER_S: f64 = 0.17;
 
 struct Block {
     kind: String,
@@ -238,7 +240,7 @@ fn counts(
         .min_by(|a, b| a.0.total_cmp(&b.0))
 }
 
-fn median(mut values: Vec<f64>) -> Option<f64> {
+pub(super) fn median(mut values: Vec<f64>) -> Option<f64> {
     values.sort_by(f64::total_cmp);
     let n = values.len();
     match n {
@@ -303,7 +305,7 @@ impl<'a> Pace<'a> {
                 .into_iter()
                 .filter_map(|(w, v)| Some((w, median(v)?)))
                 .collect(),
-            per_letter: median(rates).unwrap_or(0.17),
+            per_letter: median(rates).unwrap_or(PER_LETTER_S),
         }
     }
 
@@ -335,7 +337,8 @@ impl<'a> Pace<'a> {
     }
 }
 
-fn letters(words: &str) -> f64 {
+/// How long words are sung, in letters: a short line is held.
+pub(super) fn letters(words: &str) -> f64 {
     words.chars().count().max(6) as f64
 }
 

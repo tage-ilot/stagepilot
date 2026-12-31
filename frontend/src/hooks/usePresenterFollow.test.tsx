@@ -7,7 +7,7 @@ import { followStatus } from "../test/presenterFollowFixtures";
 import type { SettingsResponse } from "../types";
 import { FOLLOW_IDLE_REFRESH_MS, FOLLOW_REFRESH_MS, usePresenterFollow } from "./usePresenterFollow";
 
-vi.mock("../api", () => ({ getPresenterFollowStatus: vi.fn(), presenterFollowTryAgain: vi.fn(), getSettings: vi.fn(), updateSettings: vi.fn() }));
+vi.mock("../api", () => ({ getPresenterFollowStatus: vi.fn(), presenterFollowTryAgain: vi.fn(), reimportFollowSong: vi.fn(), getSettings: vi.fn(), updateSettings: vi.fn() }));
 
 const withFollow = (follow?: { enabled: boolean; offset_ms: number }): SettingsResponse => ({ ...playbackSettings, settings: { ...playbackSettings.settings, propresenter: { ...playbackSettings.settings.propresenter, ...(follow ? { presenter_follow: follow } : {}) } } });
 const noop = () => undefined;
@@ -91,5 +91,17 @@ describe("usePresenterFollow", () => {
     await act(async () => { result.current.tryAgain(); });
     expect(api.presenterFollowTryAgain).toHaveBeenCalledTimes(1);
     expect(result.current.status?.state).toBe("ready");
+  });
+
+  it("Reimport song asks for that song, keeps the new status, and says a refusal with the song", async () => {
+    vi.mocked(api.reimportFollowSong).mockResolvedValueOnce(followStatus({ message: "asked" }));
+    const { result } = renderHook(() => usePresenterFollow(true, true, withFollow({ enabled: true, offset_ms: 0 }), noop));
+    await act(async () => { result.current.reimport("k2"); });
+    expect(api.reimportFollowSong).toHaveBeenCalledWith("k2");
+    expect(result.current.status?.message).toBe("asked");
+    vi.mocked(api.reimportFollowSong).mockRejectedValueOnce(new Error("boom"));
+    await act(async () => { result.current.reimport("k2"); });
+    expect(result.current.reimportError?.song).toBe("k2");
+    expect(result.current.pending).toBeNull();
   });
 });

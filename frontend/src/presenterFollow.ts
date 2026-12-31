@@ -1,6 +1,7 @@
 // Following Playback with the song's lyrics in ProPresenter: the shapes of `GET /api/v1/propresenter-follow/status` and the words of the
 // screen. The backend (docs/propresenter.md, "Following Playback") decides everything; this file only says it in the operator's words.
 import type { FollowSummary } from "../../generated/ts/FollowSummary";
+import type { ReimportStatus } from "../../generated/ts/ReimportStatus";
 import type { TriggerRecord } from "../../generated/ts/TriggerRecord";
 import type { StatusWords } from "./components/addSongsStatus";
 
@@ -9,7 +10,7 @@ export type FollowState = "off" | "idle" | "ready" | "following" | "held" | "pau
 
 /** The verdict code of one plan song (`songs[].code`). */
 export type FollowCode =
-  | "cues" | "cues_aligned" | "cues_by_lines" | "cues_by_section" | "cues_skipping" | "cues_repaired" | "no_cues" | "too_few_cues" | "cues_do_not_match" | "cues_unusable" | "arrangement_changed" | "old_copy_open" | "not_in_playlist" | "no_active_playlist" | "link_not_ready" | "switch_off"
+  | "cues" | "cues_aligned" | "cues_by_lines" | "cues_by_section" | "cues_by_key" | "cues_skipping" | "cues_repaired" | "no_cues" | "too_few_cues" | "cues_do_not_match" | "cues_unusable" | "arrangement_changed" | "old_copy_open" | "not_in_playlist" | "no_active_playlist" | "link_not_ready" | "switch_off"
   | "not_in_playback" | "sections_changed" | "no_sections" | "library_not_ready"
   | "not_shown";
 
@@ -31,6 +32,8 @@ export interface FollowSong {
   not_authorised?: boolean;
   /** The Playback Lyrics Bus template that fits the file (`ProPresenter 2 Line Template`), when the file's lines per slide is 1, 2 or 4. */
   template: string | null;
+  /** **Reimport song** as the backend offers it (another import tells how Playback counts the song), and how it goes. Left out while the switch is off. */
+  reimport?: ReimportStatus;
 }
 
 export type LyricLines = 0 | 1 | 2 | 4;
@@ -164,6 +167,8 @@ const CHIP: Record<FollowCode, Omit<StatusWords, "word">> = {
   cues_by_lines: { mark: "!", tone: "warning" },
   // Followed by cues whose count per section is not the file's (a real 4 Line series): each section is spread over its slides. Also a Check, never a block.
   cues_by_section: { mark: "!", tone: "warning" },
+  // Followed by what another import of the song told; lines that share a cue are timed by their words. Check once in rehearsal.
+  cues_by_key: { mark: "!", tone: "warning" },
   // Followed by cues, but a few cues are for a section the arrangement cut (an Intro group): those are skipped and counted. A Check.
   cues_skipping: { mark: "!", tone: "warning" },
   // Followed by cues made while the song was not loaded in Playback: their times were mapped through the arrangement's cuts (and cues of a cut section may be skipped). A Check.

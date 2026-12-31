@@ -50,6 +50,7 @@ impl AddSongs {
             .await
             .map_err(super::PlanError::Host)?
             .into_iter()
+            .filter(|f| !super::is_key_file(&f.name))
             .map(|f| label(SONGS_LIBRARY, &f.name))
             .collect();
         files.sort_by_key(|f| f.to_lowercase());
@@ -196,7 +197,7 @@ impl AddSongs {
                 plan.guesses = super::guesses_of(&mapping);
                 plan.action = super::SongAction::Copy;
                 plan.metadata = super::plan::metadata_lines(wanted, Some(&bytes));
-                plan.auto_presenter = super::plan::preview_follow_copy(wanted, &bytes, Some(id));
+                plan.auto_presenter = self.preview_follow_copy(wanted, &bytes, Some(id));
                 plan.via = Some(if matches!(chosen, Fallback::Pick(_)) {
                     FallbackKind::Pick
                 } else {

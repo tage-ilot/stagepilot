@@ -1,6 +1,5 @@
 //! Doing it: the backup, the files, the wait for ProPresenter to load them, the one playlist write and the read-back.
 
-use super::plan::follow_copy;
 use super::plan::{insert_position, item_kind, item_name, item_uuids, items_of};
 use super::screen_add::{ScreenJob, Unavailable};
 use super::screen_reason::{classify_screen_words, is_screen_code, locked_block, no_access_block};
@@ -413,7 +412,7 @@ pub(super) fn select_words(outcome: &SelectOutcome) -> String {
 
 /// The real reason an import on screen did not work, in plain words, and one line that says what to do. The screen script names
 /// the step it stopped at; the words of the step are matched, never guessed at.
-fn explain_import(error: &LinkError, id: u64, locked: Option<bool>) -> Failure {
+pub(super) fn explain_import(error: &LinkError, id: u64, locked: Option<bool>) -> Failure {
     let make = |code: &'static str, text: String, do_this: &str| Failure {
         code,
         text,
@@ -2274,37 +2273,14 @@ impl AddSongs {
                         return Err(explain_import(&error, id, locked));
                     }
                 };
-                let index = self
-                    .host
-                    .song_index()
-                    .await
-                    .map_err(|e| link_failure("Looking at the imported song", &e))?;
-                let found = index
-                    .iter()
-                    .find(|e| e.library == SONGS_LIBRARY && e.file == made);
-                match found {
-                    Some(entry) if entry.multitracks_id == Some(id) => {
-                        run.say(ref_id, Step::Import, StepState::Done, format!("Imported \"{}\".", made.trim_end_matches(".pro")));
-                        (entry.library.clone(), entry.file.clone())
-                    }
-                    Some(entry) => {
-                        return Err(Failure {
-                            code: "wrong_song",
-                            text: format!(
-                                "ProPresenter imported a different song (MultiTracks number {}) than the one asked for ({id}). That file was not used and nothing was copied from it.",
-                                entry.multitracks_id.map_or_else(|| "unknown".to_string(), |n| n.to_string())
-                            ),
-                            do_this: Some("Press Continue to use the default; the song that was imported stays in ProPresenter's Songs library.".to_string()),
-                        })
-                    }
-                    None => {
-                        return Err(Failure {
-                            code: "wrong_song",
-                            text: "The imported song did not show up in the Songs library, so it cannot be checked.".into(),
-                            do_this: Some("Look in ProPresenter's Songs library, or press Continue to use the default.".to_string()),
-                        })
-                    }
-                }
+                self.is_the_song(&made, id).await?;
+                run.say(
+                    ref_id,
+                    Step::Import,
+                    StepState::Done,
+                    format!("Imported \"{}\".", made.trim_end_matches(".pro")),
+                );
+                (SONGS_LIBRARY.to_string(), made)
             } else {
                 song.source_file
                     .clone()
@@ -2380,7 +2356,7 @@ impl AddSongs {
                         format!("Made \"{name}\" in the Playback library.{key}{info}{count_off}"),
                     );
                     let verdict = crate::pro_file::Song::read(&bytes)
-                        .map(|copy| follow_copy(wanted, &copy))
+                        .map(|copy| self.follow_copy(wanted, &copy))
                         .unwrap_or_else(|_| {
                             AutoPresenterVerdict::new(&Readiness::ArrangementChanged, None)
                         });
@@ -2397,7 +2373,7 @@ impl AddSongs {
                                 "\"{name}\" is already there and plays this arrangement; using it."
                             ),
                         );
-                        return Ok((name, guesses, follow_copy(wanted, &copy)));
+                        return Ok((name, guesses, self.follow_copy(wanted, &copy)));
                     }
                     let listed = self.playback_entries().await.unwrap_or_default();
                     let used = self.used_copy_names(&listed);
@@ -2415,6 +2391,34 @@ impl AddSongs {
             "name_taken",
             "No free name was found for the copy.",
         ))
+    }
+
+    /// Whether the file an import made in the Songs library is the song that was asked for.
+    pub(super) async fn is_the_song(&self, made: &str, id: u64) -> Result<(), Failure> {
+        let index = self
+            .host
+            .song_index()
+            .await
+            .map_err(|e| link_failure("Looking at the imported song", &e))?;
+        let found = index
+            .iter()
+            .find(|e| e.library == SONGS_LIBRARY && e.file == made);
+        match found {
+            Some(entry) if entry.multitracks_id == Some(id) => Ok(()),
+            Some(entry) => Err(Failure {
+                code: "wrong_song",
+                text: format!(
+                    "ProPresenter imported a different song (MultiTracks number {}) than the one asked for ({id}). That file was not used and nothing was copied from it.",
+                    entry.multitracks_id.map_or_else(|| "unknown".to_string(), |n| n.to_string())
+                ),
+                do_this: Some("Press Continue to use the default; the song that was imported stays in ProPresenter's Songs library.".to_string()),
+            }),
+            None => Err(Failure {
+                code: "wrong_song",
+                text: "The imported song did not show up in the Songs library, so it cannot be checked.".into(),
+                do_this: Some("Look in ProPresenter's Songs library, or press Continue to use the default.".to_string()),
+            }),
+        }
     }
 
     /// Asked right before a screen step, again for every song: the screen must not be locked (a locked Mac has no window to click, and

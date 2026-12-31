@@ -713,6 +713,7 @@ export const setCountdownChoice = (keep_counting: boolean) =>
 // Following Playback with the lyrics in ProPresenter (the switch itself is `propresenter.presenter_follow` in the settings). The status never feeds the header's verdict.
 export const getPresenterFollowStatus = () => requestJson<FollowStatus>("/api/v1/propresenter-follow/status", { cache: "no-store" });
 export const checkPlaybackLyrics = () => requestJson<NonNullable<FollowStatus["lyric_lines"]>>("/api/v1/propresenter-follow/check-lyrics", { method: "POST" });
+export const reimportFollowSong = (song: string) => requestJson<FollowStatus>("/api/v1/propresenter-follow/reimport", { method: "POST", body: JSON.stringify({ song }) });
 export const presenterFollowTryAgain = () => requestJson<FollowStatus>("/api/v1/propresenter-follow/try-again", { method: "POST" });
 export const getProPresenterPlaylists = () =>
   requestJson<{ playlists: ProPresenterPlaylist[] }>("/api/v1/propresenter-link/playlists");

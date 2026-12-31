@@ -965,7 +965,7 @@ defaults, so an older StagePilot never meets it):
 It is saved with the other settings (`PUT /api/v1/settings`), behind the same PIN and origin rules as every other write route, so a remote
 viewer cannot change it. A save that leaves the key out keeps what was set. The binding of each song (below) is saved beside the settings
 file as `presenter-follow-bindings.json` (ids, file names, group names, line counts and fingerprints of slides; nothing secret, no words of
-a song).
+a song). What **Reimport song** learned is in the same file.
 
 ### Where a song lives in ProPresenter (the binding)
 
@@ -987,6 +987,41 @@ seconds while no song plays (never while one plays). One song at a time is looke
 of it: the song that comes next every 5 seconds (the loaded one while nothing plays, the one after it while a song plays), and any song
 once more within half a second of its start. That is done beside the following, so the first slide never waits for it.
 
+### Reimport song
+
+Playback numbers the slides of one of MultiTracks' own versions of a song (1, 2 or 4 lines per slide). When the song in ProPresenter was
+imported with other lines, the numbers mean other slides, and which lines that version puts together is not regular: a verse of eight
+lines may be 2, 1, 2, 1, 2. The rules above work out many songs; for the others the version itself says it. **Reimport song** imports it
+once and uses it only as a **key**: which slides of your song one number stands for. Your song, its slides, its arrangement, the playlist, the
+lyric line choice and Playback's template stay exactly as they are, and nothing is shown or cleared.
+
+- **When it is offered** (`reimport.offered`; the server decides): the song has a MultiTracks number, its file was read, and the cues were
+  refused as `cues_do_not_match`, or as `cues_unusable` because they are divided otherwise, land in other sections or in none. Also when the clock of the cues is
+  unknown or a cue lies after the end, if Playback gave the times of the original recording: that clock was judged by the slides the numbers were
+  taken for. Not for a song without cues, with too few, with a time that cannot be read or a Click inside the song; not for one with unsaved or unclear changes,
+  another arrangement or other sections; not while a link is missing or the switch is off; and not for a song that is followed.
+- **What is imported.** How many slides the cues count and how many lines the song has say which lines per slide is likely; that one comes first. The
+  version the file already is, one that would cut a slide of your song in two and one that cannot have that many slides are left out. Each is
+  imported at most once. When the import dialog does not offer that many lines, the next one is tried. A key file that is in the Songs library already is
+  read first, and then nothing is imported.
+- **When it is a key.** Its numbers must fit the cues by the ordinary rules, more strictly: a number is its slide and nothing else. And every group must
+  have exactly the words of your song's own slides, in order, so that each number stands for one or more whole slides. Capitals and punctuation do not count.
+  Slides you added are left out, as always. With any other difference it is no key, and the row says so.
+- **Times.** The first slide of a number comes on its cue. The next ones come where their words are sung: at the pace of the words between the cues,
+  never slower than is usual in that part of the song (from three cues on; at most 1.5 times the song's own). So a cue that stays up through an instrumental part does not hold the second
+  line back. It is an estimate: check those lines once in rehearsal.
+- **It is learned once.** The key (fingerprints, no words) is kept in `presenter-follow-bindings.json` by MultiTracks number. It serves later copies and other arrangements of the
+  song, after a restart and in later weeks. The ordinary rules always come first; the key is asked only when they refuse, and it is not used when the cues
+  or the words do not fit it any more. Then the button is back.
+- **The imported file** is named `Song (StagePilot key, 2 lines)`. StagePilot deletes nothing, so it stays in the Songs library, and the result says once that you
+  can delete it. No import, song choice or Live mode ever takes a file with that mark as a song. Do not rename it to a normal song name.
+- **Guards.** Those of any import: no song is playing, the screen of the ProPresenter computer is unlocked and ProPresenter shows nothing, and one job at a time.
+  It takes 30 to 60 seconds for each version. Live mode never does this by itself, and an AI app cannot.
+
+`POST /api/v1/propresenter-follow/reimport` `{song: "<key>"}` starts it for a song of the status and answers `202` with the status. It answers `404 unknown_song`, or `409` with
+`not_offered`, `busy`, `song_playing` or `screen` and the reason in words. `reimport.text` is `Getting the song from MultiTracks` while it runs, then how
+it ended.
+
 ### The status
 
 `GET /api/v1/propresenter-follow/status` answers, whatever the switch says:
@@ -994,7 +1029,8 @@ once more within half a second of its start. That is done beside the following, 
 ```
 {enabled, offset_ms, state, message, song: {key, title} | null, section: {index, name} | null, slide, hold_reason, can_try_again,
  lyric_lines: {lines, legacy_import_only, running, message, songs: [{id, title, state, text}]},
- songs: [{key, title, following: "cues" | null, code, text, advice, lines_per_slide, playback_lines, template}],
+ songs: [{key, title, following: "cues" | null, code, text, advice, lines_per_slide, playback_lines, template,
+          reimport: {offered, running, text}}],
  summary: {followable, total, not_available: [{key, title, code, text, advice}]},
  recent_triggers: [{seq, song, kind: "item" | "slide", why: "play" | "cue" | "catch_up", slide, ok, late_ms, answer_ms, seen_ms}]}
 ```
@@ -1029,6 +1065,7 @@ Each plan song says, in the words of the screen:
 | `cues_aligned` | Following by Playback cues, aligned with extra slides (check the first slide of Intro) |
 | `cues_by_lines` | Aligned by lines (Playback 2 per slide, the file 1 per slide) (followed by cues; `advice`: Matching the template is still best: in Playback choose a ProPresenter 1 Line Template for this song) |
 | `cues_by_section` | Aligned by section (the file is divided into slides differently than Playback) (followed by cues; `advice`: Matching the template is still best: in Playback choose a ProPresenter 1 Line Template for this song) |
+| `cues_by_key` | Following by Playback cues; some lines are timed by their words, check them once in rehearsal (see "Reimport song") |
 | `cues_skipping` | Following by Playback cues (4 cues of a cut section skipped) (followed by cues; also after the base words of an aligned song) |
 | `cues_skipping` | Following by Playback cues (4 cues after the end of the arranged song were left out) (the same code; the cues were beyond the end of an arrangement that is not cut, so Playback never gets there) |
 | `cues_repaired` | Following by Playback cues (the cues were made while this song was not loaded in Playback: times repaired; 1 cue of a cut section skipped) (followed by cues) |
@@ -1068,7 +1105,8 @@ Configuration → Presentation holds the **Auto-Presenter** as a card of its own
   An unpaired plan song is named in the quiet sentence below the list instead of getting a row. The Presenter Link's import preview
   and finished report use a quiet line, not another chip: `Auto-Presenter: will follow this song` or `Auto-Presenter: not available.`
   with the reason and any advice. You can still add a song without usable cues and run its lyrics by hand.
-- **Try again** appears only when following is paused by failures (`POST /api/v1/propresenter-follow/try-again`). It is the only button of the card.
+- **Try again** appears only when following is paused by failures (`POST /api/v1/propresenter-follow/try-again`). It is the only button above the songs.
+- **Reimport song** appears under the chip of a song whose cues do not fit its slides, when another import can tell what they mean (see "Reimport song"). While it runs and when it has ended one line under the chip says how it goes, also after the page was loaded again.
 - **Timing** (folded). One small number box, **Offset (ms)**, from -2000 to 2000, saved when you leave the box or press Enter (`propresenter.presenter_follow.offset_ms`). Positive shows every slide earlier. Leave it at 0 until it has been tuned on the rig.
 
 While the Presentation panel is open the window reads the status every 2 seconds with the switch on, and every 30 seconds with it off; with the panel closed it reads nothing. The switch and the offset are changed only by someone allowed to change the configuration.
@@ -1080,6 +1118,9 @@ song). Still to measure with a real ProPresenter and Playback: how far Playback'
 repaired clock of a song that was not loaded when its template was chosen, ProPresenter's own answers to `/v1/presentation/active` and `/v1/presentation/slide_index`
 while a song is shown, how long a trigger takes, that `/trigger` really follows the selected arrangement for a repeated group in a Presenter
 Link copy, how it behaves with a real operator clicking, and that the real screen stays unchanged when a song without usable cues starts.
+
+Reimport song: the import of a second version with a name of its own through the real dialog, that ProPresenter's playlist and output stay as they are during it, and
+how the timed lines feel in a room. The mapping was checked offline on the files of one real song: every step showed the words of the version with that number.
 
 Slides added to a song: that ProPresenter keeps the id of every slide when a song is edited and saved there (a save it made by itself kept
 them, only in capitals; when it does not, the words are used), how soon it writes an edit to the file, and that its API shows an edit

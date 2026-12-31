@@ -27,6 +27,7 @@ pub mod by_section;
 pub mod by_time;
 pub mod clock;
 pub mod engine;
+pub mod key;
 mod left_behind;
 pub mod lines;
 pub mod numbering;
@@ -393,6 +394,27 @@ pub enum CueProblem {
 }
 
 impl CueProblem {
+    /// Whether another import of the song can say which slides the cues mean ([`key`]). `clocked`: the times each section plays of the
+    /// original recording are known, so the clock was judged by the slides the numbers were taken for.
+    ///
+    /// * The numbers do not fit the slides, or land in other sections: that is what a key is for.
+    /// * No cues, too few, or cues with bad times: there is nothing to follow. A Click in the song is about the sections.
+    /// * Slides that were changed and cannot be told from the lyrics, or are not saved: no import says which are the song's own.
+    pub fn a_key_can_help(&self, clocked: bool) -> bool {
+        match self {
+            Self::Mismatch { .. } | Self::Divided | Self::Elsewhere | Self::NoSection { .. } => {
+                true
+            }
+            Self::ClockUnknown | Self::AfterEnd { .. } => clocked,
+            Self::NoCues
+            | Self::TooFew { .. }
+            | Self::BadTime
+            | Self::ClickNotLeadIn
+            | Self::AddedText
+            | Self::NotSaved => false,
+        }
+    }
+
     /// A short plain phrase for the status line.
     pub fn words(&self) -> String {
         match self {
@@ -642,6 +664,12 @@ pub(crate) fn slides_played(map: &SongMap, song: TimedCues<'_>) -> Result<Vec<us
 /// `Chorus 2` in a section `Chorus` is right (the file may have one Chorus only), and a group no section is named after says nothing.
 /// A song that is followed right has nearly every step in its section (97 to 100 % on nine real songs, the wrong ones 26 to 67 %).
 fn in_their_sections(map: &SongMap, sections: &[Section], steps: &[Step]) -> bool {
+    let (counted, wrong) = section_names(map, sections, steps);
+    wrong < MIN_CUES || wrong * 4 <= counted
+}
+
+/// The steps of groups some section is named after, and how many of them are in none of their sections.
+fn section_names(map: &SongMap, sections: &[Section], steps: &[Step]) -> (usize, usize) {
     let word = crate::pro_file::base_word;
     let names: Vec<String> = sections.iter().map(|s| word(&s.name)).collect();
     let (mut counted, mut wrong) = (0, 0);
@@ -656,7 +684,66 @@ fn in_their_sections(map: &SongMap, sections: &[Section], steps: &[Step]) -> boo
         counted += 1;
         wrong += usize::from(!walk::by_time(sections, step.time_s).any(|k| names[k] == name));
     }
-    wrong < MIN_CUES || wrong * 4 <= counted
+    (counted, wrong)
+}
+
+/// The cues read on a file whose slides ARE Playback's numbers (a fresh import, [`key`]): the ordinary clock, layout and section rules,
+/// but a number is its slide and nothing else, so no lines are counted, nothing is spread over a section and no slide is an added one.
+/// `alike`: per group the one to show for it (itself, or one with the same slides that the arrangement plays). The steps are in the
+/// arrangement's entries; [`Step::playback_section`] is not worked out.
+///
+/// Stricter than [`cue_plan_in`]: nothing in the file was changed, so nearly every step is in its section when the numbers are right (97 to
+/// 100 % on real songs), and a cue whose group plays at its time has a slide to show.
+fn read_by_number(
+    map: &SongMap,
+    song: TimedCues<'_>,
+    alike: &[usize],
+) -> Result<CuePlan, CueProblem> {
+    let read = read_cues(map, song.sections, song.original, song.cues)?;
+    let (sections, cues) = (read.sections.as_slice(), &read.clocked.cues);
+    let max_slide = cues.iter().map(|c| c.slide).max().unwrap_or(0);
+    let mismatch = CueProblem::Mismatch {
+        max_slide,
+        file_cues: map.cue_total(),
+    };
+    let extras = map
+        .cue_total()
+        .checked_sub(max_slide as usize + 1)
+        .filter(|extras| *extras <= MAX_EXTRA_CUES)
+        .ok_or(mismatch.clone())?;
+    if walk::settle(map, sections, cues, extras)?
+        .values()
+        .any(|shift| *shift > 0)
+    {
+        return Err(CueProblem::Divided);
+    }
+    let raw_of = |cue: &LyricCue| {
+        let raw = cue.slide as usize;
+        map.group_of_raw(raw).map_or(raw, |g| {
+            raw - map.group_start[g] + map.group_start[alike[g]]
+        })
+    };
+    let entries = walk::walk(map, cues, &|c| map.group_of_raw(raw_of(c)));
+    let (steps, strays) = walk::steps_of(map, sections, cues, &entries, &raw_of);
+    walk::enough(&steps, strays, mismatch)?;
+    let (counted, wrong) = section_names(map, sections, &steps);
+    let word = crate::pro_file::base_word;
+    let left_out = cues.iter().zip(&entries).any(|(cue, entry)| {
+        let name = map.group_of_raw(raw_of(cue));
+        let name = name.map(|g| word(&map.groups()[g].name));
+        entry.is_none()
+            && walk::by_time(sections, cue.time_s).all(|k| Some(word(&sections[k].name)) == name)
+    });
+    if wrong * 10 > counted || counted * 2 < steps.len() || left_out {
+        return Err(CueProblem::Elsewhere);
+    }
+    Ok(CuePlan {
+        steps,
+        skipped: strays + read.clocked.strays + read.clocked.after_end,
+        after_end: read.clocked.after_end,
+        repaired: read.clocked.repaired,
+        alignment: None,
+    })
 }
 
 /// [`cue_steps`] with how the numbers were matched to the file.
