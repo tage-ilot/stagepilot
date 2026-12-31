@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [2.48.4-rc.5] - 2026-12-30
+
 ### Fixed
 
 - **Live mode waits for the service plan it reads again** before it adds songs. It used to stop with "A song is playing" and start again a minute later. When it can't add songs yet, it now gives the real reason.
