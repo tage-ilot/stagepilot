@@ -231,21 +231,19 @@ fn repeated_chorus_refrain_and_bridge_sections_map_to_the_right_entries() {
     assert_eq!(at(112.16).section_index, 10);
     assert_eq!(at(114.69).section_index, 10);
     assert_eq!(at(209.0).section_index, 18);
-    // Entries 18 and 19 are the same group played twice in a row: the cues of the second play are the same slides, which entry 18
-    // already holds, so they stay there (the audience sees the same text; the entry after them, 20, is the next group).
-    assert_eq!(at(217.07).section_index, 18);
+    // Entries 18 and 19 are the same group played twice in a row: the second play is in the second entry, so that the slide after it is
+    // the next group's (a stage screen shows it).
+    assert_eq!(at(217.07).section_index, 19);
     assert_eq!(at(225.16).section_index, 20);
-    // The Bridges: the first group (raw 29..33) is played twice in a row, entries 12 and 13, the second group (34..38) once. The
-    // second play's cues are the slides entry 12 already holds, so they stay there: the same text is shown.
+    // The Bridges: the first group (raw 29..33) is played twice in a row, entries 12 and 13, the second group (34..38) once.
     assert_eq!(at(124.33).section_index, 12);
-    assert_eq!(at(140.46).section_index, 12);
+    assert_eq!(at(140.46).section_index, 13);
     assert_eq!(at(156.88).section_index, 14);
-    // The slide fired for the second Bridge is the first Bridge's slide of the same raw cue (identical text).
+    // The slide fired for the second Bridge is the same raw cue (identical text), in its own place.
     let second_bridge = at(140.46);
     assert_eq!(second_bridge.raw, 29);
-    assert_eq!(second_bridge.flat_index, map.flat_index(12, 29).unwrap());
-    // The first Bridge slide of both plays is the same flat slide.
-    assert_eq!(second_bridge.flat_index, at(124.33).flat_index);
+    assert_eq!(second_bridge.flat_index, map.flat_index(13, 29).unwrap());
+    assert!(second_bridge.flat_index > at(124.33).flat_index);
 }
 
 #[test]

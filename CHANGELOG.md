@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Auto-Presenter: when a part of a song is played more than once in a row, ProPresenter now moves on to its next place in the arrangement. The current line was always right, but a stage screen that also shows the next line could show the start of the part that had just ended.
+
 ## [2.48.5-rc.1] - 2026-12-31
 
 ### Added

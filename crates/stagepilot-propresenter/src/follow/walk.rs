@@ -10,8 +10,9 @@
 //! * else, if any entry holds the slide, to the entry nearest `p` (a backward jump: repeated lyrics);
 //! * else it is a STRAY: no slide of the arrangement shows it. It is skipped and counted, and never fires another slide.
 //!
-//! Which occurrence of a repeated group is meant never changes what the audience sees (the same group is the same slide text), so
-//! the entry only matters for the flat slide number, and a cue is unshowable only when no entry holds its slide. Time stays what it
+//! Which occurrence of a repeated group is meant never changes what the audience sees (the same group is the same slide text), and a cue
+//! is unshowable only when no entry holds its slide. The entries of this walk are a first guess: [`super::seats`] settles them for the
+//! whole song, because the band sees the slide that comes next. Time stays what it
 //! always was: WHEN to fire. The Playback section a cue falls in by time is kept for the status text only
 //! ([`Step::playback_section`]).
 

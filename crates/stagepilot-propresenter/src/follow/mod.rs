@@ -33,6 +33,7 @@ pub mod lines;
 pub mod numbering;
 pub(crate) mod pieces;
 pub mod prepare;
+mod seats;
 pub mod slides;
 pub mod walk;
 
@@ -609,22 +610,25 @@ fn read_cues(
             cues: clocked.cues.len(),
         });
     }
-    let sections = if lead_in > 0 {
-        let mut combined = vec![Section {
-            name: "Count Off".into(),
-            start: sections[0].start,
-            end: sections[lead_in - 1].end,
-        }];
-        combined.extend_from_slice(&sections[lead_in..]);
-        combined
-    } else {
-        sections.to_vec()
-    };
     Ok(Read {
         clocked,
-        sections,
+        sections: entry_sections(sections, lead_in),
         lead_in,
     })
+}
+
+/// The sections as the copy's arrangement has them: the opening Click and Count Off (`lead_in` of them) are one.
+fn entry_sections(sections: &[Section], lead_in: usize) -> Vec<Section> {
+    if lead_in == 0 {
+        return sections.to_vec();
+    }
+    let mut combined = vec![Section {
+        name: "Count Off".into(),
+        start: sections[0].start,
+        end: sections[lead_in - 1].end,
+    }];
+    combined.extend_from_slice(&sections[lead_in..]);
+    combined
 }
 
 /// A song's cues with their times and the sections of its arrangement, as the library gives them.
@@ -831,6 +835,7 @@ pub fn cue_plan_in(
         })
     });
     planned.map(|mut plan| {
+        seats::settle(map, sections, &mut plan.steps);
         if lead_in > 1 {
             for step in &mut plan.steps {
                 step.playback_section = if step.playback_section == 0 {

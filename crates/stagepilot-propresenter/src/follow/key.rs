@@ -16,8 +16,8 @@ use super::numbering::{letters, median, LAST_S, PER_LETTER_S};
 use super::slides::print_of;
 use super::walk::playback_section;
 use super::{
-    file_groups, read_by_number, CueProblem, FileGroup, Schedule, SongMap, Source, Step, TimedCues,
-    MAX_EXTRA_CUES,
+    click_lead_in, entry_sections, file_groups, read_by_number, seats, CueProblem, FileGroup,
+    Schedule, SongMap, Source, Step, TimedCues, MAX_EXTRA_CUES,
 };
 use crate::pro_file::{normalise, Song};
 use serde::{Deserialize, Serialize};
@@ -283,6 +283,9 @@ impl SongKey {
                 timed += usize::from(j > 0);
             }
         }
+        let lead_in = click_lead_in(song.sections.iter().map(|s| s.name.as_str()));
+        let sections = entry_sections(song.sections, lead_in.map_err(KeyMiss::Cues)?);
+        seats::settle(map, &sections, &mut steps);
         Ok(Keyed {
             schedule: Schedule {
                 source: Source::Cues,

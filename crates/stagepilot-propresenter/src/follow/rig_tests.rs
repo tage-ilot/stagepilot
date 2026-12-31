@@ -289,15 +289,14 @@ fn the_first_slide_of_a_repeat_goes_to_that_repeat_not_the_one_before() {
         .map(|s| (s.time_s, s.flat_index))
         .collect();
     // The first Tag is played three times in a row with the same two slides (76, 77), the second Tag once (78, 79 in the file's
-    // order; slides 82 to 84 follow). Placed by order, a repeat of the slides the entry holds stays in that entry: the same slide
-    // text is shown wherever the repeat is, so the flat numbers are the first play's, not the third's.
+    // order; slides 82 to 84 follow). Every play has its own two slides, so the slide after the last one is the next group's.
     let want = [
         (287.486, 76),
         (293.224, 77),
-        (294.246, 76),
-        (299.984, 77),
-        (301.007, 76),
-        (306.745, 77),
+        (294.246, 78),
+        (299.984, 79),
+        (301.007, 80),
+        (306.745, 81),
         (307.627, 82),
         (313.478, 83),
         (315.15, 84),
