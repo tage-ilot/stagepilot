@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [2.48.4-rc.6] - 2026-12-30
+
 ### Fixed
 
 - **Live mode no longer talks about songs in a playlist that is gone.** When its playlist was deleted before ProPresenter had opened the songs, it added them again but kept saying that the old ones were not opened yet.
