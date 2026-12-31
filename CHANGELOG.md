@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [2.48.5-rc.1] - 2026-12-31
+
 ### Added
 
 - **Reimport song: Auto-Presenter follows a song whose lyric cues do not fit its slides.** Press it next to the song under Auto-Presenter. StagePilot gets the song from MultiTracks once more to learn how Playback counts the lines. Your song, its slides and your playlist stay as they are. Lines that share a cue are timed by their words, so check them once in rehearsal.
