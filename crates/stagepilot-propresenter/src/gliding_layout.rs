@@ -395,7 +395,41 @@ fn other_design(a: &Analysis<'_>) -> Result<String> {
             slide.extend(&a.slide[r.start..r.end]);
         }
     }
-    Ok(digest(&replace_sub(a.layout, 3, &slide)?))
+    let mut plain = Vec::new();
+    settle(&replace_sub(a.layout, 3, &slide)?, &mut plain);
+    Ok(digest(&plain))
+}
+
+/// ProPresenter writes the whole layout again after any edit: numbers can differ in the last bit then, and a
+/// zero can be left out. Neither is a change of the design.
+fn settle(b: &[u8], out: &mut Vec<u8>) {
+    let Ok(records) = rs(b) else {
+        out.extend(b);
+        return;
+    };
+    for r in records {
+        let whole = &b[r.start..r.end];
+        let number = match r.wire {
+            1 => whole.last_chunk().map(|x| f64::from_le_bytes(*x)),
+            5 => whole
+                .last_chunk()
+                .map(|x| f64::from(f32::from_le_bytes(*x))),
+            _ => None,
+        };
+        if let Some(x) = number {
+            let x = (x * 1e4).round();
+            if x != 0. {
+                out.extend(r.number.to_le_bytes());
+                out.extend(x.to_le_bytes());
+            }
+        } else if r.wire == 2 {
+            let mut inner = Vec::new();
+            settle(payload(b, &r), &mut inner);
+            out.extend(len_record(r.number, &inner));
+        } else if r.wire != 0 || whole.last() != Some(&0) {
+            out.extend(whole);
+        }
+    }
 }
 
 pub fn refresh(stage: &[u8], installed: &Installed) -> Result<(Scene, bool)> {

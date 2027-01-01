@@ -25,9 +25,9 @@ mod native;
 
 pub(crate) type Result<T> = std::result::Result<T, &'static str>;
 const UPDATE: &str =
-    "Your stage layout changed in ProPresenter. Restart ProPresenter to animate it again.";
+    "Your stage layout changed in ProPresenter. Choose Update to animate it again.";
 const INTERRUPTED: &str =
-    "Stage Screen Animated Movement setup was interrupted. Choose Repair or Remove.";
+    "Stage Screen Animated Movement setup was interrupted. Choose Update or Remove.";
 const CHOOSE: &str = "Choose the two stage screens to animate.";
 const NO_LAYOUT: &str = "Shows a layout that is not set up for this.";
 /// As many screens as can have a layout of their own.
@@ -88,7 +88,7 @@ struct Saved {
     /// What an interrupted setup or removal may have left in ProPresenter's files.
     #[serde(default)]
     interrupted: Vec<Installed>,
-    /// Which of the layouts that are set up each screen showed last, by the id of the screen. It may show
+    /// Which of the layouts that are set up each screen showed first, by the id of the screen. It may show
     /// another one now, or not be connected.
     #[serde(default)]
     homes: HashMap<String, String>,
@@ -106,7 +106,8 @@ impl Saved {
         let mut homes = self.homes.clone();
         homes.retain(|_, home| self.installed.iter().any(|i| &i.original_id == home));
         for s in screens {
-            if let Some(i) = self.shown(s) {
+            // What a screen shows for a while does not change what was set up for it.
+            if let (Some(i), false) = (self.shown(s), homes.contains_key(&s.id)) {
                 homes.insert(s.id.clone(), i.original_id.clone());
             }
         }
@@ -148,6 +149,8 @@ pub(crate) struct View {
     pub layouts: Vec<LayoutChoice>,
     /// The layouts it is set up for.
     pub originals: Vec<String>,
+    /// Those of them that a screen needs which is not connected now.
+    pub away: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -661,6 +664,13 @@ impl GlidingLyrics {
                 .iter()
                 .map(|i| i.original_id.to_ascii_lowercase())
                 .collect(),
+            away: i
+                .saved
+                .homes
+                .iter()
+                .filter(|(id, _)| !i.saved.screens.iter().any(|s| &s.id == *id))
+                .map(|(_, home)| home.to_ascii_lowercase())
+                .collect(),
             layouts,
         }
     }
@@ -1037,6 +1047,9 @@ mod tests {
         assert!(!saved.remember(std::slice::from_ref(&c)));
         assert_eq!(home(&saved, &c).as_deref(), Some("choir"));
         assert_eq!(home(&saved, &b).as_deref(), Some("band"));
+        // Somebody else's layout for a moment is not its own.
+        assert!(!saved.remember(&[screen("C", "band")]));
+        assert_eq!(home(&saved, &c).as_deref(), Some("choir"));
         saved.installed.pop();
         assert!(saved.remember(&[]));
         assert_eq!(home(&saved, &c), None);

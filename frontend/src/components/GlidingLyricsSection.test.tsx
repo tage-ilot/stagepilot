@@ -9,7 +9,7 @@ vi.mock("../api", () => ({
 
 const initial: GlidingStatus = {
   available: true, installed: false, running: false, starting: false, restoring: false, update: false, changed: false,
-  options: { enabled: false, seconds: 1, screens: [] }, status: "Not set up.", originals: [],
+  options: { enabled: false, seconds: 1, screens: [] }, status: "Not set up.", originals: [], away: [],
   layouts: [{ id: "normal", name: "Original", unavailable: null }, { id: "notes", name: "Notes", unavailable: "No current-text box." }],
   screens: [{ id: "stage", name: "Stage", layout: "other", set_up: null, state: "regular", note: null }],
 };
@@ -108,7 +108,7 @@ describe("Stage Screen Animated Movement", () => {
     const select = await screen.findByLabelText("Stage layout");
     expect(select).toHaveValue("side");
     fireEvent.change(select, { target: { value: "new" } });
-    fireEvent.click(screen.getByRole("button", { name: "Use these layouts" }));
+    fireEvent.click(screen.getByRole("button", { name: "Update" }));
     fireEvent.click(screen.getByRole("button", { name: "Restart ProPresenter" }));
     expect(configureGlidingLyrics).toHaveBeenCalledWith(["new", "normal"]);
   });
@@ -121,39 +121,50 @@ describe("Stage Screen Animated Movement", () => {
     vi.mocked(configureGlidingLyrics).mockImplementation(async () => now);
     render(<GlidingLyricsSection playing={false} />);
     fireEvent.change(await screen.findByLabelText("Layout on Choir"), { target: { value: "normal" } });
-    fireEvent.click(screen.getByRole("button", { name: "Use these layouts" }));
+    fireEvent.click(screen.getByRole("button", { name: "Update" }));
     now = { ...two, screens: [two.screens[0]!] };
     await waitFor(() => expect(screen.queryByLabelText("Layout on Choir")).not.toBeInTheDocument(), { timeout: 3000 });
     fireEvent.click(screen.getByRole("button", { name: "Restart ProPresenter" }));
     expect(configureGlidingLyrics).toHaveBeenCalledWith(["normal"]);
   });
 
-  it("needs no Update after a layout was changed: the switch brings the change in", async () => {
-    const stale = { ...initial, installed: true, update: true, changed: true, originals: ["normal"], screens: [screenOf("stage", "Stage")] };
-    const ready = { ...stale, update: false, changed: false };
-    vi.mocked(getGlidingLyrics).mockResolvedValue(stale);
-    vi.mocked(configureGlidingLyrics).mockResolvedValue(ready);
-    vi.mocked(saveGlidingLyrics).mockResolvedValue({ ...ready, starting: true, options: { ...ready.options, enabled: true } });
+  it("shows Update only when there is something to update", async () => {
+    const ready = { ...initial, installed: true, originals: ["normal"], status: "off", screens: [screenOf("stage", "Stage")] };
+    let now: GlidingStatus = ready;
+    vi.mocked(getGlidingLyrics).mockImplementation(async () => now);
+    vi.mocked(configureGlidingLyrics).mockImplementation(async () => (now = ready));
     render(<GlidingLyricsSection playing={false} />);
     const toggle = await screen.findByRole("switch", { name: "Stage Screen Animated Movement" });
-    expect(screen.queryByRole("button", { name: /Update|Set up|Use these|Repair/ })).not.toBeInTheDocument();
-    fireEvent.click(toggle);
-    expect(saveGlidingLyrics).not.toHaveBeenCalled();
-    expect(screen.queryByRole("button", { name: "Turn on without that layout" })).not.toBeInTheDocument();
+    expect(toggle).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Update" })).not.toBeInTheDocument();
+    now = { ...ready, update: true, changed: true };
+    fireEvent.click(await screen.findByRole("button", { name: "Update" }, { timeout: 3000 }));
+    expect(toggle).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "Restart ProPresenter" }));
     expect(configureGlidingLyrics).toHaveBeenCalledWith(["normal"]);
-    await waitFor(() => expect(saveGlidingLyrics).toHaveBeenCalledWith({ enabled: true }));
+    await waitFor(() => expect(toggle).toBeEnabled());
+    expect(screen.queryByRole("button", { name: "Update" })).not.toBeInTheDocument();
   });
 
-  it("can turn on the other screen without a restart when only one layout was changed", async () => {
+  it("turns on the other screen without a question when only one layout was changed", async () => {
     const half = { ...initial, installed: true, changed: true, originals: ["normal", "side"], screens: [screenOf("band", "Band"), screenOf("choir", "Choir", "side")], layouts: [...initial.layouts, { id: "side", name: "Side", unavailable: null }] };
     vi.mocked(getGlidingLyrics).mockResolvedValue(half);
     vi.mocked(saveGlidingLyrics).mockResolvedValue({ ...half, options: { ...half.options, enabled: true } });
     render(<GlidingLyricsSection playing={false} />);
     fireEvent.click(await screen.findByRole("switch", { name: "Stage Screen Animated Movement" }));
-    fireEvent.click(screen.getByRole("button", { name: "Turn on without that layout" }));
     expect(saveGlidingLyrics).toHaveBeenCalledWith({ enabled: true });
     expect(configureGlidingLyrics).not.toHaveBeenCalled();
+  });
+
+  it("keeps a layout that a screen which is not connected shares with this one", async () => {
+    const now = { ...initial, installed: true, originals: ["normal"], away: ["normal"], screens: [screenOf("band", "Band")], layouts: [...initial.layouts, { id: "new", name: "New", unavailable: null }] };
+    vi.mocked(getGlidingLyrics).mockResolvedValue(now);
+    vi.mocked(configureGlidingLyrics).mockResolvedValue(now);
+    render(<GlidingLyricsSection playing={false} />);
+    fireEvent.change(await screen.findByLabelText("Stage layout"), { target: { value: "new" } });
+    fireEvent.click(screen.getByRole("button", { name: "Update" }));
+    fireEvent.click(screen.getByRole("button", { name: "Restart ProPresenter" }));
+    expect(configureGlidingLyrics).toHaveBeenCalledWith(["new", "normal"]);
   });
 
   it("can always be turned off, also while one screen is still on its way back", async () => {
@@ -173,7 +184,7 @@ describe("Stage Screen Animated Movement", () => {
     vi.mocked(configureGlidingLyrics).mockResolvedValue(one);
     render(<GlidingLyricsSection playing={false} />);
     fireEvent.change(await screen.findByLabelText("Stage layout"), { target: { value: "new" } });
-    fireEvent.click(screen.getByRole("button", { name: "Use these layouts" }));
+    fireEvent.click(screen.getByRole("button", { name: "Update" }));
     fireEvent.click(screen.getByRole("button", { name: "Restart ProPresenter" }));
     expect(configureGlidingLyrics).toHaveBeenCalledWith(["new", "side"]);
   });

@@ -722,6 +722,8 @@ export interface GlidingStatus {
   status: string;
   /** The layouts it is set up for, at most two. */
   originals: string[];
+  /** Those of them that a screen needs which is not connected now. */
+  away: string[];
   /** Every stage screen ProPresenter reports. `note`: why a screen is on its regular layout while it could be animated. `set_up`: the layout set up for it, also while it shows another one. */
   screens: { id: string; name: string; layout: string; set_up: string | null; state: "on" | "starting" | "restoring" | "regular"; note: string | null }[];
   layouts: { id: string; name: string; unavailable: string | null }[];

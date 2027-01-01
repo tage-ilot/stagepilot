@@ -250,6 +250,28 @@ fn changes_in_lyric_style_update_scene_but_other_changes_require_update() {
 }
 
 #[test]
+fn numbers_that_propresenter_only_writes_differently_are_no_change() {
+    let plain = |b: &[u8]| {
+        let mut out = Vec::new();
+        settle(b, &mut out);
+        out
+    };
+    let at =
+        |x: f64, rest: &[u8]| len_record(3, &[len_record(2, &df(4, x)), rest.to_vec()].concat());
+    let x = 0.175_299_9_f64;
+    let next = f64::from_bits(x.to_bits() - 1);
+    let zeros = [df(1, 0.), ff(2, 0.), varint_record(3, 0)].concat();
+    assert_ne!(at(x, b""), at(next, &zeros));
+    assert_eq!(plain(&at(x, b"")), plain(&at(next, &zeros)));
+    assert_ne!(plain(&at(x, b"")), plain(&at(x + 0.001, b"")));
+    assert_ne!(plain(&at(x, b"")), plain(&at(x, &varint_record(3, 1))));
+    assert_ne!(
+        plain(&len_record(2, b"Band")),
+        plain(&len_record(2, b"Trio"))
+    );
+}
+
+#[test]
 fn the_video_box_is_complete_because_propresenter_drops_the_whole_file_for_a_partial_one() {
     let id = "11111111-2222-4333-8444-555555555555";
     let b = video(id, 3, [0., -60., 1920., 1080.]).unwrap();
