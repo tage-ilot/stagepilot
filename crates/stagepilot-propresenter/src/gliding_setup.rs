@@ -249,12 +249,14 @@ impl Files for LocalFiles {
         ))
     }
     fn backup(&self, stage: &[u8], workspace: &[u8]) -> Result<()> {
-        let mut dir = std::fs::DirBuilder::new();
+        let dir = std::fs::DirBuilder::new();
         #[cfg(unix)]
-        {
+        let dir = {
             use std::os::unix::fs::DirBuilderExt;
+            let mut dir = dir;
             dir.mode(0o700);
-        }
+            dir
+        };
         dir.create(&self.recovery).map_err(|_| "StagePilot could not create a new Gliding lyrics recovery folder. Check for an earlier backup before trying again.")?;
         if atomic_write(&self.recovery.join("Stage"), stage)
             .and_then(|()| atomic_write(&self.recovery.join("Workspace"), workspace))
