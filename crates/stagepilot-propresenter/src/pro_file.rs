@@ -17,6 +17,9 @@
 
 use std::collections::HashMap;
 
+#[path = "gliding_layout.rs"]
+pub mod gliding_layout;
+
 // ---- the wire format ------------------------------------------------------------------------------------------------
 
 /// A file that is not a ProPresenter song, or one that cannot be copied.
@@ -208,6 +211,20 @@ fn remap_uuids(
     new_uuid: &mut dyn FnMut() -> String,
     depth: usize,
 ) -> Option<Vec<u8>> {
+    replace_uuid_records(message, depth, &mut |old| {
+        (old != NIL_UUID).then(|| {
+            map.entry(old.to_ascii_lowercase())
+                .or_insert_with(&mut *new_uuid)
+                .clone()
+        })
+    })
+}
+
+fn replace_uuid_records(
+    message: &[u8],
+    depth: usize,
+    replacement: &mut dyn FnMut(&str) -> Option<String>,
+) -> Option<Vec<u8>> {
     if depth > MAX_DEPTH || message.len() < 2 {
         return None;
     }
@@ -218,17 +235,9 @@ fn remap_uuids(
     for rec in recs.iter().filter(|r| r.wire == 2) {
         let inner = payload(message, rec);
         let replaced = if let Some(old) = exact_uuid(inner) {
-            if old == NIL_UUID {
-                None
-            } else {
-                let new = map
-                    .entry(old.to_ascii_lowercase())
-                    .or_insert_with(&mut *new_uuid)
-                    .clone();
-                Some(uuid_message(&new))
-            }
+            replacement(old).map(|new| uuid_message(&new))
         } else {
-            remap_uuids(inner, map, new_uuid, depth + 1)
+            replace_uuid_records(inner, depth + 1, replacement)
         };
         if let Some(bytes) = replaced {
             out.extend_from_slice(&message[copied_to..rec.start]);

@@ -16,6 +16,8 @@ mas = []
 [dependencies]
 stagepilot-core = { path = "../stagepilot-core" }
 async-trait = "0.1.89"
+base64 = "0.22.1"
+uuid = { version = "1.18.1", features = ["v4"] }
 # The ProPresenter Link: signed requests to the helper (HMAC-SHA256), file checksums, and the same hex/hmac/sha2 the Library Link uses.
 hex = "0.4"
 hmac = "0.12.1"

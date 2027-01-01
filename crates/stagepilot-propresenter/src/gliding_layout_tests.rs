@@ -1,0 +1,170 @@
+use super::*;
+
+fn id(n: u32) -> String {
+    format!("00000000-0000-4000-A000-{n:012X}")
+}
+fn uid_field(field: u32, n: u32) -> Vec<u8> {
+    len_record(field, &uuid_message(&id(n)))
+}
+fn el(n: u32, link: Option<&[u8]>, extras: &[u8]) -> Vec<u8> {
+    let bounds = [
+        len_record(1, &[df(1, 10.), df(2, 20.)].concat()),
+        len_record(2, &[df(1, 200.), df(2, 150.)].concat()),
+    ]
+    .concat();
+    let g = [uid_field(1, n), len_record(3, &bounds), extras.to_vec()].concat();
+    let mut e = len_record(1, &g);
+    if let Some(l) = link {
+        e.extend(len_record(6, l));
+    }
+    len_record(1, &e)
+}
+fn layout(n: u32, w: f64, h: f64, elements: &[Vec<u8>]) -> Vec<u8> {
+    let mut slide = elements.concat();
+    slide.extend(len_record(6, &[df(1, w), df(2, h)].concat()));
+    slide.extend(uid_field(7, n + 1));
+    slide.extend(uid_field(97, n + 2)); // a reference to the foreground element
+    len_record(
+        2,
+        &[
+            uid_field(1, n),
+            len_record(2, b"Synthetic layout"),
+            len_record(3, &slide),
+            varint_record(99, 42),
+        ]
+        .concat(),
+    )
+}
+fn fixture() -> (Vec<u8>, Vec<u8>) {
+    let current = len_record(10, b"");
+    let next = len_record(10, &varint_record(1, 1));
+    let rtf = br"{\rtf1{\fonttbl\f0 Helvetica;}{\*\expandedcolortbl;;\cssrgb\c123\c456\c789\c0;}\f0\fs60\cf2 Placeholder}";
+    let chords = len_record(
+        13,
+        &[len_record(5, rtf), len_record(12, &varint_record(1, 1))].concat(),
+    );
+    let picture = len_record(11, b"");
+    let elements = |n| {
+        vec![
+            el(n, None, b""),
+            el(n + 1, Some(&current), b""),
+            el(n + 2, Some(&picture), b""),
+            el(n + 3, Some(&current), b""),
+            el(n + 4, Some(&next), b""),
+            el(n + 5, Some(&current), &chords),
+        ]
+    };
+    let stage = [
+        varint_record(91, 9),
+        layout(10, 3840., 2160., &elements(12)),
+        layout(20, 1800., 1200., &elements(22)),
+    ]
+    .concat();
+    let workspace = [
+        len_record(5, &uid_field(1, 100)),
+        len_record(99, b"Unknown"),
+    ]
+    .concat();
+    (stage, workspace)
+}
+
+#[test]
+fn install_remove_preserves_both_files_and_relative_depth() {
+    let (stage, workspace) = fixture();
+    assert_eq!(choices(&stage).unwrap().len(), 2);
+    for (n, expected) in [
+        (10, [0., 0., 3840., 2160.]),
+        (
+            20,
+            [
+                -(1200. * (16. / 9.) - 1800.) / 2.,
+                0.,
+                1200. * (16. / 9.),
+                1200.,
+            ],
+        ),
+    ] {
+        let installed = install(&stage, &workspace, &id(n)).unwrap();
+        assert_eq!(installed.scene.frame, expected);
+        assert_eq!(installed.scene.boxes.len(), 3);
+        let json = serde_json::to_value(&installed.scene).unwrap();
+        let b = &json["boxes"];
+        assert_eq!(b[0]["role"], "current");
+        assert_eq!(b[0]["x"], 10.);
+        assert_eq!(b[0]["style"]["size"], 42.);
+        assert_eq!(b[1]["role"], "next");
+        assert!(b[2]["rtf"].is_string());
+        assert!(b[2]["chords"].is_object());
+        assert!(installed.stage.starts_with(&stage));
+        assert!(installed.workspace.starts_with(&workspace));
+        let copy = find_layout(&installed.stage, &installed.installed.copy_id).unwrap();
+        assert_eq!(uint(copy, 99), 42);
+        let slide = sub(copy, &[3]).unwrap();
+        let els = fields(slide, 1).unwrap();
+        assert_eq!(els.len(), 4);
+        assert_eq!(uid(els[0], &[1, 1]), uid(slide, &[97]));
+        assert_ne!(uid(els[0], &[1, 1]), Some(id(n + 2)));
+        let live = sub(els[1], &[1, 9, 3, 7]).unwrap();
+        assert_eq!(uint(sub(live, &[1]).unwrap(), 15), 2);
+        assert_eq!(uint(sub(live, &[3]).unwrap(), 3), 1);
+        assert!(sub(els[2], &[6, 11]).is_some());
+        assert!(sub(els[3], &[6, 10]).is_some());
+        let removed = remove(&installed.stage, &installed.workspace, &installed.installed).unwrap();
+        assert_eq!(removed.stage, stage);
+        assert_eq!(removed.workspace, workspace);
+        let new_ws = [installed.workspace, len_record(5, &uid_field(1, 101))].concat();
+        let removed = remove(&installed.stage, &new_ws, &installed.installed).unwrap();
+        assert_eq!(removed.stage, stage);
+        assert_eq!(removed.workspace, new_ws);
+        assert!(removed.input_left);
+    }
+}
+
+#[test]
+fn refuses_notes_picture_next_only_and_transformed_layouts() {
+    for l in [
+        len_record(10, &varint_record(2, 1)),
+        len_record(11, b""),
+        len_record(10, &varint_record(1, 1)),
+        vec![],
+    ] {
+        let f = layout(10, 1920., 1080., &[el(12, Some(&l), b"")]);
+        assert_eq!(choices(&f).unwrap()[0].unavailable, Some(MISSING));
+        assert!(matches!(install(&f, b"", &id(10)), Err(MISSING)));
+    }
+    for transform in [df(4, 10.), varint_record(15, 1)] {
+        let f = layout(
+            10,
+            1920.,
+            1080.,
+            &[el(12, Some(&len_record(10, b"")), &transform)],
+        );
+        assert_eq!(choices(&f).unwrap()[0].unavailable, Some(ROTATED));
+    }
+}
+
+#[test]
+fn changes_in_lyric_style_update_scene_but_other_changes_require_update() {
+    let c = len_record(10, b"");
+    let make = |size, decoration| {
+        layout(
+            10,
+            1920.,
+            1080.,
+            &[
+                el(12, None, &varint_record(91, decoration)),
+                el(
+                    13,
+                    Some(&c),
+                    &len_record(13, &len_record(3, &len_record(1, &df(2, size)))),
+                ),
+            ],
+        )
+    };
+    let old = install(&make(42., 1), b"", &id(10)).unwrap();
+    let (new, rebuild) = refresh(&make(99., 1), &old.installed).unwrap();
+    assert_ne!(new.id, old.scene.id);
+    assert_eq!(new.boxes[0].style.size, 99.);
+    assert!(!rebuild);
+    assert!(refresh(&make(99., 2), &old.installed).unwrap().1);
+}

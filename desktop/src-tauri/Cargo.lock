@@ -4938,6 +4938,7 @@ name = "stagepilot-propresenter"
 version = "0.0.0"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "chrono",
  "hex",
  "hmac",
@@ -4951,6 +4952,7 @@ dependencies = [
  "tracing",
  "ts-rs",
  "url",
+ "uuid",
 ]
 
 [[package]]
