@@ -129,7 +129,7 @@ static NSTextAlignment aligned(int a) {
             continue;
         }
         add([NSString stringWithCharacters:&c length:1], i);
-        if (linkTransform == 3 && i + 1 < n) add(@"\n", i);
+        if (linkTransform == 3 && i + 1 < n && !CFStringIsSurrogateHighCharacter(c)) add(@"\n", i);
     }
     while (o.length && [NSCharacterSet.whitespaceAndNewlineCharacterSet characterIsMember:[o characterAtIndex:o.length - 1]]) {
         [o deleteCharactersInRange:NSMakeRange(o.length - 1, 1)];
@@ -223,7 +223,8 @@ static Setting *setAt(Box *b, NSString *s, NSMutableArray *map, CGFloat size, BO
                 o->s = [s substringWithRange:NSMakeRange(j, e - j)];
                 o->at = j;
                 o->row = t->rows;
-                o->x = x + CTLineGetOffsetForStringIndex(l, (CFIndex)j, NULL);
+                // The left edge: for a word written from right to left that is where it ends.
+                o->x = x + MIN(CTLineGetOffsetForStringIndex(l, (CFIndex)j, NULL), CTLineGetOffsetForStringIndex(l, (CFIndex)e, NULL));
                 o->y = bl;
                 o->w = widthOf(o->s, a);
                 [t->words addObject:o];

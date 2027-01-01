@@ -18,9 +18,9 @@ const CAP: u64 = 64 * 1024 * 1024;
 pub enum Operation<'a> {
     Install {
         original: &'a str,
-        previous: Option<&'a Installed>,
+        previous: &'a [Installed],
     },
-    Remove(&'a Installed),
+    Remove(&'a [Installed]),
 }
 
 pub enum Outcome {
@@ -45,10 +45,23 @@ pub trait Presenter: Send + Sync {
 pub trait Files: Send + Sync {
     fn read(&self) -> Result<(Vec<u8>, Vec<u8>)>;
     /// Create a durable recovery journal, never overwrite an old one. No app config writes yet.
-    fn backup(&self, stage: &[u8], workspace: &[u8]) -> Result<()>;
+    /// It also says which layout the change was to leave, for `interrupted`.
+    fn backup(&self, stage: &[u8], workspace: &[u8], outcome: &Outcome) -> Result<()>;
     fn write_stage(&self, b: &[u8]) -> Result<()>;
     fn write_workspace(&self, b: &[u8]) -> Result<()>;
     fn clear_backup(&self) -> Result<()>;
+}
+
+/// The box in Stage uses the video input in Workspace. Write them so that whatever stops us in between
+/// leaves an unused input, never a box without its input.
+fn write(files: &dyn Files, stage: &[u8], workspace: &[u8], input_first: bool) -> Result<()> {
+    if input_first {
+        files.write_workspace(workspace)?;
+        files.write_stage(stage)
+    } else {
+        files.write_stage(stage)?;
+        files.write_workspace(workspace)
+    }
 }
 
 pub fn loopback(host: &str) -> bool {
@@ -104,15 +117,15 @@ pub async fn transact(
         Ok(edited) => edited,
         Err(e) => return restart_unedited(presenter, e).await,
     };
-    if let Err(e) = files.backup(&original.0, &original.1) {
+    if let Err(e) = files.backup(&original.0, &original.1, &outcome) {
         return restart_unedited(presenter, e).await;
     }
+    let adds = matches!(outcome, Outcome::Installed(..));
     let change = async {
         if presenter.running().await? {
             return Err("ProPresenter reopened. Setup stopped.");
         }
-        files.write_stage(&stage)?;
-        files.write_workspace(&workspace)?;
+        write(files, &stage, &workspace, adds)?;
         presenter.start().await?;
         presenter.await_api_and_restore_timers().await?;
         presenter.verify(&outcome).await?;
@@ -127,11 +140,7 @@ pub async fn transact(
         if presenter.running().await.map_err(|_| RECOVERY)? {
             return Err(RECOVERY);
         }
-        let a = files.write_stage(&original.0);
-        let b = files.write_workspace(&original.1);
-        if a.is_err() || b.is_err() {
-            return Err(RECOVERY);
-        }
+        write(files, &original.0, &original.1, !adds).map_err(|_| RECOVERY)?;
         if presenter.start().await.is_err()
             || presenter.await_api_and_restore_timers().await.is_err()
         {
@@ -152,16 +161,9 @@ fn edits(
     let (stage, workspace) = (&original.0, &original.1);
     match operation {
         Operation::Install { original, previous } => {
-            let removed = previous
-                .map(|p| gliding_layout::remove(stage, workspace, p))
-                .transpose()?;
-            let (stage, workspace) = removed
-                .as_ref()
-                .map_or((stage, workspace), |r| (&r.stage, &r.workspace));
-            let reused = previous
-                .filter(|_| removed.as_ref().is_some_and(|r| r.input_left))
-                .map(|p| p.input_id.as_str());
-            let r = gliding_layout::install_with_input(stage, workspace, original, reused)?;
+            let (stage, workspace, left) = remove_all(stage, workspace, previous)?;
+            let reused = left.map(|p| p.input_id.as_str());
+            let r = gliding_layout::install_with_input(&stage, &workspace, original, reused)?;
             Ok((
                 r.stage,
                 r.workspace,
@@ -169,16 +171,26 @@ fn edits(
             ))
         }
         Operation::Remove(i) => {
-            let r = gliding_layout::remove(stage, workspace, i)?;
-            Ok((
-                r.stage,
-                r.workspace,
-                Outcome::Removed {
-                    input_left: r.input_left,
-                },
-            ))
+            let (stage, workspace, left) = remove_all(stage, workspace, i)?;
+            let input_left = left.is_some();
+            Ok((stage, workspace, Outcome::Removed { input_left }))
         }
     }
+}
+
+/// Also says whose input had to stay, if any.
+fn remove_all<'a>(
+    stage: &[u8],
+    workspace: &[u8],
+    previous: &'a [Installed],
+) -> Result<(Vec<u8>, Vec<u8>, Option<&'a Installed>)> {
+    let (mut stage, mut workspace, mut left) = (stage.to_vec(), workspace.to_vec(), None);
+    for p in previous {
+        let r = gliding_layout::remove(&stage, &workspace, p)?;
+        (stage, workspace) = (r.stage, r.workspace);
+        left = left.or(r.input_left.then_some(p));
+    }
+    Ok((stage, workspace, left))
 }
 
 async fn restart_unedited(presenter: &dyn Presenter, error: &'static str) -> Result<Outcome> {
@@ -186,6 +198,35 @@ async fn restart_unedited(presenter: &dyn Presenter, error: &'static str) -> Res
         return Err("No configuration files were changed, but ProPresenter did not restart. Open it before trying again.");
     }
     Err(error)
+}
+
+const JOURNAL: &str = "change.json";
+
+/// A change which neither finished nor was taken back, because StagePilot or the Mac stopped: the layout
+/// it was to leave (`None` for a removal). A folder without the journal is a backup that was still being
+/// written, before any change to ProPresenter's files: it is deleted.
+pub fn interrupted(recovery: &Path) -> Option<Option<Installed>> {
+    if !recovery.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return None;
+    }
+    let journal = read_limited(&recovery.join(JOURNAL))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok());
+    if journal.is_none() {
+        let _ = std::fs::remove_dir_all(recovery);
+    }
+    journal
+}
+
+/// Keeps the files from before an interrupted change for the person, out of the way of the next change.
+pub fn set_aside(recovery: &Path) -> std::io::Result<()> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    std::fs::rename(
+        recovery,
+        recovery.with_file_name(format!("gliding-lyrics-before-{now}")),
+    )
 }
 
 pub struct LocalFiles {
@@ -248,7 +289,12 @@ impl Files for LocalFiles {
             read_limited(&self.configuration.join("Workspace")).map_err(|_| READ_ERROR)?,
         ))
     }
-    fn backup(&self, stage: &[u8], workspace: &[u8]) -> Result<()> {
+    fn backup(&self, stage: &[u8], workspace: &[u8], outcome: &Outcome) -> Result<()> {
+        let leaves = match outcome {
+            Outcome::Installed(installed, _) => Some(installed),
+            Outcome::Removed { .. } => None,
+        };
+        let journal = serde_json::to_vec(&leaves).map_err(|_| WRITE_ERROR)?;
         let dir = std::fs::DirBuilder::new();
         #[cfg(unix)]
         let dir = {
@@ -260,6 +306,7 @@ impl Files for LocalFiles {
         dir.create(&self.recovery).map_err(|_| "StagePilot could not create a new Gliding lyrics recovery folder. Check for an earlier backup before trying again.")?;
         if atomic_write(&self.recovery.join("Stage"), stage)
             .and_then(|()| atomic_write(&self.recovery.join("Workspace"), workspace))
+            .and_then(|()| atomic_write(&self.recovery.join(JOURNAL), &journal))
             .is_err()
         {
             let _ = self.clear_backup();

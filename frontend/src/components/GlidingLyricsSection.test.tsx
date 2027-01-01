@@ -45,6 +45,21 @@ describe("Gliding lyrics", () => {
     expect(await screen.findByText("Ready. Gliding lyrics is off.")).toBeInTheDocument();
   });
 
+  it("offers the screens again when one was added or a chosen one is gone, and says what Remove loses", async () => {
+    const installed = { ...initial, installed: true, original: "normal", status: "Gliding lyrics is off.", screens: [{ id: "new", name: "New", eligible: true }], options: { enabled: false, seconds: 1, screens: ["gone"] } };
+    vi.mocked(getGlidingLyrics).mockResolvedValue(installed);
+    vi.mocked(saveGlidingLyrics).mockImplementation(async (change) => ({ ...installed, options: { ...installed.options, ...change } }));
+    render(<GlidingLyricsSection playing={false} />);
+    const choice = await screen.findByRole("switch", { name: "New" });
+    const toggle = screen.getByRole("switch", { name: "Gliding lyrics" });
+    expect(toggle).toBeDisabled();
+    fireEvent.click(choice);
+    expect(saveGlidingLyrics).toHaveBeenLastCalledWith({ screens: ["new"] });
+    await waitFor(() => expect(toggle).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    expect(screen.getByText(/Changes you made to the “\(gliding\)” stage layout are lost/)).toBeInTheDocument();
+  });
+
   it("saves the changed option immediately without re-arming a fallen-back layout", async () => {
     const installed = { ...initial, installed: true, original: "normal", status: "The picture helper stopped.", screens: [{ id: "stage", name: "Stage", eligible: true }, { id: "side", name: "Side", eligible: false }] };
     vi.mocked(getGlidingLyrics).mockResolvedValue(installed);

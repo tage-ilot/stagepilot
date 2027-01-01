@@ -43,6 +43,7 @@ pub struct Guard {
     wrong_line: Option<Instant>,
     api_answer: Option<Instant>,
     api_returned: Option<Instant>,
+    no_truth: Option<Instant>,
 }
 
 impl Guard {
@@ -96,6 +97,16 @@ impl Guard {
         {
             return Some(NO_NEWS);
         }
+        // ProPresenter closed or stopped answering altogether. Nothing can be switched now, but when it
+        // comes back it has to come back to the person's own layout.
+        if lasting(
+            &mut self.no_truth,
+            now,
+            expected.is_none_or(|(_, _, t)| now.duration_since(t) > Duration::from_millis(600)),
+            3000,
+        ) {
+            return Some(NO_NEWS);
+        }
         None
     }
 }
@@ -135,10 +146,10 @@ mod tests {
         guard.answer(t);
         for (ms, answered, want) in [
             (600, true, None),
-            (4000, false, None),
-            (4100, true, None),
-            (4700, true, None),
-            (5200, true, Some(NO_NEWS)),
+            (3500, false, None),
+            (3600, true, None),
+            (4200, true, None),
+            (4650, true, Some(NO_NEWS)),
         ] {
             let now = t + Duration::from_millis(ms);
             if answered {
@@ -152,6 +163,21 @@ mod tests {
                 ),
                 want
             );
+        }
+        // No answer of any kind: the lease ends, whether the last slide is known or not.
+        for last in [Some((1, "demo", t)), None] {
+            let mut guard = Guard::default();
+            guard.answer(t);
+            let first = if last.is_some() { 700 } else { 0 };
+            for (ms, want) in [
+                (first, None),
+                (first + 2999, None),
+                (first + 3000, Some(NO_NEWS)),
+            ] {
+                let now = t + Duration::from_millis(ms);
+                let report = Report::parse("watched 1 at 1 demo", now);
+                assert_eq!(guard.fault(now, report.as_ref(), last), want, "{ms}");
+            }
         }
         for line in [
             "watched 2 at 0 demo",

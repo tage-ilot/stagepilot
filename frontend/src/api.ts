@@ -132,6 +132,7 @@ const viewerReads = new Set([
 ]);
 
 const AGENT_ADMIN = "/api/v1/agent-admin/";
+const glidingPath = "/api/v1/propresenter/gliding-lyrics";
 
 async function request(path: string, init?: RequestInit): Promise<Response> {
   const access = apiAccess();
@@ -149,17 +150,19 @@ async function request(path: string, init?: RequestInit): Promise<Response> {
   if (admin && access?.mode === "remote" && !remoteAdminAllowed(init?.method ?? "GET", path)) {
     throw new ApiError(OPEN_ON_COMPUTER, 403, "remote_not_allowed");
   }
-  const desktopAdmin = admin && isDesktopShell() && access?.mode !== "remote";
+  // Like the admin calls, these want proof of a person, which a dashboard without a PIN cannot give. Being refused here says
+  // nothing about the access to the rest of the dashboard.
+  const personal = admin || path === glidingPath || path === `${glidingPath}/setup`;
   let secret: string | undefined;
-  if (desktopAdmin) {
+  if (personal && isDesktopShell() && access?.mode !== "remote") {
     const credential = await desktopAgentCredential().catch(() => null);
     if (credential && apiOrigin === `http://127.0.0.1:${credential.port}`) secret = credential.secret;
-    else throw new ApiError("AI access needs the engine in this StagePilot window.", 401);
+    else throw new ApiError(`${admin ? "AI access" : "Gliding lyrics"} needs the engine in this StagePilot window.`, 401);
   }
   const response = await fetch(`${apiOrigin}${path}`, {
     ...init,
     credentials: "include",
-    ...(admin ? { cache: "no-store", redirect: "error" } as const : {}),
+    ...(personal ? { cache: "no-store", redirect: "error" } as const : {}),
     headers: {
       Accept: "application/json",
       ...(mutation && access?.mode === "remote" && !path.startsWith("/api/v1/remote-")
@@ -180,7 +183,7 @@ async function request(path: string, init?: RequestInit): Promise<Response> {
     } catch {
       // Fall back to the status-only message when the server did not return JSON.
     }
-    if ((response.status === 401 || response.status === 403) && !accessEndpoints.has(path) && !admin) {
+    if ((response.status === 401 || response.status === 403) && !accessEndpoints.has(path) && !personal) {
       invalidateAccess(generation);
     }
     throw new ApiError(detail ?? `StagePilot API returned ${response.status}.`, response.status, code);
@@ -718,7 +721,6 @@ export interface GlidingStatus {
   screens: { id: string; name: string; eligible: boolean }[];
   layouts: { id: string; name: string; unavailable: string | null }[];
 }
-const glidingPath = "/api/v1/propresenter/gliding-lyrics";
 export const getGlidingLyrics = () => requestJson<GlidingStatus>(glidingPath, { cache: "no-store" });
 export const saveGlidingLyrics = (options: Partial<GlidingOptions>) => requestJson<GlidingStatus>(glidingPath, {
   method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(options),

@@ -57,7 +57,8 @@ struct Playing {
 }
 
 impl Playing {
-    fn read(root: &Path, p: &Value, t: f64) -> Option<Self> {
+    /// `arrangement`: the name the playlist row plays, if it says so. Else the one selected in the file.
+    fn read(root: &Path, p: &Value, arrangement: Option<&str>, t: f64) -> Option<Self> {
         let pid = p.get("id")?.get("uuid")?.as_str()?.to_ascii_uppercase();
         let path = Path::new(p.get("presentation_path")?.as_str()?);
         let path = if path.is_absolute() {
@@ -104,10 +105,11 @@ impl Playing {
         }
         let mut arrangements: Vec<_> = song.arrangements.iter().collect();
         arrangements.sort_by_key(|a| {
-            !song
+            let selected = song
                 .selected
                 .as_ref()
-                .is_some_and(|u| u.eq_ignore_ascii_case(&a.uuid))
+                .is_some_and(|u| u.eq_ignore_ascii_case(&a.uuid));
+            (arrangement != Some(a.name.as_str()), !selected)
         });
         let mut orders: Vec<Vec<String>> = arrangements
             .into_iter()
@@ -166,6 +168,29 @@ impl Playing {
     }
 }
 
+/// What the playlist row on screen says about its presentation.
+async fn active_row(api: &HttpApi) -> Option<Value> {
+    let active = api.get("/v1/playlist/active").await.ok()?;
+    let id = |key: &str| {
+        let id = active
+            .get("presentation")?
+            .get(key)?
+            .get("uuid")?
+            .as_str()?;
+        uuid::Uuid::parse_str(id).ok()
+    };
+    let (playlist, item) = (id("playlist")?, id("item")?);
+    let list = api.get(&format!("/v1/playlist/{playlist}")).await.ok()?;
+    let row = list.get("items")?.as_array()?.iter().find(|i| {
+        i.get("id")
+            .and_then(|i| i.get("uuid"))
+            .and_then(Value::as_str)
+            .and_then(|u| uuid::Uuid::parse_str(u).ok())
+            == Some(item)
+    })?;
+    row.get("presentation_info").cloned()
+}
+
 #[derive(Default)]
 struct Loose {
     serial: u64,
@@ -216,6 +241,8 @@ pub struct Feed {
     picture: Option<Picture>,
     lookup_after: f64,
     clear_since: Option<f64>,
+    /// This file, as it was then, does not say what ProPresenter plays.
+    distrusted: Option<(PathBuf, SystemTime)>,
     pub notation: u64,
 }
 impl Feed {
@@ -300,12 +327,11 @@ impl Feed {
             });
         if (need || edited) && t >= self.lookup_after {
             self.lookup_after = t + 0.3;
-            if let Some(p) = api
-                .get("/v1/presentation/active")
-                .await
-                .ok()
-                .and_then(|v| v.get("presentation").cloned())
-            {
+            let (active, row) = tokio::join!(
+                api.get("/v1/presentation/active"),
+                tokio::time::timeout(std::time::Duration::from_millis(300), active_row(api)),
+            );
+            if let Some(p) = active.ok().and_then(|v| v.get("presentation").cloned()) {
                 let same = self.song.as_ref().is_some_and(|s| {
                     p.get("id")
                         .and_then(|v| v.get("uuid"))
@@ -314,11 +340,25 @@ impl Feed {
                 });
                 if !same || edited {
                     let base = root.to_owned();
-                    let loaded = tokio::task::spawn_blocking(move || Playing::read(&base, &p, t))
-                        .await
-                        .ok()
-                        .flatten();
-                    if let Some(new) = loaded.filter(|s| s.order.contains(&cur.id)) {
+                    let named = row.ok().flatten().and_then(|row| {
+                        let pid = p.get("id")?.get("uuid")?.as_str()?;
+                        let same = row.get("presentation_uuid")?.as_str()?;
+                        let name = row.get("arrangement_name")?.as_str()?;
+                        same.eq_ignore_ascii_case(pid).then(|| name.to_owned())
+                    });
+                    let loaded = tokio::task::spawn_blocking(move || {
+                        Playing::read(&base, &p, named.as_deref(), t)
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                    if let Some(new) = loaded.filter(|s| {
+                        s.order.contains(&cur.id)
+                            && self
+                                .distrusted
+                                .as_ref()
+                                .is_none_or(|(path, stamp)| (path, stamp) != (&s.path, &s.stamp))
+                    }) {
                         self.song = Some(new);
                     } else {
                         self.lookup_after = t + 5.;
@@ -338,7 +378,22 @@ impl Feed {
                 .filter(|i| i.presentation_uuid.eq_ignore_ascii_case(&s.pid))
                 .map(|i| i.index);
             s.order.report(&cur.id, i, t, &next.id);
-            Ok(s.picture(self.notation))
+            let wrong = s
+                .order
+                .contradicted(&next.id, t)
+                .is_some_and(|c| s.words.get(c).is_none_or(|w| w.trim() != next.text.trim()));
+            if !wrong {
+                return Ok(s.picture(self.notation));
+            }
+            // Show what ProPresenter says instead of what the file says, until the file changes.
+            let cur = Line {
+                text: s.words.get(&cur.id).cloned().unwrap_or_default(),
+                ..cur
+            };
+            self.distrusted = Some((s.path.clone(), s.stamp));
+            self.song = None;
+            self.lookup_after = t + 5.;
+            Ok(Some(self.loose.picture(cur, next, t)))
         } else {
             Ok(Some(self.loose.picture(cur, next, t)))
         }

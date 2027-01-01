@@ -24,6 +24,7 @@ mod native;
 
 pub(crate) type Result<T> = std::result::Result<T, &'static str>;
 const UPDATE: &str = "Your stage layout changed. Update Gliding lyrics.";
+const INTERRUPTED: &str = "Gliding lyrics setup was interrupted. Choose Update or Remove.";
 const SAVE: &str = "StagePilot could not save Gliding lyrics settings.";
 const HELPER: &str = "The Gliding lyrics helper is not installed.";
 
@@ -73,6 +74,9 @@ struct Saved {
     options: Options,
     installed: Option<Installed>,
     screens: Vec<Screen>,
+    /// What an interrupted setup or removal may have left in ProPresenter's files.
+    #[serde(default)]
+    interrupted: Vec<Installed>,
 }
 
 #[derive(Serialize)]
@@ -111,6 +115,7 @@ struct Inner {
     helper: Option<Helper>,
     stamp: Option<SystemTime>,
     scene: Option<Arc<Scene>>,
+    choices: Option<(SystemTime, Vec<LayoutChoice>)>,
     update: bool,
     note: Option<&'static str>,
     stopping: bool,
@@ -121,6 +126,17 @@ pub(crate) struct GlidingLyrics {
     room: Option<Room>,
     inner: Mutex<Inner>,
     monitor: std::sync::Mutex<Option<JoinHandle<()>>>,
+}
+
+impl Inner {
+    /// Why the generated layout may not be used now.
+    fn outdated(&self) -> Option<&'static str> {
+        if self.saved.interrupted.is_empty() {
+            self.update.then_some(UPDATE)
+        } else {
+            Some(INTERRUPTED)
+        }
+    }
 }
 
 impl GlidingLyrics {
@@ -154,14 +170,48 @@ impl GlidingLyrics {
         saved.options = saved.options.clean().unwrap_or_default();
         // A restart never engages a generated layout. Only the person's switch can arm it.
         saved.options.enabled = false;
-        Self {
+        let this = Self {
             path,
             room,
+            inner: Mutex::default(),
+            monitor: std::sync::Mutex::new(None),
+        };
+        this.recover(&mut saved);
+        Self {
             inner: Mutex::new(Inner {
                 saved,
                 ..Inner::default()
             }),
-            monitor: std::sync::Mutex::new(None),
+            ..this
+        }
+    }
+    fn recovery(&self) -> Option<PathBuf> {
+        Some(
+            self.path
+                .as_ref()?
+                .with_file_name("gliding-lyrics-recovery"),
+        )
+    }
+    /// A setup which StagePilot did not live to finish. Its files are not put back blindly: ProPresenter
+    /// may have run since. The next Update or Remove takes out exactly what it had added.
+    fn recover(&self, saved: &mut Saved) {
+        let Some(folder) = self.recovery() else {
+            return;
+        };
+        let Some(leaves) = gliding_setup::interrupted(&folder) else {
+            return;
+        };
+        if leaves == saved.installed {
+            let _ = std::fs::remove_dir_all(folder); // finished; only the tidying up was missing
+            return;
+        }
+        let mut next = saved.clone();
+        next.interrupted
+            .extend(leaves.clone().or_else(|| saved.installed.clone()));
+        next.installed = next.installed.or(leaves);
+        if self.save(&next).is_ok() {
+            *saved = next;
+            let _ = gliding_setup::set_aside(&folder);
         }
     }
     fn eligible(&self, pp: &ProPresenterSettings) -> Result<&Room> {
@@ -256,6 +306,7 @@ impl GlidingLyrics {
         }
         let this = Arc::downgrade(self);
         let task = tokio::spawn(async move {
+            let mut round = 0u32;
             loop {
                 let Some(this) = this.upgrade() else { return };
                 let pp = settings.effective_propresenter_settings();
@@ -270,7 +321,7 @@ impl GlidingLyrics {
                         let _ = this.ensure_helper(&mut i, room);
                     }
                 }
-                if i.update
+                if i.outdated().is_some()
                     || this.eligible(&pp).is_err()
                     || i.endpoint
                         .as_ref()
@@ -280,7 +331,23 @@ impl GlidingLyrics {
                         live.request_stop();
                     }
                 }
+                // While it is off, the screens to choose from follow ProPresenter.
+                let look = round.is_multiple_of(4)
+                    && i.live.is_none()
+                    && i.saved.installed.is_some()
+                    && this.eligible(&pp).is_ok();
+                round = round.wrapping_add(1);
                 drop(i);
+                if look {
+                    if let Ok(api) = HttpApi::gliding_local(&pp) {
+                        if let Ok(screens) = api.gliding_screens().await {
+                            let mut i = this.inner.lock().await;
+                            if i.live.is_none() {
+                                i.saved.screens = screens;
+                            }
+                        }
+                    }
+                }
                 drop(this);
                 tokio::time::sleep(Duration::from_millis(500)).await;
             }
@@ -312,18 +379,23 @@ impl GlidingLyrics {
         let mut i = self.inner.lock().await;
         self.collect(&mut i);
         let eligibility = self.eligible(pp);
+        let all = eligibility
+            .map(|room| Self::choices(&mut i, room))
+            .unwrap_or_default();
+        let outdated = i.outdated();
         let installed = i.saved.installed.as_ref();
         let state = i.live.as_ref().map(|l| *l.status.borrow());
         let starting = matches!(state, Some(State::Starting));
         let restoring = matches!(state, Some(State::Restoring(_)));
         let running = matches!(state, Some(State::On));
-        let layouts = eligibility
-            .ok()
-            .and_then(|room| read_limited(&Self::layout_file(room)).ok())
-            .and_then(|b| gliding_layout::choices(&b).ok())
-            .unwrap_or_default()
+        let layouts = all
             .into_iter()
-            .filter(|l| installed.is_none_or(|i| !i.copy_id.eq_ignore_ascii_case(&l.id)))
+            .filter(|l| {
+                !installed
+                    .into_iter()
+                    .chain(&i.saved.interrupted)
+                    .any(|i| i.copy_id.eq_ignore_ascii_case(&l.id))
+            })
             .take(128)
             .collect();
         View {
@@ -333,13 +405,13 @@ impl GlidingLyrics {
             starting,
             restoring,
             running,
-            update: i.update,
+            update: outdated.is_some(),
             status: if let Err(e) = eligibility {
                 e
             } else if restoring {
                 stagepilot_propresenter::gliding_live::RESTORING
-            } else if i.update {
-                UPDATE
+            } else if let Some(why) = outdated {
+                why
             } else if running {
                 "Gliding lyrics is on."
             } else if starting {
@@ -365,6 +437,23 @@ impl GlidingLyrics {
             original: installed.map(|i| i.original_id.clone()),
             layouts,
         }
+    }
+
+    /// The dashboard asks every second or so: read the file again only when it has changed.
+    fn choices(inner: &mut Inner, room: &Room) -> Vec<LayoutChoice> {
+        let path = Self::layout_file(room);
+        let Some(stamp) = path.metadata().and_then(|m| m.modified()).ok() else {
+            return vec![];
+        };
+        if let Some((_, known)) = inner.choices.as_ref().filter(|(t, _)| *t == stamp) {
+            return known.clone();
+        }
+        let choices = read_limited(&path)
+            .ok()
+            .and_then(|b| gliding_layout::choices(&b).ok())
+            .unwrap_or_default();
+        inner.choices = Some((stamp, choices.clone()));
+        choices
     }
 
     pub async fn options(&self, pp: &ProPresenterSettings, change: Change) -> Result<()> {
@@ -402,11 +491,13 @@ impl GlidingLyrics {
                 let Some(installed) = i.saved.installed.as_ref() else {
                     return Err("Set up Gliding lyrics first.");
                 };
-                if i.update {
-                    return Err(UPDATE);
+                if let Some(why) = i.outdated() {
+                    return Err(why);
                 }
                 let api = Arc::new(HttpApi::gliding_local(pp)?);
                 next.screens = api.gliding_screens().await?;
+                let installed = installed.clone();
+                i.saved.screens.clone_from(&next.screens);
                 let mut screens = vec![];
                 if next.options.screens.is_empty() && next.screens.len() == 1 {
                     screens.clone_from(&next.screens);
@@ -421,7 +512,7 @@ impl GlidingLyrics {
                         );
                     }
                 }
-                let lease = Lease::new(api, screens, installed)?;
+                let lease = Lease::new(api, screens, &installed)?;
                 self.ensure_helper(&mut i, room)?;
                 self.save(&next)?;
                 let helper = i.helper.as_ref().ok_or(HELPER)?;
@@ -458,6 +549,55 @@ impl GlidingLyrics {
 #[cfg(all(test, not(feature = "mas")))]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn an_interrupted_setup_is_found_at_the_next_start_and_keeps_the_old_files() {
+        let id = |n: u8| format!("12345678-0000-4000-8000-0000000000{n:02}");
+        let layout = |n| Installed {
+            original_id: id(0),
+            copy_id: id(n),
+            input_id: id(n + 1),
+            other_design: String::new(),
+        };
+        let (x, y) = (layout(10), layout(20));
+        // (set up before, what the change was to leave, set up after the start, left to clean up)
+        for (before, leaves, after, left) in [
+            (None, Some(&y), Some(&y), vec![&y]),
+            (Some(&x), Some(&y), Some(&x), vec![&y]),
+            (Some(&x), None, Some(&x), vec![&x]),
+            (Some(&y), Some(&y), Some(&y), vec![]),
+            (None, None, None, vec![]),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("gliding-lyrics.json");
+            let folder = dir.path().join("gliding-lyrics-recovery");
+            let saved = Saved {
+                installed: before.cloned(),
+                ..Saved::default()
+            };
+            std::fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+            std::fs::create_dir(&folder).unwrap();
+            std::fs::write(folder.join("Stage"), "before").unwrap();
+            std::fs::write(
+                folder.join("change.json"),
+                serde_json::to_vec(&leaves).unwrap(),
+            )
+            .unwrap();
+            for _ in 0..2 {
+                let service = GlidingLyrics::at(Some(path.clone()), None);
+                let i = service.inner.lock().await;
+                assert_eq!(i.saved.installed.as_ref(), after);
+                assert_eq!(i.saved.interrupted.iter().collect::<Vec<_>>(), left);
+                assert_eq!(i.outdated().is_some(), !left.is_empty());
+                assert!(!folder.exists());
+                let kept = std::fs::read_dir(dir.path())
+                    .unwrap()
+                    .filter_map(|e| std::fs::read(e.unwrap().path().join("Stage")).ok())
+                    .count();
+                assert_eq!(kept, usize::from(!left.is_empty()));
+            }
+        }
+    }
 
     #[tokio::test]
     async fn off_and_not_set_up_never_open_a_presenter_connection() {

@@ -31,6 +31,18 @@ describe("desktop agent admin credential", () => {
     expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain(secret);
   });
 
+  it("proves the person for Gliding lyrics too, and a refusal there does not end the dashboard", async () => {
+    const { getGlidingLyrics, saveGlidingLyrics, configureGlidingLyrics, fetch } = await setup(true);
+    const { setApiAccess, apiAccess, DESKTOP_ACCESS } = await import("./access/accessState");
+    setApiAccess(DESKTOP_ACCESS);
+    await getGlidingLyrics(); await saveGlidingLyrics({ seconds: 1 }); await configureGlidingLyrics(null);
+    expect(fetch).toHaveBeenCalledTimes(3);
+    for (const [, init] of fetch.mock.calls) expect(new Headers(init.headers).get(header)).toBe(secret);
+    fetch.mockResolvedValueOnce(new Response(JSON.stringify({ detail: "no" }), { status: 403 }));
+    await expect(getGlidingLyrics()).rejects.toMatchObject({ status: 403 });
+    expect(apiAccess()).toMatchObject({ authenticated: true });
+  });
+
   it("uses only the dashboard cookie in the browser", async () => {
     const { agentAdmin, fetch } = await setup(false);
     await agentAdmin.summary();

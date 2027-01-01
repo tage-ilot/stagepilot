@@ -84,7 +84,10 @@ export function GlidingLyricsSection({ playing }: { playing: boolean }) {
   const picked = layout || view?.original || "";
   const live = !!(view?.running || view?.starting || view?.restoring);
   const selected = view?.layouts.find((choice) => choice.id === picked);
-  const canTurnOn = !!(view?.installed && !view.update && (view.screens.length === 1 || options?.screens.length));
+  // A chosen screen can be gone from ProPresenter: then the choice has to be made again.
+  const chosen = options?.screens.filter((id) => view?.screens.some((s) => s.id === id)) ?? [];
+  const pick = !!view && (view.screens.length > 1 || chosen.length !== options?.screens.length);
+  const canTurnOn = !!(view?.installed && !view.update && (pick ? chosen.length : view.screens.length === 1));
   const message = error ?? selected?.unavailable ?? (confirm && playing ? "Stop playback before restarting ProPresenter." : view?.status);
 
   return (
@@ -94,9 +97,9 @@ export function GlidingLyricsSection({ playing }: { playing: boolean }) {
         <Field label={`Glide time: ${options.seconds.toFixed(1)} s`}>
           <input aria-label="Glide time" aria-valuetext={`${options.seconds.toFixed(1)} seconds`} className="w-full min-w-0 accent-primary" disabled={Boolean(confirm) || (busy && !draft)} type="range" min={0.5} max={5} step={0.1} value={options.seconds} onChange={(e) => void save({ seconds: e.target.valueAsNumber })} />
         </Field>
-        {view.screens.length > 1 && <fieldset className="grid min-w-0 gap-2" disabled={live || busy}>
+        {view.installed && pick && <fieldset className="grid min-w-0 gap-2" disabled={live || busy}>
           <legend className="mb-2 text-type-body-sm text-ink-muted">Stage screens</legend>
-          {view.screens.map((s) => <Switch key={s.id} label={s.name} checked={options.screens.includes(s.id)} disabled={!s.eligible} onChange={(e) => void save({ screens: e.target.checked ? [...options.screens, s.id] : options.screens.filter((id) => id !== s.id) })} />)}
+          {view.screens.map((s) => <Switch key={s.id} label={s.name} checked={options.screens.includes(s.id)} disabled={!s.eligible} onChange={(e) => void save({ screens: e.target.checked ? [...chosen, s.id] : chosen.filter((id) => id !== s.id) })} />)}
         </fieldset>}
         {!view.installed && <Field label="Stage layout">
           <Select aria-label="Stage layout" placeholder="Choose a layout" value={picked} onChange={(e) => setLayout(e.target.value)}>
@@ -107,7 +110,8 @@ export function GlidingLyricsSection({ playing }: { playing: boolean }) {
           <ActionButton label="Restart ProPresenter" tone="presentation" disabled={busy || playing || live} onClick={() => void setup()} />
           <ActionButton label="Cancel" onClick={() => setConfirm(null)} />
         </ActionRow>}>
-          ProPresenter will close and reopen. Confirm it is not live.
+          ProPresenter will close and reopen, and nothing stays on its screens. Confirm it is not live.
+          {view.installed && " Changes you made to the “(gliding)” stage layout are lost. Your own layout stays as it is."}
         </SectionNotice> : <ActionRow>
           <ActionButton label={view.installed ? "Update" : "Set up"} tone="presentation" disabled={busy || playing || live || !selected || !!selected.unavailable} onClick={() => setConfirm("install")} />
           {view.installed && <ActionButton label="Remove" disabled={busy || playing || live} onClick={() => setConfirm("remove")} />}

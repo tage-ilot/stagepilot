@@ -42,7 +42,10 @@ async fn status(rt: &Runtime) -> Json {
 }
 
 fn forbidden() -> Json {
-    http_error(403, "Sign in to StagePilot to use Gliding lyrics.")
+    http_error(
+        403,
+        "Open Gliding lyrics in StagePilot on this computer, or sign in with the dashboard PIN.",
+    )
 }
 fn invalid() -> Json {
     http_error(400, "Check the Gliding lyrics options and try again.")

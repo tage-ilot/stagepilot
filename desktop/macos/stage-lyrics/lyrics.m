@@ -17,23 +17,60 @@ static double seconds = 1.0;
 
 // ---- the way back ---------------------------------------------------------------------------------------------------------------------
 
-// StagePilot tells which addresses put the person's layout back. If StagePilot itself stops, this helper asks for them.
-static NSArray *back;
-static double heard = 1e18;
-static void putBack(const char *why) {
-    NSArray *urls;
-    @synchronized (NSApp) { urls = back; back = nil; }
-    if (!urls.count) return;
-    for (NSString *u in urls) {
-        NSURL *url = [NSURL URLWithString:u];
-        if (!url) continue;
-        dispatch_semaphore_t done = dispatch_semaphore_create(0);
-        NSURLRequest *q = [NSURLRequest requestWithURL:url cachePolicy:NSURLRequestReloadIgnoringCacheData timeoutInterval:1];
-        [[NSURLSession.sharedSession dataTaskWithRequest:q completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) { dispatch_semaphore_signal(done); }] resume];
-        dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC));
+// StagePilot tells which addresses put the person's layout back. If StagePilot itself stops, this helper asks for them. All of it runs on a
+// queue of its own, so it also works while drawing is stuck.
+static dispatch_queue_t way;
+static NSArray<NSURL *> *back;          // only on `way`
+static double heard = 1e18;             // only on `way`
+
+/// Only ProPresenter on this Mac, and only the request that selects a stage layout.
+static NSURL *wayBack(id x) {
+    NSURL *u = [x isKindOfClass:NSString.class] ? [NSURL URLWithString:x] : nil;
+    BOOL here = [u.host isEqual:@"127.0.0.1"] || [u.host isEqual:@"::1"] || [u.host isEqual:@"[::1]"];
+    return here && [u.scheme isEqual:@"http"] && !u.user && [u.path hasPrefix:@"/v1/stage/screen/"] ? u : nil;
+}
+
+@interface NoRedirect : NSObject <NSURLSessionTaskDelegate>
+@end
+@implementation NoRedirect
+- (void)URLSession:(NSURLSession *)s task:(NSURLSessionTask *)t willPerformHTTPRedirection:(NSHTTPURLResponse *)r newRequest:(NSURLRequest *)q completionHandler:(void (^)(NSURLRequest *))done { done(nil); }
+@end
+
+/// On `way`. Asks for every screen at once; what ProPresenter did not accept is asked for again, for at most `patience` seconds and, as long as
+/// StagePilot stays silent, with every later look at the clock.
+static void putBack(const char *why, double patience) {
+    static NSURLSession *web;
+    if (!back.count) return;
+    if (!web) {
+        NSURLSessionConfiguration *c = NSURLSessionConfiguration.ephemeralSessionConfiguration;
+        c.connectionProxyDictionary = @{};
+        c.requestCachePolicy = NSURLRequestReloadIgnoringCacheData;
+        c.timeoutIntervalForRequest = 1;
+        web = [NSURLSession sessionWithConfiguration:c delegate:[NoRedirect new] delegateQueue:nil];
     }
-    fprintf(stderr, "normal layout put back by the helper: %s\n", why);
+    double until = CACurrentMediaTime() + patience;
+    for (;;) {
+        NSMutableArray *left = [NSMutableArray array];
+        dispatch_group_t all = dispatch_group_create();
+        for (NSURL *u in back) {
+            dispatch_group_enter(all);
+            [[web dataTaskWithURL:u completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+                NSInteger code = [r isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)r).statusCode : 0;
+                if (code < 200 || code > 299) @synchronized (left) { [left addObject:u]; }
+                dispatch_group_leave(all);
+            }] resume];
+        }
+        dispatch_group_wait(all, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC));
+        @synchronized (left) { back = [left copy]; }
+        if (!back.count || CACurrentMediaTime() > until) break;
+        usleep(100000);
+    }
+    fprintf(stderr, "normal layout %s by the helper: %s\n", back.count ? "not yet put back" : "put back", why);
     fflush(stderr);
+}
+static _Noreturn void leave(const char *why, int code) {
+    dispatch_sync(way, ^{ putBack(why, 10); });      // also waits for one that is already on its way
+    exit(code);
 }
 
 // ---- small things ---------------------------------------------------------------------------------------------------------------------
@@ -157,6 +194,7 @@ static NSAttributedString *chordText(NSString *name, Box *b, CGFloat size) {
     CGFloat pos, leavingPos, dark, darkFrom;
     BOOL moving, wantDark, dirty, framePending;
     NSInteger publishedAt;
+    double publishedLast;
     NSString *publishedSong;
     NSUInteger drawn, tick;
     Source *source;
@@ -187,7 +225,8 @@ static NSAttributedString *chordText(NSString *name, Box *b, CGFloat size) {
     [self paperFor:s ? MTLStorageModePrivate : device.hasUnifiedMemory ? MTLStorageModeShared : MTLStorageModeManaged];
     return self;
 }
-- (int)watched { return publishedSong != nil && source.hasClients; }
+// A picture that is not followed by the next one is not a picture ProPresenter can be showing in time: standing still also draws ten a second.
+- (int)watched { return publishedSong != nil && CACurrentMediaTime() - publishedLast < 0.5 && source.hasClients; }
 - (NSInteger)at { return publishedAt; }
 - (NSString *)song { return publishedSong ?: @"-"; }
 
@@ -464,6 +503,7 @@ static NSAttributedString *chordText(NSString *name, Box *b, CGFloat size) {
             darkAt = -9;
         }
         at = to;
+        [self drop];
         [self ready:to most:6];
         Line *goal = strip[@(to)];
         if (goal) { goal->lit = 1; goal->off = 0; }
@@ -571,6 +611,7 @@ static NSAttributedString *chordText(NSString *name, Box *b, CGFloat size) {
             self->framePending = NO;
             if (command.status == MTLCommandBufferStatusCompleted) {
                 [self->source publish];
+                self->publishedLast = CACurrentMediaTime();
                 self->publishedAt = rendered;
                 self->publishedSong = song;
             } else {
@@ -653,10 +694,11 @@ int main(int argc, char **argv) {
         if (!source) { fprintf(stderr, "the source could not start\n"); return 3; }
         Stage *stage = [[Stage alloc] initWithSource:source];
 
+        way = dispatch_queue_create("way back", DISPATCH_QUEUE_SERIAL);
         signal(SIGPIPE, SIG_IGN);
         signal(SIGTERM, SIG_IGN);
-        dispatch_source_t end = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGTERM, 0, dispatch_get_main_queue());
-        dispatch_source_set_event_handler(end, ^{ putBack("asked to stop"); exit(0); });
+        dispatch_source_t end = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGTERM, 0, way);
+        dispatch_source_set_event_handler(end, ^{ putBack("asked to stop", 10); exit(0); });
         dispatch_resume(end);
 
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -668,16 +710,17 @@ int main(int argc, char **argv) {
                     NSDictionary *s = dict([NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:row length:(NSUInteger)n] options:0 error:nil]);
                     if (!s) continue;
                     if (list(s[@"back"])) {
-                        heard = CACurrentMediaTime();
-                        @synchronized (NSApp) { back = s[@"back"]; }
+                        NSMutableArray *urls = [NSMutableArray array];
+                        for (id x in s[@"back"]) { NSURL *u = wayBack(x); if (u) [urls addObject:u]; }
+                        double now = CACurrentMediaTime();
+                        dispatch_async(way, ^{ heard = now; back = urls; });
                     }
                     if (s[@"seconds"]) { double v = [s[@"seconds"] doubleValue]; dispatch_async(dispatch_get_main_queue(), ^{ seconds = isfinite(v) ? clampf(v, 0.5, 5) : 1.0; }); }
-                    if (dict(s[@"scene"])) dispatch_async(dispatch_get_main_queue(), ^{ if (![stage setScene:s[@"scene"]]) { fprintf(stderr, "no lyric box in the scene\n"); putBack("no lyric box"); exit(4); } });
+                    if (dict(s[@"scene"])) dispatch_async(dispatch_get_main_queue(), ^{ if (![stage setScene:s[@"scene"]]) { leave("no lyric box in the scene", 4); } });
                     if (list(s[@"lines"])) dispatch_async(dispatch_get_main_queue(), ^{ [CATransaction begin]; [CATransaction setDisableActions:YES]; [stage show:s]; [CATransaction commit]; });
                 }
             }
-            putBack("StagePilot stopped");
-            exit(0);
+            leave("StagePilot stopped", 0);
         });
 
         dispatch_source_t beat = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
@@ -689,9 +732,12 @@ int main(int argc, char **argv) {
         dispatch_source_set_event_handler(tell, ^{
             printf("watched %d at %ld %s\n", [stage watched], (long)[stage at], [stage song].UTF8String);
             fflush(stdout);
-            if (CACurrentMediaTime() - heard > 0.8) putBack("StagePilot does not answer");
         });
         dispatch_resume(tell);
+        dispatch_source_t look = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, way);
+        dispatch_source_set_timer(look, DISPATCH_TIME_NOW, NSEC_PER_SEC / 10, NSEC_PER_SEC / 50);
+        dispatch_source_set_event_handler(look, ^{ @autoreleasepool { if (CACurrentMediaTime() - heard > 0.8) putBack("StagePilot does not answer", 0); } });
+        dispatch_resume(look);
         [NSApp run];
     }
     return 0;

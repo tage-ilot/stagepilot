@@ -103,8 +103,14 @@ impl Lease {
                 .any(|r| s.id == r.id && r.layout.eq_ignore_ascii_case(layout))
         })
     }
-    async fn select(&self, layout: &str) -> bool {
-        self.select_screens(&self.screens, layout).await
+    /// The screens which still show the generated copy. Another layout there is a person's choice, and a
+    /// screen which is gone needs nothing.
+    fn ours(&self, map: &[Screen]) -> Vec<Screen> {
+        let ours = |s: &&Screen| {
+            map.iter()
+                .any(|r| s.id == r.id && r.layout.eq_ignore_ascii_case(&self.gliding))
+        };
+        self.screens.iter().filter(ours).cloned().collect()
     }
 
     async fn select_screens(&self, screens: &[Screen], layout: &str) -> bool {
@@ -204,6 +210,7 @@ async fn run(
     };
     let since = Instant::now();
     let mut requested = false;
+    let mut enabled = false;
     let reason = 'live: {
         loop {
             if *stop.borrow() {
@@ -229,19 +236,26 @@ async fn run(
         if *stop.borrow() {
             break 'live "Gliding lyrics is off.";
         }
+        // The helper may have stopped while we waited.
+        if !ready(&seen.borrow(), pipe.report.borrow().as_ref(), since, false) {
+            break 'live NOT_READY;
+        }
         requested = true;
         let switch = Instant::now();
-        if !lease.select(&lease.gliding).await {
-            break 'live SWITCH_FAILED;
-        }
+        // Watched from the first request on: Off or a fault does not wait for ProPresenter's answer.
+        let mut switching = std::pin::pin!(lease.select_screens(&lease.screens, &lease.gliding));
+        let mut switched = false;
         let mut guard = Guard::default();
         let mut acknowledged = None;
-        let mut enabled = false;
         let mut tick = tokio::time::interval(Duration::from_millis(100));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tokio::select! {
                 _ = stop.changed() => break 'live "Gliding lyrics is off.",
+                ok = &mut switching, if !switched => {
+                    if !ok { break 'live SWITCH_FAILED; }
+                    switched = true;
+                }
                 _ = tick.tick() => {}
             }
             if *stop.borrow() {
@@ -281,49 +295,32 @@ async fn run(
     let _ = feed.await;
     if requested {
         status.send_replace(State::Restoring(reason));
-        // Ask first, even if layout_map is still reporting the old value. Retry only until the
-        // change is confirmed; in particular, don't choose the generated layout on reconnect.
+        // Ask first, even if layout_map is still reporting the old value. After that only a fresh map
+        // decides, so that a layout which a person chose meanwhile stays.
         let put_at = Instant::now();
-        let selected = maps
+        let known = maps
             .borrow()
             .as_ref()
-            .filter(|(rows, t)| {
-                reason == MANUAL && t.elapsed() < Duration::from_millis(600) && !rows.is_empty()
-            })
-            .map(|(rows, _)| {
-                // If one selected screen was manually moved to another layout, leave it alone.
-                // Continue restoring every selected screen which still displays the generated copy.
-                lease
-                    .screens
-                    .iter()
-                    .filter(|s| {
-                        rows.iter()
-                            .any(|r| s.id == r.id && r.layout.eq_ignore_ascii_case(&lease.gliding))
-                    })
-                    .cloned()
-                    .collect::<Vec<_>>()
-            });
-        let targets = selected.as_deref().unwrap_or(&lease.screens);
-        let mut changed = lease.select_screens(targets, &lease.original).await;
+            .filter(|_| enabled)
+            .map(|(rows, _)| lease.ours(rows));
+        let mut targets = known.unwrap_or_else(|| lease.screens.clone());
+        let mut asked = put_at;
         loop {
-            if put_at.elapsed() >= Duration::from_millis(1300)
-                && maps.borrow().as_ref().is_some_and(|(rows, t)| {
-                    *t > put_at
-                        && (lease.showing(rows, &lease.original)
-                            || (changed
-                                && lease.screens.iter().all(|s| {
-                                    rows.iter().any(|r| {
-                                        r.id == s.id
-                                            && !r.layout.eq_ignore_ascii_case(&lease.gliding)
-                                    })
-                                })))
-                })
-            {
-                break;
+            if !targets.is_empty() {
+                lease.select_screens(&targets, &lease.original).await;
+                asked = Instant::now();
             }
             sleep(Duration::from_millis(350)).await;
-            if !changed || put_at.elapsed() >= Duration::from_millis(1300) {
-                changed |= lease.select_screens(targets, &lease.original).await;
+            let fresh = maps
+                .borrow()
+                .as_ref()
+                .filter(|(_, t)| *t > asked)
+                .map(|(rows, _)| lease.ours(rows));
+            let confirmed = fresh.is_some();
+            targets = fresh.unwrap_or_default();
+            // A switch which was still on its way may arrive after the first answer.
+            if confirmed && targets.is_empty() && put_at.elapsed() >= Duration::from_millis(1300) {
+                break;
             }
         }
     }

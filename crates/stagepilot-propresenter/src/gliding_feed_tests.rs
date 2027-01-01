@@ -11,11 +11,15 @@ use std::{
     time::Duration,
 };
 
+const LIST: &str = "12345678-0000-4000-8000-00000000000a";
+const ROW: &str = "12345678-0000-4000-8000-00000000000b";
+
 #[derive(Clone)]
 struct Fake {
     slide: Value,
     index: Value,
     active: Value,
+    row: Value,
     lit: bool,
     requests: Vec<String>,
 }
@@ -28,6 +32,12 @@ async fn reply(State(s): State<Arc<Mutex<Fake>>>, r: Request) -> Json<Value> {
         "/v1/status/slide" => s.slide.clone(),
         "/v1/presentation/slide_index" => s.index.clone(),
         "/v1/presentation/active" => s.active.clone(),
+        "/v1/playlist/active" => {
+            json!({"presentation":{"playlist":{"uuid":LIST},"item":{"uuid":ROW}}})
+        }
+        p if p == format!("/v1/playlist/{LIST}") => {
+            json!({"items":[{"id":{"uuid":LIST}},{"id":{"uuid":ROW},"presentation_info":s.row}]})
+        }
         _ => panic!("unexpected API request: {path}"),
     })
 }
@@ -55,6 +65,7 @@ async fn real_poll_uses_the_active_file_survives_early_next_short_clear_edit_and
         slide: slide(0, 1),
         index: index(0),
         active,
+        row: json!({}),
         lit: true,
         requests: vec![],
     }));
@@ -119,6 +130,57 @@ async fn real_poll_uses_the_active_file_survives_early_next_short_clear_edit_and
     let returned = feed.poll(&api, d.path(), 3.2).await.unwrap();
     assert_eq!(returned, changed);
     listener.abort();
+}
+
+#[tokio::test]
+async fn the_playlist_row_and_what_propresenter_shows_win_over_the_arrangement_in_the_file() {
+    let d = tempfile::tempdir().unwrap();
+    let text = ["Fixture A", "Fixture B", "Fixture C", "Fixture D"];
+    let bytes = SyntheticSong::new("Fixture")
+        .group("A", &text[..1])
+        .group("B", &text[1..2])
+        .group("C", &text[2..3])
+        .group("D", &text[3..])
+        .arrangement("File", &[0, 1, 2])
+        .arrangement("Row", &[0, 1, 3])
+        .selected(0)
+        .build();
+    std::fs::write(d.path().join("test.pro"), &bytes).unwrap();
+    let p = Song::read(&bytes).unwrap();
+    let ids: Vec<_> = p.groups.into_iter().flat_map(|g| g.cue_ids).collect();
+    let slide = |i: usize, j: usize| json!({"current":{"uuid":ids[i],"text":text[i]},"next":{"uuid":ids[j],"text":text[j]}});
+    let s = Arc::new(Mutex::new(Fake {
+        slide: slide(0, 1),
+        index: json!({"presentation_index":{"index":0,"presentation_id":{"uuid":p.uuid}}}),
+        active: json!({"presentation":{"id":{"uuid":p.uuid},"presentation_path":"test.pro","groups":text.map(|t|json!({"slides":[{"text":t}]}))}}),
+        row: json!({"presentation_uuid":p.uuid,"arrangement_name":"Row"}),
+        lit: true,
+        requests: vec![],
+    }));
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api = HttpApi::at(&format!("http://{}", l.local_addr().unwrap()));
+    let app = Router::new().fallback(get(reply)).with_state(s.clone());
+    let server = tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    let words = |p: &Picture| p.lines.iter().map(|l| l.text.clone()).collect::<Vec<_>>();
+
+    let mut feed = Feed::default();
+    let first = feed.poll(&api, d.path(), 0.).await.unwrap();
+    assert_eq!(words(&first), [text[0], text[1], text[3]]);
+
+    // A row of another song says nothing about this one.
+    s.lock().unwrap().row = json!({"presentation_uuid":LIST,"arrangement_name":"Row"});
+    let first = Feed::default().poll(&api, d.path(), 0.).await.unwrap();
+    assert_eq!(words(&first), [text[0], text[1], text[2]]);
+
+    // Something no arrangement of the file has: ProPresenter's own next line, and not the file again.
+    s.lock().unwrap().slide = slide(0, 3);
+    assert_eq!(feed.poll(&api, d.path(), 1.).await.unwrap().song, p.uuid);
+    for (t, lines) in [(1.6, 1), (2.2, 2), (9., 2)] {
+        let own = feed.poll(&api, d.path(), t).await.unwrap();
+        assert!(own.song.starts_with("loose-"), "{t}: {}", own.song);
+        assert_eq!(words(&own), [text[0], text[3]][..lines]);
+    }
+    server.abort();
 }
 
 #[tokio::test]

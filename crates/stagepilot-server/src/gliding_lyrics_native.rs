@@ -25,7 +25,14 @@ impl GlidingLyrics {
                 "Turn Gliding lyrics off and wait for your stage layout before changing setup.",
             );
         }
-        let old = i.saved.installed.clone();
+        self.recover(&mut i.saved);
+        let old: Vec<_> = i
+            .saved
+            .installed
+            .iter()
+            .chain(&i.saved.interrupted)
+            .cloned()
+            .collect();
         let operation = match &layout {
             Some(id) => {
                 if Uuid::parse_str(id).is_err() {
@@ -44,16 +51,17 @@ impl GlidingLyrics {
                 }
                 Operation::Install {
                     original: id,
-                    previous: old.as_ref(),
+                    previous: &old,
                 }
             }
-            None => Operation::Remove(old.as_ref().ok_or("Gliding lyrics is not set up.")?),
+            None if old.is_empty() => return Err("Gliding lyrics is not set up."),
+            None => Operation::Remove(&old),
         };
         let folder = self.path.as_ref().ok_or(SAVE)?.parent().ok_or(SAVE)?;
         std::fs::create_dir_all(folder).map_err(|_| SAVE)?;
         let files = LocalFiles {
             configuration: room.root.join("Configuration"),
-            recovery: folder.join("gliding-lyrics-recovery"),
+            recovery: self.recovery().ok_or(SAVE)?,
         };
         let state = folder.join("stage-lyrics-source");
         std::fs::create_dir_all(&state).map_err(|_| HELPER)?;
@@ -76,6 +84,7 @@ impl GlidingLyrics {
         let mut next = i.saved.clone();
         let result = gliding_setup::transact(Ok(()), &presenter, &files, operation, |outcome| {
             next.options.enabled = false;
+            next.interrupted.clear();
             next.installed = match outcome {
                 Outcome::Installed(installed, _) => Some(installed.clone()),
                 Outcome::Removed { .. } => None,

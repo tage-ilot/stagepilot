@@ -27,13 +27,14 @@ A line has `id`, `text` and `chords` (`[position in the text, name]`, ready to d
 
 ## Output
 
-`watched 0|1 at N SONG` five times a second: whether a Syphon client is connected, and the line of the last
-picture that was published. A connected client does not prove that a particular screen shows the picture.
+`watched 0|1 at N SONG` five times a second: whether a Syphon client is connected and pictures keep coming, and
+the line of the last picture that was published. A connected client does not prove that a particular screen shows the picture.
 
 ## The way back
 
 When the input ends, `back` stops coming, or the helper is asked to stop, it first asks for every address in
-`back`. A helper that is killed cannot do that; StagePilot does it then.
+`back`, and again for those ProPresenter did not accept. Only the stage layout addresses of a ProPresenter on
+this Mac are used (`http://127.0.0.1` or `[::1]`), without redirects or a proxy. A helper that is killed cannot do that; StagePilot does it then.
 
 ## Syphon
 

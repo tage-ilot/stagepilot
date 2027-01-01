@@ -121,6 +121,8 @@ struct Rec {
 }
 
 const MAX_DEPTH: usize = 40;
+/// More records than any real message has. Keeps a damaged file of tiny records from filling the memory.
+const MAX_RECORDS: usize = 1 << 20;
 
 fn varint_at(data: &[u8], at: usize) -> Option<(u64, usize)> {
     let mut value = 0u64;
@@ -144,6 +146,9 @@ fn records(data: &[u8]) -> Option<Vec<Rec>> {
     let mut out = Vec::new();
     let mut at = 0usize;
     while at < data.len() {
+        if out.len() >= MAX_RECORDS {
+            return None;
+        }
         let start = at;
         let (tag, used) = varint_at(data, at)?;
         at += used;
