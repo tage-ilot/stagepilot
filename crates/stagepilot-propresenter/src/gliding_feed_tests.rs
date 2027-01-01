@@ -208,6 +208,36 @@ async fn the_playlist_row_and_what_propresenter_shows_win_over_the_arrangement_i
         s.index = index(0);
     }
 
+    // The same place of the same song in another row: what comes next differs, so the row is asked at once.
+    let row =
+        |arrangement: &str| json!({"presentation_uuid":p.uuid,"arrangement_name":arrangement});
+    {
+        let mut s = s.lock().unwrap();
+        s.slide = slide(1, 2);
+        s.index = index(1);
+        s.row = row("File");
+    }
+    let mut twice = Feed::default();
+    let file = twice.poll(&api, d.path(), 0.).await.unwrap();
+    assert_eq!(words(&file)[2], text[2]);
+    {
+        let mut s = s.lock().unwrap();
+        s.item = LIST;
+        s.row = row("Row");
+        s.slide = slide(1, 3);
+    }
+    twice.poll(&api, d.path(), 0.1).await;
+    twice.poll(&api, d.path(), 0.21).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let other = twice.poll(&api, d.path(), 0.3).await.unwrap();
+    assert_eq!(words(&other)[2], text[3]);
+    {
+        let mut s = s.lock().unwrap();
+        s.item = ROW;
+        s.slide = slide(0, 1);
+        s.index = index(0);
+    }
+
     // A row of another song says nothing about this one.
     s.lock().unwrap().row = json!({"presentation_uuid":LIST,"arrangement_name":"Row"});
     let first = Feed::default().poll(&api, d.path(), 0.).await.unwrap();

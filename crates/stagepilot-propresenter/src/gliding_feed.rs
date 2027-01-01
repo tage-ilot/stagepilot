@@ -467,11 +467,11 @@ impl Feed {
             arrange(s, &self.row);
             let before = s.order.pos;
             s.order.report(&cur.id, i, t, &next.id);
-            if before
+            let jumped = before
                 .zip(s.order.pos)
-                .is_some_and(|(a, b)| a.abs_diff(b) > 1)
-            {
-                self.row_after = t; // perhaps the same song in another row
+                .is_some_and(|(a, b)| a.abs_diff(b) > 1);
+            if jumped || s.order.ambiguous() && s.order.disputed(&next.id) {
+                self.row_after = self.row_after.min(t + 0.1); // perhaps the same song in another row
             }
             // A new song with more than one way on: a moment for the row to say which, instead of a guess.
             if s.arranged.is_none()

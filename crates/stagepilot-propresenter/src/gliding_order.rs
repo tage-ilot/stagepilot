@@ -151,6 +151,11 @@ impl Follower {
         self.pos != before
     }
 
+    /// ProPresenter names another next cue than this order.
+    pub fn disputed(&self, next: &str) -> bool {
+        let here = self.known_at().and_then(|p| self.order().get(p + 1));
+        !next.is_empty() && here.is_some_and(|c| c != next)
+    }
     /// ProPresenter has named another next cue than this order for longer than it takes to settle, for
     /// example for a disabled slide or an arrangement which was not saved. Returns the cue expected here.
     pub fn contradicted(&self, next: &str, t: f64) -> Option<&String> {
