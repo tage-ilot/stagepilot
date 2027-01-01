@@ -193,6 +193,14 @@ async fn a_layout_chosen_by_hand_during_the_way_back_stays_and_a_removed_screen_
     assert_eq!(r.fake.lock().unwrap().layout, by_hand);
     r.server.abort();
 
+    // Chosen just before Off, which no look at the screens has seen yet.
+    let mut r = switched_on().await;
+    r.fake.lock().unwrap().layout = by_hand.into();
+    r.live.request_stop();
+    off(&mut r.live, Duration::from_secs(4)).await;
+    assert_eq!(r.fake.lock().unwrap().layout, by_hand);
+    r.server.abort();
+
     let mut r = switched_on().await;
     r.fake.lock().unwrap().screen_gone = true;
     off(&mut r.live, Duration::from_secs(4)).await;

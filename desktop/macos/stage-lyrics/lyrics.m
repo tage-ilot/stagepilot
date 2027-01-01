@@ -46,17 +46,18 @@ static void putBack(const char *why, double patience) {
         c.connectionProxyDictionary = @{};
         c.requestCachePolicy = NSURLRequestReloadIgnoringCacheData;
         c.timeoutIntervalForRequest = 1;
+        c.timeoutIntervalForResource = 2;
         web = [NSURLSession sessionWithConfiguration:c delegate:[NoRedirect new] delegateQueue:nil];
     }
     double until = CACurrentMediaTime() + patience;
     for (;;) {
-        NSMutableArray *left = [NSMutableArray array];
+        NSMutableArray *left = [back mutableCopy];       // until ProPresenter has said yes
         dispatch_group_t all = dispatch_group_create();
         for (NSURL *u in back) {
             dispatch_group_enter(all);
             [[web dataTaskWithURL:u completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
                 NSInteger code = [r isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)r).statusCode : 0;
-                if (code < 200 || code > 299) @synchronized (left) { [left addObject:u]; }
+                if (code >= 200 && code <= 299) @synchronized (left) { [left removeObject:u]; }
                 dispatch_group_leave(all);
             }] resume];
         }
@@ -571,7 +572,7 @@ static NSAttributedString *chordText(NSString *name, Box *b, CGFloat size) {
     renderer.layer = root;
     renderer.bounds = CGRectMake(0, 0, W, H);
 }
-- (void)paint {
+- (id<MTLCommandBuffer>)paint {
     MTLRenderPassDescriptor *p = [MTLRenderPassDescriptor renderPassDescriptor];       // nothing behind the words
     p.colorAttachments[0].texture = paper;
     p.colorAttachments[0].loadAction = MTLLoadActionClear;
@@ -584,6 +585,7 @@ static NSAttributedString *chordText(NSString *name, Box *b, CGFloat size) {
     [renderer addUpdateRect:renderer.bounds];
     [renderer render];
     [renderer endFrame];
+    return b;
 }
 - (void)publish {
     IOSurfaceRef now = [source newSurfaceForWidth:(size_t)W height:(size_t)H options:nil];
@@ -598,7 +600,7 @@ static NSAttributedString *chordText(NSString *name, Box *b, CGFloat size) {
     }
     CFRelease(now);
     if (!texture) { dirty = YES; return; }
-    [self paint];
+    id<MTLCommandBuffer> cleared = [self paint];
     id<MTLCommandBuffer> done = [queue commandBuffer];                                  // whole pictures only
     id<MTLBlitCommandEncoder> copy = [done blitCommandEncoder];
     [copy copyFromTexture:paper sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake((NSUInteger)W, (NSUInteger)H, 1) toTexture:texture destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
@@ -609,7 +611,7 @@ static NSAttributedString *chordText(NSString *name, Box *b, CGFloat size) {
     [done addCompletedHandler:^(id<MTLCommandBuffer> command) {
         dispatch_async(dispatch_get_main_queue(), ^{
             self->framePending = NO;
-            if (command.status == MTLCommandBufferStatusCompleted) {
+            if (command.status == MTLCommandBufferStatusCompleted && cleared.status == MTLCommandBufferStatusCompleted) {
                 [self->source publish];
                 self->publishedLast = CACurrentMediaTime();
                 self->publishedAt = rendered;

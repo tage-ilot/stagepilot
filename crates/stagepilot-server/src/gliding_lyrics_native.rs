@@ -120,6 +120,8 @@ impl GlidingLyrics {
                 Ok(())
             }
             Err(e) => {
+                // The change may have reached the settings file before it was taken back.
+                let _ = self.save(&i.saved);
                 i.note = Some(e);
                 Err(e)
             }

@@ -8,8 +8,10 @@ use serde_json::Value;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    time::SystemTime,
+    sync::Arc,
+    time::{Duration, SystemTime},
 };
+use tokio::{task::JoinHandle, time::timeout};
 
 #[path = "gliding_keys.rs"]
 mod keys;
@@ -50,15 +52,21 @@ struct Playing {
     path: PathBuf,
     stamp: SystemTime,
     looked: f64,
+    loaded: f64,
     order: Follower,
     words: HashMap<String, String>,
     chords: HashMap<String, Vec<(usize, String)>>,
     keys: (Option<u32>, Option<u32>),
+    /// The order of every arrangement by its name; "" is the one selected in the file.
+    named: HashMap<String, Vec<String>>,
+    arranged: Option<String>,
 }
 
+/// More slides than any arrangement plays: a damaged file must not grow without end.
+const MAX_PLAYED: usize = 20_000;
+
 impl Playing {
-    /// `arrangement`: the name the playlist row plays, if it says so. Else the one selected in the file.
-    fn read(root: &Path, p: &Value, arrangement: Option<&str>, t: f64) -> Option<Self> {
+    fn read(root: &Path, p: &Value, t: f64) -> Option<Self> {
         let pid = p.get("id")?.get("uuid")?.as_str()?.to_ascii_uppercase();
         let path = Path::new(p.get("presentation_path")?.as_str()?);
         let path = if path.is_absolute() {
@@ -105,20 +113,32 @@ impl Playing {
         }
         let mut arrangements: Vec<_> = song.arrangements.iter().collect();
         arrangements.sort_by_key(|a| {
-            let selected = song
+            !song
                 .selected
                 .as_ref()
-                .is_some_and(|u| u.eq_ignore_ascii_case(&a.uuid));
-            (arrangement != Some(a.name.as_str()), !selected)
+                .is_some_and(|u| u.eq_ignore_ascii_case(&a.uuid))
         });
+        let group = |id: &String| song.groups.iter().find(|g| g.uuid.eq_ignore_ascii_case(id));
+        let played = arrangements
+            .iter()
+            .flat_map(|a| &a.group_ids)
+            .filter_map(group)
+            .try_fold(0usize, |n, g| {
+                Some(n + g.cue_ids.len()).filter(|n| *n <= MAX_PLAYED)
+            });
+        played?;
+        let mut named = HashMap::new();
         let mut orders: Vec<Vec<String>> = arrangements
             .into_iter()
             .map(|a| {
-                a.group_ids
+                let order = a
+                    .group_ids
                     .iter()
-                    .filter_map(|u| song.groups.iter().find(|g| g.uuid.eq_ignore_ascii_case(u)))
+                    .filter_map(group)
                     .flat_map(|g| g.cue_ids.iter().map(|c| c.to_ascii_uppercase()))
-                    .collect::<Vec<_>>()
+                    .collect::<Vec<_>>();
+                named.entry(a.name.clone()).or_insert_with(|| order.clone());
+                order
             })
             .filter(|v| !v.is_empty())
             .collect();
@@ -129,11 +149,15 @@ impl Playing {
                 orders.insert(0, plain);
             }
         }
+        named.insert(String::new(), orders[0].clone());
         Some(Self {
+            named,
+            arranged: None,
             pid,
             path,
             stamp,
             looked: t,
+            loaded: t,
             order: Follower::new(orders),
             words,
             chords: cue_chords(&data)?,
@@ -168,8 +192,15 @@ impl Playing {
     }
 }
 
-/// What the playlist row on screen says about its presentation.
-async fn active_row(api: &HttpApi) -> Option<Value> {
+/// The playlist row on screen.
+#[derive(Clone)]
+struct Row {
+    item: uuid::Uuid,
+    pid: String,
+    arrangement: String,
+}
+
+async fn active_row(api: &HttpApi, known: Option<Row>) -> Option<Row> {
     let active = api.get("/v1/playlist/active").await.ok()?;
     let id = |key: &str| {
         let id = active
@@ -180,6 +211,9 @@ async fn active_row(api: &HttpApi) -> Option<Value> {
         uuid::Uuid::parse_str(id).ok()
     };
     let (playlist, item) = (id("playlist")?, id("item")?);
+    if known.as_ref().is_some_and(|r| r.item == item) {
+        return known;
+    }
     let list = api.get(&format!("/v1/playlist/{playlist}")).await.ok()?;
     let row = list.get("items")?.as_array()?.iter().find(|i| {
         i.get("id")
@@ -188,7 +222,13 @@ async fn active_row(api: &HttpApi) -> Option<Value> {
             .and_then(|u| uuid::Uuid::parse_str(u).ok())
             == Some(item)
     })?;
-    row.get("presentation_info").cloned()
+    let info = row.get("presentation_info")?;
+    let word = |key: &str| Some(info.get(key)?.as_str()?.to_owned());
+    Some(Row {
+        item,
+        pid: word("presentation_uuid")?,
+        arrangement: word("arrangement_name")?,
+    })
 }
 
 #[derive(Default)]
@@ -243,10 +283,37 @@ pub struct Feed {
     clear_since: Option<f64>,
     /// This file, as it was then, does not say what ProPresenter plays.
     distrusted: Option<(PathBuf, SystemTime)>,
+    /// The file being read, and whether it is the song already on screen. Kept over a poll that ran out
+    /// of time, so that there is never a second one.
+    loading: Option<(bool, JoinHandle<Option<Playing>>)>,
+    row: Option<Row>,
+    /// Asked beside the pictures: a slow answer must not hold up a line. With the time it was asked.
+    row_task: Option<(f64, JoinHandle<Option<Row>>)>,
+    row_after: f64,
+    row_asked: Option<f64>,
     pub notation: u64,
 }
 impl Feed {
-    pub async fn poll(&mut self, api: &HttpApi, root: &Path, t: f64) -> Option<Picture> {
+    fn ask_row(&mut self, api: &Arc<HttpApi>, t: f64) {
+        if self.row_task.is_none() && t >= self.row_after {
+            self.row_after = t + 1.;
+            let (api, known) = (api.clone(), self.row.clone());
+            let task = tokio::spawn(async move { active_row(&api, known).await });
+            self.row_task = Some((t, task));
+        }
+    }
+    async fn take_row(&mut self, wait: u64) {
+        let Some((asked, task)) = &mut self.row_task else {
+            return;
+        };
+        if let Ok(row) = timeout(Duration::from_millis(wait), task).await {
+            self.row_asked = Some(*asked);
+            self.row_task = None;
+            self.row = row.ok().flatten();
+        }
+    }
+
+    pub async fn poll(&mut self, api: &Arc<HttpApi>, root: &Path, t: f64) -> Option<Picture> {
         match self.sample(api, root, t).await {
             Ok(Some(p)) => {
                 self.picture = Some(p.clone());
@@ -265,7 +332,7 @@ impl Feed {
     }
     async fn sample(
         &mut self,
-        api: &HttpApi,
+        api: &Arc<HttpApi>,
         root: &Path,
         t: f64,
     ) -> Result<Option<Picture>, ApiError> {
@@ -325,13 +392,22 @@ impl Feed {
                 s.looked = t;
                 s.path.metadata().and_then(|m| m.modified()).ok() != Some(s.stamp)
             });
-        if (need || edited) && t >= self.lookup_after {
+        if (need || edited) && t >= self.lookup_after && self.loading.is_none() {
             self.lookup_after = t + 0.3;
-            let (active, row) = tokio::join!(
-                api.get("/v1/presentation/active"),
-                tokio::time::timeout(std::time::Duration::from_millis(300), active_row(api)),
-            );
-            if let Some(p) = active.ok().and_then(|v| v.get("presentation").cloned()) {
+            if need {
+                // Another song: what is known or being asked about the row is about the last one.
+                if let Some((_, task)) = self.row_task.take() {
+                    task.abort();
+                }
+                self.row_after = t;
+                self.ask_row(api, t);
+            }
+            if let Some(p) = api
+                .get("/v1/presentation/active")
+                .await
+                .ok()
+                .and_then(|v| v.get("presentation").cloned())
+            {
                 let same = self.song.as_ref().is_some_and(|s| {
                     p.get("id")
                         .and_then(|v| v.get("uuid"))
@@ -340,35 +416,34 @@ impl Feed {
                 });
                 if !same || edited {
                     let base = root.to_owned();
-                    let named = row.ok().flatten().and_then(|row| {
-                        let pid = p.get("id")?.get("uuid")?.as_str()?;
-                        let same = row.get("presentation_uuid")?.as_str()?;
-                        let name = row.get("arrangement_name")?.as_str()?;
-                        same.eq_ignore_ascii_case(pid).then(|| name.to_owned())
-                    });
-                    let loaded = tokio::task::spawn_blocking(move || {
-                        Playing::read(&base, &p, named.as_deref(), t)
-                    })
-                    .await
-                    .ok()
-                    .flatten();
-                    if let Some(new) = loaded.filter(|s| {
-                        s.order.contains(&cur.id)
-                            && self
-                                .distrusted
-                                .as_ref()
-                                .is_none_or(|(path, stamp)| (path, stamp) != (&s.path, &s.stamp))
-                    }) {
-                        self.song = Some(new);
-                    } else {
-                        self.lookup_after = t + 5.;
-                        if !same {
-                            self.song = None;
-                        }
+                    let task = tokio::task::spawn_blocking(move || Playing::read(&base, &p, t));
+                    self.loading = Some((same, task));
+                }
+            }
+        }
+        if let Some((same, task)) = &mut self.loading {
+            if let Ok(loaded) = timeout(Duration::from_millis(250), task).await {
+                let same = *same;
+                self.loading = None;
+                let new = loaded.ok().flatten().filter(|s| {
+                    s.order.contains(&cur.id)
+                        && self
+                            .distrusted
+                            .as_ref()
+                            .is_none_or(|(path, stamp)| (path, stamp) != (&s.path, &s.stamp))
+                });
+                if new.is_some() {
+                    self.song = new;
+                } else {
+                    self.lookup_after = t + 5.;
+                    if !same {
+                        self.song = None;
                     }
                 }
             }
         }
+        self.ask_row(api, t);
+        self.take_row(0).await;
         if let Some(s) = self.song.as_mut().filter(|s| s.order.contains(&cur.id)) {
             if !cur.text.is_empty() {
                 s.words.insert(cur.id.clone(), cur.text);
@@ -377,6 +452,42 @@ impl Feed {
                 .as_ref()
                 .filter(|i| i.presentation_uuid.eq_ignore_ascii_case(&s.pid))
                 .map(|i| i.index);
+            let arrange = |s: &mut Playing, row: &Option<Row>| {
+                let row = row
+                    .as_ref()
+                    .filter(|r| r.pid.eq_ignore_ascii_case(&s.pid))
+                    .map(|r| r.arrangement.clone());
+                if row.is_some() && row != s.arranged {
+                    if let Some(order) = row.as_ref().and_then(|r| s.named.get(r)) {
+                        s.order.prefer(order);
+                    }
+                    s.arranged = row;
+                }
+            };
+            arrange(s, &self.row);
+            let before = s.order.pos;
+            s.order.report(&cur.id, i, t, &next.id);
+            if before
+                .zip(s.order.pos)
+                .is_some_and(|(a, b)| a.abs_diff(b) > 1)
+            {
+                self.row_after = t; // perhaps the same song in another row
+            }
+            // A new song with more than one way on: a moment for the row to say which, instead of a guess.
+            if s.arranged.is_none()
+                && s.order.ambiguous()
+                && self.row_asked.is_none_or(|asked| asked < s.loaded)
+                && t < s.loaded + 0.3
+            {
+                self.take_row(100).await;
+                if self.row_task.is_some() {
+                    return Ok(None);
+                }
+            }
+            let Some(s) = self.song.as_mut() else {
+                return Ok(None);
+            };
+            arrange(s, &self.row);
             s.order.report(&cur.id, i, t, &next.id);
             let wrong = s
                 .order

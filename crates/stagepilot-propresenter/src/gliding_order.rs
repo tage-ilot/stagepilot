@@ -11,6 +11,8 @@ pub struct Follower {
     back: bool,
     index: Option<usize>,
     index_at: f64,
+    next: String,
+    next_at: f64,
 }
 
 impl Follower {
@@ -26,7 +28,27 @@ impl Follower {
             back: false,
             index: None,
             index_at: -9.,
+            next: String::new(),
+            next_at: -9.,
         }
+    }
+    /// What the playlist row says plays. The place in it is found again with the next report.
+    pub fn prefer(&mut self, order: &[String]) {
+        if self.orders[0] != order {
+            if let Some(i) = self.orders.iter().position(|o| o == order) {
+                let order = self.orders.remove(i);
+                self.orders.insert(0, order);
+                self.pos = None;
+            }
+        }
+    }
+    /// Another arrangement fits this place as well, but goes on with something else.
+    pub fn ambiguous(&self) -> bool {
+        self.known_at().is_some_and(|p| {
+            self.orders[1..].iter().any(|o| {
+                o.get(p) == Some(&self.current) && o.get(p + 1) != self.orders[0].get(p + 1)
+            })
+        })
     }
     pub fn order(&self) -> &[String] {
         &self.orders[0]
@@ -45,6 +67,10 @@ impl Follower {
             self.index = index;
             self.index_at = t;
         }
+        if next != self.next {
+            next.clone_into(&mut self.next);
+            self.next_at = t;
+        }
         let moved = cur != self.current;
         if moved {
             cur.clone_into(&mut self.current);
@@ -59,10 +85,13 @@ impl Follower {
         };
         if let Some(other) = index
             .filter(|&i| {
-                // Two arrangements can agree on everything up to here and differ in what follows.
+                // Two arrangements can agree on everything up to here and differ in what follows. At a
+                // change ProPresenter names the new next cue before the new current one: wait that out.
                 settled
                     && (!matches(self.order(), i)
-                        || !next.is_empty() && !next_matches(self.order(), i))
+                        || !next.is_empty()
+                            && t - self.next_at > Self::LATE
+                            && !next_matches(self.order(), i))
             })
             .and_then(|i| {
                 self.orders
@@ -125,7 +154,9 @@ impl Follower {
     /// ProPresenter has named another next cue than this order for longer than it takes to settle, for
     /// example for a disabled slide or an arrangement which was not saved. Returns the cue expected here.
     pub fn contradicted(&self, next: &str, t: f64) -> Option<&String> {
-        let p = self.known_at().filter(|_| t - self.changed > 1.5)?;
+        let p = self
+            .known_at()
+            .filter(|_| t - self.changed > 1.5 && t - self.next_at > 1.)?;
         self.order()
             .get(p + 1)
             .filter(|c| !next.is_empty() && c.as_str() != next)
@@ -298,12 +329,19 @@ mod tests {
         f.report("b", Some(1), 0.3, "d");
         assert_eq!(f.order()[2], "c", "not settled yet");
         f.report("b", Some(1), 0.6, "d");
+        assert_eq!(f.order()[2], "c", "the next one may be early");
+        assert!(f.ambiguous());
+        f.report("b", Some(1), 0.8, "d");
         assert_eq!((f.known_at(), f.order()[2].as_str()), (Some(1), "d"));
-        f.report("b", Some(1), 1.4, "x");
-        assert_eq!(f.contradicted("x", 1.4), None);
-        assert_eq!(f.contradicted("x", 1.6).map(String::as_str), Some("d"));
-        assert_eq!(f.contradicted("d", 1.6), None);
-        assert_eq!(f.contradicted("", 1.6), None);
+        f.report("b", Some(1), 5., "x");
+        assert_eq!(f.contradicted("x", 5.9), None, "one early report");
+        f.report("b", Some(1), 6.1, "x");
+        assert_eq!(f.contradicted("x", 6.1).map(String::as_str), Some("d"));
+        assert_eq!(f.contradicted("d", 6.1), None);
+        assert_eq!(f.contradicted("", 6.1), None);
+        f.prefer(&["a", "b", "c"].map(str::to_owned));
+        f.report("b", Some(1), 6.2, "c");
+        assert_eq!((f.known_at(), f.order()[2].as_str()), (Some(1), "c"));
         let mut f = Follower::new(vec![ORDER.split_whitespace().map(str::to_owned).collect()]);
         assert!(!f.report("t", Some(3), 0., "z"));
         assert!(!f.report("t", Some(3), 0.3, "z"));

@@ -18,7 +18,7 @@ use tokio::{
     time::{sleep, timeout},
 };
 
-pub const RESTORING: &str = "Waiting for ProPresenter to restore your stage layout.";
+pub const RESTORING: &str = "Waiting for ProPresenter to restore your stage layout. If it does not, choose the layout in ProPresenter.";
 const NOT_READY: &str = "Gliding lyrics has no fresh picture. Your stage layout was not changed.";
 const SWITCH_FAILED: &str =
     "ProPresenter did not confirm Gliding lyrics. Restoring your stage layout.";
@@ -298,11 +298,16 @@ async fn run(
         // Ask first, even if layout_map is still reporting the old value. After that only a fresh map
         // decides, so that a layout which a person chose meanwhile stays.
         let put_at = Instant::now();
-        let known = maps
-            .borrow()
-            .as_ref()
+        // A fault cannot wait, but when the person asks there is time to look first.
+        let asked_off = *stop.borrow();
+        let now = match enabled && asked_off {
+            true => lease.api.gliding_screens().await.ok(),
+            false => None,
+        };
+        let known = now
+            .or_else(|| maps.borrow().as_ref().map(|(rows, _)| rows.clone()))
             .filter(|_| enabled)
-            .map(|(rows, _)| lease.ours(rows));
+            .map(|rows| lease.ours(&rows));
         let mut targets = known.unwrap_or_else(|| lease.screens.clone());
         let mut asked = put_at;
         loop {

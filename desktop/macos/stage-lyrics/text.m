@@ -129,7 +129,7 @@ static NSTextAlignment aligned(int a) {
             continue;
         }
         add([NSString stringWithCharacters:&c length:1], i);
-        if (linkTransform == 3 && i + 1 < n && !CFStringIsSurrogateHighCharacter(c)) add(@"\n", i);
+        if (linkTransform == 3 && i + 1 < n && NSMaxRange([text rangeOfComposedCharacterSequenceAtIndex:i]) == i + 1) add(@"\n", i);
     }
     while (o.length && [NSCharacterSet.whitespaceAndNewlineCharacterSet characterIsMember:[o characterAtIndex:o.length - 1]]) {
         [o deleteCharactersInRange:NSMakeRange(o.length - 1, 1)];

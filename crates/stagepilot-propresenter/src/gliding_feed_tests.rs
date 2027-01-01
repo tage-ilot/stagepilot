@@ -20,10 +20,15 @@ struct Fake {
     index: Value,
     active: Value,
     row: Value,
+    item: &'static str,
     lit: bool,
+    slow_row: bool,
     requests: Vec<String>,
 }
 async fn reply(State(s): State<Arc<Mutex<Fake>>>, r: Request) -> Json<Value> {
+    if r.uri().path().starts_with("/v1/playlist") && s.lock().unwrap().slow_row {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
     let mut s = s.lock().unwrap();
     let path = r.uri().path();
     s.requests.push(path.into());
@@ -33,10 +38,10 @@ async fn reply(State(s): State<Arc<Mutex<Fake>>>, r: Request) -> Json<Value> {
         "/v1/presentation/slide_index" => s.index.clone(),
         "/v1/presentation/active" => s.active.clone(),
         "/v1/playlist/active" => {
-            json!({"presentation":{"playlist":{"uuid":LIST},"item":{"uuid":ROW}}})
+            json!({"presentation":{"playlist":{"uuid":LIST},"item":{"uuid":s.item}}})
         }
         p if p == format!("/v1/playlist/{LIST}") => {
-            json!({"items":[{"id":{"uuid":LIST}},{"id":{"uuid":ROW},"presentation_info":s.row}]})
+            json!({"items":[{"id":{"uuid":"none"}},{"id":{"uuid":s.item},"presentation_info":s.row}]})
         }
         _ => panic!("unexpected API request: {path}"),
     })
@@ -66,7 +71,9 @@ async fn real_poll_uses_the_active_file_survives_early_next_short_clear_edit_and
         index: index(0),
         active,
         row: json!({}),
+        item: ROW,
         lit: true,
+        slow_row: false,
         requests: vec![],
     }));
     let app = Router::new().fallback(get(reply)).with_state(s.clone());
@@ -79,7 +86,7 @@ async fn real_poll_uses_the_active_file_survives_early_next_short_clear_edit_and
         })
     };
     let listener = serve(l);
-    let api = HttpApi::at(&format!("http://{addr}"));
+    let api = Arc::new(HttpApi::at(&format!("http://{addr}")));
     let mut feed = Feed::default();
     let begin = feed.poll(&api, d.path(), 0.).await.unwrap();
     assert_eq!(begin.lines[0].text, text[0]);
@@ -154,11 +161,13 @@ async fn the_playlist_row_and_what_propresenter_shows_win_over_the_arrangement_i
         index: json!({"presentation_index":{"index":0,"presentation_id":{"uuid":p.uuid}}}),
         active: json!({"presentation":{"id":{"uuid":p.uuid},"presentation_path":"test.pro","groups":text.map(|t|json!({"slides":[{"text":t}]}))}}),
         row: json!({"presentation_uuid":p.uuid,"arrangement_name":"Row"}),
+        item: ROW,
         lit: true,
+        slow_row: false,
         requests: vec![],
     }));
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let api = HttpApi::at(&format!("http://{}", l.local_addr().unwrap()));
+    let api = Arc::new(HttpApi::at(&format!("http://{}", l.local_addr().unwrap())));
     let app = Router::new().fallback(get(reply)).with_state(s.clone());
     let server = tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
     let words = |p: &Picture| p.lines.iter().map(|l| l.text.clone()).collect::<Vec<_>>();
@@ -167,15 +176,50 @@ async fn the_playlist_row_and_what_propresenter_shows_win_over_the_arrangement_i
     let first = feed.poll(&api, d.path(), 0.).await.unwrap();
     assert_eq!(words(&first), [text[0], text[1], text[3]]);
 
+    // The same song in another row with another arrangement.
+    {
+        let mut s = s.lock().unwrap();
+        s.row = json!({"presentation_uuid":p.uuid,"arrangement_name":"File"});
+        s.item = LIST;
+    }
+    feed.poll(&api, d.path(), 1.1).await.unwrap(); // asks; the answer may come with the next one
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let other = feed.poll(&api, d.path(), 1.2).await.unwrap();
+    assert_eq!(words(&other), [text[0], text[1], text[2]]);
+    s.lock().unwrap().item = ROW;
+
+    // A row that is slow to answer does not hold up the line for long, and is used when it comes.
+    let index =
+        |i: usize| json!({"presentation_index":{"index":i,"presentation_id":{"uuid":p.uuid}}});
+    {
+        let mut s = s.lock().unwrap();
+        s.slow_row = true;
+        s.slide = slide(1, 2);
+        s.index = index(1);
+    }
+    let mut late = Feed::default();
+    assert!(late.poll(&api, d.path(), 0.).await.is_none());
+    let shown = late.poll(&api, d.path(), 0.31).await.unwrap();
+    assert_eq!((shown.at, shown.lines), (1, other.lines));
+    {
+        let mut s = s.lock().unwrap();
+        s.slow_row = false;
+        s.slide = slide(0, 1);
+        s.index = index(0);
+    }
+
     // A row of another song says nothing about this one.
     s.lock().unwrap().row = json!({"presentation_uuid":LIST,"arrangement_name":"Row"});
     let first = Feed::default().poll(&api, d.path(), 0.).await.unwrap();
     assert_eq!(words(&first), [text[0], text[1], text[2]]);
 
     // Something no arrangement of the file has: ProPresenter's own next line, and not the file again.
+    // One early report of it changes nothing.
     s.lock().unwrap().slide = slide(0, 3);
-    assert_eq!(feed.poll(&api, d.path(), 1.).await.unwrap().song, p.uuid);
-    for (t, lines) in [(1.6, 1), (2.2, 2), (9., 2)] {
+    for t in [5., 5.9] {
+        assert_eq!(feed.poll(&api, d.path(), t).await.unwrap().song, p.uuid);
+    }
+    for (t, lines) in [(6.1, 1), (6.7, 2), (15., 2)] {
         let own = feed.poll(&api, d.path(), t).await.unwrap();
         assert!(own.song.starts_with("loose-"), "{t}: {}", own.song);
         assert_eq!(words(&own), [text[0], text[3]][..lines]);

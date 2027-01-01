@@ -201,13 +201,18 @@ impl GlidingLyrics {
         let Some(leaves) = gliding_setup::interrupted(&folder) else {
             return;
         };
-        if leaves == saved.installed {
+        // A finished change leaves nothing to clean up in the settings. If something is noted there, we were
+        // stopped right here the last time, and these are still the files from before.
+        if leaves == saved.installed && saved.interrupted.is_empty() {
             let _ = std::fs::remove_dir_all(folder); // finished; only the tidying up was missing
             return;
         }
         let mut next = saved.clone();
-        next.interrupted
-            .extend(leaves.clone().or_else(|| saved.installed.clone()));
+        if let Some(left) = leaves.clone().or_else(|| saved.installed.clone()) {
+            if !next.interrupted.contains(&left) {
+                next.interrupted.push(left);
+            }
+        }
         next.installed = next.installed.or(leaves);
         if self.save(&next).is_ok() {
             *saved = next;
@@ -342,7 +347,8 @@ impl GlidingLyrics {
                     if let Ok(api) = HttpApi::gliding_local(&pp) {
                         if let Ok(screens) = api.gliding_screens().await {
                             let mut i = this.inner.lock().await;
-                            if i.live.is_none() {
+                            if i.live.is_none() && !i.stopping {
+                                Self::leave_empty_layout(&i, &api, &screens).await;
                                 i.saved.screens = screens;
                             }
                         }
@@ -353,6 +359,18 @@ impl GlidingLyrics {
             }
         });
         *self.monitor.lock().unwrap_or_else(|e| e.into_inner()) = Some(task);
+    }
+    /// Without us the generated layout shows no lyrics at all. ProPresenter starts with it when the Mac went
+    /// down while it was on: put the person's layout back, here as after every fault.
+    async fn leave_empty_layout(i: &Inner, api: &HttpApi, screens: &[Screen]) {
+        let Some(installed) = &i.saved.installed else {
+            return;
+        };
+        for s in screens {
+            if s.layout.eq_ignore_ascii_case(&installed.copy_id) {
+                api.gliding_set_layout(&s.id, &installed.original_id).await;
+            }
+        }
     }
     pub async fn stop(&self) {
         if let Some(task) = self
@@ -596,7 +614,72 @@ mod tests {
                     .count();
                 assert_eq!(kept, usize::from(!left.is_empty()));
             }
+            // Stopped again after noting it, before the old files were moved: they are not thrown away.
+            if !left.is_empty() {
+                let kept = std::fs::read_dir(dir.path())
+                    .unwrap()
+                    .map(|e| e.unwrap().path())
+                    .find(|p| p.join("Stage").exists())
+                    .unwrap();
+                std::fs::rename(kept, &folder).unwrap();
+                let service = GlidingLyrics::at(Some(path.clone()), None);
+                let i = service.inner.lock().await;
+                assert_eq!(i.saved.interrupted.iter().collect::<Vec<_>>(), left);
+                let kept = std::fs::read_dir(dir.path()).unwrap();
+                assert!(kept
+                    .map(|e| e.unwrap().path())
+                    .any(|p| p != folder && p.join("Stage").exists()));
+            }
         }
+    }
+
+    /// The Mac went down while it was on, and ProPresenter starts with the layout that is empty without us.
+    #[tokio::test]
+    async fn an_empty_generated_layout_is_left_and_any_other_layout_is_not_touched() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let id = |n: u8| format!("12345678-0000-4000-8000-0000000000{n:02}");
+        let installed = Installed {
+            original_id: id(0),
+            copy_id: id(1),
+            input_id: id(2),
+            other_design: String::new(),
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api = HttpApi::gliding_local(&ProPresenterSettings {
+            host: "127.0.0.1".into(),
+            port: listener.local_addr().unwrap().port(),
+            ..Default::default()
+        })
+        .unwrap();
+        let asked = tokio::spawn(async move {
+            let mut asked = vec![];
+            while let Ok(Ok((mut s, _))) =
+                tokio::time::timeout(Duration::from_millis(600), listener.accept()).await
+            {
+                let mut b = [0; 2048];
+                let n = s.read(&mut b).await.unwrap();
+                let line = String::from_utf8_lossy(&b[..n]);
+                asked.push(line.split(' ').nth(1).unwrap().to_owned());
+                let _ = s
+                    .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                    .await;
+            }
+            asked
+        });
+        let screen = |n, layout: u8| Screen {
+            id: id(n),
+            name: String::new(),
+            layout: id(layout),
+        };
+        let screens = [screen(10, 1), screen(11, 0), screen(12, 5)];
+        let mut i = Inner::default();
+        GlidingLyrics::leave_empty_layout(&i, &api, &screens).await; // not set up: nothing of ours
+        i.saved.installed = Some(installed);
+        GlidingLyrics::leave_empty_layout(&i, &api, &screens).await;
+        assert_eq!(
+            asked.await.unwrap(),
+            [format!("/v1/stage/screen/{}/layout/{}", id(10), id(0))]
+        );
     }
 
     #[tokio::test]
