@@ -13,14 +13,14 @@ impl GlidingLyrics {
         &self,
         pp: &ProPresenterSettings,
         room: &Room,
-        layout: Option<String>,
+        layouts: Vec<String>,
     ) -> Result<()> {
         let mut i = self.inner.lock().await;
         if i.stopping {
             return Err("StagePilot is closing.");
         }
         self.collect(&mut i);
-        if i.live.is_some() {
+        if !i.lives.is_empty() {
             return Err(
                 "Turn Stage Screen Animated Movement off and wait for your stage layout before changing setup.",
             );
@@ -33,15 +33,27 @@ impl GlidingLyrics {
             .chain(&i.saved.interrupted)
             .cloned()
             .collect();
-        let operation = match &layout {
-            Some(id) => {
-                if Uuid::parse_str(id).is_err() {
-                    return Err("Choose a stage layout.");
-                }
-                let choices = gliding_layout::choices(
-                    &read_limited(&Self::layout_file(room))
-                        .map_err(|_| "Could not read the ProPresenter stage layouts.")?,
-                )?;
+        let mut originals: Vec<String> = vec![];
+        for id in layouts {
+            let id = Uuid::parse_str(&id).map_err(|_| "Choose a stage layout.")?;
+            if !originals.contains(&id.to_string()) {
+                originals.push(id.to_string());
+            }
+        }
+        if originals.len() > MAX_LAYOUTS {
+            return Err("Choose at most two stage layouts.");
+        }
+        let operation = if originals.is_empty() {
+            if old.is_empty() {
+                return Err("Stage Screen Animated Movement is not set up.");
+            }
+            Operation::Remove(&old)
+        } else {
+            let choices = gliding_layout::choices(
+                &read_limited(&Self::layout_file(room))
+                    .map_err(|_| "Could not read the ProPresenter stage layouts.")?,
+            )?;
+            for id in &originals {
                 let choice = choices
                     .iter()
                     .find(|c| c.id.eq_ignore_ascii_case(id))
@@ -49,13 +61,11 @@ impl GlidingLyrics {
                 if let Some(why) = choice.unavailable {
                     return Err(why);
                 }
-                Operation::Install {
-                    original: id,
-                    previous: &old,
-                }
             }
-            None if old.is_empty() => return Err("Stage Screen Animated Movement is not set up."),
-            None => Operation::Remove(&old),
+            Operation::Install {
+                originals: &originals,
+                previous: &old,
+            }
         };
         let folder = self.path.as_ref().ok_or(SAVE)?.parent().ok_or(SAVE)?;
         std::fs::create_dir_all(folder).map_err(|_| SAVE)?;
@@ -63,22 +73,23 @@ impl GlidingLyrics {
             configuration: room.root.join("Configuration"),
             recovery: self.recovery().ok_or(SAVE)?,
         };
-        let state = folder.join("stage-lyrics-source");
-        std::fs::create_dir_all(&state).map_err(|_| HELPER)?;
+        let states = (0..MAX_LAYOUTS)
+            .map(|slot| self.source_folder(slot))
+            .collect::<Result<Vec<_>>>()?;
         if !gliding_native::unlocked().await {
             return Err("Unlock the Mac before changing Stage Screen Animated Movement setup.");
         }
-        if let Some(mut helper) = i.helper.take() {
+        for mut helper in i.helpers.drain(..) {
             helper.close().await;
         }
         let presenter = SetupMac {
             api: HttpApi::gliding_local(pp)?,
             workspace: files.configuration.join("Workspace"),
             exe: room.exe.clone(),
-            state,
+            states,
             seconds: i.saved.options.seconds,
             timers: Mutex::new(vec![]),
-            ready: Mutex::new(None),
+            ready: Mutex::new(vec![]),
             screens: std::sync::Mutex::new(vec![]),
         };
         let mut next = i.saved.clone();
@@ -86,8 +97,8 @@ impl GlidingLyrics {
             next.options.enabled = false;
             next.interrupted.clear();
             next.installed = match outcome {
-                Outcome::Installed(installed, _) => Some(installed.clone()),
-                Outcome::Removed { .. } => None,
+                Outcome::Installed(all) => all.iter().map(|(i, _)| i.clone()).collect(),
+                Outcome::Removed { .. } => vec![],
             };
             next.screens =
                 std::mem::take(&mut *presenter.screens.lock().unwrap_or_else(|e| e.into_inner()));
@@ -98,10 +109,11 @@ impl GlidingLyrics {
         })
         .await;
         match result {
-            Ok(Outcome::Installed(_, scene)) => {
+            Ok(Outcome::Installed(all)) => {
                 i.saved = next;
-                i.helper = presenter.ready.into_inner();
-                i.scene = Some(Arc::new(scene));
+                i.helpers = presenter.ready.into_inner();
+                i.scenes = all.into_iter().map(|(_, scene)| Arc::new(scene)).collect();
+                i.notes.clear();
                 i.stamp = None;
                 i.update = false;
                 i.note = Some("Ready. Stage Screen Animated Movement is off.");
@@ -109,7 +121,8 @@ impl GlidingLyrics {
             }
             Ok(Outcome::Removed { input_left }) => {
                 i.saved = next;
-                i.scene = None;
+                i.scenes.clear();
+                i.notes.clear();
                 i.stamp = None;
                 i.update = false;
                 i.note = Some(if input_left {
@@ -133,10 +146,10 @@ struct SetupMac {
     api: HttpApi,
     workspace: PathBuf,
     exe: PathBuf,
-    state: PathBuf,
+    states: Vec<PathBuf>,
     seconds: f64,
     timers: Mutex<Vec<Value>>,
-    ready: Mutex<Option<Helper>>,
+    ready: Mutex<Vec<Helper>>,
     screens: std::sync::Mutex<Vec<Screen>>,
 }
 
@@ -163,7 +176,7 @@ impl Presenter for SetupMac {
         gliding_native::start().await
     }
     async fn quit(&self) -> Result<()> {
-        if let Some(mut h) = self.ready.lock().await.take() {
+        for mut h in self.ready.lock().await.drain(..) {
             h.close().await;
         }
         gliding_native::quit().await
@@ -214,50 +227,52 @@ impl Presenter for SetupMac {
         Ok(())
     }
     async fn verify(&self, outcome: &Outcome) -> Result<()> {
-        let Outcome::Installed(installed, scene) = outcome else {
+        let Outcome::Installed(all) = outcome else {
             return Ok(());
         };
         let workspace = read_limited(&self.workspace)
             .map_err(|_| "ProPresenter's video inputs could not be checked.")?;
-        if !gliding_layout::input_is_registered(&workspace, installed)? {
-            return Err("ProPresenter's Stage Screen Animated Movement video input was not found.");
-        }
         let layouts = self
             .api
             .gliding_layouts()
             .await
             .map_err(|_| "ProPresenter did not report the new stage layout.")?;
-        if !layouts
-            .iter()
-            .any(|l| l.eq_ignore_ascii_case(&installed.copy_id))
-            || !layouts
-                .iter()
-                .any(|l| l.eq_ignore_ascii_case(&installed.original_id))
-        {
-            return Err("ProPresenter did not report the new stage layout.");
+        for (installed, _) in all {
+            if !gliding_layout::input_is_registered(&workspace, installed)? {
+                return Err(
+                    "ProPresenter's Stage Screen Animated Movement video input was not found.",
+                );
+            }
+            let known = |id: &str| layouts.iter().any(|l| l.eq_ignore_ascii_case(id));
+            if !known(&installed.copy_id) || !known(&installed.original_id) {
+                return Err("ProPresenter did not report the new stage layout.");
+            }
         }
         *self.screens.lock().unwrap_or_else(|e| e.into_inner()) =
             self.api.gliding_screens().await?;
-        let mut helper = Helper::start(
-            self.exe.clone(),
-            self.state.clone(),
-            Arc::new(scene.clone()),
-            self.seconds,
-        );
-        // Setup must not switch any screen. `watched` is not a per-screen ack; lease activation checks it with the screen map and new feed.
-        let ready = tokio::time::timeout(
-            Duration::from_secs(4),
-            helper
-                .report
-                .wait_for(|r| r.as_ref().is_some_and(|r| r.song == "idle")),
-        )
-        .await
-        .is_ok_and(|r| r.is_ok());
-        if !ready {
-            helper.close().await;
-            return Err("The Stage Screen Animated Movement helper did not start drawing.");
+        for (installed, scene) in all {
+            let mut helper = Helper::start(
+                self.exe.clone(),
+                self.states.get(installed.slot).ok_or(HELPER)?.clone(),
+                installed.source_name(),
+                Arc::new(scene.clone()),
+                self.seconds,
+            );
+            // Setup must not switch any screen. `watched` is not a per-screen ack; lease activation checks it with the screen map and new feed.
+            let ready = tokio::time::timeout(
+                Duration::from_secs(4),
+                helper
+                    .report
+                    .wait_for(|r| r.as_ref().is_some_and(|r| r.song == "idle")),
+            )
+            .await
+            .is_ok_and(|r| r.is_ok());
+            if !ready {
+                helper.close().await;
+                return Err("The Stage Screen Animated Movement helper did not start drawing.");
+            }
+            self.ready.lock().await.push(helper);
         }
-        *self.ready.lock().await = Some(helper);
         Ok(())
     }
 }

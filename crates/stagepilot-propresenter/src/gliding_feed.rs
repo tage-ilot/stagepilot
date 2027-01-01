@@ -313,6 +313,21 @@ impl Feed {
         }
     }
 
+    /// The same picture with the chords spelled for another layout.
+    pub fn spelled(&self, p: &Picture, notation: u64) -> Picture {
+        self.song
+            .as_ref()
+            .filter(|s| notation != self.notation && s.pid == p.song)
+            .and_then(|s| s.picture(notation))
+            .map_or_else(
+                || p.clone(),
+                |own| Picture {
+                    dark: p.dark,
+                    ..own
+                },
+            )
+    }
+
     pub async fn poll(&mut self, api: &Arc<HttpApi>, root: &Path, t: f64) -> Option<Picture> {
         match self.sample(api, root, t).await {
             Ok(Some(p)) => {

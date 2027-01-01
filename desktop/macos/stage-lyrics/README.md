@@ -14,6 +14,11 @@ everything else of the layout. StagePilot starts it, feeds it and watches it.
   `state` (the song as in the input below) and `pos` (the place on the strip, for example `0.5` in the middle of
   the first move).
 
+## Several at once
+
+One helper draws one layout. For a second layout StagePilot starts a second helper with another `--name` (the name
+of its video source) and another `--state` folder.
+
 ## Input: one JSON object per line
 
 | Key | Meaning |

@@ -717,17 +717,20 @@ export interface GlidingStatus {
   restoring: boolean;
   update: boolean;
   status: string;
-  original: string | null;
-  screens: { id: string; name: string; eligible: boolean }[];
+  /** The layouts it is set up for, at most two. */
+  originals: string[];
+  /** Every stage screen ProPresenter reports. `note`: why a screen is on its regular layout while it could be animated. */
+  screens: { id: string; name: string; layout: string; state: "on" | "starting" | "restoring" | "regular"; note: string | null }[];
   layouts: { id: string; name: string; unavailable: string | null }[];
 }
 export const getGlidingLyrics = () => requestJson<GlidingStatus>(glidingPath, { cache: "no-store" });
 export const saveGlidingLyrics = (options: Partial<GlidingOptions>) => requestJson<GlidingStatus>(glidingPath, {
   method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(options),
 });
-export const configureGlidingLyrics = (layout: string | null) => requestJson<GlidingStatus>(`${glidingPath}/setup`, {
+/** Without layouts: remove it. */
+export const configureGlidingLyrics = (layouts: string[]) => requestJson<GlidingStatus>(`${glidingPath}/setup`, {
   method: "POST", headers: { "Content-Type": "application/json" },
-  body: JSON.stringify(layout ? { confirmed: true, action: "install", layout } : { confirmed: true, action: "remove" }),
+  body: JSON.stringify(layouts.length ? { confirmed: true, action: "install", layouts } : { confirmed: true, action: "remove" }),
 });
 export const setCountdownChoice = (keep_counting: boolean) =>
   requestJson<CountdownChoice>("/api/v1/propresenter/countdown", {

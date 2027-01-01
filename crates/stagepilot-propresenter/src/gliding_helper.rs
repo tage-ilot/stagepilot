@@ -37,7 +37,14 @@ impl Helper {
         let _ = timeout(Duration::from_millis(1200), &mut self.task).await;
     }
 
-    pub fn start(exe: PathBuf, state: PathBuf, scene: Arc<Scene>, seconds: f64) -> Self {
+    /// `state` belongs to this one source: two helpers never share it.
+    pub fn start(
+        exe: PathBuf,
+        state: PathBuf,
+        name: &'static str,
+        scene: Arc<Scene>,
+        seconds: f64,
+    ) -> Self {
         let (scene, scenes) = watch::channel(Some(scene));
         let (picture, pictures) = watch::channel(Some(Arc::new(Picture::blank("idle"))));
         let (seconds, times) = watch::channel(seconds);
@@ -54,7 +61,7 @@ impl Helper {
                 stopped,
             };
             loop {
-                wire.run(&exe, &state).await;
+                wire.run(&exe, &state, name).await;
                 wire.reports.send_replace(None);
                 if *wire.stopped.borrow() {
                     return;
@@ -93,10 +100,11 @@ async fn send(w: &mut tokio::process::ChildStdin, value: &impl Serialize) -> Opt
 }
 
 impl Wire {
-    async fn run(&mut self, exe: &PathBuf, state: &PathBuf) -> Option<()> {
+    async fn run(&mut self, exe: &PathBuf, state: &PathBuf, name: &str) -> Option<()> {
         let mut child = Command::new(exe)
             .arg("--state")
             .arg(state)
+            .args(["--name", name])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

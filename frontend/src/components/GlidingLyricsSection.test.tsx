@@ -9,10 +9,11 @@ vi.mock("../api", () => ({
 
 const initial: GlidingStatus = {
   available: true, installed: false, running: false, starting: false, restoring: false, update: false,
-  options: { enabled: false, seconds: 1, screens: [] }, status: "Not set up.", original: null,
+  options: { enabled: false, seconds: 1, screens: [] }, status: "Not set up.", originals: [],
   layouts: [{ id: "normal", name: "Original", unavailable: null }, { id: "notes", name: "Notes", unavailable: "No current-text box." }],
-  screens: [],
+  screens: [{ id: "stage", name: "Stage", layout: "other", state: "regular", note: null }],
 };
+const screenOf = (id: string, name: string, layout = "normal", state: GlidingStatus["screens"][number]["state"] = "regular", note: string | null = null) => ({ id, name, layout, state, note });
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -28,7 +29,7 @@ describe("Stage Screen Animated Movement", () => {
   });
 
   it("refuses notes-only and confirms the restart for a suitable layout", async () => {
-    vi.mocked(configureGlidingLyrics).mockResolvedValue({ ...initial, installed: true, original: "normal", status: "Ready. Stage Screen Animated Movement is off." });
+    vi.mocked(configureGlidingLyrics).mockResolvedValue({ ...initial, installed: true, originals: ["normal"], status: "Ready. Stage Screen Animated Movement is off." });
     render(<GlidingLyricsSection playing={false} />);
     const layout = await screen.findByLabelText("Stage layout");
     fireEvent.change(layout, { target: { value: "notes" } });
@@ -41,27 +42,65 @@ describe("Stage Screen Animated Movement", () => {
     expect(configureGlidingLyrics).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Set up" }));
     fireEvent.click(screen.getByRole("button", { name: "Restart ProPresenter" }));
-    expect(configureGlidingLyrics).toHaveBeenCalledWith("normal");
+    expect(configureGlidingLyrics).toHaveBeenCalledWith(["normal"]);
     expect(await screen.findByText("Ready. Stage Screen Animated Movement is off.")).toBeInTheDocument();
   });
 
-  it("offers the screens again when one was added or a chosen one is gone, and says what Remove loses", async () => {
-    const installed = { ...initial, installed: true, original: "normal", status: "Stage Screen Animated Movement is off.", screens: [{ id: "new", name: "New", eligible: true }], options: { enabled: false, seconds: 1, screens: ["gone"] } };
-    vi.mocked(getGlidingLyrics).mockResolvedValue(installed);
-    vi.mocked(saveGlidingLyrics).mockImplementation(async (change) => ({ ...installed, options: { ...installed.options, ...change } }));
+  it("sets up two screens with a layout each, without a screen choice, and can leave one out", async () => {
+    const two = { ...initial, screens: [screenOf("band", "Band"), screenOf("choir", "Choir", "side")], layouts: [...initial.layouts, { id: "side", name: "Side", unavailable: null }] };
+    vi.mocked(getGlidingLyrics).mockResolvedValue(two);
+    vi.mocked(configureGlidingLyrics).mockResolvedValue(two);
+    vi.mocked(saveGlidingLyrics).mockImplementation(async (change) => ({ ...two, options: { ...two.options, ...change } }));
     render(<GlidingLyricsSection playing={false} />);
-    const choice = await screen.findByRole("switch", { name: "New" });
+    expect(await screen.findByLabelText("Layout on Band")).toHaveValue("normal");
+    expect(screen.getByLabelText("Layout on Choir")).toHaveValue("side");
+    expect(screen.queryByLabelText("First animated screen")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Set up" }));
+    fireEvent.click(screen.getByRole("button", { name: "Restart ProPresenter" }));
+    expect(configureGlidingLyrics).toHaveBeenCalledWith(["normal", "side"]);
+    await waitFor(() => expect(screen.getByLabelText("Layout on Choir")).toBeEnabled());
+    fireEvent.change(screen.getByLabelText("Layout on Choir"), { target: { value: "leave" } });
+    expect(saveGlidingLyrics).toHaveBeenLastCalledWith({ screens: ["band"] });
+    await waitFor(() => expect(screen.getByLabelText("Layout on Choir")).toHaveValue("leave"));
+    await waitFor(() => expect(screen.getByLabelText("Layout on Choir")).toBeEnabled());
+    fireEvent.change(screen.getByLabelText("Layout on Choir"), { target: { value: "normal" } });
+    expect(saveGlidingLyrics).toHaveBeenLastCalledWith({ screens: [] });
+  });
+
+  it("asks which two of more than two screens, and says what Remove loses", async () => {
+    const many = { ...initial, installed: true, originals: ["normal"], status: "off", screens: [screenOf("a", "A"), screenOf("b", "B"), screenOf("c", "C")], options: { enabled: false, seconds: 1, screens: ["gone"] } };
+    let now: GlidingStatus = many;
+    vi.mocked(getGlidingLyrics).mockImplementation(async () => now);
+    vi.mocked(saveGlidingLyrics).mockImplementation(async (change) => (now = { ...now, options: { ...now.options, ...change } }));
+    render(<GlidingLyricsSection playing={false} />);
+    const first = await screen.findByLabelText("First animated screen");
+    const second = screen.getByLabelText("Second animated screen");
     const toggle = screen.getByRole("switch", { name: "Stage Screen Animated Movement" });
     expect(toggle).toBeDisabled();
-    fireEvent.click(choice);
-    expect(saveGlidingLyrics).toHaveBeenLastCalledWith({ screens: ["new"] });
+    expect(second).toBeDisabled();
+    fireEvent.change(first, { target: { value: "c" } });
+    expect(saveGlidingLyrics).toHaveBeenLastCalledWith({ screens: ["c"] });
+    await waitFor(() => expect(second).toBeEnabled());
+    fireEvent.change(second, { target: { value: "a" } });
+    expect(saveGlidingLyrics).toHaveBeenLastCalledWith({ screens: ["c", "a"] });
+    await waitFor(() => expect(first).toBeEnabled());
+    fireEvent.change(first, { target: { value: "a" } });
+    expect(saveGlidingLyrics).toHaveBeenLastCalledWith({ screens: ["a", "c"] });
     await waitFor(() => expect(toggle).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: "Remove" }));
     expect(screen.getByText(/Changes you made to the “\(animated\)” stage layout are lost/)).toBeInTheDocument();
   });
 
+  it("says for each screen whether it is animated or why not", async () => {
+    vi.mocked(getGlidingLyrics).mockResolvedValue({ ...initial, installed: true, running: true, originals: ["normal"], options: { enabled: true, seconds: 1, screens: [] }, screens: [screenOf("band", "Band", "x", "on"), screenOf("choir", "Choir", "normal", "regular", "The picture helper stopped.")] });
+    render(<GlidingLyricsSection playing={false} />);
+    expect(await screen.findByText("Band: Animated")).toBeInTheDocument();
+    expect(screen.getByText("Choir: Regular layout. The picture helper stopped.")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Layout on Band")).not.toBeInTheDocument();
+  });
+
   it("saves the changed option immediately without re-arming a fallen-back layout", async () => {
-    const installed = { ...initial, installed: true, original: "normal", status: "The picture helper stopped.", screens: [{ id: "stage", name: "Stage", eligible: true }, { id: "side", name: "Side", eligible: false }] };
+    const installed = { ...initial, installed: true, originals: ["normal"], status: "The picture helper stopped." };
     vi.mocked(getGlidingLyrics).mockResolvedValue(installed);
     vi.mocked(saveGlidingLyrics).mockImplementation(async (change) => ({ ...installed, options: { ...installed.options, ...change } }));
     render(<GlidingLyricsSection playing={false} />);
@@ -69,13 +108,8 @@ describe("Stage Screen Animated Movement", () => {
     expect(slider).toHaveAttribute("min", "0.5");
     expect(slider).toHaveAttribute("max", "5");
     expect(slider).toHaveAttribute("step", "0.1");
-    expect(screen.getByRole("switch", { name: "Side" })).toBeDisabled();
     fireEvent.change(slider, { target: { value: "2.2" } });
     expect(saveGlidingLyrics).toHaveBeenCalledWith({ seconds: 2.2 });
-    const stage = screen.getByRole("switch", { name: "Stage" });
-    await waitFor(() => expect(stage).toBeEnabled());
-    fireEvent.click(stage);
-    expect(saveGlidingLyrics).toHaveBeenLastCalledWith({ screens: ["stage"] });
     const toggle = screen.getByRole("switch", { name: "Stage Screen Animated Movement" });
     await waitFor(() => expect(toggle).toBeEnabled());
     fireEvent.click(toggle);

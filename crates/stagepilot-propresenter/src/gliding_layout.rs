@@ -11,7 +11,12 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use uuid::Uuid;
 
-pub const SOURCE: &str = "stagepilot-stage - StagePilot Stage Lyrics";
+/// Our video sources as ProPresenter names them, one for each layout that is animated at the same time.
+const SOURCES: [&str; 2] = [
+    "stagepilot-stage - StagePilot Stage Lyrics",
+    "stagepilot-stage - StagePilot Stage Lyrics 2",
+];
+pub const MAX_LAYOUTS: usize = SOURCES.len();
 const BAD: &str = "The ProPresenter stage configuration could not be read.";
 const MISSING: &str =
     "Choose a layout with a visible current-text box. Notes and slide pictures do not count.";
@@ -90,6 +95,18 @@ pub struct Installed {
     pub copy_id: String,
     pub input_id: String,
     pub other_design: String,
+    /// Which of our video sources it shows.
+    #[serde(default)]
+    pub slot: usize,
+}
+impl Installed {
+    fn source(&self) -> &'static str {
+        SOURCES.get(self.slot).copied().unwrap_or(SOURCES[0])
+    }
+    /// The name the helper gives the source; ProPresenter puts the name of the program before it.
+    pub fn source_name(&self) -> &'static str {
+        self.source().split_once(" - ").map_or("", |(_, name)| name)
+    }
 }
 
 pub struct Install {
@@ -387,10 +404,18 @@ pub fn refresh(stage: &[u8], installed: &Installed) -> Result<(Scene, bool)> {
     Ok((a.scene, changed))
 }
 
+/// Where our input stands among the video inputs. Boxes refer to an input by this number.
+fn input_at(workspace: &[u8], installed: &Installed) -> Result<Option<usize>> {
+    Ok(fields(workspace, 5)?.iter().position(|b| {
+        uid(b, &[1]).is_some_and(|id| id.eq_ignore_ascii_case(&installed.input_id))
+            && sub(b, &[3, 3]) == Some(installed.source().as_bytes())
+    }))
+}
+
 pub fn input_is_registered(workspace: &[u8], installed: &Installed) -> Result<bool> {
     Ok(fields(workspace, 5)?.into_iter().any(|b| {
         uid(b, &[1]).is_some_and(|id| id.eq_ignore_ascii_case(&installed.input_id))
-            && sub(b, &[3, 3]) == Some(SOURCE.as_bytes())
+            && sub(b, &[3, 3]) == Some(installed.source().as_bytes())
             && uint(b, 9) == 2
     }))
 }
@@ -440,43 +465,17 @@ fn video(id: &str, index: u64, [x, y, w, h]: [f64; 4]) -> Result<Vec<u8>> {
     replace_path(&b, &[1, 9, 3, 7, 3], &varint_record(3, index))
 }
 
-pub fn install(stage: &[u8], workspace: &[u8], original_id: &str) -> Result<Install> {
-    install_with_input(stage, workspace, original_id, None)
-}
-
-pub(crate) fn install_with_input(
-    stage: &[u8],
-    workspace: &[u8],
-    original_id: &str,
-    reuse: Option<&str>,
-) -> Result<Install> {
+pub fn install(stage: &[u8], workspace: &[u8], original_id: &str, slot: usize) -> Result<Install> {
+    let source = *SOURCES.get(slot).ok_or(BAD)?;
     let a = inspect(find_layout(stage, original_id)?)?;
     let original_id = uid(a.layout, &[1]).ok_or(BAD)?;
     let inputs = fields(workspace, 5)?;
-    let ours: Vec<_> = inputs
+    // An input of ours which had to stay, because others follow it, is used again.
+    let reused = inputs
         .iter()
-        .enumerate()
-        .filter(|(_, b)| {
-            sub(b, &[3, 3]) == Some(SOURCE.as_bytes()) || sub(b, &[3, 2]) == Some(SOURCE.as_bytes())
-        })
-        .collect();
-    let reused = match ours.as_slice() {
-        [(index, b)]
-            if reuse.is_some_and(|id| uid(b, &[1]).is_some_and(|u| u.eq_ignore_ascii_case(id))) =>
-        {
-            Some(*index)
-        }
-        [] => None,
-        _ => {
-            return Err(
-                "A StagePilot lyrics input already exists. Remove the previous setup first.",
-            )
-        }
-    };
-    if reuse.is_some() && reused.is_none() {
-        return Err("A StagePilot lyrics input already exists. Remove the previous setup first.");
-    }
-    let input_id = reuse.map_or_else(newid, str::to_owned);
+        .position(|b| sub(b, &[3, 3]) == Some(source.as_bytes()) && uint(b, 9) == 2)
+        .and_then(|i| Some((i, uid(inputs[i], &[1])?)));
+    let input_id = reused.as_ref().map_or_else(newid, |(_, id)| id.clone());
     let copy_id = newid();
     let media_id = newid();
     // ProPresenter often gives a layout and its slide the same id. The layout's own entry has
@@ -501,7 +500,7 @@ pub(crate) fn install_with_input(
                 1,
                 &video(
                     &media_id,
-                    reused.unwrap_or(inputs.len()) as u64,
+                    reused.as_ref().map_or(inputs.len(), |(i, _)| *i) as u64,
                     a.scene.frame,
                 )?,
             ));
@@ -518,10 +517,17 @@ pub(crate) fn install_with_input(
     let mut name = sub(a.layout, &[2]).ok_or(BAD)?.to_vec();
     name.extend(b" (animated)");
     let copy = replace_sub(&copy, 2, &name)?;
+    let installed = Installed {
+        original_id,
+        copy_id,
+        input_id,
+        other_design: other_design(&a)?,
+        slot,
+    };
     let dev = [
         varint_record(1, 5),
-        len_record(2, SOURCE.as_bytes()),
-        len_record(3, SOURCE.as_bytes()),
+        len_record(2, source.as_bytes()),
+        len_record(3, source.as_bytes()),
         len_record(6, &len_record(4, b"")),
     ]
     .concat();
@@ -529,20 +535,14 @@ pub(crate) fn install_with_input(
         .map(|(n, x)| ff(n, x))
         .concat();
     let input = [
-        len_record(1, &uuid_message(&input_id)),
-        len_record(2, b"StagePilot Stage Lyrics"),
+        len_record(1, &uuid_message(&installed.input_id)),
+        len_record(2, installed.source_name().as_bytes()),
         len_record(3, &dev),
         len_record(4, &colour),
         varint_record(8, 1),
         varint_record(9, 2),
     ]
     .concat();
-    let installed = Installed {
-        original_id,
-        copy_id,
-        input_id,
-        other_design: other_design(&a)?,
-    };
     Ok(Install {
         stage: [stage, &len_record(2, &copy)].concat(),
         workspace: if reused.is_some() {
@@ -555,16 +555,46 @@ pub(crate) fn install_with_input(
     })
 }
 
+/// Several at once, the last input first: then none of ours keeps another one of ours. Says whether an
+/// input had to stay.
+pub fn remove_all(stage: &[u8], workspace: &[u8], all: &[Installed]) -> Result<Removal> {
+    let mut order = all
+        .iter()
+        .map(|i| Ok((input_at(workspace, i)?, i)))
+        .collect::<Result<Vec<_>>>()?;
+    order.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    // All our layouts before any input: none of them is a reason to keep one.
+    let mut rest = Vec::with_capacity(stage.len());
+    for r in rs(stage)? {
+        let ours = r.number == 2
+            && r.wire == 2
+            && uid(payload(stage, &r), &[1]).is_some_and(|u| all.iter().any(|i| i.copy_id == u));
+        if !ours {
+            rest.extend(&stage[r.start..r.end]);
+        }
+    }
+    let mut done = Removal {
+        stage: rest,
+        workspace: workspace.to_vec(),
+        input_left: false,
+    };
+    for (_, i) in order {
+        let r = remove(&done.stage, &done.workspace, i)?;
+        done = Removal {
+            input_left: done.input_left || r.input_left,
+            ..r
+        };
+    }
+    Ok(done)
+}
+
 /// Delete only our records. If anyone added another input, or uses our input
 /// from another stage layout, leave it rather than moving or breaking a reference.
 pub fn remove(stage: &[u8], workspace: &[u8], installed: &Installed) -> Result<Removal> {
     let mut new_stage = Vec::new();
     let mut new_workspace = Vec::new();
     let inputs = fields(workspace, 5)?;
-    let input = inputs.iter().position(|b| {
-        uid(b, &[1]).as_ref() == Some(&installed.input_id)
-            && sub(b, &[3, 3]) == Some(SOURCE.as_bytes())
-    });
+    let input = input_at(workspace, installed)?;
     let mut keep = input.is_some_and(|i| i + 1 < inputs.len());
     for r in rs(stage)? {
         if r.number == 2 && r.wire == 2 {

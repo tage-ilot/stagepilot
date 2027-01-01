@@ -44,11 +44,11 @@ impl Presenter for Fake<'_> {
         Ok(())
     }
     async fn verify(&self, outcome: &Outcome) -> Result<()> {
-        if let Outcome::Installed(i, _) = outcome {
-            let stage = self.paths.read()?.0;
-            assert!(gliding_layout::choices(&stage)?
-                .iter()
-                .any(|l| l.id == i.copy_id));
+        if let Outcome::Installed(all) = outcome {
+            let choices = gliding_layout::choices(&self.paths.read()?.0)?;
+            for (i, _) in all {
+                assert!(choices.iter().any(|l| l.id == i.copy_id));
+            }
         }
         Ok(())
     }
@@ -108,7 +108,7 @@ async fn setup_restarts_and_restores_the_fresh_backup_on_any_failed_write_or_sta
             &fake,
             &fake,
             Operation::Install {
-                original: &id,
+                originals: std::slice::from_ref(&id),
                 previous: &[],
             },
             |_| {
@@ -164,7 +164,7 @@ async fn unsaved_locked_remote_and_unsupported_do_not_write() {
             &fake,
             &fake,
             Operation::Install {
-                original: "unused",
+                originals: &["unused".into()],
                 previous: &[],
             },
             |_| panic!("must not save"),
@@ -183,21 +183,26 @@ async fn unsaved_locked_remote_and_unsupported_do_not_write() {
 #[test]
 fn a_change_interrupted_at_any_point_is_known_and_can_be_cleaned_up() {
     let (s, w) = gliding_layout::tests::fixture();
-    let original = gliding_layout::choices(&s).unwrap().remove(0).id;
-    let install = |files: &(Vec<u8>, Vec<u8>), previous: &[Installed]| {
+    // One layout first, then both.
+    let originals = gliding_layout::choices(&s)
+        .unwrap()
+        .into_iter()
+        .map(|l| l.id)
+        .collect::<Vec<_>>();
+    let install = |files: &(Vec<u8>, Vec<u8>), n: usize, previous: &[Installed]| {
         let op = Operation::Install {
-            original: &original,
+            originals: &originals[..n],
             previous,
         };
         let (a, b, outcome) = edits(files, op).unwrap();
-        let Outcome::Installed(i, _) = outcome else {
+        let Outcome::Installed(all) = outcome else {
             unreachable!()
         };
-        ((a, b), i)
+        ((a, b), all.into_iter().map(|(i, _)| i).collect::<Vec<_>>())
     };
     let clean = (s, w);
-    let (first, x) = install(&clean, &[]);
-    let (second, y) = install(&first, std::slice::from_ref(&x));
+    let (first, x) = install(&clean, 1, &[]);
+    let (second, y) = install(&first, 2, &x);
     let input = |w: &[u8], i: &Installed| gliding_layout::input_is_registered(w, i).unwrap();
     let copy = |s: &[u8], i: &Installed| {
         let all = gliding_layout::choices(s).unwrap();
@@ -208,8 +213,9 @@ fn a_change_interrupted_at_any_point_is_known_and_can_be_cleaned_up() {
     let half_set_up = (clean.0.clone(), first.1.clone());
     let half_removed = (clean.0.clone(), first.1.clone());
     let half_updated = (first.0.clone(), second.1.clone());
-    assert!(input(&half_set_up.1, &x) && !copy(&half_set_up.0, &x));
-    let known = [x, y];
+    assert!(input(&half_set_up.1, &x[0]) && !copy(&half_set_up.0, &x[0]));
+    assert_eq!(y.len(), 2);
+    let known = [x, y].concat();
     for at in [
         &clean,
         &half_set_up,
@@ -221,8 +227,8 @@ fn a_change_interrupted_at_any_point_is_known_and_can_be_cleaned_up() {
         let (a, b, outcome) = edits(at, Operation::Remove(&known)).unwrap();
         assert!(matches!(outcome, Outcome::Removed { input_left: false }));
         assert_eq!((a, b), clean);
-        let (again, z) = install(at, &known);
-        assert!(copy(&again.0, &z) && input(&again.1, &z));
+        let (again, z) = install(at, 2, &known);
+        assert!(z.iter().all(|z| copy(&again.0, z) && input(&again.1, z)));
         assert!(known.iter().all(|i| !copy(&again.0, i)));
     }
 
@@ -234,7 +240,7 @@ fn a_change_interrupted_at_any_point_is_known_and_can_be_cleaned_up() {
     assert!(interrupted(&files.recovery).is_none());
     let removed = Outcome::Removed { input_left: false };
     files.backup(&clean.0, &clean.1, &removed).unwrap();
-    assert_eq!(interrupted(&files.recovery), Some(None));
+    assert_eq!(interrupted(&files.recovery), Some(vec![]));
     set_aside(&files.recovery).unwrap();
     assert!(interrupted(&files.recovery).is_none());
     files.backup(&clean.0, &clean.1, &removed).unwrap();

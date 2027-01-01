@@ -16,6 +16,7 @@ const COPY: &str = "12345678-0000-4000-8000-000000000003";
 
 struct Fake {
     layout: String,
+    other: String,
     switches: Vec<(String, Instant)>,
     no_news: bool,
     hung: bool,
@@ -28,6 +29,11 @@ async fn pp(AxumState(fake): AxumState<Arc<Mutex<Fake>>>, r: Request) -> Respons
     let mut f = fake.lock().unwrap();
     let path = r.uri().path();
     let prefix = format!("/v1/stage/screen/{SCREEN}/layout/");
+    let other = format!("/v1/stage/screen/{OTHER}/layout/");
+    if let Some(layout) = path.strip_prefix(&other) {
+        f.other = layout.into();
+        return StatusCode::NO_CONTENT.into_response();
+    }
     if let Some(layout) = path.strip_prefix(&prefix) {
         f.layout = layout.into();
         f.switches.push((layout.into(), Instant::now()));
@@ -35,11 +41,11 @@ async fn pp(AxumState(fake): AxumState<Arc<Mutex<Fake>>>, r: Request) -> Respons
     }
     Json(match path {
         "/v1/stage/layout_map" if f.screen_gone => json!([
-            {"screen":{"uuid":OTHER,"name":"Second"},"layout":{"uuid":ORIGINAL}}
+            {"screen":{"uuid":OTHER,"name":"Second"},"layout":{"uuid":f.other}}
         ]),
         "/v1/stage/layout_map" => json!([
             {"screen":{"uuid":SCREEN,"name":"First"},"layout":{"uuid":f.layout}},
-            {"screen":{"uuid":OTHER,"name":"Second"},"layout":{"uuid":ORIGINAL}}
+            {"screen":{"uuid":OTHER,"name":"Second"},"layout":{"uuid":f.other}}
         ]),
         "/v1/status/layers" => json!({"slide":true}),
         "/v1/status/slide" if !f.no_news => json!({"current":{"uuid":"fixture","text":"Fixture"}}),
@@ -83,14 +89,15 @@ struct Rig {
     live: Live,
     server: JoinHandle<()>,
 }
-async fn switched_on() -> Rig {
-    let temp = tempfile::tempdir().unwrap();
-    let exe = temp.path().join("stagepilot-stage");
+fn helper(dir: &std::path::Path) -> Helper {
+    std::fs::create_dir_all(dir).unwrap();
+    let exe = dir.join("stagepilot-stage");
     std::fs::write(&exe, FAKE_HELPER).unwrap();
     std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let helper = Helper::start(
+    Helper::start(
         exe,
-        temp.path().into(),
+        dir.into(),
+        "Fixture",
         Arc::new(crate::gliding_layout::Scene {
             id: "fixture".into(),
             canvas: [1920., 1080.],
@@ -98,9 +105,12 @@ async fn switched_on() -> Rig {
             boxes: vec![],
         }),
         1.,
-    );
+    )
+}
+async fn presenter() -> (Arc<Mutex<Fake>>, Arc<HttpApi>, JoinHandle<()>) {
     let fake = Arc::new(Mutex::new(Fake {
         layout: ORIGINAL.into(),
+        other: ORIGINAL.into(),
         switches: vec![],
         no_news: false,
         hung: false,
@@ -115,19 +125,18 @@ async fn switched_on() -> Rig {
     let server = tokio::spawn(async move {
         axum::serve(listener, router).await.unwrap();
     });
-    let installed = Installed {
-        original_id: ORIGINAL.into(),
-        copy_id: COPY.into(),
+    (fake, api, server)
+}
+fn installed(original: &str, copy: &str, slot: usize) -> Installed {
+    Installed {
+        original_id: original.into(),
+        copy_id: copy.into(),
         input_id: "input".into(),
         other_design: String::new(),
-    };
-    let mut screens = api.gliding_screens().await.unwrap();
-    screens.truncate(1);
-    let mut live = Live::launch(
-        Lease::new(api, screens, &installed).unwrap(),
-        &helper,
-        temp.path().into(),
-    );
+        slot,
+    }
+}
+async fn wait_on(live: &mut Live) {
     timeout(
         Duration::from_secs(4),
         live.status.wait_for(|s| matches!(s, State::On)),
@@ -135,6 +144,23 @@ async fn switched_on() -> Rig {
     .await
     .unwrap()
     .unwrap();
+}
+
+async fn switched_on() -> Rig {
+    let temp = tempfile::tempdir().unwrap();
+    let helper = helper(temp.path());
+    let (fake, api, server) = presenter().await;
+    let mut screens = api.gliding_screens().await.unwrap();
+    screens.truncate(1);
+    let follow = Follow::start(api.clone(), temp.path().into(), &[&helper]);
+    let mut live = Live::launch(
+        Lease::new(api, screens, &installed(ORIGINAL, COPY, 0)).unwrap(),
+        &helper,
+        &follow,
+        0,
+    );
+    drop(follow);
+    wait_on(&mut live).await;
     assert_eq!(fake.lock().unwrap().layout, COPY);
     Rig {
         temp,
@@ -142,6 +168,75 @@ async fn switched_on() -> Rig {
         fake,
         live,
         server,
+    }
+}
+
+/// Each screen falls back alone: with layouts of their own, and with one helper for both.
+#[tokio::test]
+async fn two_screens_are_on_at_once_and_a_fault_or_a_choice_on_one_leaves_the_other() {
+    const OTHER_ORIGINAL: &str = "12345678-0000-4000-8000-000000000012";
+    const OTHER_COPY: &str = "12345678-0000-4000-8000-000000000013";
+    for own in [true, false] {
+        let temp = tempfile::tempdir().unwrap();
+        let (a, b) = (temp.path().join("a"), temp.path().join("b"));
+        let first = helper(&a);
+        let second = own.then(|| helper(&b));
+        let (fake, api, server) = presenter().await;
+        let other = if own {
+            fake.lock().unwrap().other = OTHER_ORIGINAL.into();
+            installed(OTHER_ORIGINAL, OTHER_COPY, 1)
+        } else {
+            installed(ORIGINAL, COPY, 0)
+        };
+        let screens = api.gliding_screens().await.unwrap();
+        let helpers: Vec<_> = [Some(&first), second.as_ref()]
+            .into_iter()
+            .flatten()
+            .collect();
+        let follow = Follow::start(api.clone(), temp.path().into(), &helpers);
+        let lease =
+            |n: usize, i: &Installed| Lease::new(api.clone(), vec![screens[n].clone()], i).unwrap();
+        let mut one = Live::launch(lease(0, &installed(ORIGINAL, COPY, 0)), &first, &follow, 0);
+        let last = helpers.len() - 1;
+        let mut two = Live::launch(lease(1, &other), helpers[last], &follow, last);
+        drop(follow);
+        wait_on(&mut one).await;
+        wait_on(&mut two).await;
+        {
+            let f = fake.lock().unwrap();
+            assert_eq!((&*f.layout, &*f.other), (COPY, &*other.copy_id));
+        }
+        if own {
+            std::fs::write(a.join("mode"), "killed").unwrap();
+            let why = off(&mut one, Duration::from_secs(4)).await;
+            assert_eq!(why, crate::gliding_guard::STOPPED);
+            sleep(Duration::from_secs(1)).await;
+            assert!(matches!(*two.status.borrow(), State::On));
+            {
+                let f = fake.lock().unwrap();
+                assert_eq!((&*f.layout, &*f.other), (ORIGINAL, OTHER_COPY));
+            }
+            // The helper which is still in use keeps the way back for its screen.
+            assert_eq!(helpers[1].back.borrow().len(), 1);
+            two.request_stop();
+            off(&mut two, Duration::from_secs(4)).await;
+            assert_eq!(fake.lock().unwrap().other, OTHER_ORIGINAL);
+        } else {
+            assert_eq!(first.back.borrow().len(), 2);
+            fake.lock().unwrap().other = OTHER_ORIGINAL.into(); // by hand
+            assert_eq!(off(&mut two, Duration::from_secs(4)).await, MANUAL);
+            sleep(Duration::from_secs(1)).await;
+            assert!(matches!(*one.status.borrow(), State::On));
+            assert_eq!(first.back.borrow().len(), 1);
+            assert_eq!(fake.lock().unwrap().other, OTHER_ORIGINAL);
+            one.request_stop();
+            off(&mut one, Duration::from_secs(4)).await;
+            assert_eq!(fake.lock().unwrap().layout, ORIGINAL);
+        }
+        assert!(helpers.iter().all(|h| h.back.borrow().is_empty()));
+        let idle = |h: &&Helper| h.picture.borrow().as_ref().unwrap().song == "idle";
+        assert!(helpers.iter().all(idle));
+        server.abort();
     }
 }
 

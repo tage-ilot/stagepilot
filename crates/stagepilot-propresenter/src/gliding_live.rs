@@ -54,16 +54,17 @@ impl Live {
         self.stop.send_replace(true);
     }
 
-    pub fn launch(lease: Lease, helper: &Helper, root: PathBuf) -> Self {
+    /// `place`: which of the helpers `follow` was started with draws this lease.
+    pub fn launch(lease: Lease, helper: &Helper, follow: &Arc<Follow>, place: usize) -> Self {
         let pipe = Pipe {
-            pictures: helper.picture.clone(),
             backs: helper.back.clone(),
             report: helper.report.clone(),
-            scene: helper.scene.subscribe(),
+            truth: follow.truth[place].clone(),
+            follow: follow.clone(),
         };
         let (stop, stopped) = watch::channel(false);
         let (status_tx, status) = watch::channel(State::Starting);
-        let task = tokio::spawn(run(lease, pipe, root, status_tx, stopped));
+        let task = tokio::spawn(run(lease, pipe, status_tx, stopped));
         Self { stop, task, status }
     }
     pub async fn stop(&mut self) {
@@ -129,10 +130,86 @@ impl Lease {
 }
 
 struct Pipe {
-    pictures: watch::Sender<Option<Arc<Picture>>>,
     backs: watch::Sender<Vec<String>>,
     report: watch::Receiver<Option<Report>>,
-    scene: watch::Receiver<Option<Arc<Scene>>>,
+    truth: watch::Receiver<Truth>,
+    follow: Arc<Follow>,
+}
+
+/// The one reader of ProPresenter behind all screens which are on: they change together, and a second
+/// screen costs ProPresenter no second set of questions. It ends with the last screen.
+pub struct Follow {
+    truth: Vec<watch::Receiver<Truth>>,
+    pictures: Vec<watch::Sender<Option<Arc<Picture>>>>,
+    task: JoinHandle<()>,
+}
+impl Drop for Follow {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+impl Follow {
+    pub fn start(api: Arc<HttpApi>, root: PathBuf, helpers: &[&Helper]) -> Arc<Self> {
+        let (told, truth): (Vec<_>, Vec<_>) = helpers.iter().map(|_| watch::channel(None)).unzip();
+        let pictures: Vec<_> = helpers.iter().map(|h| h.picture.clone()).collect();
+        let scenes = helpers.iter().map(|h| h.scene.subscribe()).collect();
+        let task = tokio::spawn(follow(api, root, scenes, pictures.clone(), told));
+        Arc::new(Self {
+            truth,
+            pictures,
+            task,
+        })
+    }
+    async fn end(mut self) {
+        self.task.abort();
+        let _ = (&mut self.task).await;
+        for p in &self.pictures {
+            p.send_replace(Some(Arc::new(Picture::blank("idle"))));
+        }
+    }
+}
+
+fn notation(scene: &watch::Receiver<Option<Arc<Scene>>>) -> u64 {
+    let scene = scene.borrow();
+    let mut boxes = scene.iter().flat_map(|s| &s.boxes);
+    boxes
+        .find_map(|b| b.chords.as_ref().map(|c| c.notation))
+        .unwrap_or_default()
+}
+
+async fn follow(
+    api: Arc<HttpApi>,
+    root: PathBuf,
+    scenes: Vec<watch::Receiver<Option<Arc<Scene>>>>,
+    pictures: Vec<watch::Sender<Option<Arc<Picture>>>>,
+    told: Vec<watch::Sender<Truth>>,
+) {
+    let start = Instant::now();
+    let mut feed = Feed::default();
+    let wake = Arc::new(Notify::new());
+    let mut streams = JoinSet::new(); // ends with this task
+    for path in STREAMS {
+        let (api, wake) = (api.clone(), wake.clone());
+        streams.spawn(async move { api.gliding_follow(path, &wake).await });
+    }
+    loop {
+        feed.notation = scenes.first().map(notation).unwrap_or_default();
+        let answer = timeout(
+            Duration::from_millis(650),
+            feed.poll(&api, &root, start.elapsed().as_secs_f64()),
+        )
+        .await;
+        // In the middle of a change ProPresenter has no slide for some milliseconds.
+        let pause = if matches!(answer, Ok(None)) { 25 } else { 85 };
+        if let Ok(Some(p)) = answer {
+            for ((scene, picture), truth) in scenes.iter().zip(&pictures).zip(&told) {
+                let p = Arc::new(feed.spelled(&p, notation(scene)));
+                picture.send_replace(Some(p.clone()));
+                truth.send_replace((p.song != "closed").then(|| (p, Instant::now())));
+            }
+        }
+        let _ = timeout(Duration::from_millis(pause), wake.notified()).await;
+    }
 }
 
 type Truth = Option<(Arc<Picture>, Instant)>;
@@ -151,52 +228,15 @@ fn ready(truth: &Truth, report: Option<&Report>, since: Instant, watched: bool) 
 async fn run(
     lease: Lease,
     pipe: Pipe,
-    root: PathBuf,
     status: watch::Sender<State>,
     mut stop: watch::Receiver<bool>,
 ) {
-    let (truth, seen) = watch::channel(None);
-    let feed = {
-        let (api, pictures, scene) = (lease.api.clone(), pipe.pictures.clone(), pipe.scene.clone());
-        tokio::spawn(async move {
-            let start = Instant::now();
-            let mut feed = Feed::default();
-            let wake = Arc::new(Notify::new());
-            let mut streams = JoinSet::new(); // ends with this task
-            for path in STREAMS {
-                let (api, wake) = (api.clone(), wake.clone());
-                streams.spawn(async move { api.gliding_follow(path, &wake).await });
-            }
-            loop {
-                feed.notation = scene
-                    .borrow()
-                    .as_ref()
-                    .and_then(|s| {
-                        s.boxes
-                            .iter()
-                            .find_map(|b| b.chords.as_ref().map(|c| c.notation))
-                    })
-                    .unwrap_or_default();
-                let answer = timeout(
-                    Duration::from_millis(650),
-                    feed.poll(&api, &root, start.elapsed().as_secs_f64()),
-                )
-                .await;
-                // In the middle of a change ProPresenter has no slide for some milliseconds.
-                let pause = if matches!(answer, Ok(None)) { 25 } else { 85 };
-                if let Ok(Some(p)) = answer {
-                    let p = Arc::new(p);
-                    pictures.send_replace(Some(p.clone()));
-                    if p.song != "closed" {
-                        truth.send_replace(Some((p, Instant::now())));
-                    } else {
-                        truth.send_replace(None);
-                    }
-                }
-                let _ = timeout(Duration::from_millis(pause), wake.notified()).await;
-            }
-        })
-    };
+    let seen = pipe.truth;
+    let urls: Vec<String> = lease
+        .screens
+        .iter()
+        .filter_map(|s| lease.api.gliding_return_url(&s.id, &lease.original).ok())
+        .collect();
     let (answer, maps) = watch::channel(None);
     let layout_poll = {
         let api = lease.api.clone();
@@ -225,13 +265,8 @@ async fn run(
             }
             sleep(Duration::from_millis(50)).await;
         }
-        pipe.backs.send_replace(
-            lease
-                .screens
-                .iter()
-                .filter_map(|s| lease.api.gliding_return_url(&s.id, &lease.original).ok())
-                .collect(),
-        );
+        // Another screen may be on with the same helper.
+        pipe.backs.send_modify(|all| all.extend(urls.clone()));
         // Give the helper one keepalive cycle before touching the first screen.
         sleep(Duration::from_millis(180)).await;
         if *stop.borrow() {
@@ -292,8 +327,6 @@ async fn run(
             }
         }
     };
-    feed.abort();
-    let _ = feed.await;
     if requested {
         status.send_replace(State::Restoring(reason));
         // Ask first, even if layout_map is still reporting the old value. After that only a fresh map
@@ -332,9 +365,11 @@ async fn run(
     }
     layout_poll.abort();
     let _ = layout_poll.await;
-    pipe.backs.send_replace(vec![]);
-    pipe.pictures
-        .send_replace(Some(Arc::new(Picture::blank("idle"))));
+    pipe.backs
+        .send_modify(|all| all.retain(|u| !urls.contains(u)));
+    if let Some(last) = Arc::into_inner(pipe.follow) {
+        last.end().await;
+    }
     status.send_replace(State::Off(reason));
 }
 

@@ -17,14 +17,14 @@ const CAP: u64 = 64 * 1024 * 1024;
 #[derive(Debug, Clone, Copy)]
 pub enum Operation<'a> {
     Install {
-        original: &'a str,
+        originals: &'a [String],
         previous: &'a [Installed],
     },
     Remove(&'a [Installed]),
 }
 
 pub enum Outcome {
-    Installed(Installed, Scene),
+    Installed(Vec<(Installed, Scene)>),
     Removed { input_left: bool },
 }
 
@@ -122,7 +122,7 @@ pub async fn transact(
     if let Err(e) = files.backup(&original.0, &original.1, &outcome) {
         return restart_unedited(presenter, e).await;
     }
-    let adds = matches!(outcome, Outcome::Installed(..));
+    let adds = matches!(outcome, Outcome::Installed(_));
     let change = async {
         if presenter.running().await? {
             return Err("ProPresenter reopened. Setup stopped.");
@@ -162,37 +162,26 @@ fn edits(
 ) -> Result<(Vec<u8>, Vec<u8>, Outcome)> {
     let (stage, workspace) = (&original.0, &original.1);
     match operation {
-        Operation::Install { original, previous } => {
-            let (stage, workspace, left) = remove_all(stage, workspace, previous)?;
-            let reused = left.map(|p| p.input_id.as_str());
-            let r = gliding_layout::install_with_input(&stage, &workspace, original, reused)?;
-            Ok((
-                r.stage,
-                r.workspace,
-                Outcome::Installed(r.installed, r.scene),
-            ))
+        Operation::Install {
+            originals,
+            previous,
+        } => {
+            let clean = gliding_layout::remove_all(stage, workspace, previous)?;
+            let (mut stage, mut workspace) = (clean.stage, clean.workspace);
+            let mut all = Vec::with_capacity(originals.len());
+            for (slot, original) in originals.iter().enumerate() {
+                let r = gliding_layout::install(&stage, &workspace, original, slot)?;
+                (stage, workspace) = (r.stage, r.workspace);
+                all.push((r.installed, r.scene));
+            }
+            Ok((stage, workspace, Outcome::Installed(all)))
         }
-        Operation::Remove(i) => {
-            let (stage, workspace, left) = remove_all(stage, workspace, i)?;
-            let input_left = left.is_some();
-            Ok((stage, workspace, Outcome::Removed { input_left }))
+        Operation::Remove(previous) => {
+            let r = gliding_layout::remove_all(stage, workspace, previous)?;
+            let input_left = r.input_left;
+            Ok((r.stage, r.workspace, Outcome::Removed { input_left }))
         }
     }
-}
-
-/// Also says whose input had to stay, if any.
-fn remove_all<'a>(
-    stage: &[u8],
-    workspace: &[u8],
-    previous: &'a [Installed],
-) -> Result<(Vec<u8>, Vec<u8>, Option<&'a Installed>)> {
-    let (mut stage, mut workspace, mut left) = (stage.to_vec(), workspace.to_vec(), None);
-    for p in previous {
-        let r = gliding_layout::remove(&stage, &workspace, p)?;
-        (stage, workspace) = (r.stage, r.workspace);
-        left = left.or(r.input_left.then_some(p));
-    }
-    Ok((stage, workspace, left))
 }
 
 async fn restart_unedited(presenter: &dyn Presenter, error: &'static str) -> Result<Outcome> {
@@ -205,9 +194,9 @@ async fn restart_unedited(presenter: &dyn Presenter, error: &'static str) -> Res
 const JOURNAL: &str = "change.json";
 
 /// A change which neither finished nor was taken back, because StagePilot or the Mac stopped: the layout
-/// it was to leave (`None` for a removal). A folder without the journal is a backup that was still being
+/// it was to leave (none for a removal). A folder without the journal is a backup that was still being
 /// written, before any change to ProPresenter's files: it is deleted.
-pub fn interrupted(recovery: &Path) -> Option<Option<Installed>> {
+pub fn interrupted(recovery: &Path) -> Option<Vec<Installed>> {
     if !recovery.symlink_metadata().is_ok_and(|m| m.is_dir()) {
         return None;
     }
@@ -293,8 +282,8 @@ impl Files for LocalFiles {
     }
     fn backup(&self, stage: &[u8], workspace: &[u8], outcome: &Outcome) -> Result<()> {
         let leaves = match outcome {
-            Outcome::Installed(installed, _) => Some(installed),
-            Outcome::Removed { .. } => None,
+            Outcome::Installed(all) => all.iter().map(|(i, _)| i).collect(),
+            Outcome::Removed { .. } => vec![],
         };
         let journal = serde_json::to_vec(&leaves).map_err(|_| WRITE_ERROR)?;
         let dir = std::fs::DirBuilder::new();

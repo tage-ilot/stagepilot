@@ -86,20 +86,25 @@ async fn options(State(rt): State<Rt>, req: Request) -> Json {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Setup {
-    Install { confirmed: bool, layout: String },
-    Remove { confirmed: bool },
+    Install {
+        confirmed: bool,
+        layouts: Vec<String>,
+    },
+    Remove {
+        confirmed: bool,
+    },
 }
 
 async fn configure(State(rt): State<Rt>, req: Request) -> Json {
     if human_via(&rt, &req).is_none() {
         return forbidden();
     }
-    let layout = match parse::<Setup>(req).await {
+    let layouts = match parse::<Setup>(req).await {
         Some(Setup::Install {
             confirmed: true,
-            layout,
-        }) if uuid::Uuid::parse_str(&layout).is_ok() => Some(layout),
-        Some(Setup::Remove { confirmed: true }) => None,
+            layouts,
+        }) if !layouts.is_empty() => layouts,
+        Some(Setup::Remove { confirmed: true }) => vec![],
         _ => return invalid(),
     };
     tokio::spawn(async move {
@@ -116,7 +121,7 @@ async fn configure(State(rt): State<Rt>, req: Request) -> Json {
             );
         }
         let pp = rt.settings_service.effective_propresenter_settings();
-        match rt.gliding_lyrics.configure(&pp, layout).await {
+        match rt.gliding_lyrics.configure(&pp, layouts).await {
             Ok(()) => status(&rt).await,
             Err(e) => http_error(409, e),
         }

@@ -680,7 +680,7 @@ int main(int argc, char **argv) {
             return argc > 3 && s && [[[Stage alloc] initWithSource:nil] still:s to:[NSString stringWithUTF8String:argv[argc - 1]]] ? 0 : 4;
         }
         NSString *folder = option(argc, argv, "--state");
-        if (!folder) { fprintf(stderr, "usage: stagepilot-stage --state DIR | --render IN.json OUT.png\n"); return 2; }
+        if (!folder) { fprintf(stderr, "usage: stagepilot-stage --state DIR [--name SOURCE] | --render IN.json OUT.png\n"); return 2; }
         [NSFileManager.defaultManager createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil];
         id<NSObject> awake = [NSProcessInfo.processInfo beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep | NSActivityLatencyCritical reason:@"stage lyrics"];
         (void)awake;
@@ -692,7 +692,7 @@ int main(int argc, char **argv) {
             [identity writeToFile:note atomically:YES encoding:NSUTF8StringEncoding error:nil];
         }
         [SyphonServerConnectionManager setStagePilotClientsFile:[folder stringByAppendingPathComponent:@"source.clients"]];
-        Source *source = [[Source alloc] initWithName:@"StagePilot Stage Lyrics" options:@{ @"StagePilotIdentity" : identity }];
+        Source *source = [[Source alloc] initWithName:option(argc, argv, "--name") ?: @"StagePilot Stage Lyrics" options:@{ @"StagePilotIdentity" : identity }];
         if (!source) { fprintf(stderr, "the source could not start\n"); return 3; }
         Stage *stage = [[Stage alloc] initWithSource:source];
 

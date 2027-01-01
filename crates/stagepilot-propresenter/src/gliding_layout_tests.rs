@@ -85,7 +85,7 @@ fn install_remove_preserves_both_files_and_relative_depth() {
             ],
         ),
     ] {
-        let installed = install(&stage, &workspace, &id(n)).unwrap();
+        let installed = install(&stage, &workspace, &id(n), 0).unwrap();
         assert!(input_is_registered(&installed.workspace, &installed.installed).unwrap());
         assert!(!input_is_registered(&workspace, &installed.installed).unwrap());
         assert_eq!(installed.scene.frame, expected);
@@ -121,19 +121,47 @@ fn install_remove_preserves_both_files_and_relative_depth() {
         assert_eq!(removed.stage, stage);
         assert_eq!(removed.workspace, new_ws);
         assert!(removed.input_left);
-        let updated = install_with_input(
-            &removed.stage,
-            &removed.workspace,
-            &id(n),
-            Some(&installed.installed.input_id),
-        )
-        .unwrap();
+        let updated = install(&removed.stage, &removed.workspace, &id(n), 0).unwrap();
         assert_eq!(
             updated.workspace, new_ws,
             "update reuses our input without moving another input"
         );
         assert_ne!(updated.installed.copy_id, installed.installed.copy_id);
     }
+}
+
+#[test]
+fn two_layouts_have_an_input_each_and_leave_nothing_whatever_is_removed_first() {
+    let (stage, workspace) = fixture();
+    let a = install(&stage, &workspace, &id(10), 0).unwrap();
+    let b = install(&a.stage, &a.workspace, &id(20), 1).unwrap();
+    let both = [a.installed.clone(), b.installed.clone()];
+    assert_ne!(both[0].source_name(), both[1].source_name());
+    let before = fields(&workspace, 5).unwrap().len() as u64;
+    for (n, i) in both.iter().enumerate() {
+        assert!(input_is_registered(&b.workspace, i).unwrap());
+        let copy = find_layout(&b.stage, &i.copy_id).unwrap();
+        let used: Vec<_> = fields(sub(copy, &[3]).unwrap(), 1)
+            .unwrap()
+            .into_iter()
+            .filter_map(|e| sub(e, &[1, 9, 3, 7, 3]))
+            .map(|d| uint(d, 3))
+            .collect();
+        assert_eq!(used, [before + n as u64], "each layout shows its own input");
+    }
+    for order in [[0, 1], [1, 0]] {
+        let r = remove_all(&b.stage, &b.workspace, &order.map(|n| both[n].clone())).unwrap();
+        assert!(!r.input_left);
+        assert_eq!((r.stage, r.workspace), (stage.clone(), workspace.clone()));
+    }
+    // An input someone added after ours keeps both; the next setup finds them again.
+    let later = [b.workspace, len_record(5, &uid_field(1, 101))].concat();
+    let r = remove_all(&b.stage, &later, &both).unwrap();
+    assert!(r.input_left);
+    assert_eq!((&r.stage, &r.workspace), (&stage, &later));
+    let again = install(&r.stage, &r.workspace, &id(20), 1).unwrap();
+    assert_eq!(again.workspace, later);
+    assert_eq!(again.installed.input_id, both[1].input_id);
 }
 
 #[test]
@@ -146,7 +174,7 @@ fn refuses_notes_picture_next_only_and_transformed_layouts() {
     ] {
         let f = layout(10, 1920., 1080., &[el(12, Some(&l), b"")]);
         assert_eq!(choices(&f).unwrap()[0].unavailable, Some(MISSING));
-        assert!(matches!(install(&f, b"", &id(10)), Err(MISSING)));
+        assert!(matches!(install(&f, b"", &id(10), 0), Err(MISSING)));
     }
     for transform in [df(4, 10.), varint_record(15, 1)] {
         let f = layout(
@@ -177,7 +205,7 @@ fn changes_in_lyric_style_update_scene_but_other_changes_require_update() {
             ],
         )
     };
-    let old = install(&make(42., 1), b"", &id(10)).unwrap();
+    let old = install(&make(42., 1), b"", &id(10), 0).unwrap();
     let (new, rebuild) = refresh(&make(99., 1), &old.installed).unwrap();
     assert_ne!(new.id, old.scene.id);
     assert_eq!(new.boxes[0].style.size, 99.);

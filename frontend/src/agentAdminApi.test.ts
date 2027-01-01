@@ -35,7 +35,7 @@ describe("desktop agent admin credential", () => {
     const { getGlidingLyrics, saveGlidingLyrics, configureGlidingLyrics, fetch } = await setup(true);
     const { setApiAccess, apiAccess, DESKTOP_ACCESS } = await import("./access/accessState");
     setApiAccess(DESKTOP_ACCESS);
-    await getGlidingLyrics(); await saveGlidingLyrics({ seconds: 1 }); await configureGlidingLyrics(null);
+    await getGlidingLyrics(); await saveGlidingLyrics({ seconds: 1 }); await configureGlidingLyrics([]);
     expect(fetch).toHaveBeenCalledTimes(3);
     for (const [, init] of fetch.mock.calls) expect(new Headers(init.headers).get(header)).toBe(secret);
     fetch.mockResolvedValueOnce(new Response(JSON.stringify({ detail: "no" }), { status: 403 }));

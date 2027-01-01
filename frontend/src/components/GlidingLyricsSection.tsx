@@ -5,9 +5,15 @@ import { Field } from "./ui/Field";
 import { Select } from "./ui/Select";
 import { Switch } from "./ui/Switch";
 
+/** As many stage screens can be animated at once. */
+const MAX_SCREENS = 2;
+const LEAVE = "leave";
+const SCREEN_STATE = { on: "Animated", starting: "Checking the picture…", restoring: "Going back to its regular layout…", regular: "Regular layout" } as const;
+
 export function GlidingLyricsSection({ playing }: { playing: boolean }) {
   const [view, setView] = useState<GlidingStatus | null>(null);
-  const [layout, setLayout] = useState("");
+  /** The layouts picked here but not set up yet, by screen. */
+  const [picks, setPicks] = useState<Record<string, string>>({});
   const [confirm, setConfirm] = useState<"install" | "remove" | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -70,8 +76,8 @@ export function GlidingLyricsSection({ playing }: { playing: boolean }) {
     setBusy(true);
     setConfirm(null);
     try {
-      setView(await configureGlidingLyrics(confirm === "remove" ? null : picked));
-      setLayout("");
+      setView(await configureGlidingLyrics(confirm === "remove" ? [] : layouts));
+      setPicks({});
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not change Stage Screen Animated Movement setup.");
     } finally {
@@ -81,14 +87,39 @@ export function GlidingLyricsSection({ playing }: { playing: boolean }) {
   }
 
   const options = draft ?? view?.options;
-  const picked = layout || view?.original || "";
   const live = !!(view?.running || view?.starting || view?.restoring);
-  const selected = view?.layouts.find((choice) => choice.id === picked);
-  // A chosen screen can be gone from ProPresenter: then the choice has to be made again.
-  const chosen = options?.screens.filter((id) => view?.screens.some((s) => s.id === id)) ?? [];
-  const pick = !!view && (view.screens.length > 1 || chosen.length !== options?.screens.length);
-  const canTurnOn = !!(view?.installed && !view.update && (pick ? chosen.length : view.screens.length === 1));
-  const message = error ?? selected?.unavailable ?? (confirm && playing ? "Stop playback before restarting ProPresenter." : view?.status);
+  const screens = view?.screens ?? [];
+  // Up to two stage screens are all animated, unless one is left out. Of more, two are chosen.
+  const choose = screens.length > MAX_SCREENS;
+  const chosen = options?.screens.filter((id) => screens.some((s) => s.id === id)) ?? [];
+  const animated = choose || chosen.length ? chosen.flatMap((id) => screens.filter((s) => s.id === id)) : screens;
+  const layoutOf = (id: string) => view?.layouts.find((choice) => choice.id.toLowerCase() === id.toLowerCase());
+  function picked(screen: GlidingStatus["screens"][number]): string {
+    const now = layoutOf(screen.layout);
+    const setUp = view?.originals ?? [];
+    const known = setUp.find((id) => id.toLowerCase() === screen.layout.toLowerCase());
+    const usual = setUp.length ? known ?? setUp[animated.indexOf(screen)] : now && !now.unavailable ? now.id : undefined;
+    return layoutOf(picks[screen.id] ?? usual ?? "")?.id ?? "";
+  }
+  const layouts = [...new Set(animated.map(picked).filter(Boolean))];
+  const unusable = layouts.map((id) => layoutOf(id)?.unavailable).find(Boolean);
+  const canTurnOn = !!(view?.installed && !view.update && animated.length);
+  const message = error ?? unusable ?? (confirm && playing ? "Stop playback before restarting ProPresenter."
+    : view?.available && !screens.length ? "Open ProPresenter to see its stage screens." : view?.status);
+
+  function pickLayout(screen: string, value: string) {
+    if (value !== LEAVE) setPicks((all) => ({ ...all, [screen]: value }));
+    if (choose) return;
+    const others = screens.filter((s) => s.id !== screen).map((s) => s.id);
+    if (value === LEAVE) void save({ screens: others });
+    else if (!animated.some((s) => s.id === screen)) void save({ screens: [] });
+  }
+  function pickScreen(place: number, id: string) {
+    const next = [chosen[0] ?? "", chosen[1] ?? ""];
+    if (next[1 - place] === id) next[1 - place] = next[place]!;
+    next[place] = id;
+    void save({ screens: next.filter(Boolean) });
+  }
 
   return (
     <SettingsSection title="Stage Screen Animated Movement" columns="single" divided testId="gliding-lyrics">
@@ -97,15 +128,29 @@ export function GlidingLyricsSection({ playing }: { playing: boolean }) {
         <Field label={`Glide time: ${options.seconds.toFixed(1)} s`}>
           <input aria-label="Glide time" aria-valuetext={`${options.seconds.toFixed(1)} seconds`} className="w-full min-w-0 accent-primary" disabled={Boolean(confirm) || (busy && !draft)} type="range" min={0.5} max={5} step={0.1} value={options.seconds} onChange={(e) => void save({ seconds: e.target.valueAsNumber })} />
         </Field>
-        {view.installed && pick && <fieldset className="grid min-w-0 gap-2" disabled={live || busy}>
-          <legend className="mb-2 text-type-body-sm text-ink-muted">Stage screens</legend>
-          {view.screens.map((s) => <Switch key={s.id} label={s.name} checked={options.screens.includes(s.id)} disabled={!s.eligible} onChange={(e) => void save({ screens: e.target.checked ? [...chosen, s.id] : chosen.filter((id) => id !== s.id) })} />)}
-        </fieldset>}
-        {!view.installed && <Field label="Stage layout">
-          <Select aria-label="Stage layout" placeholder="Choose a layout" value={picked} onChange={(e) => setLayout(e.target.value)}>
-            {view.layouts.map((choice) => <option value={choice.id} key={choice.id}>{choice.name}</option>)}
-          </Select>
-        </Field>}
+        {choose && ["First animated screen", "Second animated screen"].map((label, place) => (
+          <Field key={label} label={label}>
+            <Select aria-label={label} placeholder={place ? undefined : "Choose a stage screen"} disabled={live || busy || (place === 1 && !chosen.length)} value={chosen[place] ?? ""} onChange={(e) => pickScreen(place, e.target.value)}>
+              {place === 1 && <option value="">None</option>}
+              {screens.map((s) => <option value={s.id} key={s.id}>{s.name}</option>)}
+            </Select>
+          </Field>
+        ))}
+        {!live && (choose ? animated : screens).map((s) => {
+          const label = screens.length > 1 ? `Layout on ${s.name}` : "Stage layout";
+          const out = !animated.includes(s);
+          return (
+            <Field key={s.id} label={label}>
+              <Select aria-label={label} placeholder="Choose a layout" disabled={busy || Boolean(confirm)} value={out ? LEAVE : picked(s)} onChange={(e) => pickLayout(s.id, e.target.value)}>
+                {!choose && screens.length > 1 && (out || animated.length > 1) && <option value={LEAVE}>Not animated</option>}
+                {view.layouts.map((choice) => <option value={choice.id} key={choice.id}>{choice.name}</option>)}
+              </Select>
+            </Field>
+          );
+        })}
+        {live && screens.length > 1 && <ul className="grid gap-1 text-type-body-sm text-ink-muted" aria-label="Stage screens">
+          {animated.map((s) => <li key={s.id}>{s.name}: {s.state === "regular" && s.note ? `${SCREEN_STATE.regular}. ${s.note}` : SCREEN_STATE[s.state]}</li>)}
+        </ul>}
         {confirm ? <SectionNotice tone="warning" group="Confirm ProPresenter restart" actions={<ActionRow>
           <ActionButton label="Restart ProPresenter" tone="presentation" disabled={busy || playing || live} onClick={() => void setup()} />
           <ActionButton label="Cancel" onClick={() => setConfirm(null)} />
@@ -113,11 +158,11 @@ export function GlidingLyricsSection({ playing }: { playing: boolean }) {
           ProPresenter will close and reopen, and nothing stays on its screens. Confirm it is not live.
           {view.installed && " Changes you made to the “(animated)” stage layout are lost. Your own layout stays as it is."}
         </SectionNotice> : <ActionRow>
-          <ActionButton label={view.installed ? "Update" : "Set up"} tone="presentation" disabled={busy || playing || live || !selected || !!selected.unavailable} onClick={() => setConfirm("install")} />
+          <ActionButton label={view.installed ? "Update" : "Set up"} tone="presentation" disabled={busy || playing || live || !layouts.length || !!unusable} onClick={() => setConfirm("install")} />
           {view.installed && <ActionButton label="Remove" disabled={busy || playing || live} onClick={() => setConfirm("remove")} />}
         </ActionRow>}
       </>}
-      <SectionNotice tone={error || selected?.unavailable ? "danger" : "info"} role={error ? "alert" : "status"} variant="line">{message ?? "Loading Stage Screen Animated Movement…"}</SectionNotice>
+      <SectionNotice tone={error || unusable ? "danger" : "info"} role={error ? "alert" : "status"} variant="line">{message ?? "Loading Stage Screen Animated Movement…"}</SectionNotice>
     </SettingsSection>
   );
 }
