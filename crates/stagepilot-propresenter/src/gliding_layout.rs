@@ -15,7 +15,7 @@ pub const SOURCE: &str = "stagepilot-stage - StagePilot Stage Lyrics";
 const BAD: &str = "The ProPresenter stage configuration could not be read.";
 const MISSING: &str =
     "Choose a layout with a visible current-text box. Notes and slide pictures do not count.";
-const ROTATED: &str = "Gliding lyrics cannot use rotated or flipped lyric boxes.";
+const ROTATED: &str = "Stage Screen Animated Movement cannot use rotated or flipped lyric boxes.";
 const WHITE: [f64; 4] = [1.; 4];
 type Result<T> = std::result::Result<T, &'static str>;
 
@@ -516,7 +516,7 @@ pub(crate) fn install_with_input(
     })
     .ok_or(BAD)?;
     let mut name = sub(a.layout, &[2]).ok_or(BAD)?.to_vec();
-    name.extend(b" (gliding)");
+    name.extend(b" (animated)");
     let copy = replace_sub(&copy, 2, &name)?;
     let dev = [
         varint_record(1, 5),

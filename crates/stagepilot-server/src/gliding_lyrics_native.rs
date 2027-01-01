@@ -22,7 +22,7 @@ impl GlidingLyrics {
         self.collect(&mut i);
         if i.live.is_some() {
             return Err(
-                "Turn Gliding lyrics off and wait for your stage layout before changing setup.",
+                "Turn Stage Screen Animated Movement off and wait for your stage layout before changing setup.",
             );
         }
         self.recover(&mut i.saved);
@@ -54,7 +54,7 @@ impl GlidingLyrics {
                     previous: &old,
                 }
             }
-            None if old.is_empty() => return Err("Gliding lyrics is not set up."),
+            None if old.is_empty() => return Err("Stage Screen Animated Movement is not set up."),
             None => Operation::Remove(&old),
         };
         let folder = self.path.as_ref().ok_or(SAVE)?.parent().ok_or(SAVE)?;
@@ -66,7 +66,7 @@ impl GlidingLyrics {
         let state = folder.join("stage-lyrics-source");
         std::fs::create_dir_all(&state).map_err(|_| HELPER)?;
         if !gliding_native::unlocked().await {
-            return Err("Unlock the Mac before changing Gliding lyrics setup.");
+            return Err("Unlock the Mac before changing Stage Screen Animated Movement setup.");
         }
         if let Some(mut helper) = i.helper.take() {
             helper.close().await;
@@ -104,7 +104,7 @@ impl GlidingLyrics {
                 i.scene = Some(Arc::new(scene));
                 i.stamp = None;
                 i.update = false;
-                i.note = Some("Ready. Gliding lyrics is off.");
+                i.note = Some("Ready. Stage Screen Animated Movement is off.");
                 Ok(())
             }
             Ok(Outcome::Removed { input_left }) => {
@@ -115,7 +115,7 @@ impl GlidingLyrics {
                 i.note = Some(if input_left {
                     "Removed the layout. The video input stayed so other inputs do not move."
                 } else {
-                    "Gliding lyrics was removed."
+                    "Stage Screen Animated Movement was removed."
                 });
                 Ok(())
             }
@@ -220,7 +220,7 @@ impl Presenter for SetupMac {
         let workspace = read_limited(&self.workspace)
             .map_err(|_| "ProPresenter's video inputs could not be checked.")?;
         if !gliding_layout::input_is_registered(&workspace, installed)? {
-            return Err("ProPresenter's Gliding lyrics video input was not found.");
+            return Err("ProPresenter's Stage Screen Animated Movement video input was not found.");
         }
         let layouts = self
             .api
@@ -255,7 +255,7 @@ impl Presenter for SetupMac {
         .is_ok_and(|r| r.is_ok());
         if !ready {
             helper.close().await;
-            return Err("The Gliding lyrics helper did not start drawing.");
+            return Err("The Stage Screen Animated Movement helper did not start drawing.");
         }
         *self.ready.lock().await = Some(helper);
         Ok(())

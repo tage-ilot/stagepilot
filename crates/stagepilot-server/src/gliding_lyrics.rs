@@ -23,10 +23,11 @@ use uuid::Uuid;
 mod native;
 
 pub(crate) type Result<T> = std::result::Result<T, &'static str>;
-const UPDATE: &str = "Your stage layout changed. Update Gliding lyrics.";
-const INTERRUPTED: &str = "Gliding lyrics setup was interrupted. Choose Update or Remove.";
-const SAVE: &str = "StagePilot could not save Gliding lyrics settings.";
-const HELPER: &str = "The Gliding lyrics helper is not installed.";
+const UPDATE: &str = "Your stage layout changed. Update Stage Screen Animated Movement.";
+const INTERRUPTED: &str =
+    "Stage Screen Animated Movement setup was interrupted. Choose Update or Remove.";
+const SAVE: &str = "StagePilot could not save Stage Screen Animated Movement settings.";
+const HELPER: &str = "The Stage Screen Animated Movement helper is not installed.";
 
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -227,7 +228,7 @@ impl GlidingLyrics {
         )?;
         let room = self.room.as_ref().ok_or(HELPER)?;
         if !pp.enabled {
-            return Err("Connect ProPresenter before using Gliding lyrics.");
+            return Err("Connect ProPresenter before using Stage Screen Animated Movement.");
         }
         Ok(room)
     }
@@ -431,12 +432,12 @@ impl GlidingLyrics {
             } else if let Some(why) = outdated {
                 why
             } else if running {
-                "Gliding lyrics is on."
+                "Stage Screen Animated Movement is on."
             } else if starting {
                 "Checking the stage picture…"
             } else {
                 i.note.unwrap_or(if installed.is_some() {
-                    "Gliding lyrics is off."
+                    "Stage Screen Animated Movement is off."
                 } else {
                     "Not set up."
                 })
@@ -498,16 +499,20 @@ impl GlidingLyrics {
                     return Err("Wait for ProPresenter to restore your stage layout.");
                 }
                 if next.options.screens != i.saved.options.screens {
-                    return Err("Turn Gliding lyrics off before changing stage screens.");
+                    return Err(
+                        "Turn Stage Screen Animated Movement off before changing stage screens.",
+                    );
                 }
             } else {
                 let room = self.eligible(pp)?;
                 if change.enabled != Some(true) {
-                    return Err("Turn Gliding lyrics on to switch the stage layout.");
+                    return Err(
+                        "Turn Stage Screen Animated Movement on to switch the stage layout.",
+                    );
                 }
                 Self::refresh(&mut i, room);
                 let Some(installed) = i.saved.installed.as_ref() else {
-                    return Err("Set up Gliding lyrics first.");
+                    return Err("Set up Stage Screen Animated Movement first.");
                 };
                 if let Some(why) = i.outdated() {
                     return Err(why);
@@ -709,7 +714,7 @@ mod tests {
                     }
                 )
                 .await,
-            Err("Set up Gliding lyrics first.")
+            Err("Set up Stage Screen Animated Movement first.")
         );
         service
             .options(

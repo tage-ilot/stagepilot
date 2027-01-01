@@ -67,7 +67,7 @@ pub async fn start() -> Result<(), &'static str> {
 
 pub async fn quit() -> Result<(), &'static str> {
     if !unlocked().await {
-        return Err("Unlock the Mac before changing Gliding lyrics setup.");
+        return Err("Unlock the Mac before changing Stage Screen Animated Movement setup.");
     }
     // There is no Return/Escape shortcut, no ordinal button, and no Save/Don't Save
     // action. Inspect all visible modal text and click ONLY the exact ordinary quit prompt.

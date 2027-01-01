@@ -31,7 +31,7 @@ describe("desktop agent admin credential", () => {
     expect(JSON.stringify({ ...localStorage, ...sessionStorage })).not.toContain(secret);
   });
 
-  it("proves the person for Gliding lyrics too, and a refusal there does not end the dashboard", async () => {
+  it("proves the person for Stage Screen Animated Movement too, and a refusal there does not end the dashboard", async () => {
     const { getGlidingLyrics, saveGlidingLyrics, configureGlidingLyrics, fetch } = await setup(true);
     const { setApiAccess, apiAccess, DESKTOP_ACCESS } = await import("./access/accessState");
     setApiAccess(DESKTOP_ACCESS);

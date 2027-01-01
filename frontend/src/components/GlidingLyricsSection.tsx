@@ -27,7 +27,7 @@ export function GlidingLyricsSection({ playing }: { playing: boolean }) {
           if (mounted && revision.current === before) setView(result);
         } catch (e) {
           if (mounted && revision.current === before) {
-            setError((previous) => previous ?? (e instanceof Error ? e.message : "Could not read Gliding lyrics."));
+            setError((previous) => previous ?? (e instanceof Error ? e.message : "Could not read Stage Screen Animated Movement."));
           }
         }
       }
@@ -54,7 +54,7 @@ export function GlidingLyricsSection({ playing }: { playing: boolean }) {
       }
     } catch (e) {
       queued.current = null;
-      setError(e instanceof Error ? e.message : "Could not save Gliding lyrics.");
+      setError(e instanceof Error ? e.message : "Could not save Stage Screen Animated Movement.");
     } finally {
       working.current = false;
       setDraft(null);
@@ -73,7 +73,7 @@ export function GlidingLyricsSection({ playing }: { playing: boolean }) {
       setView(await configureGlidingLyrics(confirm === "remove" ? null : picked));
       setLayout("");
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not change Gliding lyrics setup.");
+      setError(e instanceof Error ? e.message : "Could not change Stage Screen Animated Movement setup.");
     } finally {
       working.current = false;
       setBusy(false);
@@ -91,9 +91,9 @@ export function GlidingLyricsSection({ playing }: { playing: boolean }) {
   const message = error ?? selected?.unavailable ?? (confirm && playing ? "Stop playback before restarting ProPresenter." : view?.status);
 
   return (
-    <SettingsSection title="Gliding lyrics" columns="single" divided testId="gliding-lyrics">
+    <SettingsSection title="Stage Screen Animated Movement" columns="single" divided testId="gliding-lyrics">
       {view?.available && options && <>
-        <Switch label="Gliding lyrics" checked={options.enabled} disabled={busy || view.restoring || (!options.enabled && !canTurnOn)} onChange={(e) => void save({ enabled: e.target.checked })} />
+        <Switch label="Stage Screen Animated Movement" checked={options.enabled} disabled={busy || view.restoring || (!options.enabled && !canTurnOn)} onChange={(e) => void save({ enabled: e.target.checked })} />
         <Field label={`Glide time: ${options.seconds.toFixed(1)} s`}>
           <input aria-label="Glide time" aria-valuetext={`${options.seconds.toFixed(1)} seconds`} className="w-full min-w-0 accent-primary" disabled={Boolean(confirm) || (busy && !draft)} type="range" min={0.5} max={5} step={0.1} value={options.seconds} onChange={(e) => void save({ seconds: e.target.valueAsNumber })} />
         </Field>
@@ -111,13 +111,13 @@ export function GlidingLyricsSection({ playing }: { playing: boolean }) {
           <ActionButton label="Cancel" onClick={() => setConfirm(null)} />
         </ActionRow>}>
           ProPresenter will close and reopen, and nothing stays on its screens. Confirm it is not live.
-          {view.installed && " Changes you made to the “(gliding)” stage layout are lost. Your own layout stays as it is."}
+          {view.installed && " Changes you made to the “(animated)” stage layout are lost. Your own layout stays as it is."}
         </SectionNotice> : <ActionRow>
           <ActionButton label={view.installed ? "Update" : "Set up"} tone="presentation" disabled={busy || playing || live || !selected || !!selected.unavailable} onClick={() => setConfirm("install")} />
           {view.installed && <ActionButton label="Remove" disabled={busy || playing || live} onClick={() => setConfirm("remove")} />}
         </ActionRow>}
       </>}
-      <SectionNotice tone={error || selected?.unavailable ? "danger" : "info"} role={error ? "alert" : "status"} variant="line">{message ?? "Loading Gliding lyrics…"}</SectionNotice>
+      <SectionNotice tone={error || selected?.unavailable ? "danger" : "info"} role={error ? "alert" : "status"} variant="line">{message ?? "Loading Stage Screen Animated Movement…"}</SectionNotice>
     </SettingsSection>
   );
 }

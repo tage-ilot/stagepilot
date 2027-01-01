@@ -31,7 +31,7 @@ async fn gliding_lyrics_has_a_real_platform_gate() {
     let app = build_app(runtime, AppOptions { web_root: None });
     let path = "/api/v1/propresenter/gliding-lyrics";
     let reason = if cfg!(all(target_os = "macos", not(feature = "mas"))) {
-        "The Gliding lyrics helper is not installed."
+        "The Stage Screen Animated Movement helper is not installed."
     } else {
         "On a Mac with ProPresenter on the same computer"
     };

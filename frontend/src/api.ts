@@ -157,7 +157,7 @@ async function request(path: string, init?: RequestInit): Promise<Response> {
   if (personal && isDesktopShell() && access?.mode !== "remote") {
     const credential = await desktopAgentCredential().catch(() => null);
     if (credential && apiOrigin === `http://127.0.0.1:${credential.port}`) secret = credential.secret;
-    else throw new ApiError(`${admin ? "AI access" : "Gliding lyrics"} needs the engine in this StagePilot window.`, 401);
+    else throw new ApiError(`${admin ? "AI access" : "Stage Screen Animated Movement"} needs the engine in this StagePilot window.`, 401);
   }
   const response = await fetch(`${apiOrigin}${path}`, {
     ...init,

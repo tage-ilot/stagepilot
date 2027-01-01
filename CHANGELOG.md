@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- Gliding lyrics on a Mac with ProPresenter on the same computer. Choose a stage layout and glide time; StagePilot keeps the original layout and switches back if the picture stops keeping up.
+- Stage Screen Animated Movement, on a Mac with ProPresenter on the same computer: on your own stage layout, the next lyric line glides up into the current one. Choose the layout and a glide time from 0.5 to 5 seconds in the ProPresenter settings. StagePilot keeps your original layout and switches back to it by itself if the picture stops keeping up. Off until you set it up.
 
 ## [2.48.5-rc.3] - 2026-12-31
 

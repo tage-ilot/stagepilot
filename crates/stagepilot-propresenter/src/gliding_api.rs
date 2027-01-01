@@ -19,7 +19,7 @@ pub struct Screen {
 impl HttpApi {
     pub fn gliding_local(settings: &ProPresenterSettings) -> Result<Self, &'static str> {
         if !crate::gliding_setup::loopback(&settings.host) {
-            return Err("Connect StagePilot to ProPresenter on this Mac to use Gliding lyrics.");
+            return Err("Connect StagePilot to ProPresenter on this Mac to use Stage Screen Animated Movement.");
         }
         let mut local = settings.clone();
         if local.host.eq_ignore_ascii_case("localhost") {

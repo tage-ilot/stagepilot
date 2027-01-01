@@ -44,11 +44,14 @@ async fn status(rt: &Runtime) -> Json {
 fn forbidden() -> Json {
     http_error(
         403,
-        "Open Gliding lyrics in StagePilot on this computer, or sign in with the dashboard PIN.",
+        "Open Stage Screen Animated Movement in StagePilot on this computer, or sign in with the dashboard PIN.",
     )
 }
 fn invalid() -> Json {
-    http_error(400, "Check the Gliding lyrics options and try again.")
+    http_error(
+        400,
+        "Check the Stage Screen Animated Movement options and try again.",
+    )
 }
 
 async fn parse<T: DeserializeOwned>(req: Request) -> Option<T> {
@@ -72,7 +75,12 @@ async fn options(State(rt): State<Rt>, req: Request) -> Json {
         }
     })
     .await
-    .unwrap_or_else(|_| http_error(500, "Gliding lyrics settings stopped unexpectedly."))
+    .unwrap_or_else(|_| {
+        http_error(
+            500,
+            "Stage Screen Animated Movement settings stopped unexpectedly.",
+        )
+    })
 }
 
 #[derive(Deserialize)]
@@ -114,5 +122,10 @@ async fn configure(State(rt): State<Rt>, req: Request) -> Json {
         }
     })
     .await
-    .unwrap_or_else(|_| http_error(500, "Gliding lyrics setup stopped unexpectedly."))
+    .unwrap_or_else(|_| {
+        http_error(
+            500,
+            "Stage Screen Animated Movement setup stopped unexpectedly.",
+        )
+    })
 }

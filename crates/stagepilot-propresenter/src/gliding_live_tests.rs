@@ -288,6 +288,10 @@ async fn gliding_live_fallbacks_restore_and_stay_off() {
         check("wrong", Duration::from_secs(1), WRONG_LINE),
         check("unwatched", Duration::from_millis(1200), NOT_TAKEN),
         check("no_news", Duration::from_millis(2600), NO_NEWS),
-        check("quit", Duration::from_millis(450), "Gliding lyrics is off."),
+        check(
+            "quit",
+            Duration::from_millis(450),
+            "Stage Screen Animated Movement is off."
+        ),
     );
 }

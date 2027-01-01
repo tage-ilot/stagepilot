@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 type Result<T> = std::result::Result<T, &'static str>;
 pub const MAC_ONLY: &str = "On a Mac with ProPresenter on the same computer";
-const RECOVERY: &str = "Setup stopped. Close ProPresenter and restore Stage and Workspace from the Gliding lyrics recovery folder before trying again.";
+const RECOVERY: &str = "Setup stopped. Close ProPresenter and restore Stage and Workspace from the Stage Screen Animated Movement recovery folder before trying again.";
 const READ_ERROR: &str = "StagePilot could not read the ProPresenter configuration files.";
 const WRITE_ERROR: &str = "StagePilot could not write the ProPresenter configuration files.";
 const CAP: u64 = 64 * 1024 * 1024;
@@ -78,7 +78,9 @@ pub fn eligible(mac: bool, mas: bool, host: &str) -> Result<()> {
         return Err(MAC_ONLY);
     }
     if !loopback(host) {
-        return Err("Connect StagePilot to ProPresenter on this Mac to use Gliding lyrics.");
+        return Err(
+            "Connect StagePilot to ProPresenter on this Mac to use Stage Screen Animated Movement.",
+        );
     }
     Ok(())
 }
@@ -94,16 +96,16 @@ pub async fn transact(
 ) -> Result<Outcome> {
     supported?;
     if !presenter.unlocked().await {
-        return Err("Unlock the Mac before changing Gliding lyrics setup.");
+        return Err("Unlock the Mac before changing Stage Screen Animated Movement setup.");
     }
     if !presenter.running().await? {
-        return Err("Open ProPresenter before changing Gliding lyrics setup.");
+        return Err("Open ProPresenter before changing Stage Screen Animated Movement setup.");
     }
     presenter.remember_timers().await?;
     // Check paths before quit; discard these bytes. ProPresenter writes Workspace on exit.
     files.read()?;
     if !presenter.unlocked().await {
-        return Err("Unlock the Mac before changing Gliding lyrics setup.");
+        return Err("Unlock the Mac before changing Stage Screen Animated Movement setup.");
     }
     presenter.quit().await?;
     if presenter.running().await? {
@@ -303,7 +305,7 @@ impl Files for LocalFiles {
             dir.mode(0o700);
             dir
         };
-        dir.create(&self.recovery).map_err(|_| "StagePilot could not create a new Gliding lyrics recovery folder. Check for an earlier backup before trying again.")?;
+        dir.create(&self.recovery).map_err(|_| "StagePilot could not create a new Stage Screen Animated Movement recovery folder. Check for an earlier backup before trying again.")?;
         if atomic_write(&self.recovery.join("Stage"), stage)
             .and_then(|()| atomic_write(&self.recovery.join("Workspace"), workspace))
             .and_then(|()| atomic_write(&self.recovery.join(JOURNAL), &journal))
@@ -321,8 +323,9 @@ impl Files for LocalFiles {
         atomic_write(&self.configuration.join("Workspace"), b).map_err(|_| WRITE_ERROR)
     }
     fn clear_backup(&self) -> Result<()> {
-        std::fs::remove_dir_all(&self.recovery)
-            .map_err(|_| "StagePilot could not clear the Gliding lyrics recovery folder.")
+        std::fs::remove_dir_all(&self.recovery).map_err(|_| {
+            "StagePilot could not clear the Stage Screen Animated Movement recovery folder."
+        })
     }
 }
 

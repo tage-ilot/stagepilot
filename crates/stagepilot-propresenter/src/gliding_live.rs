@@ -19,16 +19,17 @@ use tokio::{
 };
 
 pub const RESTORING: &str = "Waiting for ProPresenter to restore your stage layout. If it does not, choose the layout in ProPresenter.";
-const NOT_READY: &str = "Gliding lyrics has no fresh picture. Your stage layout was not changed.";
+const NOT_READY: &str =
+    "Stage Screen Animated Movement has no fresh picture. Your stage layout was not changed.";
 const SWITCH_FAILED: &str =
-    "ProPresenter did not confirm Gliding lyrics. Restoring your stage layout.";
+    "ProPresenter did not confirm Stage Screen Animated Movement. Restoring your stage layout.";
 /// ProPresenter tells of every change here at once; asking on a timer alone would show a line late.
 const STREAMS: [&str; 3] = [
     "/v1/status/slide",
     "/v1/presentation/slide_index",
     "/v1/status/layers",
 ];
-const MANUAL: &str = "The stage layout changed. Gliding lyrics is off.";
+const MANUAL: &str = "The stage layout changed. Stage Screen Animated Movement is off.";
 
 #[derive(Debug, Clone, Copy)]
 pub enum State {
@@ -88,7 +89,7 @@ impl Lease {
                 .iter()
                 .any(|s| !s.layout.eq_ignore_ascii_case(&installed.original_id))
         {
-            return Err("Choose the original layout on each selected stage screen before turning on Gliding lyrics.");
+            return Err("Choose the original layout on each selected stage screen before turning on Stage Screen Animated Movement.");
         }
         Ok(Self {
             api,
@@ -214,7 +215,7 @@ async fn run(
     let reason = 'live: {
         loop {
             if *stop.borrow() {
-                break 'live "Gliding lyrics is off.";
+                break 'live "Stage Screen Animated Movement is off.";
             }
             if ready(&seen.borrow(), pipe.report.borrow().as_ref(), since, false) {
                 break;
@@ -234,7 +235,7 @@ async fn run(
         // Give the helper one keepalive cycle before touching the first screen.
         sleep(Duration::from_millis(180)).await;
         if *stop.borrow() {
-            break 'live "Gliding lyrics is off.";
+            break 'live "Stage Screen Animated Movement is off.";
         }
         // The helper may have stopped while we waited.
         if !ready(&seen.borrow(), pipe.report.borrow().as_ref(), since, false) {
@@ -251,7 +252,7 @@ async fn run(
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tokio::select! {
-                _ = stop.changed() => break 'live "Gliding lyrics is off.",
+                _ = stop.changed() => break 'live "Stage Screen Animated Movement is off.",
                 ok = &mut switching, if !switched => {
                     if !ok { break 'live SWITCH_FAILED; }
                     switched = true;
@@ -259,7 +260,7 @@ async fn run(
                 _ = tick.tick() => {}
             }
             if *stop.borrow() {
-                break 'live "Gliding lyrics is off.";
+                break 'live "Stage Screen Animated Movement is off.";
             }
             let now = Instant::now();
             let map = maps.borrow();
