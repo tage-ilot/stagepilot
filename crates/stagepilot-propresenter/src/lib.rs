@@ -19,8 +19,11 @@ pub mod helper_assets;
 pub mod link;
 pub mod pro_file;
 pub use pro_file::gliding_layout;
+pub mod gliding_api;
 pub mod gliding_feed;
 pub mod gliding_guard;
+pub mod gliding_helper;
+pub mod gliding_live;
 #[cfg(all(target_os = "macos", not(feature = "mas")))]
 pub mod gliding_native;
 pub mod gliding_setup;

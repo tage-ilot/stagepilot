@@ -414,7 +414,31 @@ pub struct HttpApi {
     base_url: String,
 }
 
+pub(crate) fn parse_gliding_id(value: &Value) -> Option<String> {
+    Some(
+        uuid::Uuid::parse_str(value.get("uuid")?.as_str()?)
+            .ok()?
+            .to_string(),
+    )
+}
+
 impl HttpApi {
+    pub(crate) fn gliding_url(&self, path: &str) -> String {
+        format!("{}{}", self.base_url, path)
+    }
+
+    pub(crate) async fn gliding_empty_get(&self, path: &str) -> Result<(), ApiError> {
+        self.call(reqwest::Method::GET, path, None)
+            .await
+            .map(|_| ())
+    }
+
+    pub(crate) async fn gliding_put(&self, path: &str, value: &Value) -> Result<(), ApiError> {
+        self.call(reqwest::Method::PUT, path, Some(value))
+            .await
+            .map(|_| ())
+    }
+
     pub fn new(settings: &ProPresenterSettings) -> Self {
         // Cargo unifies reqwest's TLS features across the workspace: a crypto provider must be installed before any client.
         let _ = rustls::crypto::ring::default_provider().install_default();

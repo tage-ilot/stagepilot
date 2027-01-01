@@ -1,0 +1,326 @@
+//! One explicitly armed set of stage screens. Never automatically engages a layout.
+use crate::{
+    gliding_api::Screen,
+    gliding_feed::{Feed, Picture},
+    gliding_guard::{Guard, Report},
+    gliding_helper::Helper,
+    gliding_layout::{Installed, Scene},
+    link::api::HttpApi,
+};
+use std::{
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use tokio::{
+    sync::watch,
+    task::JoinHandle,
+    time::{sleep, timeout},
+};
+
+pub const RESTORING: &str = "Waiting for ProPresenter to restore your stage layout.";
+const NOT_READY: &str = "Gliding lyrics has no fresh picture. Your stage layout was not changed.";
+const SWITCH_FAILED: &str =
+    "ProPresenter did not confirm Gliding lyrics. Restoring your stage layout.";
+const MANUAL: &str = "The stage layout changed. Gliding lyrics is off.";
+
+#[derive(Debug, Clone, Copy)]
+pub enum State {
+    Starting,
+    On,
+    Restoring(&'static str),
+    Off(&'static str),
+}
+
+pub struct Live {
+    pub status: watch::Receiver<State>,
+    stop: watch::Sender<bool>,
+    task: JoinHandle<()>,
+}
+impl Drop for Live {
+    fn drop(&mut self) {
+        self.stop.send_replace(true);
+    }
+}
+impl Live {
+    pub fn request_stop(&self) {
+        self.stop.send_replace(true);
+    }
+
+    pub fn launch(lease: Lease, helper: &Helper, root: PathBuf) -> Self {
+        let pipe = Pipe {
+            pictures: helper.picture.clone(),
+            backs: helper.back.clone(),
+            report: helper.report.clone(),
+            scene: helper.scene.subscribe(),
+        };
+        let (stop, stopped) = watch::channel(false);
+        let (status_tx, status) = watch::channel(State::Starting);
+        let task = tokio::spawn(run(lease, pipe, root, status_tx, stopped));
+        Self { stop, task, status }
+    }
+    pub async fn stop(&mut self) {
+        self.stop.send_replace(true);
+        let _ = timeout(Duration::from_secs(5), &mut self.task).await;
+    }
+}
+
+pub struct Lease {
+    api: Arc<HttpApi>,
+    screens: Vec<Screen>,
+    original: String,
+    gliding: String,
+}
+impl Lease {
+    pub fn new(
+        api: Arc<HttpApi>,
+        screens: Vec<Screen>,
+        installed: &Installed,
+    ) -> Result<Self, &'static str> {
+        if screens.is_empty()
+            || screens
+                .iter()
+                .any(|s| !s.layout.eq_ignore_ascii_case(&installed.original_id))
+        {
+            return Err("Choose the original layout on each selected stage screen before turning on Gliding lyrics.");
+        }
+        Ok(Self {
+            api,
+            screens,
+            original: installed.original_id.clone(),
+            gliding: installed.copy_id.clone(),
+        })
+    }
+    fn showing(&self, map: &[Screen], layout: &str) -> bool {
+        self.screens.iter().all(|s| {
+            map.iter()
+                .any(|r| s.id == r.id && r.layout.eq_ignore_ascii_case(layout))
+        })
+    }
+    async fn select(&self, layout: &str) -> bool {
+        self.select_screens(&self.screens, layout).await
+    }
+
+    async fn select_screens(&self, screens: &[Screen], layout: &str) -> bool {
+        let mut requests = tokio::task::JoinSet::new();
+        for s in screens {
+            let (api, id, layout) = (self.api.clone(), s.id.clone(), layout.to_owned());
+            requests.spawn(async move { api.gliding_set_layout(&id, &layout).await });
+        }
+        let mut ok = true;
+        while let Some(r) = requests.join_next().await {
+            ok &= matches!(r, Ok(true));
+        }
+        ok
+    }
+}
+
+struct Pipe {
+    pictures: watch::Sender<Option<Arc<Picture>>>,
+    backs: watch::Sender<Vec<String>>,
+    report: watch::Receiver<Option<Report>>,
+    scene: watch::Receiver<Option<Arc<Scene>>>,
+}
+
+type Truth = Option<(Arc<Picture>, Instant)>;
+fn ready(truth: &Truth, report: Option<&Report>, since: Instant, watched: bool) -> bool {
+    let Some((p, t)) = truth else { return false };
+    t.elapsed() < Duration::from_millis(750)
+        && report.is_some_and(|r| {
+            (!watched || r.watched)
+                && r.received >= since
+                && r.received.elapsed() <= Duration::from_millis(500)
+                && r.at == p.at
+                && r.song == p.song
+        })
+}
+
+async fn run(
+    lease: Lease,
+    pipe: Pipe,
+    root: PathBuf,
+    status: watch::Sender<State>,
+    mut stop: watch::Receiver<bool>,
+) {
+    let (truth, seen) = watch::channel(None);
+    let feed = {
+        let (api, pictures, scene) = (lease.api.clone(), pipe.pictures.clone(), pipe.scene.clone());
+        tokio::spawn(async move {
+            let start = Instant::now();
+            let mut feed = Feed::default();
+            loop {
+                feed.notation = scene
+                    .borrow()
+                    .as_ref()
+                    .and_then(|s| {
+                        s.boxes
+                            .iter()
+                            .find_map(|b| b.chords.as_ref().map(|c| c.notation))
+                    })
+                    .unwrap_or_default();
+                if let Ok(Some(p)) = timeout(
+                    Duration::from_millis(650),
+                    feed.poll(&api, &root, start.elapsed().as_secs_f64()),
+                )
+                .await
+                {
+                    let p = Arc::new(p);
+                    pictures.send_replace(Some(p.clone()));
+                    if p.song != "closed" {
+                        truth.send_replace(Some((p, Instant::now())));
+                    } else {
+                        truth.send_replace(None);
+                    }
+                }
+                sleep(Duration::from_millis(85)).await;
+            }
+        })
+    };
+    let (answer, maps) = watch::channel(None);
+    let layout_poll = {
+        let api = lease.api.clone();
+        tokio::spawn(async move {
+            loop {
+                if let Ok(rows) = api.gliding_screens().await {
+                    answer.send_replace(Some((rows, Instant::now())));
+                }
+                sleep(Duration::from_millis(250)).await;
+            }
+        })
+    };
+    let since = Instant::now();
+    let mut requested = false;
+    let reason = 'live: {
+        loop {
+            if *stop.borrow() {
+                break 'live "Gliding lyrics is off.";
+            }
+            if ready(&seen.borrow(), pipe.report.borrow().as_ref(), since, false) {
+                break;
+            }
+            if since.elapsed() > Duration::from_secs(3) {
+                break 'live NOT_READY;
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+        pipe.backs.send_replace(
+            lease
+                .screens
+                .iter()
+                .filter_map(|s| lease.api.gliding_return_url(&s.id, &lease.original).ok())
+                .collect(),
+        );
+        // Give the helper one keepalive cycle before touching the first screen.
+        sleep(Duration::from_millis(180)).await;
+        if *stop.borrow() {
+            break 'live "Gliding lyrics is off.";
+        }
+        requested = true;
+        let switch = Instant::now();
+        if !lease.select(&lease.gliding).await {
+            break 'live SWITCH_FAILED;
+        }
+        let mut guard = Guard::default();
+        let mut acknowledged = None;
+        let mut enabled = false;
+        let mut tick = tokio::time::interval(Duration::from_millis(100));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                _ = stop.changed() => break 'live "Gliding lyrics is off.",
+                _ = tick.tick() => {}
+            }
+            if *stop.borrow() {
+                break 'live "Gliding lyrics is off.";
+            }
+            let now = Instant::now();
+            let map = maps.borrow();
+            if let Some((rows, t)) = &*map {
+                if acknowledged != Some(*t) {
+                    acknowledged = Some(*t);
+                    guard.answer(*t);
+                    if enabled && !lease.showing(rows, &lease.gliding) {
+                        break 'live MANUAL;
+                    }
+                }
+            }
+            let truth = seen.borrow();
+            let report = pipe.report.borrow();
+            let got_layout = map
+                .as_ref()
+                .is_some_and(|(rows, t)| *t >= switch && lease.showing(rows, &lease.gliding));
+            let wanted = truth.as_ref().map(|(p, t)| (p.at, p.song.as_str(), *t));
+            if let Some(fault) = guard.fault(now, report.as_ref(), wanted) {
+                break 'live fault;
+            }
+            if !enabled {
+                if got_layout && ready(&truth, report.as_ref(), switch, true) {
+                    status.send_replace(State::On);
+                    enabled = true;
+                } else if switch.elapsed() > Duration::from_secs(2) {
+                    break 'live SWITCH_FAILED;
+                }
+            }
+        }
+    };
+    feed.abort();
+    let _ = feed.await;
+    if requested {
+        status.send_replace(State::Restoring(reason));
+        // Ask first, even if layout_map is still reporting the old value. Retry only until the
+        // change is confirmed; in particular, don't choose the generated layout on reconnect.
+        let put_at = Instant::now();
+        let selected = maps
+            .borrow()
+            .as_ref()
+            .filter(|(rows, t)| {
+                reason == MANUAL && t.elapsed() < Duration::from_millis(600) && !rows.is_empty()
+            })
+            .map(|(rows, _)| {
+                // If one selected screen was manually moved to another layout, leave it alone.
+                // Continue restoring every selected screen which still displays the generated copy.
+                lease
+                    .screens
+                    .iter()
+                    .filter(|s| {
+                        rows.iter()
+                            .any(|r| s.id == r.id && r.layout.eq_ignore_ascii_case(&lease.gliding))
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>()
+            });
+        let targets = selected.as_deref().unwrap_or(&lease.screens);
+        let mut changed = lease.select_screens(targets, &lease.original).await;
+        loop {
+            if put_at.elapsed() >= Duration::from_millis(1300)
+                && maps.borrow().as_ref().is_some_and(|(rows, t)| {
+                    *t > put_at
+                        && (lease.showing(rows, &lease.original)
+                            || (changed
+                                && lease.screens.iter().all(|s| {
+                                    rows.iter().any(|r| {
+                                        r.id == s.id
+                                            && !r.layout.eq_ignore_ascii_case(&lease.gliding)
+                                    })
+                                })))
+                })
+            {
+                break;
+            }
+            sleep(Duration::from_millis(350)).await;
+            if !changed || put_at.elapsed() >= Duration::from_millis(1300) {
+                changed |= lease.select_screens(targets, &lease.original).await;
+            }
+        }
+    }
+    layout_poll.abort();
+    let _ = layout_poll.await;
+    pipe.backs.send_replace(vec![]);
+    pipe.pictures
+        .send_replace(Some(Arc::new(Picture::blank("idle"))));
+    status.send_replace(State::Off(reason));
+}
+
+#[cfg(all(test, unix))]
+#[path = "gliding_live_tests.rs"]
+mod tests;
