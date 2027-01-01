@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [2.48.5-rc.2] - 2026-12-31
+
 ### Changed
 
 - **The Song timeline shows the slide changes also when Auto-Presenter is off.** When a song has none to show, the card says so in plain words; what the song needs is shown only when Auto-Presenter is on.
