@@ -13,6 +13,7 @@ export const PAGE_FILES = [
   "src/components/LightingOscParts.tsx",
   "src/components/PlaybackLiveLink.tsx",
   "src/components/ProPresenterLinkBlock.tsx",
+  "src/components/GlidingLyricsSection.tsx",
   // The Presenter Link section (in the Presentation page): its frame, options, list, button and result are templates plus its own list.
   "src/components/PresenterLinkSection.tsx",
   "src/components/PresenterSongList.tsx",
