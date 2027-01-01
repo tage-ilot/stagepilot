@@ -22,7 +22,8 @@ fn el(n: u32, link: Option<&[u8]>, extras: &[u8]) -> Vec<u8> {
 fn layout(n: u32, w: f64, h: f64, elements: &[Vec<u8>]) -> Vec<u8> {
     let mut slide = elements.concat();
     slide.extend(len_record(6, &[df(1, w), df(2, h)].concat()));
-    slide.extend(uid_field(7, n + 1));
+    // As in ProPresenter's own files: a layout and its slide can have the same id.
+    slide.extend(uid_field(7, if n == 20 { n } else { n + 1 }));
     slide.extend(uid_field(97, n + 2)); // a reference to the foreground element
     len_record(
         2,
@@ -99,7 +100,8 @@ fn install_remove_preserves_both_files_and_relative_depth() {
         assert!(b[2]["chords"].is_object());
         assert!(installed.stage.starts_with(&stage));
         assert!(installed.workspace.starts_with(&workspace));
-        let copy = find_layout(&installed.stage, &installed.installed.copy_id).unwrap();
+        let copy = find_layout(&installed.stage, &installed.installed.copy_id)
+            .expect("the saved copy id is the one in the file");
         assert_eq!(uint(copy, 99), 42);
         let slide = sub(copy, &[3]).unwrap();
         let els = fields(slide, 1).unwrap();

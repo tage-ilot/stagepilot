@@ -120,3 +120,30 @@ async fn real_poll_uses_the_active_file_survives_early_next_short_clear_edit_and
     assert_eq!(returned, changed);
     listener.abort();
 }
+
+#[tokio::test]
+async fn a_status_stream_wakes_the_feed_for_every_change_and_connects_again() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api = HttpApi::at(&format!("http://{}", listener.local_addr().unwrap()));
+    let wake = Arc::new(tokio::sync::Notify::new());
+    let follow = {
+        let wake = wake.clone();
+        tokio::spawn(async move { api.gliding_follow("/v1/status/slide", &wake).await })
+    };
+    let woken = || tokio::time::timeout(Duration::from_secs(10), wake.notified());
+    for _ in 0..2 {
+        let (mut s, _) = listener.accept().await.unwrap();
+        let mut b = [0; 1024];
+        let n = s.read(&mut b).await.unwrap();
+        assert!(b[..n].starts_with(b"GET /v1/status/slide?chunked=true "));
+        s.write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+            .await
+            .unwrap();
+        for _ in 0..2 {
+            s.write_all(b"4\r\n{}\r\n\r\n").await.unwrap();
+            woken().await.expect("a change must wake the feed");
+        }
+    }
+    follow.abort();
+}

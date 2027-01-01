@@ -13,8 +13,8 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{
-    sync::watch,
-    task::JoinHandle,
+    sync::{watch, Notify},
+    task::{JoinHandle, JoinSet},
     time::{sleep, timeout},
 };
 
@@ -22,6 +22,12 @@ pub const RESTORING: &str = "Waiting for ProPresenter to restore your stage layo
 const NOT_READY: &str = "Gliding lyrics has no fresh picture. Your stage layout was not changed.";
 const SWITCH_FAILED: &str =
     "ProPresenter did not confirm Gliding lyrics. Restoring your stage layout.";
+/// ProPresenter tells of every change here at once; asking on a timer alone would show a line late.
+const STREAMS: [&str; 3] = [
+    "/v1/status/slide",
+    "/v1/presentation/slide_index",
+    "/v1/status/layers",
+];
 const MANUAL: &str = "The stage layout changed. Gliding lyrics is off.";
 
 #[derive(Debug, Clone, Copy)]
@@ -102,7 +108,7 @@ impl Lease {
     }
 
     async fn select_screens(&self, screens: &[Screen], layout: &str) -> bool {
-        let mut requests = tokio::task::JoinSet::new();
+        let mut requests = JoinSet::new();
         for s in screens {
             let (api, id, layout) = (self.api.clone(), s.id.clone(), layout.to_owned());
             requests.spawn(async move { api.gliding_set_layout(&id, &layout).await });
@@ -148,6 +154,12 @@ async fn run(
         tokio::spawn(async move {
             let start = Instant::now();
             let mut feed = Feed::default();
+            let wake = Arc::new(Notify::new());
+            let mut streams = JoinSet::new(); // ends with this task
+            for path in STREAMS {
+                let (api, wake) = (api.clone(), wake.clone());
+                streams.spawn(async move { api.gliding_follow(path, &wake).await });
+            }
             loop {
                 feed.notation = scene
                     .borrow()
@@ -158,12 +170,14 @@ async fn run(
                             .find_map(|b| b.chords.as_ref().map(|c| c.notation))
                     })
                     .unwrap_or_default();
-                if let Ok(Some(p)) = timeout(
+                let answer = timeout(
                     Duration::from_millis(650),
                     feed.poll(&api, &root, start.elapsed().as_secs_f64()),
                 )
-                .await
-                {
+                .await;
+                // In the middle of a change ProPresenter has no slide for some milliseconds.
+                let pause = if matches!(answer, Ok(None)) { 25 } else { 85 };
+                if let Ok(Some(p)) = answer {
                     let p = Arc::new(p);
                     pictures.send_replace(Some(p.clone()));
                     if p.song != "closed" {
@@ -172,7 +186,7 @@ async fn run(
                         truth.send_replace(None);
                     }
                 }
-                sleep(Duration::from_millis(85)).await;
+                let _ = timeout(Duration::from_millis(pause), wake.notified()).await;
             }
         })
     };

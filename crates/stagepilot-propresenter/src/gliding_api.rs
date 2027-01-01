@@ -58,6 +58,30 @@ impl HttpApi {
             .collect()
     }
 
+    /// Waits on one of ProPresenter's live status streams and rings `wake` for everything it sends.
+    /// What it says is not read: the feed then asks for the whole state. Runs until it is aborted.
+    pub(crate) async fn gliding_follow(&self, path: &str, wake: &tokio::sync::Notify) {
+        // A stream is silent while nothing changes, so the ordinary read limit does not fit.
+        let Ok(http) = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(2))
+            .read_timeout(Duration::from_secs(60))
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .build()
+        else {
+            return;
+        };
+        let url = self.gliding_url(&format!("{path}?chunked=true"));
+        loop {
+            if let Ok(mut r) = http.get(&url).send().await {
+                while let Ok(Some(_)) = r.chunk().await {
+                    wake.notify_one();
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+
     pub async fn gliding_layouts(&self) -> Result<Vec<String>, ApiError> {
         let value = self.get("/v1/stage/layouts").await?;
         let rows = value.as_array().ok_or(ApiError::Unreadable)?;

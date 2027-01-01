@@ -127,6 +127,14 @@ impl Wire {
                     }
                 }
                 _ = child.wait() => return None,
+                // A new line goes out at once, not with the next tick.
+                _ = self.pictures.changed(), if sent_scene.is_some() => {
+                    let picture = self.pictures.borrow_and_update().clone();
+                    if picture != sent_picture {
+                        if let Some(p) = &picture { send(&mut input, p.as_ref()).await?; }
+                        sent_picture = picture;
+                    }
+                }
                 _ = tick.tick() => {
                     if heartbeat.elapsed() > Duration::from_secs(3) { return None }
                     let back = self.urls.borrow_and_update().clone();

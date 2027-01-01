@@ -472,10 +472,10 @@ pub(crate) fn install_with_input(
     let input_id = reuse.map_or_else(newid, str::to_owned);
     let copy_id = newid();
     let media_id = newid();
-    let mut map = HashMap::from([
-        (original_id.clone(), copy_id.clone()),
-        (uid(a.slide, &[7]).ok_or(BAD)?, newid()),
-    ]);
+    // ProPresenter often gives a layout and its slide the same id. The layout's own entry has
+    // to win, or the saved copy id is not the one in the file.
+    let mut map = HashMap::from([(uid(a.slide, &[7]).ok_or(BAD)?, newid())]);
+    map.insert(original_id.clone(), copy_id.clone());
     let mut slide = Vec::new();
     for (i, r) in rs(a.slide)?.iter().enumerate() {
         if r.number == 1 && r.wire == 2 {
