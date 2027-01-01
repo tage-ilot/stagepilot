@@ -47,11 +47,15 @@ async fn effective_uid() -> Result<String, &'static str> {
 }
 
 pub async fn start() -> Result<(), &'static str> {
-    command("/usr/bin/open", &["-a", "ProPresenter"], 5)
-        .await
-        .filter(|o| o.status.success())
-        .map(|_| ())
-        .ok_or("ProPresenter did not start.")
+    command(
+        "/usr/bin/open",
+        &["-b", "com.renewedvision.propresenter"],
+        5,
+    )
+    .await
+    .filter(|o| o.status.success())
+    .map(|_| ())
+    .ok_or("ProPresenter did not start.")
 }
 
 pub async fn quit() -> Result<(), &'static str> {
@@ -61,28 +65,32 @@ pub async fn quit() -> Result<(), &'static str> {
     // There is no Return/Escape shortcut, no ordinal button, and no Save/Don't Save
     // action. Inspect all visible modal text and click ONLY the exact ordinary quit prompt.
     const QUIT: &str = r#"
-    if application "ProPresenter" is not running then return "closed"
+    if application id "com.renewedvision.propresenter" is not running then return "closed"
     ignoring application responses
-        tell application "ProPresenter" to quit
+        tell application id "com.renewedvision.propresenter" to quit
     end ignoring
     repeat 50 times
         tell application "System Events"
             if not (exists application process "ProPresenter") then return "closed"
             tell application process "ProPresenter"
-                set containers to every window
+                set containers to {}
                 repeat with w in windows
                     set containers to containers & (every sheet of w)
+                    if subrole of w is "AXDialog" or subrole of w is "AXSystemDialog" then set end of containers to contents of w
                 end repeat
+                set quitButton to missing value
                 repeat with d in containers
                     if exists button "Save and Quit" of d then return "unsaved"
-                    if exists button "OK" of d then
-                        set labels to value of every static text of d
-                        if labels contains "Are you sure you want to quit ProPresenter?" then
-                            click button "OK" of d
-                            return "confirmed"
-                        end if
-                    end if
+                    set labels to value of every static text of d
+                    if labels does not contain "Are you sure you want to quit ProPresenter?" then return "unconfirmed"
+                    if quitButton is not missing value then return "unconfirmed"
+                    if not (exists button "OK" of d) then return "unconfirmed"
+                    set quitButton to button "OK" of d
                 end repeat
+                if quitButton is not missing value then
+                    click quitButton
+                    return "confirmed"
+                end if
             end tell
         end tell
         delay 0.1
