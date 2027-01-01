@@ -9,6 +9,18 @@ use stagepilot_propresenter::{
 };
 
 impl GlidingLyrics {
+    pub(super) async fn apply_while_closed(&self, i: &mut Inner, room: &Room) {
+        let closed = || async { gliding_native::running().await == Ok(false) };
+        if i.outdated().is_none() || !closed().await {
+            return;
+        }
+        let Some(found) = Self::changes(i, room) else {
+            return;
+        };
+        if closed().await {
+            let _ = self.apply(i, room, found);
+        }
+    }
     pub(super) async fn configure_native(
         &self,
         pp: &ProPresenterSettings,

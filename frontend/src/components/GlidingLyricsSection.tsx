@@ -15,7 +15,7 @@ export function GlidingLyricsSection({ playing }: { playing: boolean }) {
   /** The layouts picked here but not set up yet, by screen. */
   const [picks, setPicks] = useState<Record<string, string>>({});
   /** The layouts to set up, none to remove it, exactly as they were when the person asked for it. */
-  const [confirm, setConfirm] = useState<{ layouts: string[] } | null>(null);
+  const [confirm, setConfirm] = useState<{ layouts: string[]; turnOn?: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [draft, setDraft] = useState<GlidingOptions | null>(null);
@@ -79,6 +79,7 @@ export function GlidingLyricsSection({ playing }: { playing: boolean }) {
     try {
       setView(await configureGlidingLyrics(confirm.layouts));
       setPicks({});
+      if (confirm.turnOn) setView(await saveGlidingLyrics({ enabled: true }));
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not change Stage Screen Animated Movement setup.");
     } finally {
@@ -107,7 +108,10 @@ export function GlidingLyricsSection({ playing }: { playing: boolean }) {
   const unseen = view?.originals.filter((id) => !animated.some((s) => same(usual(s), id))).map((id) => layoutOf(id)?.id ?? "") ?? [];
   const layouts = [...new Set([...animated.map(picked), ...unseen].filter(Boolean))];
   const unusable = layouts.length > MAX_SCREENS ? "Two layouts are already set up. Choose Remove, then set up the ones you want." : layouts.map((id) => layoutOf(id)?.unavailable).find(Boolean);
-  const canTurnOn = !!(view?.installed && !view.update && animated.length);
+  // What the person changed in a layout needs no setup: the switch brings it in.
+  const changed = !!view?.changed;
+  const different = layouts.length !== view?.originals.length || layouts.some((id) => !view.originals.some((old) => same(old, id)));
+  const canTurnOn = !!(view?.installed && animated.length && (!view.update || (changed && layouts.length && !unusable && !playing)));
   const message = error ?? unusable ?? (confirm && playing ? "Stop playback before restarting ProPresenter."
     : view?.available && !screens.length ? "Open ProPresenter to see its stage screens." : view?.status);
 
@@ -128,7 +132,7 @@ export function GlidingLyricsSection({ playing }: { playing: boolean }) {
   return (
     <SettingsSection title="Stage Screen Animated Movement" columns="single" divided testId="gliding-lyrics">
       {view?.available && options && <>
-        <Switch label="Stage Screen Animated Movement" checked={options.enabled} disabled={busy || (!options.enabled && (live || !canTurnOn))} onChange={(e) => void save({ enabled: e.target.checked })} />
+        <Switch label="Stage Screen Animated Movement" checked={options.enabled} disabled={busy || (!options.enabled && (live || !canTurnOn || !!confirm))} onChange={(e) => e.target.checked && changed ? setConfirm({ layouts, turnOn: true }) : void save({ enabled: e.target.checked })} />
         <Field label={`Glide time: ${options.seconds.toFixed(1)} s`}>
           <input aria-label="Glide time" aria-valuetext={`${options.seconds.toFixed(1)} seconds`} className="w-full min-w-0 accent-primary" disabled={Boolean(confirm) || (busy && !draft)} type="range" min={0.5} max={5} step={0.1} value={options.seconds} onChange={(e) => void save({ seconds: e.target.valueAsNumber })} />
         </Field>
@@ -157,12 +161,14 @@ export function GlidingLyricsSection({ playing }: { playing: boolean }) {
         </ul>}
         {confirm ? <SectionNotice tone="warning" group="Confirm ProPresenter restart" actions={<ActionRow>
           <ActionButton label="Restart ProPresenter" tone="presentation" disabled={busy || playing || live} onClick={() => void setup()} />
+          {confirm.turnOn && !view.update && <ActionButton label="Turn on without that layout" disabled={busy} onClick={() => { setConfirm(null); void save({ enabled: true }); }} />}
           <ActionButton label="Cancel" onClick={() => setConfirm(null)} />
         </ActionRow>}>
+          {confirm.turnOn && "You changed a stage layout, and ProPresenter shows the change in the animation after a restart. "}
           ProPresenter will close and reopen, and nothing stays on its screens. Confirm it is not live.
           {view.installed && " Changes you made to the “(animated)” stage layout are lost. Your own layout stays as it is."}
         </SectionNotice> : <ActionRow>
-          <ActionButton label={view.installed ? "Update" : "Set up"} tone="presentation" disabled={busy || playing || live || !layouts.length || !!unusable} onClick={() => setConfirm({ layouts })} />
+          {(!view.installed || different || (view.update && !changed)) && <ActionButton label={!view.installed ? "Set up" : view.update && !changed ? "Repair" : "Use these layouts"} tone="presentation" disabled={busy || playing || live || !layouts.length || !!unusable} onClick={() => setConfirm({ layouts })} />}
           {view.installed && <ActionButton label="Remove" disabled={busy || playing || live} onClick={() => setConfirm({ layouts: [] })} />}
         </ActionRow>}
       </>}

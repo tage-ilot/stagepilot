@@ -466,6 +466,50 @@ fn video(id: &str, index: u64, [x, y, w, h]: [f64; 4]) -> Result<Vec<u8>> {
 }
 
 pub fn install(stage: &[u8], workspace: &[u8], original_id: &str, slot: usize) -> Result<Install> {
+    let (copy, made) = build(stage, workspace, original_id, slot, newid())?;
+    Ok(Install {
+        stage: [stage, &len_record(2, &copy)].concat(),
+        ..made
+    })
+}
+
+/// Makes the generated layouts again where the person has changed the design. They keep their ids and their
+/// inputs, so nothing else has to change, and the file is good before and after. One whose original cannot
+/// be used stays as it is. `None`: nothing to do.
+pub fn rebuild(
+    stage: &[u8],
+    workspace: &[u8],
+    all: &[Installed],
+) -> Result<Option<(Vec<u8>, Vec<Installed>)>> {
+    let (mut out, mut now, mut any) = (stage.to_vec(), all.to_vec(), false);
+    for i in &mut now {
+        if !matches!(refresh(stage, i), Ok((_, true))) || !input_is_registered(workspace, i)? {
+            continue;
+        }
+        let (copy, made) = build(stage, workspace, &i.original_id, i.slot, i.copy_id.clone())?;
+        let old = rs(&out)?.into_iter().find(|r| {
+            r.number == 2
+                && r.wire == 2
+                && uid(payload(&out, r), &[1]).is_some_and(|u| u.eq_ignore_ascii_case(&i.copy_id))
+        });
+        let Some(old) = old.filter(|_| made.installed.input_id == i.input_id) else {
+            continue;
+        };
+        out = [&out[..old.start], &len_record(2, &copy), &out[old.end..]].concat();
+        *i = made.installed;
+        any = true;
+    }
+    Ok(any.then_some((out, now)))
+}
+
+/// The generated layout and all that belongs to it; `stage` is still the one before.
+fn build(
+    stage: &[u8],
+    workspace: &[u8],
+    original_id: &str,
+    slot: usize,
+    copy_id: String,
+) -> Result<(Vec<u8>, Install)> {
     let source = *SOURCES.get(slot).ok_or(BAD)?;
     let a = inspect(find_layout(stage, original_id)?)?;
     let original_id = uid(a.layout, &[1]).ok_or(BAD)?;
@@ -476,7 +520,6 @@ pub fn install(stage: &[u8], workspace: &[u8], original_id: &str, slot: usize) -
         .position(|b| sub(b, &[3, 3]) == Some(source.as_bytes()) && uint(b, 9) == 2)
         .and_then(|i| Some((i, uid(inputs[i], &[1])?)));
     let input_id = reused.as_ref().map_or_else(newid, |(_, id)| id.clone());
-    let copy_id = newid();
     let media_id = newid();
     // ProPresenter often gives a layout and its slide the same id. The layout's own entry has
     // to win, or the saved copy id is not the one in the file.
@@ -543,8 +586,8 @@ pub fn install(stage: &[u8], workspace: &[u8], original_id: &str, slot: usize) -
         varint_record(9, 2),
     ]
     .concat();
-    Ok(Install {
-        stage: [stage, &len_record(2, &copy)].concat(),
+    let made = Install {
+        stage: vec![],
         workspace: if reused.is_some() {
             workspace.to_vec()
         } else {
@@ -552,7 +595,8 @@ pub fn install(stage: &[u8], workspace: &[u8], original_id: &str, slot: usize) -
         },
         installed,
         scene: a.scene,
-    })
+    };
+    Ok((copy, made))
 }
 
 /// Several at once, the last input first: then none of ours keeps another one of ours. Says whether an

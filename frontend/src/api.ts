@@ -715,7 +715,10 @@ export interface GlidingStatus {
   running: boolean;
   starting: boolean;
   restoring: boolean;
+  /** No layout can be animated before a setup or a restart of ProPresenter. */
   update: boolean;
+  /** A layout that is set up was changed: the next start of ProPresenter brings it in. */
+  changed: boolean;
   status: string;
   /** The layouts it is set up for, at most two. */
   originals: string[];

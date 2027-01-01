@@ -206,11 +206,47 @@ fn changes_in_lyric_style_update_scene_but_other_changes_require_update() {
         )
     };
     let old = install(&make(42., 1), b"", &id(10), 0).unwrap();
-    let (new, rebuild) = refresh(&make(99., 1), &old.installed).unwrap();
+    let (new, changed) = refresh(&make(99., 1), &old.installed).unwrap();
     assert_ne!(new.id, old.scene.id);
     assert_eq!(new.boxes[0].style.size, 99.);
-    assert!(!rebuild);
+    assert!(!changed);
     assert!(refresh(&make(99., 2), &old.installed).unwrap().1);
+
+    // The changed design goes into the generated layout, in its place and with its ids.
+    let after = len_record(2, &uid_field(1, 77));
+    let file = |n| {
+        [
+            &make(42., n)[..],
+            &old.stage[make(42., 1).len()..],
+            &after[..],
+        ]
+        .concat()
+    };
+    let all = [old.installed.clone()];
+    assert!(rebuild(&file(1), &old.workspace, &all).unwrap().is_none());
+    let (stage, now) = rebuild(&file(2), &old.workspace, &all).unwrap().unwrap();
+    assert!(stage.starts_with(&make(42., 2)) && stage.ends_with(&after));
+    assert_eq!(
+        fields(&stage, 2).unwrap().len(),
+        fields(&file(2), 2).unwrap().len()
+    );
+    assert_eq!(
+        (&now[0].copy_id, &now[0].input_id),
+        (&all[0].copy_id, &all[0].input_id)
+    );
+    assert!(!refresh(&stage, &now[0]).unwrap().1);
+    assert!(rebuild(&stage, &old.workspace, &now).unwrap().is_none());
+    let fresh = install(&make(42., 2), &old.workspace, &id(10), 0).unwrap();
+    let length = |s: &[u8], i: &Installed| find_layout(s, &i.copy_id).unwrap().len();
+    assert_eq!(
+        length(&stage, &now[0]),
+        length(&fresh.stage, &fresh.installed)
+    );
+    // Without its input or without the generated layout there is nothing to put it into.
+    assert!(rebuild(&file(2), b"", &all).unwrap().is_none());
+    assert!(rebuild(&make(42., 2), &old.workspace, &all)
+        .unwrap()
+        .is_none());
 }
 
 #[test]

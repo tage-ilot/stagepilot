@@ -24,9 +24,10 @@ use uuid::Uuid;
 mod native;
 
 pub(crate) type Result<T> = std::result::Result<T, &'static str>;
-const UPDATE: &str = "Your stage layout changed. Update Stage Screen Animated Movement.";
+const UPDATE: &str =
+    "Your stage layout changed in ProPresenter. Restart ProPresenter to animate it again.";
 const INTERRUPTED: &str =
-    "Stage Screen Animated Movement setup was interrupted. Choose Update or Remove.";
+    "Stage Screen Animated Movement setup was interrupted. Choose Repair or Remove.";
 const CHOOSE: &str = "Choose the two stage screens to animate.";
 const NO_LAYOUT: &str = "Shows a layout that is not set up for this.";
 /// As many screens as can have a layout of their own.
@@ -138,8 +139,10 @@ pub(crate) struct View {
     pub running: bool,
     pub starting: bool,
     pub restoring: bool,
-    /// It cannot be turned on before an Update.
+    /// No layout can be animated before a setup or a restart of ProPresenter.
     pub update: bool,
+    /// The person changed a layout: the next start of ProPresenter brings it in.
+    pub changed: bool,
     pub status: &'static str,
     pub screens: Vec<ScreenChoice>,
     pub layouts: Vec<LayoutChoice>,
@@ -216,7 +219,7 @@ pub(crate) struct GlidingLyrics {
 }
 
 impl Inner {
-    /// Why the setup needs an Update.
+    /// Why the setup is not the latest one.
     fn outdated(&self) -> Option<&'static str> {
         if self.saved.interrupted.is_empty() {
             self.changed.contains(&true).then_some(UPDATE)
@@ -292,7 +295,7 @@ impl GlidingLyrics {
         )
     }
     /// A setup which StagePilot did not live to finish. Its files are not put back blindly: ProPresenter
-    /// may have run since. The next Update or Remove takes out exactly what it had added.
+    /// may have run since. The next setup or Remove takes out exactly what it had added.
     fn recover(&self, saved: &mut Saved) {
         let Some(folder) = self.recovery() else {
             return;
@@ -407,6 +410,46 @@ impl GlidingLyrics {
         }
         inner.stamp = stamp;
     }
+    /// ProPresenter reads its layouts only when it starts. What the person has changed goes into the generated
+    /// layouts as soon as ProPresenter is closed, so the next start shows it without any setup. Gives the new
+    /// file and what is set up then.
+    #[cfg(any(test, all(target_os = "macos", not(feature = "mas"))))]
+    fn changes(inner: &Inner, room: &Room) -> Option<(Vec<u8>, Vec<u8>, Vec<Installed>)> {
+        if inner.outdated() != Some(UPDATE) || inner.lives.iter().any(|s| s.live.active()) {
+            return None;
+        }
+        let before = read_limited(&Self::layout_file(room)).ok()?;
+        let workspace = read_limited(&room.root.join("Configuration/Workspace")).ok()?;
+        let (after, installed) =
+            gliding_layout::rebuild(&before, &workspace, &inner.saved.installed).ok()??;
+        Some((before, after, installed))
+    }
+    /// Only while ProPresenter is closed.
+    #[cfg(any(test, all(target_os = "macos", not(feature = "mas"))))]
+    fn apply(
+        &self,
+        inner: &mut Inner,
+        room: &Room,
+        (before, after, installed): (Vec<u8>, Vec<u8>, Vec<Installed>),
+    ) -> Result<()> {
+        let kept = self.path.as_ref().ok_or(SAVE)?;
+        atomic_write(&kept.with_file_name("gliding-lyrics-last-stage"), &before)
+            .map_err(|_| SAVE)?;
+        let file = Self::layout_file(room);
+        if !read_limited(&file).is_ok_and(|now| now == before) {
+            return Err(UPDATE);
+        }
+        atomic_write(&file, &after).map_err(|_| SAVE)?;
+        // Stopped here, the next round finds the same change again and makes the same layout.
+        inner.saved.installed = installed;
+        inner.stamp = None;
+        Self::refresh(inner, room);
+        if inner.note == Some(UPDATE) {
+            inner.note = None;
+        }
+        inner.notes.retain(|_, why| *why != UPDATE);
+        self.save(&inner.saved)
+    }
     fn collect(&self, inner: &mut Inner) {
         if inner.lives.is_empty() {
             return;
@@ -456,6 +499,10 @@ impl GlidingLyrics {
                     if !i.usable(s.layout) {
                         s.live.request_stop();
                     }
+                }
+                #[cfg(all(target_os = "macos", not(feature = "mas")))]
+                if let Ok(room) = this.eligible(&pp) {
+                    this.apply_while_closed(&mut i, room).await;
                 }
                 if this.eligible(&pp).is_err()
                     || i.endpoint
@@ -570,6 +617,7 @@ impl GlidingLyrics {
             starting,
             restoring,
             running,
+            changed: outdated == Some(UPDATE),
             update: outdated.is_some() && !(0..installed.len()).any(|n| i.usable(n)),
             status: if let Err(e) = eligibility {
                 e
@@ -862,6 +910,99 @@ mod tests {
             options(&[2, 1]).screens
         );
         assert!(options(&[1, 2, 3]).clean().is_err());
+    }
+
+    #[test]
+    fn a_changed_layout_is_brought_in_while_propresenter_is_closed() {
+        fn part(n: u8, b: &[u8]) -> Vec<u8> {
+            let mut out = vec![n << 3 | 2];
+            let mut length = b.len();
+            while length > 127 {
+                out.push((length & 127) as u8 | 128);
+                length >>= 7;
+            }
+            out.push(length as u8);
+            out.extend(b);
+            out
+        }
+        let id = |n: u8| {
+            part(
+                1,
+                format!("12345678-0000-4000-8000-0000000000{n:02}").as_bytes(),
+            )
+        };
+        let pair = |x: f64, y: f64| {
+            let (x, y) = (x.to_le_bytes(), y.to_le_bytes());
+            [&[9][..], &x, &[17], &y].concat()
+        };
+        let bounds = [part(1, &pair(0., 0.)), part(2, &pair(800., 200.))].concat();
+        // One box with the current words.
+        let graphics = [part(1, &id(2)), part(3, &bounds)].concat();
+        let words = [part(1, &graphics), part(6, &part(10, b""))].concat();
+        let slide = [
+            part(1, &words),
+            part(6, &pair(1920., 1080.)),
+            part(7, &id(1)),
+        ]
+        .concat();
+        let original = [part(1, &id(1)), part(2, b"Band"), part(3, &slide)].concat();
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("Configuration");
+        std::fs::create_dir(&config).unwrap();
+        let set_up = gliding_layout::install(
+            &part(2, &original),
+            b"",
+            "12345678-0000-4000-8000-000000000001",
+            0,
+        )
+        .unwrap();
+        let (stage, workspace, installed) = (set_up.stage, set_up.workspace, set_up.installed);
+        let path = dir.path().join("gliding-lyrics.json");
+        let saved = Saved {
+            installed: vec![installed.clone()],
+            ..Saved::default()
+        };
+        std::fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+        std::fs::write(config.join("Stage"), &stage).unwrap();
+        std::fs::write(config.join("Workspace"), &workspace).unwrap();
+        let room = Room {
+            exe: dir.path().join("unused"),
+            root: dir.path().to_owned(),
+        };
+        let service = GlidingLyrics::at(Some(path.clone()), Some(room.clone()));
+        let mut i = service.inner.try_lock().unwrap();
+        GlidingLyrics::refresh(&mut i, &room);
+        assert!(i.usable(0) && GlidingLyrics::changes(&i, &room).is_none());
+
+        let at = stage.windows(4).position(|w| w == b"Band").unwrap();
+        let edited = [&stage[..at], b"Trio", &stage[at + 4..]].concat();
+        std::fs::write(config.join("Stage"), &edited).unwrap();
+        i.stamp = None;
+        GlidingLyrics::refresh(&mut i, &room);
+        assert_eq!(i.outdated(), Some(UPDATE));
+        let found = GlidingLyrics::changes(&i, &room).unwrap();
+        service.apply(&mut i, &room, found).unwrap();
+        assert!(i.usable(0) && i.outdated().is_none());
+        assert_ne!(std::fs::read(config.join("Stage")).unwrap(), edited);
+        assert_eq!(std::fs::read(config.join("Workspace")).unwrap(), workspace);
+        let kept = dir.path().join("gliding-lyrics-last-stage");
+        assert_eq!(std::fs::read(kept).unwrap(), edited);
+        drop(i);
+        let again = GlidingLyrics::at(Some(path), Some(room.clone()));
+        let mut i = again.inner.try_lock().unwrap();
+        GlidingLyrics::refresh(&mut i, &room);
+        assert!(i.usable(0));
+        assert_eq!(i.saved.installed[0].copy_id, installed.copy_id);
+
+        // Written by somebody else in the meantime: not touched.
+        std::fs::write(config.join("Stage"), &edited).unwrap();
+        i.saved.installed = vec![installed];
+        i.stamp = None;
+        GlidingLyrics::refresh(&mut i, &room);
+        let found = GlidingLyrics::changes(&i, &room).unwrap();
+        std::fs::write(config.join("Stage"), &stage).unwrap();
+        assert!(again.apply(&mut i, &room, found).is_err());
+        assert_eq!(std::fs::read(config.join("Stage")).unwrap(), stage);
     }
 
     #[test]
