@@ -74,6 +74,17 @@ esac
 }
 [[ -s "$APP/Contents/Resources/stagepilot_web/index.html" ]] || { echo "The built frontend (stagepilot_web/index.html) is missing." >&2; exit 1; }
 [[ -x "$APP/Contents/Resources/cloudflared" ]] || { echo "Bundled cloudflared is missing or not executable." >&2; exit 1; }
+STAGE_LYRICS="$APP/Contents/Resources/stagepilot-stage"
+if [[ "${STAGEPILOT_EXPECT_STAGE_LYRICS:-}" == 1 || -e "$STAGE_LYRICS" ]]; then
+  [[ -x "$STAGE_LYRICS" && -s "$APP/Contents/Resources/ThirdPartyNotices/Syphon.LICENSE" ]] || {
+    echo 'Missing Gliding lyrics helper or its Syphon license.' >&2; exit 1;
+  }
+  [[ "$(lipo -archs "$STAGE_LYRICS")" == "$EXPECTED_ARCH" ]] || {
+    echo "Gliding lyrics helper is not $EXPECTED_ARCH." >&2; exit 1;
+  }
+  STAGE_SIGNATURE="$(codesign -d --verbose=2 "$STAGE_LYRICS" 2>&1)"
+  grep -q 'flags=.*runtime' <<<"$STAGE_SIGNATURE" || { echo 'Gliding lyrics helper is missing Hardened Runtime.' >&2; exit 1; }
+fi
 MAIN_NAME="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Contents/Info.plist")"
 MAIN="$APP/Contents/MacOS/$MAIN_NAME"
 [[ -x "$MAIN" ]] || { echo "Missing StagePilot application executable." >&2; exit 1; }

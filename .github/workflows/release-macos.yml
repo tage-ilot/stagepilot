@@ -221,6 +221,9 @@ jobs:
           else
             EXPECTED_ARCH="x86_64"
           fi
+          if [[ -f desktop/macos/stage-lyrics/build.sh ]]; then
+            export STAGEPILOT_EXPECT_STAGE_LYRICS=1
+          fi
           APP="$(find desktop/src-tauri/target/release/bundle/macos -maxdepth 1 -type d -name '*.app' -print -quit)"
           DMG="$(find desktop/src-tauri/target/release/bundle/dmg -maxdepth 1 -type f -name '*.dmg' -print -quit)"
           ARCHIVE="$(find desktop/src-tauri/target/release/bundle/macos -maxdepth 1 -type f -name '*.app.tar.gz' -print -quit)"

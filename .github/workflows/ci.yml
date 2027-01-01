@@ -115,6 +115,9 @@ jobs:
       - name: Helper signing script tests
         run: node --test scripts/helper_signing.test.mjs
 
+      - name: Gliding lyrics packaging tests
+        run: node --test scripts/stage_macos_lyrics.test.mjs
+
       - name: Privacy pages (well formed, no request to another host)
         run: node --test scripts/privacy_pages.test.mjs
 
@@ -354,6 +357,9 @@ jobs:
 
       - name: Generate macOS Help Book
         run: npm --prefix desktop run build:help
+
+      - name: Build Gliding lyrics helper for this Mac architecture
+        run: bash scripts/stage_macos_lyrics.sh
 
       # The same script the release runs, so a tag cannot fail on something this run did not see. It needs the Help Book above and stages the
       # desktop runtime itself.

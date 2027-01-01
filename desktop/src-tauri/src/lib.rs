@@ -687,6 +687,13 @@ fn spawn_backend(
                 "cloudflared"
             }),
     );
+    #[cfg(all(target_os = "macos", not(feature = "mas")))]
+    if let Ok(resources) = app.path().resource_dir() {
+        let helper = resources.join("stagepilot-stage");
+        if helper.is_file() {
+            env::set_var("STAGEPILOT_STAGE_LYRICS_BINARY", helper);
+        }
+    }
     // The release build bundles the built frontend as the `stagepilot_web` resource. An explicit
     // override wins, and a development run without the resource keeps the server's own fallbacks.
     if env::var_os("STAGEPILOT_WEB_ROOT").is_none() {

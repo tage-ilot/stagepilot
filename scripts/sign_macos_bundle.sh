@@ -71,12 +71,17 @@ main_executable() { # CFBundleExecutable from the XML Info.plist
 
 # Inside-out: the helper binaries first, then the bundle itself.
 sign_one "$APP/Contents/Resources/cloudflared" "$CLOUDFLARED_ID"
+STAGE_LYRICS="$APP/Contents/Resources/stagepilot-stage"
+if [[ -x "$STAGE_LYRICS" ]]; then
+  "${SIGN[@]}" --options runtime --identifier org.stagepilot.helper.stagepilot-stage "$STAGE_LYRICS"
+fi
 if ((HARDENED)); then
   # Notarization rejects any unsigned or non-runtime Mach-O anywhere in the bundle, so every
   # other helper binary gets the same treatment (deepest paths first).
   MAIN="$(main_executable)"
   while IFS= read -r helper; do
     [[ "$helper" == "$APP/Contents/Resources/cloudflared" ]] && continue
+    [[ "$helper" == "$STAGE_LYRICS" ]] && continue
     [[ -n "$MAIN" && "$helper" == "$APP/Contents/MacOS/$MAIN" ]] && continue
     is_macho "$helper" || continue
     sign_one "$helper" "org.stagepilot.helper.$(basename "$helper")"

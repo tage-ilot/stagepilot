@@ -379,8 +379,9 @@ test("installer configs bundle no sidecar, keep cloudflared and the frontend, an
   assert.equal(pkg["build:runtime"], "npm --prefix ../frontend run build && npm run build:cloudflared");
   assert.match(pkg.build, /build:runtime && tauri build --config src-tauri\/tauri\.release\.conf\.json/);
   assert.match(pkg["build:ci"], /build:runtime && tauri build --config src-tauri\/tauri\.ci\.conf\.json/);
-  assert.match(pkg["build:mac"], /build:runtime && tauri build --config src-tauri\/tauri\.macos\.conf\.json/);
-  assert.match(pkg["build:mac:ci"], /build:runtime && tauri build --config src-tauri\/tauri\.macos\.ci\.conf\.json/);
+  assert.match(pkg["build:mac"], /build:runtime && bash \.\.\/scripts\/stage_macos_lyrics\.sh --bundle src-tauri\/tauri\.macos\.conf\.json/);
+  assert.match(pkg["build:mac:ci"], /build:runtime && bash \.\.\/scripts\/stage_macos_lyrics\.sh --bundle src-tauri\/tauri\.macos\.ci\.conf\.json/);
+  assert.doesNotMatch(read("desktop/src-tauri/tauri.mas.conf.json"), /stagepilot-stage|gliding-lyrics/);
   for (const name of Object.keys(pkg)) assert.ok(!/rust|sidecar/.test(name), `${name}: no variant-specific scripts remain`);
 });
 
