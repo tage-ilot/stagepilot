@@ -21,7 +21,7 @@ use stagepilot_agent::{engine::StepError, proposals::clean_text};
 use stagepilot_propresenter::link::playlist_steps::repair_arrangements;
 use std::sync::Arc;
 use versevision_pp::{
-    model::read_presentation,
+    model::{casefold, read_presentation},
     pipeline::{target_from_api, Target},
     writer::generated_cue_uuids,
 };
@@ -232,45 +232,88 @@ pub(crate) fn preview_lines(swap: &Swap, added: usize) -> Vec<String> {
 
 /// The words for a presentation that is on screen now (or may be: it cannot be read), or `None`.
 pub(crate) async fn on_screen(rt: &Arc<Runtime>, swap: &Swap) -> Option<String> {
+    target_on_screen(rt, &swap.target).await
+}
+
+pub(crate) async fn target_on_screen(rt: &Arc<Runtime>, target: &Target) -> Option<String> {
     let api = rt.propresenter_add_songs.api_for(rt);
     match api.active_presentation_identity().await {
         // By id, or by name: ProPresenter and the file can disagree about the id while it re-reads a file.
         Ok(Some(active))
-            if active.uuid.eq_ignore_ascii_case(&swap.target.uuid)
-                || active.name == swap.target.name =>
+            if active.uuid.eq_ignore_ascii_case(&target.uuid) || active.name == target.name =>
         {
             Some(format!(
                 "\"{}\" is on ProPresenter's screen now. It is not changed while it is showing: wait until something else is showing, then ask again.",
-                clean_text(&swap.target.name, 80, false)
+                clean_text(&target.name, 80, false)
             ))
         }
         Ok(_) => None,
         Err(error) => Some(format!(
             "StagePilot could not tell what is on ProPresenter's screen ({}), and it may be \"{}\". It is not changed until that can be read.",
             clean_text(&error.words(), 120, false),
-            clean_text(&swap.target.name, 80, false)
+            clean_text(&target.name, 80, false)
         )),
     }
 }
 
 /// Every playlist that holds the presentation, as it is now: kept before the swap so the arrangements a person chose can be set again.
 pub(crate) async fn holders(rt: &Arc<Runtime>, swap: &Swap) -> Vec<Holder> {
+    target_holders(rt, &swap.target, false)
+        .await
+        .unwrap_or_default()
+}
+
+/// A picture edit refuses if it cannot capture the playlist state needed for repair.
+pub(crate) async fn target_holders(
+    rt: &Arc<Runtime>,
+    target: &Target,
+    strict: bool,
+) -> Result<Vec<Holder>, StepError> {
     let api = rt.propresenter_add_songs.api_for(rt);
+    let read_error = || {
+        StepError("StagePilot could not read the ProPresenter playlists before the edit.".into())
+    };
     let Ok(lists) = api.playlists().await else {
-        return Vec::new();
+        return if strict {
+            Err(read_error())
+        } else {
+            Ok(Vec::new())
+        };
     };
     let mut out = Vec::new();
+    let target_name = casefold(&target.name);
     for list in lists {
         let Ok(value) = api.playlist(&list.uuid).await else {
+            if strict {
+                return Err(read_error());
+            }
             continue;
         };
+        if strict && !value["items"].is_array() {
+            return Err(read_error());
+        }
         let items: Vec<Value> = value["items"].as_array().cloned().unwrap_or_default();
+        // The legacy swap can fall back to the entry name. Do not let it
+        // repoint a same-named entry belonging to another library file.
+        if strict
+            && items.iter().any(|i| {
+                i["type"] == "presentation"
+                    && i["id"]["name"]
+                        .as_str()
+                        .is_some_and(|s| casefold(s) == target_name)
+                    && !i["presentation_info"]["presentation_uuid"]
+                        .as_str()
+                        .is_some_and(|id| id.eq_ignore_ascii_case(&target.uuid))
+            })
+        {
+            return err("A playlist has a same-named entry whose presentation ID does not match this file. Resolve the entry in ProPresenter before editing.");
+        }
         let holds = items.iter().any(|i| {
             i["type"] == "presentation"
                 && (i["id"]["uuid"]
                     .as_str()
-                    .is_some_and(|u| u.eq_ignore_ascii_case(&swap.target.uuid))
-                    || i["id"]["name"].as_str() == Some(swap.target.name.as_str()))
+                    .is_some_and(|u| u.eq_ignore_ascii_case(&target.uuid))
+                    || i["id"]["name"].as_str() == Some(target.name.as_str()))
         });
         if holds {
             out.push(Holder {
@@ -280,14 +323,35 @@ pub(crate) async fn holders(rt: &Arc<Runtime>, swap: &Swap) -> Vec<Holder> {
             });
         }
     }
-    out
+    Ok(out)
 }
 
 /// After the swap: in each playlist that held the presentation, every entry whose arrangement changed is set again on the screen.
 /// Returns the sentences for what could not be set again.
 pub(crate) async fn repair(rt: &Arc<Runtime>, holders: &[Holder]) -> (Vec<String>, u32) {
-    let Some((_, host)) = rt.propresenter_link.connect().await else {
+    repair_inner(rt, holders, false).await
+}
+
+pub(crate) async fn repair_inner(
+    rt: &Arc<Runtime>,
+    holders: &[Holder],
+    strict: bool,
+) -> (Vec<String>, u32) {
+    if holders.is_empty() {
         return (Vec::new(), 0);
+    }
+    let Some((_, host)) = rt.propresenter_link.connect().await else {
+        return (
+            if strict {
+                vec![
+                    "StagePilot could not reach Presenter Link to check the playlist arrangements."
+                        .into(),
+                ]
+            } else {
+                Vec::new()
+            },
+            0,
+        );
     };
     let api = rt.propresenter_add_songs.api_for(rt);
     let (mut left, mut steps) = (Vec::new(), 0);

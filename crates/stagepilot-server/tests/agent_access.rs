@@ -799,7 +799,7 @@ async fn an_unfinished_request_body_expires_with_a_json_error() {
     assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
 }
 
-const READS: [&str; 41] = [
+const READS: [&str; 42] = [
     "find_propresenter_songs",
     "get_planning_center_lengths_status",
     "list_capabilities",
@@ -831,6 +831,7 @@ const READS: [&str; 41] = [
     "diagnose_connections",
     "get_versevision_status",
     "list_versevision_imports",
+    "list_presentation_slides",
     "get_lights_cue_map",
     "get_lights_pads",
     "get_lights_settings",
@@ -863,6 +864,7 @@ async fn read_every_tool(
         assert_eq!(spec["risk"], "read");
         assert_eq!(spec["input_schema"]["type"], "object");
         let arguments = match name {
+            "list_presentation_slides" => Some(json!({"presentation":"Fixture"})),
             "get_playback_gap_report" => Some(json!({"expected_date": date})),
             "get_propresenter_playlist_items" => Some(json!({"playlist_id": "fixture-playlist"})),
             "preview_add_songs_to_propresenter" => Some(
@@ -1338,6 +1340,7 @@ async fn mcp_session(
             "get_playback_library_song",
             "get_connection_details",
             "list_versevision_imports",
+            "list_presentation_slides",
             "get_lights_cue_map",
             "list_song_order_choices",
             "get_playback_gap_report",
@@ -1361,6 +1364,9 @@ async fn mcp_session(
         assert_eq!(hints["destructiveHint"], false);
         assert_eq!(hints["openWorldHint"], false);
         let params = match name {
+            "list_presentation_slides" => {
+                json!({"name":name,"arguments":{"presentation":"Fixture"}})
+            }
             "get_playback_gap_report" => json!({"name":name,"arguments":{"expected_date":date}}),
             "get_propresenter_playlist_items" => {
                 json!({"name":name,"arguments":{"playlist_id":"fixture-playlist"}})
@@ -1416,7 +1422,7 @@ async fn mcp_session(
         assert_eq!(content["mimeType"], mime);
         let text = content["text"].as_str().unwrap();
         if tool.is_empty() {
-            assert!(text.contains(instructions) && text.contains("instructions v20"));
+            assert!(text.contains(instructions) && text.contains("instructions v21"));
         } else if tool == "get_overview" {
             let data: Value = serde_json::from_str(text).unwrap();
             assert_eq!(

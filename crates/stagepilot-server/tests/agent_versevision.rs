@@ -1062,7 +1062,7 @@ async fn with_allow_mcp_actions_off_nothing_is_created_and_a_read_token_cannot_i
 }
 
 #[tokio::test]
-async fn the_capabilities_list_the_four_tools_and_the_status_and_history_read_back() {
+async fn the_capabilities_list_versevision_tools_and_the_status_and_history_read_back() {
     let w = world().await;
     let (_, capabilities) = w.tool("list_capabilities", json!({})).await;
     let found = capabilities["connections"]
@@ -1077,6 +1077,7 @@ async fn the_capabilities_list_the_four_tools_and_the_status_and_history_read_ba
         json!([
             "get_versevision_status",
             "list_versevision_imports",
+            "list_presentation_slides",
             "get_connection_details",
             "diagnose_connections"
         ])
@@ -1087,6 +1088,7 @@ async fn the_capabilities_list_the_four_tools_and_the_status_and_history_read_ba
             VERSES,
             POINTS,
             "import_media_to_propresenter",
+            "edit_presentation_pictures",
             "upload_media_chunk",
             "list_uploads",
             "delete_upload"

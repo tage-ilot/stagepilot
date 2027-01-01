@@ -229,10 +229,12 @@ pub(crate) fn prepare(args: Map<String, Value>) -> Result<Map<String, Value>, St
 pub(crate) fn ids_in(steps: &[(String, Map<String, Value>)]) -> Vec<String> {
     let mut ids = Vec::new();
     for (tool, args) in steps {
-        if tool != IMPORT_MEDIA {
-            continue;
-        }
-        if let Some(rows) = args.get("uploads").and_then(Value::as_array) {
+        let uploads = match tool.as_str() {
+            IMPORT_MEDIA => "uploads",
+            crate::agent_presentation_pictures::EDIT => "add",
+            _ => continue,
+        };
+        if let Some(rows) = args.get(uploads).and_then(Value::as_array) {
             ids.extend(
                 rows.iter()
                     .filter_map(|r| r["upload_id"].as_str().map(String::from)),

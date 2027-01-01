@@ -6,7 +6,7 @@ use crate::{
     agent_connections,
     agent_habits::Source,
     agent_helper_links, agent_lengths, agent_lights, agent_order, agent_pco_notes, agent_pco_order,
-    agent_pco_titles, agent_playlist,
+    agent_pco_titles, agent_playlist, agent_presentation_pictures,
     agent_tools::{library_configured, pp_configured, NO_LIBRARY, NO_PCO, NO_PP},
     agent_versevision, agent_versevision_media,
     app::{apply_settings, run_action},
@@ -50,6 +50,7 @@ pub const TOOLS: &[&str] = &[
     IMPORT_VERSES,
     IMPORT_POINTS,
     IMPORT_MEDIA,
+    agent_presentation_pictures::EDIT,
     agent_lights::UPDATE_CUE_MAP,
     agent_lights::UPDATE_PADS,
     agent_lights::UPDATE_SETTINGS,
@@ -714,6 +715,7 @@ impl SetupSteps for RuntimeSteps {
             }
             IMPORT_VERSES | IMPORT_POINTS => return agent_versevision::prepare(tool, args),
             IMPORT_MEDIA => return agent_versevision_media::prepare(args),
+            agent_presentation_pictures::EDIT => return agent_presentation_pictures::prepare(args),
             t if agent_lights::STEPS.contains(&t) => return agent_lights::prepare(t, args),
             t if agent_order::STEPS.contains(&t) => return agent_order::prepare(t, args),
             t if agent_pco_order::STEPS.contains(&t) => return agent_pco_order::prepare(t, args),
@@ -780,6 +782,9 @@ impl SetupSteps for RuntimeSteps {
                     agent_versevision::preview(&self.0, tool, args).await
                 }
                 IMPORT_MEDIA => agent_versevision_media::preview(&self.0, args).await,
+                agent_presentation_pictures::EDIT => {
+                    agent_presentation_pictures::preview(&self.0, args).await
+                }
                 t if agent_lights::STEPS.contains(&t) => {
                     agent_lights::dry_run(&self.0, t, args, earlier).await
                 }
@@ -949,6 +954,7 @@ impl SetupSteps for RuntimeSteps {
                     agent_versevision::start(rt, tool, args, preview, run).await
                 }
                 IMPORT_MEDIA => agent_versevision_media::start(rt, args, preview, run).await,
+                agent_presentation_pictures::EDIT => agent_presentation_pictures::start(rt, args, preview, run).await,
                 t if agent_lights::STEPS.contains(&t) => {
                     agent_lights::execute(rt, t, args, preview, run).await
                 }
@@ -977,7 +983,7 @@ impl SetupSteps for RuntimeSteps {
     }
 
     fn job_timing(&self, tool: &str) -> (std::time::Duration, std::time::Duration) {
-        if tool == IMPORT_MEDIA {
+        if matches!(tool, IMPORT_MEDIA | agent_presentation_pictures::EDIT) {
             // Copying big files and converting a movie can take a long time.
             (
                 std::time::Duration::from_secs(1),
@@ -1008,6 +1014,7 @@ impl SetupSteps for RuntimeSteps {
             ADD_SONGS => propresenter_add_songs::AGENT_PLAN_CHANGED,
             UPDATE_LENGTHS | RESTORE_LENGTHS => agent_lengths::CHANGED,
             IMPORT_VERSES | IMPORT_POINTS | IMPORT_MEDIA => agent_versevision::CHANGED,
+            agent_presentation_pictures::EDIT => agent_presentation_pictures::CHANGED,
             t if agent_lights::STEPS.contains(&t) => agent_lights::CHANGED,
             t if agent_order::STEPS.contains(&t) => agent_order::CHANGED,
             t if agent_pco_order::STEPS.contains(&t) => agent_pco_order::CHANGED,
@@ -1022,7 +1029,10 @@ impl SetupSteps for RuntimeSteps {
         Box::pin(async move {
             if tool == ADD_SONGS {
                 propresenter_add_songs::agent_add_poll(&self.0, &job.id)
-            } else if tool == IMPORT_VERSES || tool == IMPORT_POINTS || tool == IMPORT_MEDIA {
+            } else if matches!(
+                tool,
+                IMPORT_VERSES | IMPORT_POINTS | IMPORT_MEDIA | agent_presentation_pictures::EDIT
+            ) {
                 agent_versevision::poll(&self.0, &job.id)
             } else {
                 JobPoll::Failed(json!({"message": "This step has no background job."}))

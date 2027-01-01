@@ -101,6 +101,7 @@ pub(crate) enum JobState {
 #[derive(Default)]
 struct Hooks {
     transport: Option<TransportFactory>,
+    clock: Option<Arc<dyn Clock>>,
     bible: Option<BibleFactory>,
     tries: Option<(u32, Duration)>,
     pause: Option<Pause>,
@@ -204,6 +205,11 @@ impl VersevisionAgent {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .transport = factory;
+    }
+
+    #[doc(hidden)]
+    pub fn set_clock_for_test(&self, clock: Arc<dyn Clock>) {
+        self.hooks.lock().unwrap_or_else(|p| p.into_inner()).clock = Some(clock);
     }
 
     /// Reads verse text from this instead of the Bible service (tests).
@@ -326,7 +332,14 @@ impl Work {
             "VerseVision's settings file is not valid. Open VerseVision's Config page to fix it."
                 .to_string()
         })?;
-        let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());
+        let clock: Arc<dyn Clock> = rt
+            .versevision_agent
+            .hooks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clock
+            .clone()
+            .unwrap_or_else(|| Arc::new(SystemClock::new()));
         let transport = transport_factory(rt.clone(), clock.clone())(&config);
         let bible = match rt.versevision_agent.bible_override() {
             Some(own) => own(&config),
@@ -1891,7 +1904,7 @@ async fn status(rt: &Arc<Runtime>, caller: &Caller, b: &mut Bounds) -> Answer {
         },
         "recent_imports": recent.iter().map(|r| b.text(r)).collect::<Vec<_>>(),
         "message": if to_do.is_empty() { "VerseVision is ready.".to_string() } else { format!("Set up first: {}", to_do.join(" ")) },
-        "steps": [IMPORT_VERSES, IMPORT_POINTS, crate::agent_versevision_media::IMPORT_MEDIA],
+        "steps": [IMPORT_VERSES, IMPORT_POINTS, crate::agent_versevision_media::IMPORT_MEDIA, crate::agent_presentation_pictures::EDIT],
         "media": media_status(rt, caller, template && library_ok, b),
     }))
 }

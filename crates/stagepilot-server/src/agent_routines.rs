@@ -144,6 +144,18 @@ pub(crate) async fn act(
                 }
                 Err(RunRefusal::Invalid(reason)) => return Err(ToolError::Rejected(reason)),
             };
+            // Routines and direct proposals share the same per-access upload boundary.
+            let named = plan
+                .steps
+                .iter()
+                .map(|(tool, args, _)| (tool.clone(), args.clone()))
+                .collect::<Vec<_>>();
+            let ids = crate::agent_versevision_media::ids_in(&named);
+            if !crate::agent_versevision_media::owns_all(rt, caller.token_id, ids).await {
+                return Err(ToolError::Rejected(
+                    crate::agent_versevision_media::NOT_YOURS.into(),
+                ));
+            }
             let steps: Vec<Value> = plan
                 .steps
                 .iter()

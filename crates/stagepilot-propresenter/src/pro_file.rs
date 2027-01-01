@@ -150,6 +150,27 @@ fn len_record(number: u32, payload: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Edit only selected length-delimited records. `None` keeps the complete original
+/// record (including unknown fields and wire ordering); an empty list removes it.
+pub fn map_delimited(
+    data: &[u8],
+    mut edit: impl FnMut(u32, &[u8]) -> Result<Option<Vec<Vec<u8>>>, ProError>,
+) -> Result<Vec<u8>, ProError> {
+    let mut out = Vec::with_capacity(data.len());
+    for rec in records(data).ok_or(ProError::NotASong)? {
+        if rec.wire == 2 {
+            if let Some(new) = edit(rec.number, payload(data, &rec))? {
+                for body in new {
+                    out.extend(len_record(rec.number, &body));
+                }
+                continue;
+            }
+        }
+        out.extend_from_slice(&data[rec.start..rec.end]);
+    }
+    Ok(out)
+}
+
 fn varint_record(number: u32, value: u64) -> Vec<u8> {
     let mut out = Vec::new();
     push_varint(&mut out, u64::from(number) << 3);

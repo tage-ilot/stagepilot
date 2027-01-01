@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- An AI can remove, replace or add picture slides in an existing ProPresenter presentation. New pictures use the chosen slide’s timing and transition, text slides stay untouched, and VerseVision keeps a backup.
+
 ## [2.48.5-rc.3] - 2026-12-31
 
 ### Fixed
