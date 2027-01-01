@@ -133,6 +133,7 @@ fn installed(original: &str, copy: &str, slot: usize) -> Installed {
         copy_id: copy.into(),
         input_id: "input".into(),
         other_design: String::new(),
+        copy_design: String::new(),
         slot,
     }
 }

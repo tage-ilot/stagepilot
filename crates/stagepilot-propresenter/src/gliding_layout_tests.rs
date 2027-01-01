@@ -242,6 +242,12 @@ fn changes_in_lyric_style_update_scene_but_other_changes_require_update() {
         length(&stage, &now[0]),
         length(&fresh.stage, &fresh.installed)
     );
+    // The person has edited the generated layout: only a confirmed Update replaces it.
+    let name = b"Synthetic layout (animated)";
+    let mut own = file(2);
+    let at = own.windows(name.len()).position(|w| w == name).unwrap();
+    own[at] = b'X';
+    assert!(rebuild(&own, &old.workspace, &all).unwrap().is_none());
     // Without its input or without the generated layout there is nothing to put it into.
     assert!(rebuild(&file(2), b"", &all).unwrap().is_none());
     assert!(rebuild(&make(42., 2), &old.workspace, &all)
@@ -260,14 +266,16 @@ fn numbers_that_propresenter_only_writes_differently_are_no_change() {
         |x: f64, rest: &[u8]| len_record(3, &[len_record(2, &df(4, x)), rest.to_vec()].concat());
     let x = 0.175_299_9_f64;
     let next = f64::from_bits(x.to_bits() - 1);
-    let zeros = [df(1, 0.), ff(2, 0.), varint_record(3, 0)].concat();
-    assert_ne!(at(x, b""), at(next, &zeros));
-    assert_eq!(plain(&at(x, b"")), plain(&at(next, &zeros)));
+    assert_ne!(at(x, b""), at(next, b""));
+    assert_eq!(plain(&at(x, b"")), plain(&at(next, b"")));
     assert_ne!(plain(&at(x, b"")), plain(&at(x + 0.001, b"")));
     assert_ne!(plain(&at(x, b"")), plain(&at(x, &varint_record(3, 1))));
+    // Left out, an opacity is the usual one; zero is transparent.
+    assert_ne!(plain(&at(x, b"")), plain(&at(x, &df(5, 0.))));
+    // A name that could also be read as a number.
     assert_ne!(
-        plain(&len_record(2, b"Band")),
-        plain(&len_record(2, b"Trio"))
+        plain(&len_record(2, b"I12345678")),
+        plain(&len_record(2, b"I22345678"))
     );
 }
 

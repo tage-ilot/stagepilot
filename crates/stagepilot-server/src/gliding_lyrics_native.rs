@@ -14,11 +14,12 @@ impl GlidingLyrics {
         if i.outdated().is_none() || !closed().await {
             return;
         }
-        let Some(found) = Self::changes(i, room) else {
+        let Some((before, after, installed)) = Self::changes(i, room) else {
             return;
         };
-        if closed().await {
-            let _ = self.apply(i, room, found);
+        // Closed after the write too: otherwise we do not know which file it has read, and Update stays.
+        if closed().await && self.write_changes(room, &before, &after).is_ok() && closed().await {
+            let _ = self.commit(i, room, installed);
         }
     }
     pub(super) async fn configure_native(

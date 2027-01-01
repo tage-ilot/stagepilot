@@ -118,10 +118,8 @@ impl Saved {
     /// The layout that is set up for this screen. One nobody else has is its own; of several we do not guess.
     fn home(&self, s: &Screen) -> Option<&Installed> {
         let known = |id: &String| self.installed.iter().find(|i| &i.original_id == id);
-        if let Some(i) = self
-            .shown(s)
-            .or_else(|| self.homes.get(&s.id).and_then(known))
-        {
+        let own = self.homes.get(&s.id).and_then(known);
+        if let Some(i) = own.or_else(|| self.shown(s)) {
             return Some(i);
         }
         let mut free = self
@@ -427,23 +425,21 @@ impl GlidingLyrics {
             gliding_layout::rebuild(&before, &workspace, &inner.saved.installed).ok()??;
         Some((before, after, installed))
     }
-    /// Only while ProPresenter is closed.
+    /// Only while ProPresenter is closed. The change counts as brought in (`commit`) only if ProPresenter is
+    /// still closed after this: then whatever starts later reads the new file.
     #[cfg(any(test, all(target_os = "macos", not(feature = "mas"))))]
-    fn apply(
-        &self,
-        inner: &mut Inner,
-        room: &Room,
-        (before, after, installed): (Vec<u8>, Vec<u8>, Vec<Installed>),
-    ) -> Result<()> {
+    fn write_changes(&self, room: &Room, before: &[u8], after: &[u8]) -> Result<()> {
         let kept = self.path.as_ref().ok_or(SAVE)?;
-        atomic_write(&kept.with_file_name("gliding-lyrics-last-stage"), &before)
+        atomic_write(&kept.with_file_name("gliding-lyrics-last-stage"), before)
             .map_err(|_| SAVE)?;
         let file = Self::layout_file(room);
         if !read_limited(&file).is_ok_and(|now| now == before) {
             return Err(UPDATE);
         }
-        atomic_write(&file, &after).map_err(|_| SAVE)?;
-        // Stopped here, the next round finds the same change again and makes the same layout.
+        atomic_write(&file, after).map_err(|_| SAVE)
+    }
+    #[cfg(any(test, all(target_os = "macos", not(feature = "mas"))))]
+    fn commit(&self, inner: &mut Inner, room: &Room, installed: Vec<Installed>) -> Result<()> {
         inner.saved.installed = installed;
         inner.stamp = None;
         Self::refresh(inner, room);
@@ -822,6 +818,7 @@ mod tests {
             copy_id: id(n),
             input_id: id(n + 1),
             other_design: String::new(),
+            copy_design: String::new(),
             slot: 0,
         };
         let (x, y) = (layout(10), layout(20));
@@ -990,8 +987,13 @@ mod tests {
         i.stamp = None;
         GlidingLyrics::refresh(&mut i, &room);
         assert_eq!(i.outdated(), Some(UPDATE));
-        let found = GlidingLyrics::changes(&i, &room).unwrap();
-        service.apply(&mut i, &room, found).unwrap();
+        let (before, after, new) = GlidingLyrics::changes(&i, &room).unwrap();
+        service.write_changes(&room, &before, &after).unwrap();
+        // ProPresenter may have started just before that, with the old file: not current yet.
+        i.stamp = None;
+        GlidingLyrics::refresh(&mut i, &room);
+        assert_eq!(i.outdated(), Some(UPDATE));
+        service.commit(&mut i, &room, new).unwrap();
         assert!(i.usable(0) && i.outdated().is_none());
         assert_ne!(std::fs::read(config.join("Stage")).unwrap(), edited);
         assert_eq!(std::fs::read(config.join("Workspace")).unwrap(), workspace);
@@ -1009,9 +1011,9 @@ mod tests {
         i.saved.installed = vec![installed];
         i.stamp = None;
         GlidingLyrics::refresh(&mut i, &room);
-        let found = GlidingLyrics::changes(&i, &room).unwrap();
+        let (before, after, _) = GlidingLyrics::changes(&i, &room).unwrap();
         std::fs::write(config.join("Stage"), &stage).unwrap();
-        assert!(again.apply(&mut i, &room, found).is_err());
+        assert!(again.write_changes(&room, &before, &after).is_err());
         assert_eq!(std::fs::read(config.join("Stage")).unwrap(), stage);
     }
 
@@ -1022,6 +1024,7 @@ mod tests {
             copy_id: format!("{n}-copy"),
             input_id: String::new(),
             other_design: String::new(),
+            copy_design: String::new(),
             slot: 0,
         };
         let screen = |id: &str, layout: &str| Screen {
@@ -1049,6 +1052,7 @@ mod tests {
         assert_eq!(home(&saved, &b).as_deref(), Some("band"));
         // Somebody else's layout for a moment is not its own.
         assert!(!saved.remember(&[screen("C", "band")]));
+        assert_eq!(home(&saved, &screen("C", "band")).as_deref(), Some("choir"));
         assert_eq!(home(&saved, &c).as_deref(), Some("choir"));
         saved.installed.pop();
         assert!(saved.remember(&[]));
@@ -1075,6 +1079,7 @@ mod tests {
             copy_id: id(1),
             input_id: id(2),
             other_design: String::new(),
+            copy_design: String::new(),
             slot: 0,
         };
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

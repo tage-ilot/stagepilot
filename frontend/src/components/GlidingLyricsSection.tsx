@@ -106,6 +106,11 @@ export function GlidingLyricsSection({ playing }: { playing: boolean }) {
   // A layout whose screen is not connected now stays set up.
   const unseen = view?.originals.filter((id) => view.away.some((a) => same(a, id)) || !animated.some((s) => same(usual(s), id))).map((id) => layoutOf(id)?.id ?? "") ?? [];
   const layouts = [...new Set([...animated.map(picked), ...unseen].filter(Boolean))];
+  // So does the one of a screen that is left out, as long as there is room.
+  for (const s of view?.originals.length ? screens : []) {
+    const own = animated.includes(s) ? "" : layoutOf(usual(s))?.id;
+    if (own && layouts.length < MAX_SCREENS && !layouts.includes(own)) layouts.push(own);
+  }
   const unusable = layouts.length > MAX_SCREENS ? "Two layouts are already set up. Choose Remove, then set up the ones you want." : layouts.map((id) => layoutOf(id)?.unavailable).find(Boolean);
   const different = layouts.length !== view?.originals.length || layouts.some((id) => !view.originals.some((old) => same(old, id)));
   const canTurnOn = !!(view?.installed && animated.length && !view.update);

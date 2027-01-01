@@ -95,6 +95,9 @@ pub struct Installed {
     pub copy_id: String,
     pub input_id: String,
     pub other_design: String,
+    /// The generated layout as we made it, to see whether the person has edited it.
+    #[serde(default)]
+    pub copy_design: String,
     /// Which of our video sources it shows.
     #[serde(default)]
     pub slot: usize,
@@ -395,15 +398,20 @@ fn other_design(a: &Analysis<'_>) -> Result<String> {
             slide.extend(&a.slide[r.start..r.end]);
         }
     }
-    let mut plain = Vec::new();
-    settle(&replace_sub(a.layout, 3, &slide)?, &mut plain);
-    Ok(digest(&plain))
+    Ok(design(&replace_sub(a.layout, 3, &slide)?))
 }
 
-/// ProPresenter writes the whole layout again after any edit: numbers can differ in the last bit then, and a
-/// zero can be left out. Neither is a change of the design.
+fn design(layout: &[u8]) -> String {
+    let mut plain = Vec::new();
+    settle(layout, &mut plain);
+    digest(&plain)
+}
+
+/// ProPresenter writes the whole layout again after any edit, and numbers can differ in the last bit then.
+/// That is no change of the design. Everything else counts, also a zero that was not there before.
 fn settle(b: &[u8], out: &mut Vec<u8>) {
-    let Ok(records) = rs(b) else {
+    let text = b.iter().all(|c| (32..127).contains(c));
+    let Some(records) = (!text).then(|| rs(b).ok()).flatten() else {
         out.extend(b);
         return;
     };
@@ -417,16 +425,13 @@ fn settle(b: &[u8], out: &mut Vec<u8>) {
             _ => None,
         };
         if let Some(x) = number {
-            let x = (x * 1e4).round();
-            if x != 0. {
-                out.extend(r.number.to_le_bytes());
-                out.extend(x.to_le_bytes());
-            }
+            out.extend(r.number.to_le_bytes());
+            out.extend(((x * 1e4).round() + 0.).to_le_bytes()); // + 0: no minus zero
         } else if r.wire == 2 {
             let mut inner = Vec::new();
             settle(payload(b, &r), &mut inner);
             out.extend(len_record(r.number, &inner));
-        } else if r.wire != 0 || whole.last() != Some(&0) {
+        } else {
             out.extend(whole);
         }
     }
@@ -509,7 +514,7 @@ pub fn install(stage: &[u8], workspace: &[u8], original_id: &str, slot: usize) -
 
 /// Makes the generated layouts again where the person has changed the design. They keep their ids and their
 /// inputs, so nothing else has to change, and the file is good before and after. One whose original cannot
-/// be used stays as it is. `None`: nothing to do.
+/// be used, or which the person has edited, stays as it is. `None`: nothing to do.
 pub fn rebuild(
     stage: &[u8],
     workspace: &[u8],
@@ -520,13 +525,18 @@ pub fn rebuild(
         if !matches!(refresh(stage, i), Ok((_, true))) || !input_is_registered(workspace, i)? {
             continue;
         }
-        let (copy, made) = build(stage, workspace, &i.original_id, i.slot, i.copy_id.clone())?;
+        let Ok((copy, made)) = build(stage, workspace, &i.original_id, i.slot, i.copy_id.clone())
+        else {
+            continue;
+        };
         let old = rs(&out)?.into_iter().find(|r| {
             r.number == 2
                 && r.wire == 2
                 && uid(payload(&out, r), &[1]).is_some_and(|u| u.eq_ignore_ascii_case(&i.copy_id))
         });
-        let Some(old) = old.filter(|_| made.installed.input_id == i.input_id) else {
+        let Some(old) = old.filter(|r| {
+            made.installed.input_id == i.input_id && design(payload(&out, r)) == i.copy_design
+        }) else {
             continue;
         };
         out = [&out[..old.start], &len_record(2, &copy), &out[old.end..]].concat();
@@ -599,6 +609,7 @@ fn build(
         copy_id,
         input_id,
         other_design: other_design(&a)?,
+        copy_design: design(&copy),
         slot,
     };
     let dev = [

@@ -156,6 +156,17 @@ describe("Stage Screen Animated Movement", () => {
     expect(configureGlidingLyrics).not.toHaveBeenCalled();
   });
 
+  it.each(["normal", "side"])("keeps the layout of a screen that is left out (%s is replaced)", async (replaced) => {
+    const now = { ...initial, installed: true, originals: ["normal", "side"], options: { ...initial.options, screens: ["choir"] }, screens: [screenOf("band", "Band"), screenOf("choir", "Choir", "normal", "regular", null, replaced)], layouts: [...initial.layouts, ...["side", "new"].map((id) => ({ id, name: id, unavailable: null }))] };
+    vi.mocked(getGlidingLyrics).mockResolvedValue(now);
+    vi.mocked(configureGlidingLyrics).mockResolvedValue(now);
+    render(<GlidingLyricsSection playing={false} />);
+    fireEvent.change(await screen.findByLabelText("Layout on Choir"), { target: { value: "new" } });
+    fireEvent.click(screen.getByRole("button", { name: "Update" }));
+    fireEvent.click(screen.getByRole("button", { name: "Restart ProPresenter" }));
+    expect(configureGlidingLyrics).toHaveBeenCalledWith(["new", replaced === "side" ? "normal" : "side"]);
+  });
+
   it("keeps a layout that a screen which is not connected shares with this one", async () => {
     const now = { ...initial, installed: true, originals: ["normal"], away: ["normal"], screens: [screenOf("band", "Band")], layouts: [...initial.layouts, { id: "new", name: "New", unavailable: null }] };
     vi.mocked(getGlidingLyrics).mockResolvedValue(now);
