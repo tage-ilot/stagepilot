@@ -20,6 +20,58 @@ use std::collections::HashMap;
 #[path = "gliding_layout.rs"]
 pub mod gliding_layout;
 
+/// Chord tokens as stored on text ranges, in original slide-text coordinates.
+pub(crate) fn cue_chords(data: &[u8]) -> Option<HashMap<String, Vec<(usize, String)>>> {
+    fn all(b: &[u8], n: u32) -> impl Iterator<Item = &[u8]> {
+        records(b)
+            .into_iter()
+            .flatten()
+            .filter(move |r| r.wire == 2 && r.number == n)
+            .map(move |r| payload(b, &r))
+    }
+    fn inner<'a>(b: &'a [u8], path: &[u32]) -> Option<&'a [u8]> {
+        path.iter().try_fold(b, |b, &n| first(b, &records(b)?, n))
+    }
+    let mut out = HashMap::new();
+    for cue in all(data, 13) {
+        let Some(id) = inner(cue, &[1]).and_then(uuid_text) else {
+            continue;
+        };
+        let mut chords = Vec::new();
+        for action in all(cue, 10) {
+            let Some(slide) = inner(action, &[23, 2, 1]) else {
+                continue;
+            };
+            for e in all(slide, 1) {
+                let Some(a) = inner(e, &[1, 13, 3]) else {
+                    continue;
+                };
+                for c in all(a, 13) {
+                    let Some(chord) = inner(c, &[7]).and_then(|b| std::str::from_utf8(b).ok())
+                    else {
+                        continue;
+                    };
+                    if chord.len() > 128 {
+                        continue;
+                    }
+                    let index = inner(c, &[1])
+                        .and_then(|b| {
+                            let r = records(b)?
+                                .into_iter()
+                                .find(|r| r.wire == 0 && r.number == 1)?;
+                            usize::try_from(varint_at(b, r.body)?.0).ok()
+                        })
+                        .unwrap_or(0);
+                    chords.push((index, chord.to_owned()));
+                }
+            }
+        }
+        chords.sort_unstable();
+        out.insert(id.to_ascii_uppercase(), chords);
+    }
+    Some(out)
+}
+
 // ---- the wire format ------------------------------------------------------------------------------------------------
 
 /// A file that is not a ProPresenter song, or one that cannot be copied.

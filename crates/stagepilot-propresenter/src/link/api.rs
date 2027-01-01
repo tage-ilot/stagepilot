@@ -466,11 +466,13 @@ impl HttpApi {
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
                 .body(body.to_string());
         }
-        let response = request.send().await.map_err(|e| {
+        let mut response = request.send().await.map_err(|e| {
             ApiError::NoAnswer(if e.is_timeout() {
                 "it took too long".to_string()
-            } else {
+            } else if e.is_connect() {
                 "the connection failed".to_string()
+            } else {
+                "the request failed".to_string()
             })
         })?;
         let status = response.status().as_u16();
@@ -480,9 +482,12 @@ impl HttpApi {
         if !(200..300).contains(&status) {
             return Err(ApiError::Status(status));
         }
-        let bytes = response.bytes().await.map_err(|_| ApiError::Unreadable)?;
-        if bytes.len() > MAX_BODY {
-            return Err(ApiError::Unreadable);
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_| ApiError::Unreadable)? {
+            if chunk.len() > MAX_BODY - bytes.len() {
+                return Err(ApiError::Unreadable);
+            }
+            bytes.extend_from_slice(&chunk);
         }
         if bytes.iter().all(u8::is_ascii_whitespace) {
             return Ok(None);
@@ -492,7 +497,7 @@ impl HttpApi {
             .map_err(|_| ApiError::Unreadable)
     }
 
-    async fn get(&self, path: &str) -> Result<Value, ApiError> {
+    pub(crate) async fn get(&self, path: &str) -> Result<Value, ApiError> {
         self.call(reqwest::Method::GET, path, None)
             .await?
             .ok_or(ApiError::Unreadable)
