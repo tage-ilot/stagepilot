@@ -224,8 +224,7 @@ fn lyric(g: &[u8], t: &[u8], link: &[u8], role: &'static str) -> LyricBox {
             .unwrap_or_default()
             .iter()
             .map(|b| uint(b, 2))
-            .filter(|&n| n != 0)
-            .next_back()
+            .rfind(|&n| n != 0)
             .unwrap_or(0),
         opacity: double(g, 5).unwrap_or(1.),
         rotation: d(g, 4),
@@ -315,6 +314,17 @@ fn inspect(layout: &[u8]) -> Result<Analysis<'_>> {
     if !current {
         return Err(MISSING);
     }
+    // The helper receives one rendered chord name per character, shared by all boxes.
+    let mut notation = boxes
+        .iter()
+        .filter_map(|b| b.chords.as_ref().map(|c| c.notation));
+    if let Some(first) = notation.next() {
+        if notation.any(|n| n != first) {
+            return Err(
+                "Use the same chord notation in the stage lyric boxes to glide this layout.",
+            );
+        }
+    }
     if w <= 0. || h <= 0. || w > 32768. || h > 32768. {
         return Err("This stage layout has an unsupported canvas size.");
     }
@@ -377,6 +387,14 @@ pub fn refresh(stage: &[u8], installed: &Installed) -> Result<(Scene, bool)> {
     Ok((a.scene, changed))
 }
 
+pub fn input_is_registered(workspace: &[u8], installed: &Installed) -> Result<bool> {
+    Ok(fields(workspace, 5)?.into_iter().any(|b| {
+        uid(b, &[1]).is_some_and(|id| id.eq_ignore_ascii_case(&installed.input_id))
+            && sub(b, &[3, 3]) == Some(SOURCE.as_bytes())
+            && uint(b, 9) == 2
+    }))
+}
+
 fn replace_sub(b: &[u8], n: u32, body: &[u8]) -> Result<Vec<u8>> {
     let r = rs(b)?
         .into_iter()
@@ -416,15 +434,42 @@ fn video(id: &str, index: u64, [x, y, w, h]: [f64; 4]) -> Vec<u8> {
 }
 
 pub fn install(stage: &[u8], workspace: &[u8], original_id: &str) -> Result<Install> {
+    install_with_input(stage, workspace, original_id, None)
+}
+
+pub(crate) fn install_with_input(
+    stage: &[u8],
+    workspace: &[u8],
+    original_id: &str,
+    reuse: Option<&str>,
+) -> Result<Install> {
     let a = inspect(find_layout(stage, original_id)?)?;
     let original_id = uid(a.layout, &[1]).ok_or(BAD)?;
     let inputs = fields(workspace, 5)?;
-    if inputs.iter().any(|b| {
-        sub(b, &[3, 3]) == Some(SOURCE.as_bytes()) || sub(b, &[3, 2]) == Some(SOURCE.as_bytes())
-    }) {
+    let ours: Vec<_> = inputs
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| {
+            sub(b, &[3, 3]) == Some(SOURCE.as_bytes()) || sub(b, &[3, 2]) == Some(SOURCE.as_bytes())
+        })
+        .collect();
+    let reused = match ours.as_slice() {
+        [(index, b)]
+            if reuse.is_some_and(|id| uid(b, &[1]).is_some_and(|u| u.eq_ignore_ascii_case(id))) =>
+        {
+            Some(*index)
+        }
+        [] => None,
+        _ => {
+            return Err(
+                "A StagePilot lyrics input already exists. Remove the previous setup first.",
+            )
+        }
+    };
+    if reuse.is_some() && reused.is_none() {
         return Err("A StagePilot lyrics input already exists. Remove the previous setup first.");
     }
-    let input_id = newid();
+    let input_id = reuse.map_or_else(newid, str::to_owned);
     let copy_id = newid();
     let media_id = newid();
     let mut map = HashMap::from([
@@ -447,7 +492,11 @@ pub fn install(stage: &[u8], workspace: &[u8], original_id: &str) -> Result<Inst
         if a.selection.first() == Some(&i) {
             slide.extend(len_record(
                 1,
-                &video(&media_id, inputs.len() as u64, a.scene.frame),
+                &video(
+                    &media_id,
+                    reused.unwrap_or(inputs.len()) as u64,
+                    a.scene.frame,
+                ),
             ));
         }
         if !a.selection.contains(&i) {
@@ -484,7 +533,11 @@ pub fn install(stage: &[u8], workspace: &[u8], original_id: &str) -> Result<Inst
     };
     Ok(Install {
         stage: [stage, &len_record(2, &copy)].concat(),
-        workspace: [workspace, &len_record(5, &input)].concat(),
+        workspace: if reused.is_some() {
+            workspace.to_vec()
+        } else {
+            [workspace, &len_record(5, &input)].concat()
+        },
         installed,
         scene: a.scene,
     })

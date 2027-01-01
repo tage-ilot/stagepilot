@@ -158,7 +158,10 @@ fn edits(
             let (stage, workspace) = removed
                 .as_ref()
                 .map_or((stage, workspace), |r| (&r.stage, &r.workspace));
-            let r = gliding_layout::install(stage, workspace, original)?;
+            let reused = previous
+                .filter(|_| removed.as_ref().is_some_and(|r| r.input_left))
+                .map(|p| p.input_id.as_str());
+            let r = gliding_layout::install_with_input(stage, workspace, original, reused)?;
             Ok((
                 r.stage,
                 r.workspace,

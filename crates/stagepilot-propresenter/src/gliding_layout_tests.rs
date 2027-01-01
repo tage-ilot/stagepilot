@@ -85,6 +85,8 @@ fn install_remove_preserves_both_files_and_relative_depth() {
         ),
     ] {
         let installed = install(&stage, &workspace, &id(n)).unwrap();
+        assert!(input_is_registered(&installed.workspace, &installed.installed).unwrap());
+        assert!(!input_is_registered(&workspace, &installed.installed).unwrap());
         assert_eq!(installed.scene.frame, expected);
         assert_eq!(installed.scene.boxes.len(), 3);
         let json = serde_json::to_value(&installed.scene).unwrap();
@@ -117,6 +119,18 @@ fn install_remove_preserves_both_files_and_relative_depth() {
         assert_eq!(removed.stage, stage);
         assert_eq!(removed.workspace, new_ws);
         assert!(removed.input_left);
+        let updated = install_with_input(
+            &removed.stage,
+            &removed.workspace,
+            &id(n),
+            Some(&installed.installed.input_id),
+        )
+        .unwrap();
+        assert_eq!(
+            updated.workspace, new_ws,
+            "update reuses our input without moving another input"
+        );
+        assert_ne!(updated.installed.copy_id, installed.installed.copy_id);
     }
 }
 
