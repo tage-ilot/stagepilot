@@ -780,13 +780,14 @@ impl AddSongs {
                     plan.auto_presenter = self.follow_copy(wanted, &song);
                     plan.file = Some(stem(&copy.file).to_string());
                     plan.source = Some(format!("{PLAYBACK_LIBRARY} / {}", copy.file));
-                    let wanted_name = format!("{} - [ {PLAYBACK_LIBRARY} ]", stem(&copy.file));
-                    plan.already_in_playlist = world
-                        .entries
-                        .iter()
-                        .filter(|e| e.name == wanted_name)
-                        .filter_map(|e| e.uuid.as_deref())
-                        .any(|u| in_playlist.contains(&u.to_ascii_uppercase()));
+                    // After a restart ProPresenter lists a copy without an id until it is opened. Its row has the id in the file.
+                    let id = if known_by.is_empty() {
+                        &song.uuid
+                    } else {
+                        &known_by
+                    };
+                    plan.already_in_playlist =
+                        !id.is_empty() && in_playlist.contains(&id.to_ascii_uppercase());
                     plan.notes.insert(
                         0,
                         "A copy that already plays this arrangement is in the Playback library, so nothing new is made."

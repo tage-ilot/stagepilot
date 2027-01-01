@@ -1238,6 +1238,40 @@ async fn apply_imports_copies_and_writes_the_playlist_once_keeping_every_other_i
     assert_eq!(rig.api.puts().len(), 1);
 }
 
+/// After a restart ProPresenter lists a copy by its file name with an empty id until it is opened, also one that is in a playlist. The
+/// row has the id that is in the file, so the song is still known to be there and is not added a second time.
+#[tokio::test]
+async fn a_copy_in_the_playlist_is_still_known_after_propresenter_restarted() {
+    let rig = rig(Loading::Immediately);
+    let req = request(
+        &rig,
+        vec![wanted("1", "Alpha", 1, Some(1001), &["Intro"])],
+        Place::End,
+    );
+    let plan = rig.engine.preview(&req).await.unwrap();
+    rig.engine
+        .apply(&req, &plan.plan_id, &[], &Quiet, &Log::default())
+        .await
+        .unwrap();
+    rig.api.set_no_id_copies(true);
+    let library = rig.api.libraries().await.unwrap();
+    let playback = library.iter().find(|l| l.name == "Playback").unwrap();
+    let listed = rig.api.library(&playback.uuid).await.unwrap();
+    let copy = listed.iter().find(|e| e.name == "Alpha (1)").unwrap();
+    assert_eq!(copy.uuid.as_deref(), Some(""), "listed without an id");
+
+    let again = rig.engine.preview(&req).await.unwrap();
+    assert_eq!(again.songs[0].action, SongAction::Reuse);
+    assert!(again.songs[0].already_in_playlist, "{:#?}", again.songs[0]);
+    assert_eq!(again.to_add, 0);
+
+    // The same copy in a playlist that does not have it is still one to add.
+    let mut other = req.clone();
+    other.playlist_id = rig.api.add_playlist("Other", None, vec![]);
+    let other = rig.engine.preview(&other).await.unwrap();
+    assert!(!other.songs[0].already_in_playlist);
+}
+
 #[tokio::test]
 async fn a_changed_song_in_playback_makes_a_new_numbered_file_and_a_same_one_is_reused() {
     let rig = rig(Loading::Immediately);

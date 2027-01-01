@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Live mode and the song import know the songs that are in the playlist already, also after ProPresenter was restarted. They could plan to add them a second time.
+
 ## [2.48.5-rc.2] - 2026-12-31
 
 ### Changed
