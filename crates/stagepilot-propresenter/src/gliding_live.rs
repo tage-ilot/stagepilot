@@ -53,6 +53,10 @@ impl Live {
     pub fn request_stop(&self) {
         self.stop.send_replace(true);
     }
+    /// It animates its screen or is about to, and nobody has asked it to stop.
+    pub fn active(&self) -> bool {
+        !*self.stop.borrow() && matches!(*self.status.borrow(), State::On | State::Starting)
+    }
 
     /// `place`: which of the helpers `follow` was started with draws this lease.
     pub fn launch(lease: Lease, helper: &Helper, follow: &Arc<Follow>, place: usize) -> Self {

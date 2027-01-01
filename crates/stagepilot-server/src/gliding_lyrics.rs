@@ -136,17 +136,26 @@ struct Room {
     root: PathBuf,
 }
 
+struct OnScreen {
+    id: String,
+    /// Which of `saved.installed` it shows.
+    layout: usize,
+    live: Live,
+}
+
 #[derive(Default)]
 struct Inner {
     saved: Saved,
-    /// One for each animated screen, by the id of the screen: each falls back alone.
-    lives: Vec<(String, Live)>,
+    /// One for each animated screen: each falls back alone.
+    lives: Vec<OnScreen>,
     notes: HashMap<String, &'static str>,
     endpoint: Option<(String, u16)>,
     /// In the order of `saved.installed`, as are the scenes.
     helpers: Vec<Helper>,
     stamp: Option<SystemTime>,
     scenes: Vec<Arc<Scene>>,
+    /// The layouts of a person that have changed since the setup, in the same order.
+    changed: Vec<bool>,
     /// When somebody last looked at the settings.
     seen: Option<Instant>,
     choices: Option<(SystemTime, Vec<LayoutChoice>)>,
@@ -172,12 +181,12 @@ impl Inner {
         }
     }
     fn request_stop(&self) {
-        for (_, live) in &self.lives {
-            live.request_stop();
+        for s in &self.lives {
+            s.live.request_stop();
         }
     }
     fn states(&self) -> impl Iterator<Item = State> + '_ {
-        self.lives.iter().map(|(_, l)| *l.status.borrow())
+        self.lives.iter().map(|s| *s.live.status.borrow())
     }
 }
 
@@ -326,33 +335,37 @@ impl GlidingLyrics {
         if stamp.is_some() && stamp == inner.stamp {
             return;
         }
+        // A layout that cannot be used any more keeps its last picture: the other one may be on a screen.
         let all: Option<Vec<_>> = read_limited(&path).ok().and_then(|b| {
-            let installed = inner.saved.installed.iter();
+            let installed = inner.saved.installed.iter().enumerate();
             installed
-                .map(|i| gliding_layout::refresh(&b, i).ok())
+                .map(|(n, i)| match gliding_layout::refresh(&b, i) {
+                    Ok((scene, changed)) => Some((Arc::new(scene), changed)),
+                    Err(_) => inner.scenes.get(n).map(|known| (known.clone(), true)),
+                })
                 .collect()
         });
         if let Some(all) = all {
-            inner.update = all.iter().any(|(_, changed)| *changed);
-            inner.scenes = all.into_iter().map(|(scene, _)| Arc::new(scene)).collect();
+            (inner.scenes, inner.changed) = all.into_iter().unzip();
             for (helper, scene) in inner.helpers.iter().zip(&inner.scenes) {
                 helper.scene.send_replace(Some(scene.clone()));
             }
             inner.stamp = stamp;
         } else {
-            inner.update = true;
+            inner.changed = vec![true; inner.saved.installed.len()];
             inner.stamp = None;
         }
+        inner.update = inner.changed.contains(&true);
     }
     fn collect(&self, inner: &mut Inner) {
         if inner.lives.is_empty() {
             return;
         }
         let (notes, note) = (&mut inner.notes, &mut inner.note);
-        inner.lives.retain(|(id, live)| {
-            let state = *live.status.borrow();
+        inner.lives.retain(|s| {
+            let state = *s.live.status.borrow();
             if let State::Off(why) | State::Restoring(why) = state {
-                notes.insert(id.clone(), why);
+                notes.insert(s.id.clone(), why);
                 *note = Some(why);
             }
             !matches!(state, State::Off(_))
@@ -388,19 +401,23 @@ impl GlidingLyrics {
                     Self::refresh(&mut i, room);
                     let _ = this.ensure_helpers(&mut i, room);
                 }
-                if i.outdated().is_some()
-                    || this.eligible(&pp).is_err()
+                // Only the screens that show a changed layout.
+                for s in &i.lives {
+                    if i.changed.get(s.layout).copied().unwrap_or(true) {
+                        s.live.request_stop();
+                    }
+                }
+                if this.eligible(&pp).is_err()
                     || i.endpoint
                         .as_ref()
                         .is_some_and(|(host, port)| host != &pp.host || *port != pp.port)
                 {
                     i.request_stop();
                 }
-                // While it is off, the screens to choose from follow ProPresenter. Before the setup only
-                // as long as somebody looks at the settings.
+                // The screens to choose from follow ProPresenter. Before the setup only as long as somebody
+                // looks at the settings.
                 let asked = i.seen.is_some_and(|t| t.elapsed() < Duration::from_secs(5));
                 let look = (round.is_multiple_of(4) || asked && i.saved.screens.is_empty())
-                    && i.lives.is_empty()
                     && (asked || !i.saved.installed.is_empty())
                     && this.eligible(&pp).is_ok();
                 round = round.wrapping_add(1);
@@ -409,9 +426,11 @@ impl GlidingLyrics {
                     if let Ok(api) = HttpApi::gliding_local(&pp) {
                         if let Ok(screens) = api.gliding_screens().await {
                             let mut i = this.inner.lock().await;
-                            if i.lives.is_empty() && !i.stopping {
+                            if !i.stopping {
                                 Self::leave_empty_layout(&i, &api, &screens).await;
-                                i.saved.screens = screens;
+                                if i.lives.is_empty() {
+                                    i.saved.screens = screens;
+                                }
                             }
                         }
                     }
@@ -423,9 +442,13 @@ impl GlidingLyrics {
         *self.monitor.lock().unwrap_or_else(|e| e.into_inner()) = Some(task);
     }
     /// Without us the generated layout shows no lyrics at all. ProPresenter starts with it when the Mac went
-    /// down while it was on: put the person's layout back, here as after every fault.
+    /// down while it was on, and a switch can arrive after we gave it up: put the person's layout back, here as
+    /// after every fault. A screen that is on or on its way back looks after itself.
     async fn leave_empty_layout(i: &Inner, api: &HttpApi, screens: &[Screen]) {
         for s in screens {
+            if i.lives.iter().any(|on| on.id == s.id) {
+                continue;
+            }
             let ours = |i: &&Installed| s.layout.eq_ignore_ascii_case(&i.copy_id);
             if let Some(installed) = i.saved.installed.iter().find(ours) {
                 api.gliding_set_layout(&s.id, &installed.original_id).await;
@@ -444,8 +467,8 @@ impl GlidingLyrics {
         let mut i = self.inner.lock().await;
         i.stopping = true;
         i.request_stop(); // all at once, then wait for each
-        for (_, live) in &mut i.lives {
-            live.stop().await;
+        for s in &mut i.lives {
+            s.live.stop().await;
         }
         self.collect(&mut i);
         for helper in &mut i.helpers {
@@ -507,12 +530,12 @@ impl GlidingLyrics {
                 .screens
                 .iter()
                 .map(|s| {
-                    let live = i.lives.iter().find(|(id, _)| *id == s.id);
+                    let live = i.lives.iter().find(|on| on.id == s.id);
                     ScreenChoice {
                         id: s.id.clone(),
                         name: s.name.clone(),
                         layout: s.layout.clone(),
-                        state: match live.map(|(_, l)| *l.status.borrow()) {
+                        state: match live.map(|on| *on.live.status.borrow()) {
                             Some(State::On) => "on",
                             Some(State::Starting) => "starting",
                             Some(State::Restoring(_)) => "restoring",
@@ -563,7 +586,7 @@ impl GlidingLyrics {
         if !next.options.enabled {
             i.request_stop();
         } else if !i.lives.is_empty() {
-            if !i.states().any(|s| matches!(s, State::On | State::Starting)) {
+            if !i.lives.iter().any(|s| s.live.active()) {
                 return Err("Wait for ProPresenter to restore your stage layout.");
             }
             if next.options.screens != i.saved.options.screens {
@@ -615,7 +638,11 @@ impl GlidingLyrics {
                 .into_iter()
                 .filter_map(|(n, id, lease)| {
                     let place = used.iter().position(|&u| u == n)?;
-                    Some((id, Live::launch(lease, helpers[place], &follow, place)))
+                    Some(OnScreen {
+                        id,
+                        layout: n,
+                        live: Live::launch(lease, helpers[place], &follow, place),
+                    })
                 })
                 .collect();
             i.lives = lives;

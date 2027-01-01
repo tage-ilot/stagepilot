@@ -200,11 +200,16 @@ pub fn interrupted(recovery: &Path) -> Option<Vec<Installed>> {
     if !recovery.symlink_metadata().is_ok_and(|m| m.is_dir()) {
         return None;
     }
-    let journal = read_limited(&recovery.join(JOURNAL))
+    let path = recovery.join(JOURNAL);
+    if path.symlink_metadata().is_err() {
+        let _ = std::fs::remove_dir_all(recovery);
+        return None;
+    }
+    let journal = read_limited(&path)
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok());
     if journal.is_none() {
-        let _ = std::fs::remove_dir_all(recovery);
+        let _ = set_aside(recovery); // not ours to throw away
     }
     journal
 }
@@ -216,7 +221,7 @@ pub fn set_aside(recovery: &Path) -> std::io::Result<()> {
         .map_or(0, |d| d.as_secs());
     std::fs::rename(
         recovery,
-        recovery.with_file_name(format!("gliding-lyrics-before-{now}")),
+        recovery.with_file_name(format!("gliding-lyrics-before-{now}-{}", Uuid::new_v4())),
     )
 }
 

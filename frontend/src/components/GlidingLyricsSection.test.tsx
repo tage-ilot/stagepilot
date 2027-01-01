@@ -99,6 +99,28 @@ describe("Stage Screen Animated Movement", () => {
     expect(screen.queryByLabelText("Layout on Band")).not.toBeInTheDocument();
   });
 
+  it("can always be turned off, also while one screen is still on its way back", async () => {
+    const on = { ...initial, installed: true, running: true, restoring: true, originals: ["normal"], options: { enabled: true, seconds: 1, screens: [] }, screens: [screenOf("band", "Band", "x", "on"), screenOf("choir", "Choir", "x", "restoring")] };
+    vi.mocked(getGlidingLyrics).mockResolvedValue(on);
+    vi.mocked(saveGlidingLyrics).mockResolvedValue({ ...on, options: { ...on.options, enabled: false } });
+    render(<GlidingLyricsSection playing={false} />);
+    const toggle = await screen.findByRole("switch", { name: "Stage Screen Animated Movement" });
+    expect(toggle).toBeEnabled();
+    fireEvent.click(toggle);
+    expect(saveGlidingLyrics).toHaveBeenCalledWith({ enabled: false });
+  });
+
+  it("keeps a layout set up whose screen is not connected, unless another one is picked for both", async () => {
+    const one = { ...initial, installed: true, originals: ["normal", "side"], status: "off", screens: [screenOf("band", "Band")], layouts: [...initial.layouts, { id: "side", name: "Side", unavailable: null }, { id: "new", name: "New", unavailable: null }] };
+    vi.mocked(getGlidingLyrics).mockResolvedValue(one);
+    vi.mocked(configureGlidingLyrics).mockResolvedValue(one);
+    render(<GlidingLyricsSection playing={false} />);
+    fireEvent.change(await screen.findByLabelText("Stage layout"), { target: { value: "new" } });
+    fireEvent.click(screen.getByRole("button", { name: "Update" }));
+    fireEvent.click(screen.getByRole("button", { name: "Restart ProPresenter" }));
+    expect(configureGlidingLyrics).toHaveBeenCalledWith(["new", "side"]);
+  });
+
   it("saves the changed option immediately without re-arming a fallen-back layout", async () => {
     const installed = { ...initial, installed: true, originals: ["normal"], status: "The picture helper stopped." };
     vi.mocked(getGlidingLyrics).mockResolvedValue(installed);

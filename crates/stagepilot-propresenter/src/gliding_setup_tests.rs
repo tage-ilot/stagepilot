@@ -244,8 +244,14 @@ fn a_change_interrupted_at_any_point_is_known_and_can_be_cleaned_up() {
     set_aside(&files.recovery).unwrap();
     assert!(interrupted(&files.recovery).is_none());
     files.backup(&clean.0, &clean.1, &removed).unwrap();
+    std::fs::write(files.recovery.join(JOURNAL), "{").unwrap();
+    assert!(interrupted(&files.recovery).is_none());
+    assert!(!files.recovery.exists());
+    let kept = std::fs::read_dir(dir.path()).unwrap().count();
+    files.backup(&clean.0, &clean.1, &removed).unwrap();
     std::fs::remove_file(files.recovery.join(JOURNAL)).unwrap();
     assert!(interrupted(&files.recovery).is_none());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), kept);
     assert!(
         !files.recovery.exists(),
         "an unfinished backup blocks the next setup"

@@ -94,14 +94,18 @@ export function GlidingLyricsSection({ playing }: { playing: boolean }) {
   const chosen = options?.screens.filter((id) => screens.some((s) => s.id === id)) ?? [];
   const animated = choose || chosen.length ? chosen.flatMap((id) => screens.filter((s) => s.id === id)) : screens;
   const layoutOf = (id: string) => view?.layouts.find((choice) => choice.id.toLowerCase() === id.toLowerCase());
-  function picked(screen: GlidingStatus["screens"][number]): string {
+  const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+  /** The layout of a screen when nobody has picked another one here. */
+  function usual(screen: GlidingStatus["screens"][number]): string {
     const now = layoutOf(screen.layout);
     const setUp = view?.originals ?? [];
-    const known = setUp.find((id) => id.toLowerCase() === screen.layout.toLowerCase());
-    const usual = setUp.length ? known ?? setUp[animated.indexOf(screen)] : now && !now.unavailable ? now.id : undefined;
-    return layoutOf(picks[screen.id] ?? usual ?? "")?.id ?? "";
+    if (setUp.length) return setUp.find((id) => same(id, screen.layout)) ?? setUp[animated.indexOf(screen)] ?? "";
+    return now && !now.unavailable ? now.id : "";
   }
-  const layouts = [...new Set(animated.map(picked).filter(Boolean))];
+  const picked = (screen: GlidingStatus["screens"][number]) => layoutOf(picks[screen.id] ?? usual(screen))?.id ?? "";
+  // A layout whose screen is not connected now stays set up.
+  const unseen = view?.originals.filter((id) => !animated.some((s) => same(usual(s), id))).map((id) => layoutOf(id)?.id ?? "") ?? [];
+  const layouts = [...new Set([...animated.map(picked), ...unseen].filter(Boolean))].slice(0, MAX_SCREENS);
   const unusable = layouts.map((id) => layoutOf(id)?.unavailable).find(Boolean);
   const canTurnOn = !!(view?.installed && !view.update && animated.length);
   const message = error ?? unusable ?? (confirm && playing ? "Stop playback before restarting ProPresenter."
@@ -124,7 +128,7 @@ export function GlidingLyricsSection({ playing }: { playing: boolean }) {
   return (
     <SettingsSection title="Stage Screen Animated Movement" columns="single" divided testId="gliding-lyrics">
       {view?.available && options && <>
-        <Switch label="Stage Screen Animated Movement" checked={options.enabled} disabled={busy || view.restoring || (!options.enabled && !canTurnOn)} onChange={(e) => void save({ enabled: e.target.checked })} />
+        <Switch label="Stage Screen Animated Movement" checked={options.enabled} disabled={busy || (!options.enabled && (live || !canTurnOn))} onChange={(e) => void save({ enabled: e.target.checked })} />
         <Field label={`Glide time: ${options.seconds.toFixed(1)} s`}>
           <input aria-label="Glide time" aria-valuetext={`${options.seconds.toFixed(1)} seconds`} className="w-full min-w-0 accent-primary" disabled={Boolean(confirm) || (busy && !draft)} type="range" min={0.5} max={5} step={0.1} value={options.seconds} onChange={(e) => void save({ seconds: e.target.valueAsNumber })} />
         </Field>
