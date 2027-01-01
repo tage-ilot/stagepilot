@@ -87,6 +87,47 @@ struct Saved {
     /// What an interrupted setup or removal may have left in ProPresenter's files.
     #[serde(default)]
     interrupted: Vec<Installed>,
+    /// Which of the layouts that are set up each screen showed last, by the id of the screen. It may show
+    /// another one now, or not be connected.
+    #[serde(default)]
+    homes: HashMap<String, String>,
+}
+impl Saved {
+    fn shown(&self, s: &Screen) -> Option<&Installed> {
+        self.installed.iter().find(|i| {
+            [&i.original_id, &i.copy_id]
+                .iter()
+                .any(|id| id.eq_ignore_ascii_case(&s.layout))
+        })
+    }
+    /// Says whether there was something new to keep.
+    fn remember(&mut self, screens: &[Screen]) -> bool {
+        let mut homes = self.homes.clone();
+        homes.retain(|_, home| self.installed.iter().any(|i| &i.original_id == home));
+        for s in screens {
+            if let Some(i) = self.shown(s) {
+                homes.insert(s.id.clone(), i.original_id.clone());
+            }
+        }
+        let new = homes != self.homes;
+        self.homes = homes;
+        new
+    }
+    /// The layout that is set up for this screen. One nobody else has is its own; of several we do not guess.
+    fn home(&self, s: &Screen) -> Option<&Installed> {
+        let known = |id: &String| self.installed.iter().find(|i| &i.original_id == id);
+        if let Some(i) = self
+            .shown(s)
+            .or_else(|| self.homes.get(&s.id).and_then(known))
+        {
+            return Some(i);
+        }
+        let mut free = self
+            .installed
+            .iter()
+            .filter(|i| !self.homes.values().any(|home| *home == i.original_id));
+        free.next().filter(|_| free.next().is_none())
+    }
 }
 
 #[derive(Serialize)]
@@ -97,6 +138,7 @@ pub(crate) struct View {
     pub running: bool,
     pub starting: bool,
     pub restoring: bool,
+    /// It cannot be turned on before an Update.
     pub update: bool,
     pub status: &'static str,
     pub screens: Vec<ScreenChoice>,
@@ -110,6 +152,8 @@ pub(crate) struct ScreenChoice {
     id: String,
     name: String,
     layout: String,
+    /// The layout that is set up for it, also while it shows another one.
+    set_up: Option<String>,
     state: &'static str,
     /// Why this screen is on its regular layout while it could be animated.
     note: Option<&'static str>,
@@ -151,15 +195,15 @@ struct Inner {
     notes: HashMap<String, &'static str>,
     endpoint: Option<(String, u16)>,
     /// In the order of `saved.installed`, as are the scenes.
-    helpers: Vec<Helper>,
+    /// Without a scene, because the layout is gone, there is no helper.
+    helpers: Vec<Option<Helper>>,
     stamp: Option<SystemTime>,
-    scenes: Vec<Arc<Scene>>,
+    scenes: Vec<Option<Arc<Scene>>>,
     /// The layouts of a person that have changed since the setup, in the same order.
     changed: Vec<bool>,
     /// When somebody last looked at the settings.
     seen: Option<Instant>,
     choices: Option<(SystemTime, Vec<LayoutChoice>)>,
-    update: bool,
     note: Option<&'static str>,
     stopping: bool,
 }
@@ -172,13 +216,17 @@ pub(crate) struct GlidingLyrics {
 }
 
 impl Inner {
-    /// Why the generated layout may not be used now.
+    /// Why the setup needs an Update.
     fn outdated(&self) -> Option<&'static str> {
         if self.saved.interrupted.is_empty() {
-            self.update.then_some(UPDATE)
+            self.changed.contains(&true).then_some(UPDATE)
         } else {
             Some(INTERRUPTED)
         }
+    }
+    /// A layout that changed or is gone is no reason to refuse the other one.
+    fn usable(&self, layout: usize) -> bool {
+        self.saved.interrupted.is_empty() && self.changed.get(layout) == Some(&false)
     }
     fn request_stop(&self) {
         for s in &self.lives {
@@ -308,18 +356,20 @@ impl GlidingLyrics {
         Ok(folder)
     }
     fn ensure_helpers(&self, inner: &mut Inner, room: &Room) -> Result<()> {
-        if inner.scenes.len() != inner.saved.installed.len() {
-            return Err(UPDATE);
-        }
-        for n in inner.helpers.len()..inner.scenes.len() {
-            let installed = &inner.saved.installed[n];
-            inner.helpers.push(Helper::start(
-                room.exe.clone(),
-                self.source_folder(installed.slot)?,
-                installed.source_name(),
-                inner.scenes[n].clone(),
-                inner.saved.options.seconds,
-            ));
+        inner
+            .helpers
+            .resize_with(inner.saved.installed.len(), || None);
+        for (n, installed) in inner.saved.installed.iter().enumerate() {
+            let scene = inner.scenes.get(n).cloned().flatten();
+            if let (None, Some(scene)) = (&inner.helpers[n], scene) {
+                inner.helpers[n] = Some(Helper::start(
+                    room.exe.clone(),
+                    self.source_folder(installed.slot)?,
+                    installed.source_name(),
+                    scene,
+                    inner.saved.options.seconds,
+                ));
+            }
         }
         Ok(())
     }
@@ -335,27 +385,27 @@ impl GlidingLyrics {
         if stamp.is_some() && stamp == inner.stamp {
             return;
         }
-        // A layout that cannot be used any more keeps its last picture: the other one may be on a screen.
-        let all: Option<Vec<_>> = read_limited(&path).ok().and_then(|b| {
-            let installed = inner.saved.installed.iter().enumerate();
-            installed
-                .map(|(n, i)| match gliding_layout::refresh(&b, i) {
-                    Ok((scene, changed)) => Some((Arc::new(scene), changed)),
-                    Err(_) => inner.scenes.get(n).map(|known| (known.clone(), true)),
-                })
-                .collect()
-        });
-        if let Some(all) = all {
-            (inner.scenes, inner.changed) = all.into_iter().unzip();
-            for (helper, scene) in inner.helpers.iter().zip(&inner.scenes) {
-                helper.scene.send_replace(Some(scene.clone()));
-            }
-            inner.stamp = stamp;
-        } else {
+        inner.scenes.resize(inner.saved.installed.len(), None);
+        let Ok(file) = read_limited(&path) else {
             inner.changed = vec![true; inner.saved.installed.len()];
             inner.stamp = None;
+            return;
+        };
+        inner.changed.clear();
+        for (n, installed) in inner.saved.installed.iter().enumerate() {
+            // A layout that cannot be used any more keeps its last picture until its screen is back.
+            let Ok((scene, changed)) = gliding_layout::refresh(&file, installed) else {
+                inner.changed.push(true);
+                continue;
+            };
+            let scene = Some(Arc::new(scene));
+            if let Some(Some(helper)) = inner.helpers.get(n) {
+                helper.scene.send_replace(scene.clone());
+            }
+            inner.scenes[n] = scene;
+            inner.changed.push(changed);
         }
-        inner.update = inner.changed.contains(&true);
+        inner.stamp = stamp;
     }
     fn collect(&self, inner: &mut Inner) {
         if inner.lives.is_empty() {
@@ -403,7 +453,7 @@ impl GlidingLyrics {
                 }
                 // Only the screens that show a changed layout.
                 for s in &i.lives {
-                    if i.changed.get(s.layout).copied().unwrap_or(true) {
+                    if !i.usable(s.layout) {
                         s.live.request_stop();
                     }
                 }
@@ -428,6 +478,9 @@ impl GlidingLyrics {
                             let mut i = this.inner.lock().await;
                             if !i.stopping {
                                 Self::leave_empty_layout(&i, &api, &screens).await;
+                                if i.saved.remember(&screens) {
+                                    let _ = this.save(&i.saved);
+                                }
                                 if i.lives.is_empty() {
                                     i.saved.screens = screens;
                                 }
@@ -449,8 +502,18 @@ impl GlidingLyrics {
             if i.lives.iter().any(|on| on.id == s.id) {
                 continue;
             }
-            let ours = |i: &&Installed| s.layout.eq_ignore_ascii_case(&i.copy_id);
-            if let Some(installed) = i.saved.installed.iter().find(ours) {
+            let ours = |s: &Screen| {
+                let copy = |i: &&Installed| s.layout.eq_ignore_ascii_case(&i.copy_id);
+                i.saved.installed.iter().find(copy)
+            };
+            if ours(s).is_none() {
+                continue;
+            }
+            // The list may be a second old by now, and the person may have chosen another layout since.
+            let Ok(now) = api.gliding_screens().await else {
+                return;
+            };
+            if let Some(installed) = now.iter().find(|n| n.id == s.id).and_then(ours) {
                 api.gliding_set_layout(&s.id, &installed.original_id).await;
             }
         }
@@ -471,7 +534,7 @@ impl GlidingLyrics {
             s.live.stop().await;
         }
         self.collect(&mut i);
-        for helper in &mut i.helpers {
+        for helper in i.helpers.iter_mut().flatten() {
             helper.close().await;
         }
         i.helpers.clear();
@@ -507,7 +570,7 @@ impl GlidingLyrics {
             starting,
             restoring,
             running,
-            update: outdated.is_some(),
+            update: outdated.is_some() && !(0..installed.len()).any(|n| i.usable(n)),
             status: if let Err(e) = eligibility {
                 e
             } else if restoring && !running {
@@ -535,6 +598,7 @@ impl GlidingLyrics {
                         id: s.id.clone(),
                         name: s.name.clone(),
                         layout: s.layout.clone(),
+                        set_up: i.saved.home(s).map(|i| i.original_id.to_ascii_lowercase()),
                         state: match live.map(|on| *on.live.status.borrow()) {
                             Some(State::On) => "on",
                             Some(State::Starting) => "starting",
@@ -603,33 +667,46 @@ impl GlidingLyrics {
             if i.saved.installed.is_empty() {
                 return Err("Set up Stage Screen Animated Movement first.");
             }
-            if let Some(why) = i.outdated() {
+            if let Some(why) = i
+                .outdated()
+                .filter(|_| !(0..i.saved.installed.len()).any(|n| i.usable(n)))
+            {
                 return Err(why);
             }
             let api = Arc::new(HttpApi::gliding_local(pp)?);
             next.screens = api.gliding_screens().await?;
             i.saved.screens.clone_from(&next.screens);
+            next.remember(&next.screens.clone());
             self.ensure_helpers(&mut i, room)?;
             let mut notes = HashMap::new();
             let mut leases = vec![];
             for s in animated(&next.screens, &next.options.screens)? {
                 let shown = |i: &Installed| i.original_id.eq_ignore_ascii_case(&s.layout);
-                if let Some(n) = next.installed.iter().position(shown) {
+                let n = next.installed.iter().position(shown);
+                if n.is_some_and(|n| !i.usable(n)) {
+                    notes.insert(s.id, UPDATE);
+                } else if let Some(n) = n {
                     let id = s.id.clone();
                     leases.push((n, id, Lease::new(api.clone(), vec![s], &next.installed[n])?));
                 } else {
                     notes.insert(s.id, NO_LAYOUT);
                 }
             }
+            if leases.is_empty() && notes.values().any(|why| *why == UPDATE) {
+                return Err(UPDATE);
+            }
             if leases.is_empty() {
                 return Err("Show a layout you set up here on the stage screen, then turn Stage Screen Animated Movement on.");
             }
-            self.save(&next)?;
             // Only the helpers that draw something now.
             let mut used: Vec<_> = leases.iter().map(|(n, ..)| *n).collect();
             used.sort_unstable();
             used.dedup();
-            let helpers: Vec<_> = used.iter().map(|&n| &i.helpers[n]).collect();
+            let helpers = used
+                .iter()
+                .map(|&n| i.helpers[n].as_ref().ok_or(HELPER))
+                .collect::<Result<Vec<_>>>()?;
+            self.save(&next)?;
             for h in &helpers {
                 h.seconds.send_replace(next.options.seconds);
             }
@@ -654,7 +731,7 @@ impl GlidingLyrics {
         }
         self.save(&next)?;
         i.saved = next;
-        for h in &i.helpers {
+        for h in i.helpers.iter().flatten() {
             h.seconds.send_replace(i.saved.options.seconds);
         }
         Ok(())
@@ -787,6 +864,53 @@ mod tests {
         assert!(options(&[1, 2, 3]).clean().is_err());
     }
 
+    #[test]
+    fn a_screen_keeps_the_layout_set_up_for_it_and_one_changed_layout_leaves_the_other_usable() {
+        let layout = |n: &str| Installed {
+            original_id: n.into(),
+            copy_id: format!("{n}-copy"),
+            input_id: String::new(),
+            other_design: String::new(),
+            slot: 0,
+        };
+        let screen = |id: &str, layout: &str| Screen {
+            id: id.into(),
+            name: id.into(),
+            layout: layout.into(),
+        };
+        let mut saved = Saved {
+            installed: vec![layout("band"), layout("choir")],
+            ..Saved::default()
+        };
+        let home = |saved: &Saved, s: &Screen| saved.home(s).map(|i| i.original_id.clone());
+        let (b, c) = (screen("B", "notes"), screen("C", "notes"));
+        assert_eq!(home(&saved, &c), None, "two are free: no guess");
+        assert!(saved.remember(&[screen("B", "band"), c.clone()]));
+        assert_eq!(
+            home(&saved, &c).as_deref(),
+            Some("choir"),
+            "the only free one"
+        );
+        assert!(saved.remember(&[screen("C", "choir-copy")]));
+        // B is not connected and C shows something else for now.
+        assert!(!saved.remember(std::slice::from_ref(&c)));
+        assert_eq!(home(&saved, &c).as_deref(), Some("choir"));
+        assert_eq!(home(&saved, &b).as_deref(), Some("band"));
+        saved.installed.pop();
+        assert!(saved.remember(&[]));
+        assert_eq!(home(&saved, &c), None);
+
+        let mut i = Inner {
+            saved,
+            changed: vec![false, true],
+            ..Inner::default()
+        };
+        assert!(i.usable(0) && !i.usable(1) && !i.usable(2));
+        assert_eq!(i.outdated(), Some(UPDATE));
+        i.saved.interrupted = vec![layout("old")];
+        assert!(!i.usable(0));
+    }
+
     /// The Mac went down while it was on, and ProPresenter starts with the layout that is empty without us.
     #[tokio::test]
     async fn an_empty_generated_layout_is_left_and_any_other_layout_is_not_touched() {
@@ -808,16 +932,24 @@ mod tests {
         .unwrap();
         let asked = tokio::spawn(async move {
             let mut asked = vec![];
+            let row = |n, layout: u8| serde_json::json!({"screen": {"uuid": id(n), "name": "S"}, "layout": {"uuid": id(layout)}});
+            // Screen 13 was on our layout too, but the person has chosen another one since.
+            let map =
+                serde_json::json!([row(10, 1), row(11, 0), row(12, 5), row(13, 7)]).to_string();
             while let Ok(Ok((mut s, _))) =
                 tokio::time::timeout(Duration::from_millis(600), listener.accept()).await
             {
                 let mut b = [0; 2048];
                 let n = s.read(&mut b).await.unwrap();
                 let line = String::from_utf8_lossy(&b[..n]);
-                asked.push(line.split(' ').nth(1).unwrap().to_owned());
-                let _ = s
-                    .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
-                    .await;
+                let path = line.split(' ').nth(1).unwrap().to_owned();
+                let answer = if path == "/v1/stage/layout_map" {
+                    format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{map}", map.len())
+                } else {
+                    asked.push(path);
+                    "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".into()
+                };
+                let _ = s.write_all(answer.as_bytes()).await;
             }
             asked
         });
@@ -826,7 +958,7 @@ mod tests {
             name: String::new(),
             layout: id(layout),
         };
-        let screens = [screen(10, 1), screen(11, 0), screen(12, 5)];
+        let screens = [screen(10, 1), screen(13, 1), screen(11, 0), screen(12, 5)];
         let mut i = Inner::default();
         GlidingLyrics::leave_empty_layout(&i, &api, &screens).await; // not set up: nothing of ours
         i.saved.installed = vec![installed];

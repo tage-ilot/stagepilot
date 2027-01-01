@@ -11,9 +11,9 @@ const initial: GlidingStatus = {
   available: true, installed: false, running: false, starting: false, restoring: false, update: false,
   options: { enabled: false, seconds: 1, screens: [] }, status: "Not set up.", originals: [],
   layouts: [{ id: "normal", name: "Original", unavailable: null }, { id: "notes", name: "Notes", unavailable: "No current-text box." }],
-  screens: [{ id: "stage", name: "Stage", layout: "other", state: "regular", note: null }],
+  screens: [{ id: "stage", name: "Stage", layout: "other", set_up: null, state: "regular", note: null }],
 };
-const screenOf = (id: string, name: string, layout = "normal", state: GlidingStatus["screens"][number]["state"] = "regular", note: string | null = null) => ({ id, name, layout, state, note });
+const screenOf = (id: string, name: string, layout = "normal", state: GlidingStatus["screens"][number]["state"] = "regular", note: string | null = null, set_up: string | null = layout) => ({ id, name, layout, set_up, state, note });
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -97,6 +97,35 @@ describe("Stage Screen Animated Movement", () => {
     expect(await screen.findByText("Band: Animated")).toBeInTheDocument();
     expect(screen.getByText("Choir: Regular layout. The picture helper stopped.")).toBeInTheDocument();
     expect(screen.queryByLabelText("Layout on Band")).not.toBeInTheDocument();
+  });
+
+  it("replaces the layout of this screen, not the one of a screen that is not connected", async () => {
+    const layouts = [...initial.layouts, ...["side", "notes", "new"].map((id) => ({ id, name: id, unavailable: null }))];
+    const now = { ...initial, installed: true, originals: ["normal", "side"], status: "off", screens: [screenOf("choir", "Choir", "notes", "regular", null, "side")], layouts };
+    vi.mocked(getGlidingLyrics).mockResolvedValue(now);
+    vi.mocked(configureGlidingLyrics).mockResolvedValue(now);
+    render(<GlidingLyricsSection playing={false} />);
+    const select = await screen.findByLabelText("Stage layout");
+    expect(select).toHaveValue("side");
+    fireEvent.change(select, { target: { value: "new" } });
+    fireEvent.click(screen.getByRole("button", { name: "Update" }));
+    fireEvent.click(screen.getByRole("button", { name: "Restart ProPresenter" }));
+    expect(configureGlidingLyrics).toHaveBeenCalledWith(["new", "normal"]);
+  });
+
+  it("sets up what was on the page when Update was clicked, also when a screen goes away after that", async () => {
+    const layouts = [...initial.layouts, { id: "side", name: "Side", unavailable: null }];
+    const two = { ...initial, installed: true, originals: ["normal", "side"], status: "off", screens: [screenOf("band", "Band"), screenOf("choir", "Choir", "side")], layouts };
+    let now: GlidingStatus = two;
+    vi.mocked(getGlidingLyrics).mockImplementation(async () => now);
+    vi.mocked(configureGlidingLyrics).mockImplementation(async () => now);
+    render(<GlidingLyricsSection playing={false} />);
+    fireEvent.change(await screen.findByLabelText("Layout on Choir"), { target: { value: "normal" } });
+    fireEvent.click(screen.getByRole("button", { name: "Update" }));
+    now = { ...two, screens: [two.screens[0]!] };
+    await waitFor(() => expect(screen.queryByLabelText("Layout on Choir")).not.toBeInTheDocument(), { timeout: 3000 });
+    fireEvent.click(screen.getByRole("button", { name: "Restart ProPresenter" }));
+    expect(configureGlidingLyrics).toHaveBeenCalledWith(["normal"]);
   });
 
   it("can always be turned off, also while one screen is still on its way back", async () => {

@@ -79,7 +79,7 @@ impl GlidingLyrics {
         if !gliding_native::unlocked().await {
             return Err("Unlock the Mac before changing Stage Screen Animated Movement setup.");
         }
-        for mut helper in i.helpers.drain(..) {
+        for mut helper in i.helpers.drain(..).flatten() {
             helper.close().await;
         }
         let presenter = SetupMac {
@@ -102,6 +102,7 @@ impl GlidingLyrics {
             };
             next.screens =
                 std::mem::take(&mut *presenter.screens.lock().unwrap_or_else(|e| e.into_inner()));
+            next.remember(&next.screens.clone());
             next.options
                 .screens
                 .retain(|id| next.screens.iter().any(|s| &s.id == id));
@@ -111,20 +112,23 @@ impl GlidingLyrics {
         match result {
             Ok(Outcome::Installed(all)) => {
                 i.saved = next;
-                i.helpers = presenter.ready.into_inner();
-                i.scenes = all.into_iter().map(|(_, scene)| Arc::new(scene)).collect();
+                i.helpers = presenter.ready.into_inner().into_iter().map(Some).collect();
+                i.changed = vec![false; all.len()];
+                i.scenes = all
+                    .into_iter()
+                    .map(|(_, scene)| Some(Arc::new(scene)))
+                    .collect();
                 i.notes.clear();
                 i.stamp = None;
-                i.update = false;
                 i.note = Some("Ready. Stage Screen Animated Movement is off.");
                 Ok(())
             }
             Ok(Outcome::Removed { input_left }) => {
                 i.saved = next;
                 i.scenes.clear();
+                i.changed.clear();
                 i.notes.clear();
                 i.stamp = None;
-                i.update = false;
                 i.note = Some(if input_left {
                     "Removed the layout. The video input stayed so other inputs do not move."
                 } else {

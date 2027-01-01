@@ -14,7 +14,8 @@ export function GlidingLyricsSection({ playing }: { playing: boolean }) {
   const [view, setView] = useState<GlidingStatus | null>(null);
   /** The layouts picked here but not set up yet, by screen. */
   const [picks, setPicks] = useState<Record<string, string>>({});
-  const [confirm, setConfirm] = useState<"install" | "remove" | null>(null);
+  /** The layouts to set up, none to remove it, exactly as they were when the person asked for it. */
+  const [confirm, setConfirm] = useState<{ layouts: string[] } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [draft, setDraft] = useState<GlidingOptions | null>(null);
@@ -76,7 +77,7 @@ export function GlidingLyricsSection({ playing }: { playing: boolean }) {
     setBusy(true);
     setConfirm(null);
     try {
-      setView(await configureGlidingLyrics(confirm === "remove" ? [] : layouts));
+      setView(await configureGlidingLyrics(confirm.layouts));
       setPicks({});
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not change Stage Screen Animated Movement setup.");
@@ -98,15 +99,14 @@ export function GlidingLyricsSection({ playing }: { playing: boolean }) {
   /** The layout of a screen when nobody has picked another one here. */
   function usual(screen: GlidingStatus["screens"][number]): string {
     const now = layoutOf(screen.layout);
-    const setUp = view?.originals ?? [];
-    if (setUp.length) return setUp.find((id) => same(id, screen.layout)) ?? setUp[animated.indexOf(screen)] ?? "";
+    if (view?.originals.length) return screen.set_up ?? "";
     return now && !now.unavailable ? now.id : "";
   }
   const picked = (screen: GlidingStatus["screens"][number]) => layoutOf(picks[screen.id] ?? usual(screen))?.id ?? "";
   // A layout whose screen is not connected now stays set up.
   const unseen = view?.originals.filter((id) => !animated.some((s) => same(usual(s), id))).map((id) => layoutOf(id)?.id ?? "") ?? [];
-  const layouts = [...new Set([...animated.map(picked), ...unseen].filter(Boolean))].slice(0, MAX_SCREENS);
-  const unusable = layouts.map((id) => layoutOf(id)?.unavailable).find(Boolean);
+  const layouts = [...new Set([...animated.map(picked), ...unseen].filter(Boolean))];
+  const unusable = layouts.length > MAX_SCREENS ? "Two layouts are already set up. Choose Remove, then set up the ones you want." : layouts.map((id) => layoutOf(id)?.unavailable).find(Boolean);
   const canTurnOn = !!(view?.installed && !view.update && animated.length);
   const message = error ?? unusable ?? (confirm && playing ? "Stop playback before restarting ProPresenter."
     : view?.available && !screens.length ? "Open ProPresenter to see its stage screens." : view?.status);
@@ -162,8 +162,8 @@ export function GlidingLyricsSection({ playing }: { playing: boolean }) {
           ProPresenter will close and reopen, and nothing stays on its screens. Confirm it is not live.
           {view.installed && " Changes you made to the “(animated)” stage layout are lost. Your own layout stays as it is."}
         </SectionNotice> : <ActionRow>
-          <ActionButton label={view.installed ? "Update" : "Set up"} tone="presentation" disabled={busy || playing || live || !layouts.length || !!unusable} onClick={() => setConfirm("install")} />
-          {view.installed && <ActionButton label="Remove" disabled={busy || playing || live} onClick={() => setConfirm("remove")} />}
+          <ActionButton label={view.installed ? "Update" : "Set up"} tone="presentation" disabled={busy || playing || live || !layouts.length || !!unusable} onClick={() => setConfirm({ layouts })} />
+          {view.installed && <ActionButton label="Remove" disabled={busy || playing || live} onClick={() => setConfirm({ layouts: [] })} />}
         </ActionRow>}
       </>}
       <SectionNotice tone={error || unusable ? "danger" : "info"} role={error ? "alert" : "status"} variant="line">{message ?? "Loading Stage Screen Animated Movement…"}</SectionNotice>
