@@ -85,6 +85,7 @@ pub fn build_app(runtime: Rt, options: AppOptions) -> Router {
         .merge(crate::pco_routes::router())
         // MIDI, ProPresenter and lights.
         .merge(crate::routes_outputs::routes())
+        .merge(crate::gliding_lyrics_routes::routes())
         // Remote access, remote auth and diagnostics.
         .merge(crate::remote_routes::routes())
         // "Set up the Lighting computer": the session routes, and the token-guarded files the

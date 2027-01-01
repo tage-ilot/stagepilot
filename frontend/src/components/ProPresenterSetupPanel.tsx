@@ -23,6 +23,7 @@ import { ProPresenterLinkBlock } from "./ProPresenterLinkBlock";
 import { AutoPresenterSection } from "./AutoPresenterSection";
 import { PresenterLinkSection } from "./PresenterLinkSection";
 import { VerseVisionButton } from "./VerseVisionButton";
+import { GlidingLyricsSection } from "./GlidingLyricsSection";
 import type { PlaybackLibraryController } from "../hooks/usePlaybackLibrary";
 import type { PresenterFollowController } from "../hooks/usePresenterFollow";
 
@@ -52,6 +53,7 @@ export function ProPresenterSetupPanel({
   plan,
   playing = false,
   scanner,
+  glidingLyrics = false,
 }: {
   propresenter: ProPresenterStatusResponse | null;
   error: string | null;
@@ -77,6 +79,7 @@ export function ProPresenterSetupPanel({
   playing?: boolean;
   /** The network scan for ProPresenter's API. Left out, the panel runs its own (it asks nothing until Scan is pressed). */
   scanner?: ProPresenterScanController;
+  glidingLyrics?: boolean;
 }) {
   const ownScanner = useProPresenterScan();
   const scanning = scanner ?? ownScanner;
@@ -315,6 +318,7 @@ export function ProPresenterSetupPanel({
           {link ? <PresenterLinkSection follow={follow} library={library} link={link} plan={plan} playing={playing} /> : undefined}
           <VerseVisionButton />
           {link ? <AutoPresenterSection follow={follow} library={library} link={link} plan={plan} /> : undefined}
+          {glidingLyrics && <GlidingLyricsSection playing={playing} />}
         </>
       )}
       notices={blockedReason ? <SectionNotice id="propresenter-save-blocked" tone="info" variant="line">{blockedReason}</SectionNotice> : undefined}

@@ -8,6 +8,60 @@
 use std::fs;
 use std::path::Path;
 
+#[tokio::test]
+async fn gliding_lyrics_has_a_real_platform_gate() {
+    use axum::{
+        body::{to_bytes, Body},
+        http::Request,
+    };
+    use stagepilot_core::settings::{PersistentSettings, SettingsService};
+    use stagepilot_server::{app::COOKIE_NAME, build_app, AppOptions, Runtime};
+    use std::sync::Arc;
+    use tower::ServiceExt;
+
+    let settings = PersistentSettings {
+        web_dashboard_pin_enabled: true,
+        ..Default::default()
+    };
+    let runtime = Runtime::new(
+        Arc::new(SettingsService::ephemeral_persistent(settings)),
+        false,
+    );
+    let cookie = format!("{COOKIE_NAME}={}", runtime.sessions.create());
+    let app = build_app(runtime, AppOptions { web_root: None });
+    let path = "/api/v1/propresenter/gliding-lyrics";
+    let reason = if cfg!(all(target_os = "macos", not(feature = "mas"))) {
+        "The Gliding lyrics helper is not installed."
+    } else {
+        "On a Mac with ProPresenter on the same computer"
+    };
+    for (method, uri, body, code) in [
+        ("GET", path.to_owned(), "", 200),
+        (
+            "POST",
+            format!("{path}/setup"),
+            r#"{"action":"remove","confirmed":true}"#,
+            409,
+        ),
+    ] {
+        let request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("cookie", &cookie)
+            .header("content-type", "application/json")
+            .body(Body::from(body))
+            .unwrap();
+        let response = app.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), code);
+        let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+        let answer: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        if method == "GET" {
+            assert_eq!(answer["available"], false);
+        }
+        assert!(answer.to_string().contains(reason), "{answer}");
+    }
+}
+
 /// Wording a stub uses. None of it may appear in the server's route code.
 const STUB_PHRASES: &[&str] = &[
     "not ported",

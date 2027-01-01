@@ -704,6 +704,29 @@ export const setLiveMode = (enabled: boolean) =>
 /** Whether the song countdown goes on past zero until the next one starts. A route of its own, so ProPresenter is not connected again for it. */
 export interface CountdownChoice { keep_counting: boolean }
 export const getCountdownChoice = () => requestJson<CountdownChoice>("/api/v1/propresenter/countdown", { cache: "no-store" });
+export interface GlidingOptions { enabled: boolean; seconds: number; screens: string[] }
+export interface GlidingStatus {
+  options: GlidingOptions;
+  available: boolean;
+  installed: boolean;
+  running: boolean;
+  starting: boolean;
+  restoring: boolean;
+  update: boolean;
+  status: string;
+  original: string | null;
+  screens: { id: string; name: string; eligible: boolean }[];
+  layouts: { id: string; name: string; unavailable: string | null }[];
+}
+const glidingPath = "/api/v1/propresenter/gliding-lyrics";
+export const getGlidingLyrics = () => requestJson<GlidingStatus>(glidingPath, { cache: "no-store" });
+export const saveGlidingLyrics = (options: Partial<GlidingOptions>) => requestJson<GlidingStatus>(glidingPath, {
+  method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(options),
+});
+export const configureGlidingLyrics = (layout: string | null) => requestJson<GlidingStatus>(`${glidingPath}/setup`, {
+  method: "POST", headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(layout ? { confirmed: true, action: "install", layout } : { confirmed: true, action: "remove" }),
+});
 export const setCountdownChoice = (keep_counting: boolean) =>
   requestJson<CountdownChoice>("/api/v1/propresenter/countdown", {
     method: "PUT",

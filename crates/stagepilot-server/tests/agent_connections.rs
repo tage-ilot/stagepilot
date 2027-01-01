@@ -1061,6 +1061,78 @@ async fn an_ais_bearer_is_refused_on_every_classified_route_and_nothing_changes(
 // Rig B: ProPresenter, MIDI input, the time zone, and the lights sinks
 // ======================================================================================================================
 
+#[tokio::test]
+async fn gliding_options_are_person_only_and_save_without_reconnecting_outputs() {
+    const PATH: &str = "/api/v1/propresenter/gliding-lyrics";
+    let b = RigB::new().await;
+    let clients = b.clients.lock().unwrap().clone();
+    let at = b.sinks();
+    let stale = serde_json::to_value(b.rt.settings_service.general_snapshot()).unwrap();
+    for (method, path, payload) in [
+        ("GET", PATH, Value::Null),
+        ("PUT", PATH, json!({"seconds": 2.})),
+        (
+            "POST",
+            "/api/v1/propresenter/gliding-lyrics/setup",
+            json!({"action":"remove","confirmed":true}),
+        ),
+    ] {
+        let (code, _) = agent::request(&b.app, method, path, None, None, payload.clone()).await;
+        assert_eq!(code, 403);
+        let (code, _) = agent::request(
+            &b.app,
+            method,
+            path,
+            Some(&b.cookie),
+            Some(&b.bearer),
+            payload,
+        )
+        .await;
+        assert_eq!(code, 401);
+    }
+    for (seconds, expected) in [(0.01, 0.5), (17., 5.)] {
+        let (code, body) = agent::request(
+            &b.app,
+            "PUT",
+            PATH,
+            Some(&b.cookie),
+            None,
+            json!({"seconds":seconds}),
+        )
+        .await;
+        assert_eq!(code, 200, "{body}");
+        assert_eq!(body["options"]["seconds"], expected);
+        assert_eq!(body["options"]["enabled"], false);
+    }
+    assert_eq!(*b.clients.lock().unwrap(), clients);
+    b.assert_nothing_was_sent(&at, "a glide time save");
+    let (code, body) = agent::request(
+        &b.app,
+        "PUT",
+        "/api/v1/settings",
+        Some(&b.cookie),
+        None,
+        stale,
+    )
+    .await;
+    assert_eq!(code, 200, "{body}");
+    let (code, body) =
+        agent::request(&b.app, "GET", PATH, Some(&b.cookie), None, Value::Null).await;
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(body["options"]["seconds"], 5.);
+    let (code, body) = agent::request(
+        &b.app,
+        "POST",
+        "/api/v1/propresenter/gliding-lyrics/setup",
+        Some(&b.cookie),
+        None,
+        json!({"action":"remove","confirmed":false}),
+    )
+    .await;
+    assert_eq!(code, 400, "{body}");
+    b.rt.stop().await;
+}
+
 fn id(uuid: &str, name: &str, index: u32) -> Identifier {
     Identifier {
         uuid: uuid.into(),

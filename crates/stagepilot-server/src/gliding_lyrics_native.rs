@@ -1,0 +1,249 @@
+//! Native setup only for the direct-download Mac edition. Confirmed requests own the
+//! transaction until rollback or commit, even if the window is closed.
+use super::*;
+use async_trait::async_trait;
+use serde_json::Value;
+use stagepilot_propresenter::{
+    gliding_native,
+    gliding_setup::{LocalFiles, Operation, Outcome, Presenter},
+};
+
+impl GlidingLyrics {
+    pub(super) async fn configure_native(
+        &self,
+        pp: &ProPresenterSettings,
+        room: &Room,
+        layout: Option<String>,
+    ) -> Result<()> {
+        let mut i = self.inner.lock().await;
+        if i.stopping {
+            return Err("StagePilot is closing.");
+        }
+        self.collect(&mut i);
+        if i.live.is_some() {
+            return Err(
+                "Turn Gliding lyrics off and wait for your stage layout before changing setup.",
+            );
+        }
+        let old = i.saved.installed.clone();
+        let operation = match &layout {
+            Some(id) => {
+                if Uuid::parse_str(id).is_err() {
+                    return Err("Choose a stage layout.");
+                }
+                let choices = gliding_layout::choices(
+                    &read_limited(&Self::layout_file(room))
+                        .map_err(|_| "Could not read the ProPresenter stage layouts.")?,
+                )?;
+                let choice = choices
+                    .iter()
+                    .find(|c| c.id.eq_ignore_ascii_case(id))
+                    .ok_or("Choose a stage layout.")?;
+                if let Some(why) = choice.unavailable {
+                    return Err(why);
+                }
+                Operation::Install {
+                    original: id,
+                    previous: old.as_ref(),
+                }
+            }
+            None => Operation::Remove(old.as_ref().ok_or("Gliding lyrics is not set up.")?),
+        };
+        let folder = self.path.as_ref().ok_or(SAVE)?.parent().ok_or(SAVE)?;
+        std::fs::create_dir_all(folder).map_err(|_| SAVE)?;
+        let files = LocalFiles {
+            configuration: room.root.join("Configuration"),
+            recovery: folder.join("gliding-lyrics-recovery"),
+        };
+        let state = folder.join("stage-lyrics-source");
+        std::fs::create_dir_all(&state).map_err(|_| HELPER)?;
+        if !gliding_native::unlocked().await {
+            return Err("Unlock the Mac before changing Gliding lyrics setup.");
+        }
+        if let Some(mut helper) = i.helper.take() {
+            helper.close().await;
+        }
+        let presenter = SetupMac {
+            api: HttpApi::gliding_local(pp)?,
+            workspace: files.configuration.join("Workspace"),
+            exe: room.exe.clone(),
+            state,
+            seconds: i.saved.options.seconds,
+            timers: Mutex::new(vec![]),
+            ready: Mutex::new(None),
+            screens: std::sync::Mutex::new(vec![]),
+        };
+        let mut next = i.saved.clone();
+        let result = gliding_setup::transact(Ok(()), &presenter, &files, operation, |outcome| {
+            next.options.enabled = false;
+            next.installed = match outcome {
+                Outcome::Installed(installed, _) => Some(installed.clone()),
+                Outcome::Removed { .. } => None,
+            };
+            next.screens =
+                std::mem::take(&mut *presenter.screens.lock().unwrap_or_else(|e| e.into_inner()));
+            next.options
+                .screens
+                .retain(|id| next.screens.iter().any(|s| &s.id == id));
+            self.save(&next)
+        })
+        .await;
+        match result {
+            Ok(Outcome::Installed(_, scene)) => {
+                i.saved = next;
+                i.helper = presenter.ready.into_inner();
+                i.scene = Some(Arc::new(scene));
+                i.stamp = None;
+                i.update = false;
+                i.note = Some("Ready. Gliding lyrics is off.");
+                Ok(())
+            }
+            Ok(Outcome::Removed { input_left }) => {
+                i.saved = next;
+                i.scene = None;
+                i.stamp = None;
+                i.update = false;
+                i.note = Some(if input_left {
+                    "Removed the layout. The video input stayed so other inputs do not move."
+                } else {
+                    "Gliding lyrics was removed."
+                });
+                Ok(())
+            }
+            Err(e) => {
+                i.note = Some(e);
+                Err(e)
+            }
+        }
+    }
+}
+
+struct SetupMac {
+    api: HttpApi,
+    workspace: PathBuf,
+    exe: PathBuf,
+    state: PathBuf,
+    seconds: f64,
+    timers: Mutex<Vec<Value>>,
+    ready: Mutex<Option<Helper>>,
+    screens: std::sync::Mutex<Vec<Screen>>,
+}
+
+const TIMER_FIELDS: &[&str] = &[
+    "allows_overrun",
+    "countdown",
+    "count_down_to_time",
+    "elapsed",
+];
+const TIMER_ERROR: &str = "StagePilot could not check or restore the ProPresenter timers.";
+fn timer_id(v: &Value) -> Option<Uuid> {
+    Uuid::parse_str(v.get("id")?.get("uuid")?.as_str()?).ok()
+}
+
+#[async_trait]
+impl Presenter for SetupMac {
+    async fn unlocked(&self) -> bool {
+        gliding_native::unlocked().await
+    }
+    async fn running(&self) -> Result<bool> {
+        gliding_native::running().await
+    }
+    async fn start(&self) -> Result<()> {
+        gliding_native::start().await
+    }
+    async fn quit(&self) -> Result<()> {
+        if let Some(mut h) = self.ready.lock().await.take() {
+            h.close().await;
+        }
+        gliding_native::quit().await
+    }
+    async fn remember_timers(&self) -> Result<()> {
+        let before = self.api.gliding_timers().await.map_err(|_| TIMER_ERROR)?;
+        if before.iter().any(|v| timer_id(v).is_none()) {
+            return Err(TIMER_ERROR);
+        }
+        *self.timers.lock().await = before;
+        Ok(())
+    }
+    async fn await_api_and_restore_timers(&self) -> Result<()> {
+        let after = tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                if let Ok(Ok(rows)) =
+                    tokio::time::timeout(Duration::from_secs(2), self.api.gliding_timers()).await
+                {
+                    break rows;
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        })
+        .await
+        .map_err(|_| "ProPresenter did not answer after restarting.")?;
+        let before = self.timers.lock().await;
+        let mut changed = false;
+        for old in before.iter() {
+            let id = timer_id(old).ok_or(TIMER_ERROR)?;
+            let new = after
+                .iter()
+                .find(|v| timer_id(v) == Some(id))
+                .ok_or(TIMER_ERROR)?;
+            if TIMER_FIELDS.iter().any(|k| old.get(k) != new.get(k)) {
+                self.api
+                    .gliding_restore_timer(&id.to_string(), old)
+                    .await
+                    .map_err(|_| TIMER_ERROR)?;
+                changed = true;
+            }
+        }
+        if changed {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        Ok(())
+    }
+    async fn verify(&self, outcome: &Outcome) -> Result<()> {
+        let Outcome::Installed(installed, scene) = outcome else {
+            return Ok(());
+        };
+        let workspace = read_limited(&self.workspace)
+            .map_err(|_| "ProPresenter's video inputs could not be checked.")?;
+        if !gliding_layout::input_is_registered(&workspace, installed)? {
+            return Err("ProPresenter's Gliding lyrics video input was not found.");
+        }
+        let layouts = self
+            .api
+            .gliding_layouts()
+            .await
+            .map_err(|_| "ProPresenter did not report the new stage layout.")?;
+        if !layouts
+            .iter()
+            .any(|l| l.eq_ignore_ascii_case(&installed.copy_id))
+            || !layouts
+                .iter()
+                .any(|l| l.eq_ignore_ascii_case(&installed.original_id))
+        {
+            return Err("ProPresenter did not report the new stage layout.");
+        }
+        *self.screens.lock().unwrap_or_else(|e| e.into_inner()) =
+            self.api.gliding_screens().await?;
+        let mut helper = Helper::start(
+            self.exe.clone(),
+            self.state.clone(),
+            Arc::new(scene.clone()),
+            self.seconds,
+        );
+        // Setup must not switch any screen. `watched` is not a per-screen ack; lease activation checks it with the screen map and new feed.
+        let ready = tokio::time::timeout(
+            Duration::from_secs(4),
+            helper
+                .report
+                .wait_for(|r| r.as_ref().is_some_and(|r| r.song == "idle")),
+        )
+        .await
+        .is_ok_and(|r| r.is_ok());
+        if !ready {
+            helper.close().await;
+            return Err("The Gliding lyrics helper did not start drawing.");
+        }
+        *self.ready.lock().await = Some(helper);
+        Ok(())
+    }
+}

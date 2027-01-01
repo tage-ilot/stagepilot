@@ -1166,6 +1166,7 @@ export function Dashboard({
           {shown === "propresenter" && (
           <ProPresenterSetupPanel
             countdown={countdown}
+            glidingLyrics={canConfigure}
             follow={presenterFollow}
             library={library}
             link={propresenterLink}

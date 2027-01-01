@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Gliding lyrics on a Mac with ProPresenter on the same computer. Choose a stage layout and glide time; StagePilot keeps the original layout and switches back if the picture stops keeping up.
+
 ## [2.48.5-rc.3] - 2026-12-31
 
 ### Fixed

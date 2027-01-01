@@ -36,6 +36,8 @@ mod connection_status;
 pub mod demo;
 pub mod diagnostics;
 pub mod embedded;
+mod gliding_lyrics;
+mod gliding_lyrics_routes;
 pub mod helper_install;
 pub mod helper_links;
 pub mod helper_update;

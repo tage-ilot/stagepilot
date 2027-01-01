@@ -83,6 +83,7 @@ pub struct Runtime {
     pub agent_uploads: Arc<crate::agent_uploads::AgentUploads>,
     /// Following Playback with the song's lyrics in ProPresenter: the switch, the bindings, the follower and its status.
     pub propresenter_follow: Arc<crate::propresenter_follow::FollowService>,
+    pub(crate) gliding_lyrics: Arc<crate::gliding_lyrics::GlidingLyrics>,
     pub(crate) lyric_lines: crate::lyric_lines::LyricLines,
     lyric_lines_watch: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// Live mode (AG-38): follows what people change in Playback while its switch is on.
@@ -454,7 +455,12 @@ impl Runtime {
             .with_propresenter_link(propresenter_link.clone()),
         );
         let agent = crate::agent_routes::AgentAccess::new(&settings_service, launch_secret);
+        let gliding_lyrics = Arc::new(crate::gliding_lyrics::GlidingLyrics::new(
+            &settings_service,
+            memory_only,
+        ));
         let runtime = Arc::new(Self {
+            gliding_lyrics,
             settings,
             bus,
             store,
@@ -687,6 +693,7 @@ impl Runtime {
 
     /// Lifespan start: OAuth startup refresh, state service, plugins, then `application.started`.
     pub async fn start(self: &Arc<Self>) {
+        self.gliding_lyrics.start(self.settings_service.clone());
         // A persisted access token can expire while StagePilot is closed. Refresh it before the
         // plugins start and hand the fresh Bearer token to the stopped Planning Center plugin, so
         // startup never makes its first request with stale auth.
@@ -777,6 +784,7 @@ impl Runtime {
 
     /// Lifespan stop: `application.stopping`, plugins in reverse, state service.
     pub async fn stop(&self) {
+        self.gliding_lyrics.stop().await;
         self.lyric_lines.set_stopping(true);
         self.bus
             .publish(empty_event(EventType::ApplicationStopping, "application"))
