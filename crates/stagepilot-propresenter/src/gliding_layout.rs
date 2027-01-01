@@ -534,4 +534,4 @@ pub fn remove(stage: &[u8], workspace: &[u8], installed: &Installed) -> Result<R
 
 #[cfg(test)]
 #[path = "gliding_layout_tests.rs"]
-mod tests;
+pub(crate) mod tests;

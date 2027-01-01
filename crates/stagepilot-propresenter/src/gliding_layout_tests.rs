@@ -35,7 +35,7 @@ fn layout(n: u32, w: f64, h: f64, elements: &[Vec<u8>]) -> Vec<u8> {
         .concat(),
     )
 }
-fn fixture() -> (Vec<u8>, Vec<u8>) {
+pub(crate) fn fixture() -> (Vec<u8>, Vec<u8>) {
     let current = len_record(10, b"");
     let next = len_record(10, &varint_record(1, 1));
     let rtf = br"{\rtf1{\fonttbl\f0 Helvetica;}{\*\expandedcolortbl;;\cssrgb\c123\c456\c789\c0;}\f0\fs60\cf2 Placeholder}";
