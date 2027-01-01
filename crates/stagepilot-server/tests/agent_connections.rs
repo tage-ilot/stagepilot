@@ -749,7 +749,7 @@ async fn a_read_token_sees_no_step_and_cannot_propose_and_off_creates_nothing() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn capabilities_list_the_steps_and_the_instructions_are_version_twelve() {
+async fn capabilities_list_the_steps_and_the_current_instructions() {
     let r = rig_a().await;
     let (_, reader) = agent::token(&r.router, &r.runtime, "read").await;
     let steps = json!([UPDATE, RESTORE]);
@@ -818,7 +818,7 @@ async fn capabilities_list_the_steps_and_the_instructions_are_version_twelve() {
     assert!(guide["result"]["contents"][0]["text"]
         .as_str()
         .unwrap()
-        .starts_with("# StagePilot Agent Access (instructions v20)"));
+        .starts_with("# StagePilot Agent Access (instructions v21)"));
     r.runtime.stop().await;
 }
 

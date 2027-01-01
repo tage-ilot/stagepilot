@@ -328,6 +328,12 @@ The bridge, `bin/stagepilot-mcp.mjs`, needs Node 18 or newer and no packages. A 
 
 Tests: `cargo test -p stagepilot-server --test agent_access` (protocol conformance, refusals, canary secrets), `cargo test -p stagepilot-server --test agent_proposals` and `cargo test -p stagepilot-agent` (requests, the switch, execution, refusals), `cargo test -p stagepilot-server --test agent_routines` and `cargo test -p stagepilot-agent routines` (routines and the two switches), `node --test scripts/stagepilot_mcp.test.mjs` (bridge, also in the Node job of `ci.yml`), and `scripts/contract/run_rust.sh` (SDK client and HTTP contract).
 
+### Edit picture slides already in a presentation
+
+1. Call `list_presentation_slides {presentation, library?}` on the computer with the ProPresenter library. Use the exact name, including trailing spaces. It returns the master group order (not a playlist arrangement): position (starting at 1), `cue_id`, `label`, `kind`, media basename when known, and timed auto-advance seconds when set.
+2. Stage any new pictures as usual, then send `edit_presentation_pictures {presentation, library?, expected, remove?, add?}` in `propose_setup`. Copy **every** `cue_id` and `label` into `expected` in order (up to 128 slides). `remove` is a list of cue IDs; `add` contains `{upload_id, label, instead_of}` or `{upload_id, label, after}` (exactly one anchor per picture; at most 20 edits total). Replacement also removes the original. Multiple additions after one cue follow request order.
+3. The edit refuses a stale list, a text/non-picture cue, an unsafe template with other actions or objects, a same-named playlist entry that points to a different file, or a presentation that is showing. Only the pictures change, except for group membership and any newly empty groups. A new picture keeps the template’s transition, fit, duration and completion settings. It doesn’t copy the keyboard shortcut. A replacement can keep an existing clear or playlist-loop action in its slot; an insertion never duplicates these actions. No slide is triggered. A person can undo in VerseVision’s history; if ProPresenter has since changed the file, use the saved backup rather than overwriting later edits.
+
 ### Pictures, videos and notes: upload first, then import
 
 VerseVision 1.2 imports pictures (PNG, JPEG, GIF, BMP, TIFF) and videos (MP4, M4V, MOV) with or without notes. An AI may be on another computer and never names a path on this one, so it sends the bytes to a **staging area** first and then asks for the import with the ids it got back:

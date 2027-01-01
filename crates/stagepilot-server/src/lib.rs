@@ -23,6 +23,7 @@ pub use agent_reads::{
     agent_read_cache_len_for_test, clear_agent_read_cache_for_test, seed_agent_read_cache_for_test,
 };
 pub use agent_uploads::Limits as UploadLimits;
+mod agent_presentation_pictures;
 mod agent_routes;
 mod agent_routines;
 mod agent_setup;

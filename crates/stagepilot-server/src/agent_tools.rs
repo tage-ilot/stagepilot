@@ -3,8 +3,8 @@
 
 use crate::{
     agent_connections, agent_habits, agent_helper_links, agent_lengths, agent_lights, agent_order,
-    agent_parity, agent_pco_order, agent_playlist, agent_proposals, agent_readiness, agent_reads,
-    agent_routines, agent_setup, agent_uploads, agent_versevision,
+    agent_parity, agent_pco_order, agent_playlist, agent_presentation_pictures, agent_proposals,
+    agent_readiness, agent_reads, agent_routines, agent_setup, agent_uploads, agent_versevision,
     app::backend_healthy,
     pco_routes::picker_plugin,
     propresenter_add_songs::{find_titles, read_playlists},
@@ -52,6 +52,7 @@ macro_rules! tools {
                 tools.extend(agent_parity::specs());
                 tools.extend(agent_readiness::specs());
                 tools.extend(agent_versevision::specs());
+                tools.push(agent_presentation_pictures::spec());
                 tools.extend(agent_uploads::specs());
                 tools.extend(agent_proposals::specs());
                 tools.extend(agent_habits::specs());
@@ -94,6 +95,8 @@ macro_rules! tools {
                     Box::pin(agent_readiness::act(&self.0, caller, args))
                 } else if agent_uploads::NAMES.contains(&name) {
                     Box::pin(agent_uploads::act(&self.0, caller, name, args))
+                } else if name == agent_presentation_pictures::LIST {
+                    Box::pin(agent_presentation_pictures::list(&self.0, args))
                 } else if agent_versevision::NAMES.contains(&name) {
                     Box::pin(agent_versevision::act(&self.0, caller, name, args))
                 } else if agent_habits::NAMES.contains(&name) {
@@ -582,13 +585,18 @@ async fn list_capabilities(rt: &Runtime, b: &mut Bounds) -> Answer {
                 false,
                 "VerseVision runs inside StagePilot.",
             )
-            .reads(&[agent_versevision::STATUS, agent_versevision::IMPORTS])
+            .reads(&[
+                agent_versevision::STATUS,
+                agent_versevision::IMPORTS,
+                agent_presentation_pictures::LIST,
+            ])
             .proposes(
                 scope,
                 &[
                     agent_setup::IMPORT_VERSES,
                     agent_setup::IMPORT_POINTS,
                     agent_setup::IMPORT_MEDIA,
+                    agent_presentation_pictures::EDIT,
                     agent_uploads::UPLOAD_CHUNK,
                     agent_uploads::LIST_UPLOADS,
                     agent_uploads::DELETE_UPLOAD,

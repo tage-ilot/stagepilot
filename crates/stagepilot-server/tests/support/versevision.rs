@@ -83,6 +83,17 @@ pub struct Recording {
     pub calls: Arc<Mutex<Vec<String>>>,
     /// While closed, writing a file waits (a test changes the world in the middle of an import).
     pub gate: Arc<AtomicBool>,
+    pub simulation: Option<Arc<dyn SwapSimulation>>,
+}
+
+/// The ProPresenter side of a running swap, with the actual library files still on disk.
+pub trait SwapSimulation: Send + Sync {
+    fn get(&self, route: &str) -> VvResult<Value>;
+    fn put(&self, route: &str, body: &Value) -> VvResult<()>;
+    fn before_delete(&self, _remote: &Path) -> VvResult<()> {
+        Ok(())
+    }
+    fn before_backup(&self) {}
 }
 
 impl Recording {
@@ -97,11 +108,17 @@ impl Transport for Recording {
     }
     fn api_get(&self, route: &str) -> VvResult<Value> {
         self.note(&format!("api_get {route}"));
-        self.inner.api_get(route)
+        match &self.simulation {
+            Some(fake) => fake.get(route),
+            None => self.inner.api_get(route),
+        }
     }
     fn api_put(&self, route: &str, body: &Value) -> VvResult<()> {
         self.note(&format!("api_put {route}"));
-        self.inner.api_put(route, body)
+        match &self.simulation {
+            Some(fake) => fake.put(route, body),
+            None => self.inner.api_put(route, body),
+        }
     }
     fn is_running(&self) -> bool {
         self.inner.is_running()
@@ -150,10 +167,16 @@ impl Transport for Recording {
     }
     fn delete_file(&self, remote: &str, sha: &str) -> VvResult<String> {
         self.note("delete_file");
+        if let Some(fake) = &self.simulation {
+            fake.before_delete(Path::new(remote))?;
+        }
         self.inner.delete_file(remote, sha)
     }
     fn backup_file(&self, remote: &str) -> VvResult<String> {
         self.note("backup_file");
+        if let Some(fake) = &self.simulation {
+            fake.before_backup();
+        }
         self.inner.backup_file(remote)
     }
     fn restore_backup(&self, backup: &str, remote: &str) -> VvResult<()> {
@@ -272,6 +295,7 @@ pub async fn world_with(template: bool, playlist_items: bool) -> World {
                 ),
                 calls: calls.clone(),
                 gate: gate.clone(),
+                simulation: None,
             })
         })
     };

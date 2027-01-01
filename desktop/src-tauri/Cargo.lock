@@ -6364,7 +6364,7 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 [[package]]
 name = "versevision-bible"
 version = "0.0.0"
-source = "git+https://github.com/huntrw6/versevision?branch=stable#0e7b3e8da5f16c6ef914ea6eb367d251f9bc7497"
+source = "git+https://github.com/huntrw6/versevision?rev=830bc48d3f8ec5e320a98be9b6fcac522ccc7b78#830bc48d3f8ec5e320a98be9b6fcac522ccc7b78"
 dependencies = [
  "fancy-regex",
  "flate2",
@@ -6385,7 +6385,7 @@ dependencies = [
 [[package]]
 name = "versevision-core"
 version = "0.0.0"
-source = "git+https://github.com/huntrw6/versevision?branch=stable#0e7b3e8da5f16c6ef914ea6eb367d251f9bc7497"
+source = "git+https://github.com/huntrw6/versevision?rev=830bc48d3f8ec5e320a98be9b6fcac522ccc7b78#830bc48d3f8ec5e320a98be9b6fcac522ccc7b78"
 dependencies = [
  "fancy-regex",
  "indexmap 2.14.0",
@@ -6400,7 +6400,7 @@ dependencies = [
 [[package]]
 name = "versevision-docs"
 version = "0.0.0"
-source = "git+https://github.com/huntrw6/versevision?branch=stable#0e7b3e8da5f16c6ef914ea6eb367d251f9bc7497"
+source = "git+https://github.com/huntrw6/versevision?rev=830bc48d3f8ec5e320a98be9b6fcac522ccc7b78#830bc48d3f8ec5e320a98be9b6fcac522ccc7b78"
 dependencies = [
  "encoding_rs",
  "fancy-regex",
@@ -6416,7 +6416,7 @@ dependencies = [
 [[package]]
 name = "versevision-pp"
 version = "0.0.0"
-source = "git+https://github.com/huntrw6/versevision?branch=stable#0e7b3e8da5f16c6ef914ea6eb367d251f9bc7497"
+source = "git+https://github.com/huntrw6/versevision?rev=830bc48d3f8ec5e320a98be9b6fcac522ccc7b78#830bc48d3f8ec5e320a98be9b6fcac522ccc7b78"
 dependencies = [
  "chrono",
  "indexmap 2.14.0",
@@ -6438,7 +6438,7 @@ dependencies = [
 [[package]]
 name = "versevision-web"
 version = "0.0.0"
-source = "git+https://github.com/huntrw6/versevision?branch=stable#0e7b3e8da5f16c6ef914ea6eb367d251f9bc7497"
+source = "git+https://github.com/huntrw6/versevision?rev=830bc48d3f8ec5e320a98be9b6fcac522ccc7b78#830bc48d3f8ec5e320a98be9b6fcac522ccc7b78"
 dependencies = [
  "axum",
  "indexmap 2.14.0",
