@@ -15,7 +15,8 @@ async fn command(program: &str, args: &[&str], seconds: u64) -> Option<Output> {
 }
 
 pub async fn unlocked() -> bool {
-    const LOCK: &str = r#"ObjC.import('CoreGraphics'); const s = ObjC.deepUnwrap($.CGSessionCopyCurrentDictionary()); if (s && s.kCGSSessionOnConsoleKey === true && s.kCGSSessionLoginDoneKey === true && !s.CGSSessionScreenIsLocked) 'unlocked'; else 'locked';"#;
+    // macOS spells these keys differently: kCGSSession..., but kCGSessionLoginDoneKey.
+    const LOCK: &str = r#"ObjC.import('CoreGraphics'); const s = ObjC.deepUnwrap(ObjC.castRefToObject($.CGSessionCopyCurrentDictionary())); if (s && s.kCGSSessionOnConsoleKey === true && s.kCGSessionLoginDoneKey === true && !s.CGSSessionScreenIsLocked) 'unlocked'; else 'locked';"#;
     command("/usr/bin/osascript", &["-l", "JavaScript", "-e", LOCK], 3)
         .await
         .is_some_and(|o| o.status.success() && o.stdout == b"unlocked\n")
@@ -47,15 +48,21 @@ async fn effective_uid() -> Result<String, &'static str> {
 }
 
 pub async fn start() -> Result<(), &'static str> {
-    command(
-        "/usr/bin/open",
-        &["-b", "com.renewedvision.propresenter"],
-        5,
-    )
-    .await
-    .filter(|o| o.status.success())
-    .map(|_| ())
-    .ok_or("ProPresenter did not start.")
+    // For a moment after ProPresenter has closed, macOS refuses to open it again (error -600).
+    for _ in 0..20 {
+        if command(
+            "/usr/bin/open",
+            &["-b", "com.renewedvision.propresenter"],
+            5,
+        )
+        .await
+        .is_some_and(|o| o.status.success())
+        {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    Err("ProPresenter did not start.")
 }
 
 pub async fn quit() -> Result<(), &'static str> {
@@ -104,7 +111,8 @@ pub async fn quit() -> Result<(), &'static str> {
         Some(b"confirmed\n") => (),
         _ => return Err("ProPresenter did not confirm Quit. Check the window and StagePilot’s Accessibility and Automation permissions, then try again."),
     }
-    let until = tokio::time::Instant::now() + Duration::from_secs(10);
+    // About 6 seconds on an idle Mac. Giving up early would leave ProPresenter closed.
+    let until = tokio::time::Instant::now() + Duration::from_secs(45);
     while tokio::time::Instant::now() < until {
         if !running().await? {
             return Ok(());

@@ -184,3 +184,20 @@ fn changes_in_lyric_style_update_scene_but_other_changes_require_update() {
     assert!(!rebuild);
     assert!(refresh(&make(99., 2), &old.installed).unwrap().1);
 }
+
+#[test]
+fn the_video_box_is_complete_because_propresenter_drops_the_whole_file_for_a_partial_one() {
+    let id = "11111111-2222-4333-8444-555555555555";
+    let b = video(id, 3, [0., -60., 1920., 1080.]).unwrap();
+    let graphics = sub(&b, &[1]).unwrap();
+    for n in [1, 2, 3, 5, 8, 9, 10, 11, 12, 13, 14] {
+        assert!(rs(graphics).unwrap().iter().any(|r| r.number == n), "{n}");
+    }
+    assert!(sub(&b, &[9]).is_some());
+    assert_eq!(uid(&b, &[1, 1]).as_deref(), Some(id));
+    assert_ne!(
+        uid(&b, &[1, 9, 3, 1]).unwrap(),
+        "00000000-0000-0000-0000-000000000000"
+    );
+    assert_eq!(sub(&b, &[1, 9, 3, 7, 3]).unwrap(), varint_record(3, 3));
+}

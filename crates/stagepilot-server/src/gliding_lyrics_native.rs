@@ -166,18 +166,21 @@ impl Presenter for SetupMac {
         Ok(())
     }
     async fn await_api_and_restore_timers(&self) -> Result<()> {
-        let after = tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::time::timeout(Duration::from_secs(60), async {
             loop {
-                if let Ok(Ok(rows)) =
+                if let Ok(Ok(_)) =
                     tokio::time::timeout(Duration::from_secs(2), self.api.gliding_timers()).await
                 {
-                    break rows;
+                    break;
                 }
                 tokio::time::sleep(Duration::from_millis(500)).await;
             }
         })
         .await
         .map_err(|_| "ProPresenter did not answer after restarting.")?;
+        // ProPresenter's own calendar can set a timer about a second after it answers.
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let after = self.api.gliding_timers().await.map_err(|_| TIMER_ERROR)?;
         let before = self.timers.lock().await;
         let mut changed = false;
         for old in before.iter() {

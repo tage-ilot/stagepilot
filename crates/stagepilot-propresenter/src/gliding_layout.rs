@@ -408,29 +408,36 @@ fn df(n: u32, x: f64) -> Vec<u8> {
     out.extend(x.to_le_bytes());
     out
 }
-fn video(id: &str, index: u64, [x, y, w, h]: [f64; 4]) -> Vec<u8> {
+fn ff(n: u32, x: f32) -> Vec<u8> {
+    let mut out = Vec::new();
+    super::push_varint(&mut out, u64::from(n) << 3 | 5);
+    out.extend(x.to_le_bytes());
+    out
+}
+/// A complete video box as ProPresenter itself writes it, without any content. ProPresenter does not
+/// ignore an incomplete box: it drops the whole Stage file and starts with one default layout.
+const VIDEO_BOX: &[u8] = include_bytes!("gliding_video_box.bin");
+
+fn replace_path(b: &[u8], path: &[u32], body: &[u8]) -> Result<Vec<u8>> {
+    match path {
+        [] => Ok(body.to_vec()),
+        [n, rest @ ..] => {
+            let inner = replace_path(sub(b, &[*n]).ok_or(BAD)?, rest, body)?;
+            replace_sub(b, *n, &inner)
+        }
+    }
+}
+
+fn video(id: &str, index: u64, [x, y, w, h]: [f64; 4]) -> Result<Vec<u8>> {
     let bounds = [
         len_record(1, &[df(1, x), df(2, y)].concat()),
         len_record(2, &[df(1, w), df(2, h)].concat()),
     ]
     .concat();
-    let live = [
-        len_record(1, &varint_record(15, 2)),
-        len_record(2, b""),
-        len_record(3, &varint_record(3, index)),
-    ]
-    .concat();
-    let media = [len_record(1, &uuid_message(&newid())), len_record(7, &live)].concat();
-    let fill = [len_record(3, &media), varint_record(4, 1)].concat();
-    let graphics = [
-        len_record(1, &uuid_message(id)),
-        len_record(2, b"StagePilot Stage Lyrics"),
-        len_record(3, &bounds),
-        df(5, 1.),
-        len_record(9, &fill),
-    ]
-    .concat();
-    len_record(1, &graphics)
+    let b = replace_path(VIDEO_BOX, &[1, 1], &uuid_message(id))?;
+    let b = replace_path(&b, &[1, 3], &bounds)?;
+    let b = replace_path(&b, &[1, 9, 3, 1], &uuid_message(&newid()))?;
+    replace_path(&b, &[1, 9, 3, 7, 3], &varint_record(3, index))
 }
 
 pub fn install(stage: &[u8], workspace: &[u8], original_id: &str) -> Result<Install> {
@@ -496,7 +503,7 @@ pub(crate) fn install_with_input(
                     &media_id,
                     reused.unwrap_or(inputs.len()) as u64,
                     a.scene.frame,
-                ),
+                )?,
             ));
         }
         if !a.selection.contains(&i) {
@@ -515,12 +522,17 @@ pub(crate) fn install_with_input(
         varint_record(1, 5),
         len_record(2, SOURCE.as_bytes()),
         len_record(3, SOURCE.as_bytes()),
+        len_record(6, &len_record(4, b"")),
     ]
     .concat();
+    let colour = [(1, 0.13), (2, 0.05), (3, 0.29), (4, 1.)]
+        .map(|(n, x)| ff(n, x))
+        .concat();
     let input = [
         len_record(1, &uuid_message(&input_id)),
         len_record(2, b"StagePilot Stage Lyrics"),
         len_record(3, &dev),
+        len_record(4, &colour),
         varint_record(8, 1),
         varint_record(9, 2),
     ]
