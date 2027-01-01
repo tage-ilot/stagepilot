@@ -686,6 +686,8 @@ pub async fn rig(songs: &[(i64, &str)]) -> Rig {
     };
     let runtime = Runtime::with_pco(service, false, options);
     runtime.start().await;
+    // It reads the Library Link in the background, and these tests count what a step asks of it.
+    runtime.propresenter_follow.stop();
     for _ in 0..1500 {
         let state = runtime.store.snapshot();
         if state.planning_center_status == ConnectionStatus::Connected && state.plan.is_some() {

@@ -174,6 +174,8 @@ async fn rig(songs: &[(i64, &str)]) -> Rig {
     let runtime =
         Runtime::with_playback_options(Arc::new(service), false, PluginOptions::default());
     runtime.start().await;
+    // It reads the Library Link in the background, and these tests count what a look or a button asks of it.
+    runtime.propresenter_follow.stop();
     let router = build_app(runtime.clone(), AppOptions { web_root: None });
     let fake = FakePlayback::start().await;
     fake.auto_beat(Duration::from_millis(100));
