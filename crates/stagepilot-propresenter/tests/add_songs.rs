@@ -316,6 +316,7 @@ fn angels_wanted() -> WantedSong {
     );
     song.cues = cues.iter().map(|c| c.slide).collect();
     song.follow = Some(SongInput {
+        lyric_cue_type_id: None,
         key: song.ref_id.clone(),
         title: song.title.clone(),
         playback_song_id: Some(30917515),
@@ -411,6 +412,7 @@ async fn click_is_blocked_after_lyrics_or_when_it_carries_a_cue() {
         let mut song = wanted("1", "Beta", 1, Some(1002), &names);
         song.cues = vec![1, 2, 3];
         song.follow = Some(SongInput {
+            lyric_cue_type_id: None,
             key: song.ref_id.clone(),
             title: song.title.clone(),
             playback_song_id: Some(1),
@@ -3553,6 +3555,7 @@ fn unnumbered_wanted() -> WantedSong {
     song.key = None;
     song.cues = cues.iter().map(|c| c.slide).collect();
     song.follow = Some(SongInput {
+        lyric_cue_type_id: None,
         key: song.ref_id.clone(),
         title: song.title.clone(),
         playback_song_id: Some(35),

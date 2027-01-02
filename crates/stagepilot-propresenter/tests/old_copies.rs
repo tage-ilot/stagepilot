@@ -280,6 +280,7 @@ fn input() -> SongInput {
     };
     let cue = |(time_s, slide): (f64, u32)| LyricCue { time_s, slide };
     SongInput {
+        lyric_cue_type_id: None,
         key: "k".into(),
         title: "Harbour".into(),
         playback_song_id: Some(11),

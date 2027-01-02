@@ -177,6 +177,7 @@ impl Rig {
 
     async fn judge_with(&self, cues: Vec<LyricCue>, sections: Vec<Section>) -> SongStatus {
         let input = SongInput {
+            lyric_cue_type_id: None,
             key: "k".into(),
             title: "Test Song".into(),
             playback_song_id: Some(11),

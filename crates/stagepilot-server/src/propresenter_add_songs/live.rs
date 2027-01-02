@@ -209,7 +209,10 @@ fn read_report(mut out: Imported, plan: &Plan, report: ApplyReport) -> Result<Im
             (SongStatus::Added | SongStatus::AlreadyThere, Some(content_id), Some(file)) => {
                 // Live mode opens its new rows itself and says so when it cannot, so the import's own words about that are left out.
                 let warning = song.warning.unwrap_or_default();
-                let warning = warning.replace(&unconfirmed_words(&song.title), "");
+                let mut warning = warning.replace(&unconfirmed_words(&song.title), "");
+                if let Some(left) = song.left.filter(|left| left.again) {
+                    warning = warning.replace(&left.why.words(&song.title), "");
+                }
                 if !warning.trim().is_empty() {
                     out.left
                         .push(format!("“{}”: {}", song.title, warning.trim()));
@@ -263,26 +266,56 @@ pub(crate) async fn swap(rt: &Rt, old: &OwnRow, new_file: &str, move_new: bool) 
 
 /// ProPresenter opens a new copy (one click on its row, checked by a read).
 pub(crate) async fn open(rt: &Rt, row: &OwnRow) -> Open {
+    open_row(rt, By::Live, &row.playlist_id, &row.file, &row.uuid).await
+}
+
+/// The same for Live mode's rows and for those an import left ([`super::unopened`]). A row may be in both lists: one click at a time is
+/// made, both lists learn what came of it, and who comes second finds that the row does not wait any more.
+pub(super) async fn open_row(rt: &Rt, by: By, playlist_id: &str, file: &str, uuid: &str) -> Open {
     let Some(_place) = JobPlace::take(&rt.propresenter_add_songs) else {
         return Open::Later(BUSY_ADDING.into());
     };
-    let engine = match engine_for(rt, &By::Live).await {
+    let live = matches!(by, By::Live);
+    let waits = if live {
+        rt.live_mode.waits(playlist_id, file)
+    } else {
+        rt.unopened_rows.waits(playlist_id, file)
+    };
+    if !waits {
+        return Open::Later("It does not wait any more.".into());
+    }
+    let came = click_row(rt, by, playlist_id, file).await;
+    if let Open::Refused(left) = came {
+        // Kept for what Auto-Presenter says of the song, also when Live mode added it.
+        rt.unopened_rows.refused(playlist_id, file, uuid, left.why);
+    }
+    rt.unopened_rows.tried(playlist_id, file, &came);
+    // Live mode counts its own clicks.
+    if !live {
+        rt.live_mode.tried(playlist_id, file, &came);
+    }
+    came
+}
+
+async fn click_row(rt: &Rt, by: By, playlist_id: &str, file: &str) -> Open {
+    let engine = match engine_for(rt, &by).await {
         Ok(engine) => engine,
         Err(error) => return Open::Later(detail(&error)),
     };
     let playlist = match read_playlists(rt).await {
-        Ok(list) => list.into_iter().find(|p| p.id == row.playlist_id),
+        Ok(list) => list.into_iter().find(|p| p.id == playlist_id),
         Err(error) => return Open::Later(detail(&error)),
     };
     let Some(playlist) = playlist else {
         return Open::Unsure("The playlist is not in ProPresenter any more.".into());
     };
-    let guard = PlayingGuard(rt.clone(), By::Live);
+    let guard = PlayingGuard(rt.clone(), by);
     match engine
-        .open_own_row(&row.playlist_id, &playlist.name, &row.file, &guard)
+        .open_own_row(playlist_id, &playlist.name, file, &guard)
         .await
     {
         Opened::Open => Open::Done,
+        Opened::Refused(left) => Open::Refused(left),
         Opened::Later(why) => Open::Later(why),
         Opened::Unsure(why) => Open::Unsure(why),
     }

@@ -299,6 +299,41 @@ fn near(a: (i64, i64), b: (i64, i64)) -> bool {
     (a.0 - b.0).abs() <= POINTER_SLACK && (a.1 - b.1).abs() <= POINTER_SLACK
 }
 
+/// Whether a person uses the ProPresenter computer now.
+pub(crate) enum AtComputer {
+    Nobody,
+    /// Used this many seconds ago.
+    Person(u64),
+    /// This computer does not say: it counts as in use.
+    Unknown,
+}
+
+/// The one rule for it, with the mouse pointer as it is now ([`person_was_here`]).
+pub(crate) async fn who_is_at(
+    host: &dyn ProPresenterHost,
+    pointer: Option<(i64, i64)>,
+) -> AtComputer {
+    // Only a pointer that is where StagePilot's last step left it lets that step explain the system's answer.
+    let own = host
+        .own_input()
+        .filter(|own| pointer.is_some_and(|now| near(now, own.pointer)));
+    match host.input_idle_seconds().await {
+        None => AtComputer::Unknown,
+        Some(idle) if person_was_here(idle, own) => AtComputer::Person(idle),
+        Some(_) => AtComputer::Nobody,
+    }
+}
+
+/// Remembers a step that StagePilot has just made, so that it is not taken for a person's.
+pub(crate) async fn note_own_step(host: &dyn ProPresenterHost) {
+    if let Some(pointer) = host.pointer_position().await {
+        host.note_own_input(OwnInput {
+            at: std::time::Instant::now(),
+            pointer,
+        });
+    }
+}
+
 /// Whether the screen may be used, and a watch over it while it is.
 pub struct Guard<'a> {
     host: &'a dyn ProPresenterHost,
@@ -326,24 +361,20 @@ impl<'a> Guard<'a> {
         let mut pointer = None;
         if live {
             pointer = host.pointer_position().await;
-            // Only a pointer that is where StagePilot's last step left it lets that step explain the system's answer.
-            let own = host
-                .own_input()
-                .filter(|own| pointer.is_some_and(|now| near(now, own.pointer)));
-            match host.input_idle_seconds().await {
-                None => {
+            match who_is_at(host, pointer).await {
+                AtComputer::Unknown => {
                     return Err(format!(
                         "ProPresenter is showing {} and StagePilot cannot tell whether someone is using this computer, so it does not click. Wait until the screen is clear, or try when nobody is at the computer.",
                         baseline.showing()
                     ))
                 }
-                Some(idle) if person_was_here(idle, own) => {
+                AtComputer::Person(idle) => {
                     return Err(format!(
                         "ProPresenter is showing {} and someone used this computer {idle} seconds ago. StagePilot clicks on a live screen only when nobody has for {MIN_IDLE_SECONDS} seconds. Try again in a minute, or when the screen is clear.",
                         baseline.showing()
                     ))
                 }
-                Some(_) => {}
+                AtComputer::Nobody => {}
             }
             if pointer.is_none() {
                 return Err(format!(

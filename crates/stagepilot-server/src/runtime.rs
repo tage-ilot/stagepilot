@@ -88,6 +88,9 @@ pub struct Runtime {
     /// Live mode (AG-38): follows what people change in Playback while its switch is on.
     pub(crate) live_mode: crate::live_mode::LiveMode,
     live_mode_watch: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// The rows an import could not have ProPresenter open (AG-42), until they are open.
+    pub(crate) unopened_rows: crate::propresenter_add_songs::unopened::UnopenedRows,
+    unopened_watch: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// The network scan for ProPresenter's API (`propresenter_scan`): one at a time, nothing saved.
     pub propresenter_scan: Arc<stagepilot_propresenter::scan::ScanService>,
     link_connect: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -391,6 +394,12 @@ impl Runtime {
             stagepilot_core::settings::default_settings_path(settings_service.environ())
                 .with_file_name("live-mode.json")
         }));
+        let unopened_rows = crate::propresenter_add_songs::unopened::UnopenedRows::new(
+            (!options.memory_tokens).then(|| {
+                stagepilot_core::settings::default_settings_path(settings_service.environ())
+                    .with_file_name("unopened-rows.json")
+            }),
+        );
         let memory_only = options.memory_tokens;
         let pco = PcoRuntime::new(settings_service.clone(), options);
         let source = playback.clone();
@@ -506,6 +515,8 @@ impl Runtime {
             lyric_lines_watch: Mutex::new(None),
             live_mode,
             live_mode_watch: Mutex::new(None),
+            unopened_rows,
+            unopened_watch: Mutex::new(None),
             propresenter_scan: Arc::new(stagepilot_propresenter::scan::ScanService::system()),
             link_connect: Mutex::new(None),
             playback_library,
@@ -681,6 +692,34 @@ impl Runtime {
         crate::live_mode::look_now(self, now).await;
     }
 
+    /// One look at the rows an import left unopened, without its five seconds (loopback tests). Its own task ends here too.
+    #[doc(hidden)]
+    pub async fn unopened_rows_tick_for_test(self: &Arc<Self>, now: chrono::DateTime<chrono::Utc>) {
+        let watch = self
+            .unopened_watch
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
+        if let Some(watch) = watch {
+            watch.abort();
+            let _ = watch.await;
+        }
+        crate::propresenter_add_songs::unopened::look(self, now).await;
+    }
+
+    /// Keeps the unopened rows in this file, read afresh as after a restart (loopback tests).
+    #[doc(hidden)]
+    pub fn keep_unopened_rows_in_for_test(&self, path: std::path::PathBuf) {
+        self.unopened_rows.reopen(path);
+    }
+
+    /// The files of the rows that are not opened yet (loopback tests).
+    #[doc(hidden)]
+    pub fn unopened_rows_for_test(&self) -> Vec<String> {
+        let rows = self.unopened_rows.all();
+        rows.into_iter().map(|r| r.file).collect()
+    }
+
     pub fn live_service_source(&self) -> ServiceSource {
         self.live_service_source
     }
@@ -740,6 +779,12 @@ impl Runtime {
             .lock()
             .unwrap_or_else(|p| p.into_inner()) =
             Some(crate::live_mode::watch(Arc::downgrade(self)));
+        *self
+            .unopened_watch
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(
+            crate::propresenter_add_songs::unopened::watch(Arc::downgrade(self)),
+        );
         // Agent Access: lets requests nobody decided lapse on time (a database that does not exist is not created).
         crate::agent_routes::spawn_maintenance(self);
         self.plugins.start_all().await;
@@ -794,6 +839,14 @@ impl Runtime {
         self.propresenter_follow.stop();
         if let Some(task) = self
             .live_mode_watch
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            task.abort();
+        }
+        if let Some(task) = self
+            .unopened_watch
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .take()

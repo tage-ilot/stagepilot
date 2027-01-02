@@ -27,6 +27,7 @@ use axum::extract::State;
 use chrono::{DateTime, Duration as Span, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use stagepilot_propresenter::link::add_songs::{Left, NotReady};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
@@ -45,8 +46,8 @@ const LINES_AGAIN_S: i64 = 20;
 const IMPORT_TRIES: u32 = 3;
 const IMPORT_AGAIN_S: [i64; 2] = [60, 5 * 60];
 /// How often a row that waits (on screen, not opened yet) is looked at again, and how often one is clicked in all.
-const CARE_S: i64 = 60;
-const OPEN_TRIES: u8 = 3;
+pub(crate) const CARE_S: i64 = 60;
+pub(crate) const OPEN_TRIES: u8 = 3;
 const SWAP_TRIES: u8 = 15;
 /// After this long without activity the lengths are written.
 pub(crate) const LENGTHS_AFTER_H: i64 = 4;
@@ -216,6 +217,8 @@ pub(crate) enum Open {
     Done,
     Later(String),
     Unsure(String),
+    /// ProPresenter loaded it and refuses it. Unless it may be tried `again`, no further click helps, only a person.
+    Refused(Left),
 }
 
 /// What a write of the lengths came to.
@@ -297,6 +300,9 @@ pub(crate) struct OwnRow {
     pub opened: bool,
     #[serde(default)]
     pub tries: u8,
+    /// Why ProPresenter refuses it, when it said so.
+    #[serde(default)]
+    pub refused: Option<NotReady>,
     #[serde(default)]
     pub swap_tries: u8,
     /// The newer copy that takes its place, and whether StagePilot added that one's row too.
@@ -305,6 +311,30 @@ pub(crate) struct OwnRow {
     /// It could not be taken out safely: left for a person, and why.
     #[serde(default)]
     pub left: Option<String>,
+}
+
+/// The tries of a row ProPresenter refused: one more, or all of them when only a person can do more.
+pub(crate) fn tries_after(tries: u8, left: Left) -> u8 {
+    if left.again {
+        tries.saturating_add(1)
+    } else {
+        OPEN_TRIES
+    }
+}
+
+impl OwnRow {
+    /// What came of a click on it.
+    fn note_open(&mut self, came: &Open) {
+        match came {
+            Open::Done => self.opened = true,
+            Open::Later(_) => {}
+            Open::Unsure(_) => self.tries = self.tries.saturating_add(1),
+            Open::Refused(left) => {
+                self.refused = Some(left.why);
+                self.tries = tries_after(self.tries, *left);
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -480,6 +510,13 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+/// Writes one of the small files beside the settings, whole or not at all.
+pub(crate) fn write_beside(path: &std::path::Path, what: &impl Serialize) -> std::io::Result<()> {
+    let temporary = path.with_extension("tmp");
+    std::fs::write(&temporary, serde_json::to_vec_pretty(what)?)?;
+    std::fs::rename(&temporary, path)
+}
+
 impl LiveMode {
     /// `path`: the file beside the settings; `None` keeps everything in memory (demo and tests). A damaged file remembers nothing.
     pub(crate) fn new(path: Option<PathBuf>) -> Self {
@@ -514,12 +551,7 @@ impl LiveMode {
         let Some(path) = &self.path else {
             return;
         };
-        let write = || -> std::io::Result<()> {
-            let temporary = path.with_extension("tmp");
-            std::fs::write(&temporary, serde_json::to_vec_pretty(&*saved)?)?;
-            std::fs::rename(&temporary, path)
-        };
-        if let Err(error) = write() {
+        if let Err(error) = write_beside(path, &*saved) {
             tracing::warn!(%error, "live_mode_file_not_saved");
         }
     }
@@ -553,6 +585,34 @@ impl LiveMode {
                 s.rows.push(row);
             }
         });
+    }
+
+    /// A row with this name is still one for Live mode to open.
+    pub(crate) fn waits(&self, playlist_id: &str, file: &str) -> bool {
+        lock(&self.saved).rows.iter().any(|r| {
+            r.playlist_id == playlist_id && r.file == file && !r.opened && r.tries < OPEN_TRIES
+        })
+    }
+
+    /// What came of a click on this row that was not Live mode's own, so that it makes none that is not needed.
+    pub(crate) fn tried(&self, playlist_id: &str, file: &str, came: &Open) {
+        self.keep(|s| {
+            for row in s
+                .rows
+                .iter_mut()
+                .filter(|r| r.playlist_id == playlist_id && r.file == file && !r.opened)
+            {
+                row.note_open(came);
+            }
+        });
+    }
+
+    /// Live mode's own line says of this song's row that it is not open.
+    fn says_unopened(&self, title: &str) -> bool {
+        lock(&self.saved)
+            .rows
+            .iter()
+            .any(|r| r.title == title && !r.opened && r.replaced_by.is_none())
     }
 
     pub(crate) fn status(&self, on: bool) -> Value {
@@ -1035,14 +1095,14 @@ impl LiveMode {
         }
         for row in new {
             match hands.open(row).await {
-                Open::Done => set(row, &|r| r.opened = true),
+                came @ (Open::Done | Open::Refused(_)) => set(row, &|r| r.note_open(&came)),
                 // Nothing was clicked (something is on screen): it waits as long as it takes and is no try.
                 Open::Later(why) => {
                     tracing::debug!(row = %row.file, why, "live_mode_open_later");
                 }
                 Open::Unsure(why) => {
                     tracing::info!(row = %row.file, why, "live_mode_open_unsure");
-                    set(row, &|r| r.tries += 1);
+                    set(row, &|r| r.note_open(&Open::Unsure(String::new())));
                 }
             }
         }
@@ -1061,12 +1121,15 @@ impl LiveMode {
                     "The older row “{}” is taken out when it is not on screen and nobody uses ProPresenter.",
                     r.file
                 )),
+                (None, None) if !r.opened && r.refused.is_some() => {
+                    r.refused.map(|why| why.words(&r.title))
+                }
                 (None, None) if !r.opened && r.tries >= OPEN_TRIES => Some(format!(
                     "Click “{}” once in the ProPresenter playlist, or ProPresenter may refuse to show it.",
                     r.file
                 )),
                 (None, None) if !r.opened => Some(format!(
-                    "ProPresenter has not opened “{}” yet. StagePilot does it when nothing is on screen.",
+                    "ProPresenter has not opened “{}” yet. StagePilot does it when nothing is on screen and nobody uses the computer.",
                     r.file
                 )),
                 _ => None,

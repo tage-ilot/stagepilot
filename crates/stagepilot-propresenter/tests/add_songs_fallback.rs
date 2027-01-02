@@ -890,10 +890,11 @@ async fn a_403_from_propresenter_is_a_warning_on_the_song_never_a_reason_not_to_
     assert_eq!(goodness.status, SongStatus::Added);
     assert_eq!(
         goodness.warning.as_deref(),
-        Some(
-            "ProPresenter says this song is not authorised by MultiTracks; it may refuse to show."
-        )
+        Some("ProPresenter has not authorized Goodness of God with MultiTracks yet. Press Retry in ProPresenter, then load the song again.")
     );
+    // The answer alone is no reason to click anything.
+    assert_eq!(rig.host.authorize_presses(), 0);
+    assert!(rig.host.item_selects().is_empty());
     assert!(report.songs[2].warning.is_none());
     assert!(playlist_names(&rig).contains(&"Goodness of God (1)".to_string()));
 }
@@ -983,8 +984,8 @@ async fn a_403_that_never_goes_away_is_the_warning_after_three_asks_and_the_song
         .count();
     assert_eq!(
         asks,
-        3 + 1,
-        "three asks for the forbidden file, one for the other: {:?}",
+        3 + 1 + 2,
+        "three asks for the forbidden file, one for the other, two with a look at the screen: {:?}",
         rig.api.calls()
     );
 }

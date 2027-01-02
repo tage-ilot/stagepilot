@@ -17,9 +17,11 @@ use super::apply::{
     compare, library_of, not_opened_text, ApplyOutcome, ApplyReport, Block, Guard, Run, SongResult,
     SongStatus, Step, StepState, UNEXPLAINED_TEXT,
 };
+use super::authorize::{no_longer_refused, Authorized, Left, LoadedSong, NotReady};
 use super::plan::{item_name, items_of};
 use super::{AddSongs, Plan};
 use crate::link::api::{retry_while_unauthorised, ApiError, FocusedItem};
+use crate::link::playlist_steps::note_own_step;
 use crate::link::screen::{is_slow, log_screen_step, main_window_words, PLAYLIST_ADD_LIMIT_S};
 use crate::link::{LinkError, ScreenAdd, ScreenSelect};
 use serde_json::Value;
@@ -616,6 +618,15 @@ impl AddSongs {
                 planned: job.at.min(job.items.len()) + n,
             })
             .collect();
+        // Not opened until its click is confirmed, whatever ends the clicks before that.
+        for target in &to_select {
+            if let Some(result) = results.iter_mut().find(|r| r.ref_id == target.ref_id) {
+                result.left = Some(Left {
+                    why: NotReady::NotOpened,
+                    again: true,
+                });
+            }
+        }
         // Not when something went live: no further screen step is made then.
         if !to_select.is_empty() && hazard.is_none() {
             hazard = self
@@ -953,7 +964,7 @@ pub fn unconfirmed_words(title: &str) -> String {
 }
 
 /// Adds a warning to a song's row after any earlier one, so nothing already said on the row is lost.
-fn warn_row(results: &mut [SongResult], ref_id: &str, words: String) {
+pub(super) fn warn_row(results: &mut [SongResult], ref_id: &str, words: String) {
     if let Some(result) = results.iter_mut().find(|r| r.ref_id == ref_id) {
         result.warning = Some(match result.warning.take() {
             Some(earlier) => format!("{earlier} {words}"),
@@ -1021,6 +1032,7 @@ impl AddSongs {
                     return None;
                 }
                 let selected = self.host.select_item_by_screen(&asked).await;
+                note_own_step(&*self.host).await;
                 // BUILD-22D: right after the click, before anything is asked of ProPresenter: did something reach the outputs?
                 if let Some(words) = self.output_hazard(&target.name).await {
                     log_screen_step("select_item", &words, started.elapsed());
@@ -1078,7 +1090,56 @@ impl AddSongs {
                     break;
                 }
             }
+            if clicked {
+                let song = LoadedSong {
+                    name: &target.name,
+                    playlist: Some((&job.plan.playlist.id, playlist_name)),
+                    uuid: None,
+                };
+                let refused = match self.settle_authorization(song, guard).await {
+                    Authorized::Yes { pressed } => {
+                        if pressed && !confirmed {
+                            confirmed = matches!(self.api.focused_item().await,
+                                Ok(Some(f)) if focus_is(&f, &job.plan.playlist.id, target));
+                        }
+                        None
+                    }
+                    Authorized::No(why) => Some(Left { why, again: false }),
+                    // The message may come a moment after the click: the row is clicked again later.
+                    Authorized::Unseen => Some(Left {
+                        why: NotReady::NotAuthorized,
+                        again: true,
+                    }),
+                    Authorized::Later(why) => {
+                        log_screen_step("authorize", &why, std::time::Duration::ZERO);
+                        Some(Left {
+                            why: NotReady::NotAuthorized,
+                            again: true,
+                        })
+                    }
+                    Authorized::Hazard(words) => {
+                        say(Some(&target.ref_id), StepState::Failed, words.clone());
+                        warn_row(results, &target.ref_id, words.clone());
+                        return Some(words);
+                    }
+                };
+                if let Some(result) = results.iter_mut().find(|r| r.ref_id == target.ref_id) {
+                    no_longer_refused(&mut result.warning, &title);
+                    if refused.is_some() {
+                        result.left = refused;
+                    }
+                }
+                if let Some(left) = refused {
+                    let words = left.why.words(&title);
+                    say(Some(&target.ref_id), StepState::Note, words.clone());
+                    warn_row(results, &target.ref_id, words);
+                    continue;
+                }
+            }
             if confirmed {
+                if let Some(result) = results.iter_mut().find(|r| r.ref_id == target.ref_id) {
+                    result.left = None;
+                }
                 say(
                     Some(&target.ref_id),
                     StepState::Done,
@@ -1256,6 +1317,7 @@ mod tests {
             do_this: None,
             offer: None,
             warning: warning.map(str::to_string),
+            left: None,
             via: None,
             template: None,
         }

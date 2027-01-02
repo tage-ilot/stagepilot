@@ -11,7 +11,7 @@ use super::paths::{
     sha256_hex, song_file_name, song_number, song_title,
 };
 use super::protobuf::multitracks_id_of_file;
-use super::screen::{CompanionScreen, MacScreen, Screen, NOT_A_MAC};
+use super::screen::{AuthorizePanel, CompanionScreen, MacScreen, Screen, NOT_A_MAC};
 use super::{
     HostInfo, ImportRequest, IndexEntry, LibraryFile, LinkError, ProPresenterHost, ScreenAdd,
     ScreenMove, ScreenRow, ScreenSelect, SelectOutcome, IMPORT_WAIT_SECONDS, MAX_FILE_BYTES,
@@ -626,6 +626,9 @@ impl ProPresenterHost for LocalHost {
                 lines_per_slide: lines,
             })
             .await?;
+        // Right as the screen script ends, so that its own clicks and typing are not taken for a person's by the step that follows, and
+        // what a person does while the file is waited for is.
+        super::playlist_steps::note_own_step(self).await;
         let deadline = Instant::now() + self.import_wait;
         loop {
             if std::fs::metadata(&target).is_ok_and(|m| m.is_file() && m.len() > 0) {
@@ -790,6 +793,16 @@ impl ProPresenterHost for LocalHost {
             ));
         };
         self.screen.select_item(request).await
+    }
+
+    async fn authorize_panel(&self) -> Result<AuthorizePanel, LinkError> {
+        let _one_at_a_time = self.screen_job().await?;
+        self.screen.authorize_panel().await
+    }
+
+    async fn press_authorize_retry(&self) -> Result<AuthorizePanel, LinkError> {
+        let _one_at_a_time = self.screen_job().await?;
+        self.screen.press_authorize_retry().await
     }
 
     async fn screen_locked(&self) -> Option<bool> {

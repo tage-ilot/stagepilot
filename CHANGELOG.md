@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **A song you import while something is on screen is now finished by itself.** ProPresenter has to open a new song once before it can show it, and StagePilot may not click while you are live. StagePilot now remembers such a song, also when it is restarted, and opens it once the screen is clear, no song plays and nobody uses the computer. During a service it still clicks nothing. Until then Auto-Presenter says that the song is not open yet, and that one click on it in the ProPresenter playlist fixes it, instead of "Following".
+- **ProPresenter's message "Unable to authorize the presentation for use with the MultiTracks organization" no longer spoils an import.** StagePilot presses Retry and loads the song again, up to three times. If that does not help, the song says what to do. StagePilot never presses Continue there, because that can use a MultiTracks credit. This works when StagePilot runs on the ProPresenter computer itself; elsewhere the song tells you to press Retry.
+- Live mode opens new songs in ProPresenter only when nobody has used that computer for a minute. Where StagePilot cannot tell, it asks you to click the song once.
+- A window that was already open shows Auto-Presenter as on when it was turned on in another window or by an AI.
+- Auto-Presenter no longer advises the ProPresenter 1 Line Template for a song that already uses it.
+
 ## [2.48.5-rc.3] - 2026-12-31
 
 ### Fixed

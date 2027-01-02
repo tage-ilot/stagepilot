@@ -39,6 +39,10 @@ pub fn template_phrase(lines: Option<usize>) -> String {
     }
 }
 
+/// Playback's Lyrics Bus choice (`lyric_cue_type_id`) that is the ProPresenter 1 Line Template. The numbers of the 2 and 4 Line ones are
+/// not measured, so nothing is concluded from them.
+const ONE_LINE_TEMPLATE: i64 = 0;
+
 /// The name of the Playback template for a file with `lines` lines per slide, when it is one of Playback's three.
 pub fn template_name(lines: Option<usize>) -> Option<String> {
     matches!(lines, Some(1 | 2 | 4))
@@ -86,6 +90,8 @@ pub struct SongInput {
     /// on the original clock is repaired ([`super::clock`]).
     pub original: Vec<Option<(f64, f64)>>,
     pub cues: Vec<LyricCue>,
+    /// Playback's Lyrics Bus choice for the song (-1 User Cues, 0 the 1 Line Template); `None` when it is not known.
+    pub lyric_cue_type_id: Option<i64>,
 }
 
 impl SongInput {
@@ -281,6 +287,30 @@ impl Readiness {
         }
     }
 
+    /// [`Self::advice_for`] a song whose Lyrics Bus choice in Playback may be known: to choose the template it already uses is no advice.
+    pub fn advice_knowing(&self, lines: Option<usize>, choice: Option<i64>) -> Option<String> {
+        let uses_it = lines == Some(1) && choice == Some(ONE_LINE_TEMPLATE);
+        if uses_it && self.advises_a_template() {
+            return None;
+        }
+        self.advice_for(lines)
+    }
+
+    /// Whether [`Self::advice_for`] is to choose a template in Playback.
+    fn advises_a_template(&self) -> bool {
+        match self {
+            Self::CuesUnavailable { problem, .. } => matches!(
+                problem,
+                CueProblem::NoCues | CueProblem::TooFew { .. } | CueProblem::Mismatch { .. }
+            ),
+            Self::CuesNoted { base, .. } | Self::SlidesGone { base, .. } => {
+                base.advises_a_template()
+            }
+            Self::CuesByLines { .. } | Self::CuesBySection => true,
+            _ => false,
+        }
+    }
+
     /// Whether the song is refused for a reason a key can help with ([`CueProblem::a_key_can_help`]).
     fn a_key_can_help(&self, song: &SongInput) -> bool {
         let clocked = song.original.iter().any(Option::is_some);
@@ -374,6 +404,14 @@ impl AutoPresenterVerdict {
             template: None,
             fix_words: None,
             lines,
+        }
+    }
+
+    /// The verdict of a song whose Lyrics Bus choice in Playback may be known ([`Readiness::advice_knowing`]).
+    pub fn knowing(readiness: &Readiness, lines: Option<usize>, choice: Option<i64>) -> Self {
+        Self {
+            advice: readiness.advice_knowing(lines, choice),
+            ..Self::new(readiness, lines)
         }
     }
 }
@@ -1078,5 +1116,38 @@ mod tests {
             assert_eq!(got.text, text);
             assert_eq!(got.advice.as_deref(), Some(advice));
         }
+    }
+
+    /// AG-42: to choose the template the song already uses is no advice. Nothing is guessed: another template, the person's own cues, an
+    /// unknown choice or a file with other lines keep it, and so does every other advice.
+    #[test]
+    fn the_template_a_song_already_uses_is_not_advised() {
+        let unavailable = |problem| Readiness::CuesUnavailable {
+            problem,
+            lines: Some(1),
+        };
+        for readiness in [
+            unavailable(CueProblem::NoCues),
+            Readiness::CuesBySection,
+            noted(Readiness::CuesBySection, true, 0),
+        ] {
+            let as_today = readiness.advice_for(Some(1));
+            assert!(as_today
+                .as_ref()
+                .is_some_and(|a| a.contains("1 Line Template")));
+            assert_eq!(readiness.advice_knowing(Some(1), Some(0)), None);
+            for choice in [None, Some(-1), Some(1), Some(2)] {
+                assert_eq!(readiness.advice_knowing(Some(1), choice), as_today);
+            }
+            for lines in [None, Some(2), Some(4)] {
+                let advice = readiness.advice_for(lines);
+                assert_eq!(readiness.advice_knowing(lines, Some(0)), advice);
+            }
+        }
+        let other = unavailable(CueProblem::NotSaved);
+        assert_eq!(
+            other.advice_knowing(Some(1), Some(0)).as_deref(),
+            Some(NOT_SAVED_ADVICE)
+        );
     }
 }

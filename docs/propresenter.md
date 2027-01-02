@@ -514,6 +514,28 @@ yet, the Library Link would have to serve it, so StagePilot passes none for now)
 (`screen_unlocked`, `may_control`, `search_reachable`; each `ready`, `not_ready` with a do-this, or `unknown`) is shown before the
 apply and never blocks it. Locked-screen detection is macOS only (`ioreg`); elsewhere it says `unknown`.
 
+**Songs an import leaves for later.** ProPresenter answers 403 when a copy it has never opened is triggered, so an import clicks each new row
+once. With something on screen it must not. Such a row is remembered (`unopened-rows.json` beside the settings, at most 60, the newest stay) and
+opened later by the same step Live mode uses, whether Live mode is on or off: nothing on screen, no song playing, not in the service window,
+the screen unlocked, and nobody at the computer for 60 seconds (a computer that cannot tell counts as in use and is not clicked). It is looked
+at once a minute, at most three tries that were clicked and not confirmed. A row is forgotten when ProPresenter has it open, whoever opened it,
+or when it is not in the playlist any more. Live mode and this list share what came of a click, so a row is opened once.
+
+**"Unable to authorize the presentation for use with the MultiTracks organization".** ProPresenter shows this panel often, also for good songs.
+Every step that has it load a song of an import (the Search import, the click on a new row, opening a row later, a file that is there already
+and is added again) looks for it afterwards. The proof is the sentence on screen, or a `403`; a `404` says nothing. With the sentence and one
+button named exactly `Retry` in the same panel of the main window, StagePilot presses that button (`authorize_panel.swift`, through the
+Accessibility API: no mouse, no key), selects another row and the song's row again, and looks again: three rounds at most, each step behind the
+guards above. A `403` alone never presses anything. With a `Continue` in the window nothing is pressed, because that can spend a MultiTracks
+credit. What is left is a warning on the song, never a failed import. Only the ProPresenter computer itself can read the panel: through the
+Presenter Link helper or the Companion a `403` gives the warning and nothing is pressed.
+
+A file that is there already and is added again goes in by the playlist write, so no row is clicked, ProPresenter does not load it, and there is
+usually no panel yet. A `403` for it then gives the warning, and the song is left for later like the rows above (`not_authorized`, the same three
+tries): the later click on its row brings the panel up, and then Retry is pressed. The same goes for a `403` right after the click of an import
+when no panel is there yet, and for every refused song that is left when something reaches the outputs during the import. Only a song that three
+rounds of Retry did not help, or that has a `Continue`, is left to a person at once.
+
 **MultiTracks 403.** ProPresenter answers 403 for a song until MultiTracks has authorised it ("usually on the second attempt").
 Every place StagePilot opens or reads a song through the API asks again (3 tries, 3 s apart; `Waiting for MultiTracks to authorise
 <song>...` in the step text): reading a new copy, the playlist write, and the Auto-Presenter's item and slide triggers. A song that
@@ -1090,6 +1112,15 @@ Each plan song says, in the words of the screen:
 3 s apart, as ever); the song is still followed the way the verdict said, and the next song is never held back by it. It is cleared the
 next time the song's item is shown.
 
+Three more codes replace the verdict of a song an import has just put in the playlist and that ProPresenter cannot show yet (see "Songs an
+import leaves for later"); every other song keeps its words:
+
+| Code | Words |
+| --- | --- |
+| `not_opened` | Not available yet: ProPresenter has not opened Oh My Soul. Click it once in the ProPresenter playlist |
+| `not_authorized` | ProPresenter has not authorized Oh My Soul with MultiTracks yet. Press Retry in ProPresenter, then load the song again. |
+| `licence_question` | ProPresenter asks about the MultiTracks licence of Oh My Soul. Answer it in ProPresenter; StagePilot presses nothing there. |
+
 ### The window
 
 Configuration → Presentation holds the **Auto-Presenter** as a card of its own, under the **Presenter Link** card and the **VerseVision** card, just above the Save bar, and in the same style (a rail and a soft wash in the Presentation orange, the title in bold with one line under it, a chevron, a rule under the header). The card is always drawn, even when you cannot use it yet.
@@ -1131,6 +1162,10 @@ that is not saved. The API's groups, slide counts and texts were compared with t
 Loaded songs and reused names: how Playback moves the cues was read from three real songs; other kinds of cuts are tested with made-up ones.
 That a name which was never used always plays the new file, that a restart clears the old one, and what ProPresenter states for an item it
 has not opened or for a file duplicated in Finder still has to be seen on the real rig.
+
+The authorize message: how the sentence, `Retry` and `Continue` stand in ProPresenter's accessibility tree is not known (the names are in one
+place, `AUTHORIZE_NAMES` in `link/screen.rs`), nor how soon the panel comes after the click that loads a song. When it is not as expected,
+nothing is pressed and the song has the warning.
 
 ## VerseVision
 

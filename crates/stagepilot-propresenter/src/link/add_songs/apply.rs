@@ -1,5 +1,6 @@
 //! Doing it: the backup, the files, the wait for ProPresenter to load them, the one playlist write and the read-back.
 
+use super::authorize::{no_longer_refused, Authorized, Left, LoadedSong, NotReady};
 use super::plan::{insert_position, item_kind, item_name, item_uuids, items_of};
 use super::screen_add::{ScreenJob, Unavailable};
 use super::screen_reason::{classify_screen_words, is_screen_code, locked_block, no_access_block};
@@ -172,6 +173,10 @@ pub struct SongResult {
     pub offer: Option<FallbackOffer>,
     /// A warning that never stops the song (`ProPresenter says this song is not authorised by MultiTracks; it may refuse to show`).
     pub warning: Option<String>,
+    /// The song is in the playlist and ProPresenter cannot show it yet: it has not opened the copy, or has not authorized it.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub left: Option<Left>,
     /// The way out the copy was made by, when the person chose one.
     pub via: Option<FallbackKind>,
     /// What came of setting the song's Lyrics Bus template in Playback, for a song the plan offered that fix and the person allowed it. A
@@ -1047,6 +1052,7 @@ impl AddSongs {
                 do_this: None,
                 offer: None,
                 warning: None,
+                left: None,
                 via: None,
                 template: None,
             })
@@ -1352,6 +1358,8 @@ impl AddSongs {
             let wanted = refreshed
                 .get(&song.ref_id)
                 .or_else(|| request.songs.iter().find(|w| w.ref_id == song.ref_id));
+            // ProPresenter imported the song and refuses it.
+            let mut refused: Option<NotReady> = None;
             let result = match (wanted, song.action) {
                 (Some(_), SongAction::Reuse) => {
                     let stem = song.file.clone().unwrap_or_default();
@@ -1398,13 +1406,16 @@ impl AddSongs {
                         wanted,
                         song,
                         &plan.playlist.id,
-                        items_before,
-                        &mut report.differences,
+                        (items_before, &mut report.differences),
+                        (guard, &mut refused),
                     )
                     .await
                 }
                 _ => Err(failure("not_possible", "This song cannot be added.")),
             };
+            if let Some(why) = refused {
+                results[at].warning = Some(why.words(&song.title));
+            }
             match result {
                 Ok((stem, guesses, auto_presenter)) => {
                     results[at].auto_presenter = auto_presenter;
@@ -1627,6 +1638,8 @@ impl AddSongs {
         let mut present = item_uuids(&items);
         let mut added: Vec<Value> = Vec::new();
         let mut added_refs: Vec<String> = Vec::new();
+        // The songs ProPresenter still answers 403 for.
+        let mut refused_refs: Vec<String> = Vec::new();
         let mut expected: Vec<String> = Vec::new();
         let mut idless: Vec<(String, String)> = Vec::new();
         for song in &active {
@@ -1689,6 +1702,7 @@ impl AddSongs {
             .await;
             if matches!(asked, Err(ApiError::Status(403))) {
                 results[slot].warning = Some(NOT_AUTHORISED_WORDS.to_string());
+                refused_refs.push(song.ref_id.clone());
             }
             let arrangement = arrangements
                 .get(&song.ref_id)
@@ -1732,7 +1746,11 @@ impl AddSongs {
                 .add_by_screen(run, &job, guard, &mut results, &mut report)
                 .await
             {
-                Ok((outcome, message)) => return Ok(done(report, results, outcome, message)),
+                Ok((outcome, message)) => {
+                    self.settle_refused(run, plan, &refused_refs, &uuids, guard, &mut results)
+                        .await;
+                    return Ok(done(report, results, outcome, message));
+                }
                 Err(Unavailable(_, Some(block))) if block.is_screen() => {
                     // The screen cannot be used at all: the songs ProPresenter gave no id wait, and the job says why in the same
                     // words as every song, never "open the Playback library" (the library is fine).
@@ -1913,7 +1931,11 @@ impl AddSongs {
                     .add_by_screen(run, &job, guard, &mut results, &mut report)
                     .await
                 {
-                    Ok((outcome, message)) => return Ok(done(report, results, outcome, message)),
+                    Ok((outcome, message)) => {
+                        self.settle_refused(run, plan, &refused_refs, &uuids, guard, &mut results)
+                            .await;
+                        return Ok(done(report, results, outcome, message));
+                    }
                     Err(Unavailable(why, _)) => screen_note = why,
                 }
             }
@@ -2027,6 +2049,8 @@ impl AddSongs {
             &mut report,
         )
         .await;
+        self.settle_refused(run, plan, &refused_refs, &uuids, guard, &mut results)
+            .await;
 
         // 7. read it back
         run.say(
@@ -2208,6 +2232,66 @@ impl AddSongs {
         out
     }
 
+    /// The songs this write put in although ProPresenter answers 403 for them (a file that was there already and is added again, too): what
+    /// its authorize message needs, else the warning on the song. No row was clicked for them: unless a person must act, the click that has
+    /// ProPresenter load the song, and so brings its message up, is made later.
+    async fn settle_refused(
+        &self,
+        run: &Run<'_>,
+        plan: &Plan,
+        refused: &[String],
+        uuids: &HashMap<String, String>,
+        guard: &dyn Guard,
+        results: &mut [SongResult],
+    ) {
+        const LATER: Left = Left {
+            why: NotReady::NotAuthorized,
+            again: true,
+        };
+        // Something reached the outputs: no further step on the screen, and the songs that are left are for later too.
+        let mut stop = false;
+        for result in results
+            .iter_mut()
+            // One whose row was clicked and refused has had its Retry already.
+            .filter(|r| {
+                r.status == SongStatus::Added && r.left.is_none() && refused.contains(&r.ref_id)
+            })
+        {
+            let Some(name) = result.file.clone() else {
+                continue;
+            };
+            let song = LoadedSong {
+                name: &name,
+                playlist: Some((&plan.playlist.id, &plan.playlist.name)),
+                uuid: uuids.get(&result.ref_id).map(String::as_str),
+            };
+            let (left, hazard) = if stop {
+                (Some(LATER), None)
+            } else {
+                match self.settle_authorization(song, guard).await {
+                    Authorized::Yes { .. } => (None, None),
+                    Authorized::No(why) => (Some(Left { why, again: false }), None),
+                    Authorized::Unseen | Authorized::Later(_) => (Some(LATER), None),
+                    Authorized::Hazard(words) => (Some(LATER), Some(words)),
+                }
+            };
+            stop |= hazard.is_some();
+            let title = result.title.clone();
+            no_longer_refused(&mut result.warning, &title);
+            let Some(left) = left else { continue };
+            let said = [result.warning.take(), Some(left.why.words(&title)), hazard];
+            let said = said.into_iter().flatten().collect::<Vec<_>>().join(" ");
+            run.say(
+                Some(&result.ref_id),
+                Step::Load,
+                StepState::Note,
+                said.clone(),
+            );
+            result.warning = Some(said);
+            result.left = Some(left);
+        }
+    }
+
     /// Imports (when the song is not in ProPresenter), then makes the copy (or, for a way out the person chose, the copy of another
     /// file or a skeleton). Returns the new file's name without `.pro`.
     async fn make_song(
@@ -2216,8 +2300,8 @@ impl AddSongs {
         wanted: &WantedSong,
         song: &SongPlan,
         playlist_id: &str,
-        items_before: usize,
-        differences: &mut Vec<String>,
+        (items_before, differences): (usize, &mut Vec<String>),
+        (guard, refused): (&dyn Guard, &mut Option<NotReady>),
     ) -> Result<(String, Vec<SongGuess>, AutoPresenterVerdict), Failure> {
         // A song asked for by its title with a custom arrangement has no MultiTracks number: it is copied from its Songs file.
         let id = match (wanted.content_id, &wanted.custom) {
@@ -2274,6 +2358,13 @@ impl AddSongs {
                     }
                 };
                 self.is_the_song(&made, id).await?;
+                // ProPresenter loads what it has just imported. No failed import: the file is there.
+                let (why, hazard) = self.settle_import(&made, guard).await;
+                *refused = why;
+                if let Some(words) = hazard {
+                    run.say(ref_id, Step::Import, StepState::Note, words.clone());
+                    differences.push(words);
+                }
                 run.say(
                     ref_id,
                     Step::Import,

@@ -173,6 +173,7 @@ fn inputs(with_cues: bool) -> Vec<SongInput> {
     let f = fixture();
     vec![
         SongInput {
+            lyric_cue_type_id: None,
             key: "oms".into(),
             title: "Oh My Soul".into(),
             playback_song_id: Some(11),
@@ -186,6 +187,7 @@ fn inputs(with_cues: bool) -> Vec<SongInput> {
             },
         },
         SongInput {
+            lyric_cue_type_id: None,
             key: "second".into(),
             title: "Second Song".into(),
             playback_song_id: Some(12),
@@ -198,6 +200,7 @@ fn inputs(with_cues: bool) -> Vec<SongInput> {
                 .collect(),
         },
         SongInput {
+            lyric_cue_type_id: None,
             key: "plain".into(),
             title: "Plain Song".into(),
             playback_song_id: Some(13),
@@ -1438,6 +1441,7 @@ async fn the_advice_names_the_template_that_fits_the_file() {
         api.focus_playlist(&playlist, 0);
         let preparer = Preparer::new(Arc::new(MemoryBindingStore::default()));
         let song = |cues: Vec<LyricCue>| SongInput {
+            lyric_cue_type_id: None,
             key: "plain".into(),
             title: "Plain Song".into(),
             playback_song_id: Some(13),

@@ -7,6 +7,7 @@ use super::paths::{
     sha256_hex, song_file_name, song_number, song_title,
 };
 use super::protobuf::multitracks_id;
+use super::screen::AuthorizePanel;
 use super::{
     HostInfo, ImportRequest, IndexEntry, LibraryFile, LinkError, ProPresenterHost, ScreenAdd,
     ScreenMove, ScreenRow, ScreenSelect, SelectOutcome, MAX_FILE_BYTES, PLAYBACK_LIBRARY,
@@ -83,6 +84,12 @@ struct State {
     #[allow(clippy::type_complexity)]
     select_item_effect: Option<std::sync::Arc<dyn Fn(&ScreenSelect) + Send + Sync>>,
     focused: Option<ScreenSelect>,
+    /// ProPresenter's authorize panel as it is on screen (`None`: this computer cannot tell), how often Retry was pressed, and what a
+    /// press does in the world of the test.
+    authorize_panel: Option<AuthorizePanel>,
+    authorize_presses: usize,
+    #[allow(clippy::type_complexity)]
+    authorize_effect: Option<std::sync::Arc<dyn Fn(usize) + Send + Sync>>,
     selected: Vec<String>,
     select_tries: bool,
     select_detail: Option<String>,
@@ -112,6 +119,7 @@ impl FakeHost {
             idle: Some(3600),
             pointers: vec![Some((200, 200))].into(),
             own_input: None,
+            authorize_panel: Some(AuthorizePanel::None),
             import_bytes: b"imported".to_vec(),
             select_tries: true,
             select_detail: None,
@@ -339,6 +347,21 @@ impl FakeHost {
     /// What every selection of a playlist row does in the world of the test, after it was made.
     pub fn on_item_select(&self, effect: impl Fn(&ScreenSelect) + Send + Sync + 'static) {
         self.lock().select_item_effect = Some(std::sync::Arc::new(effect));
+    }
+
+    /// ProPresenter's "Unable to authorize ..." panel as it is on screen now (`None`: this computer cannot tell).
+    pub fn set_authorize_panel(&self, panel: Option<AuthorizePanel>) {
+        self.lock().authorize_panel = panel;
+    }
+
+    /// How often its Retry was pressed.
+    pub fn authorize_presses(&self) -> usize {
+        self.lock().authorize_presses
+    }
+
+    /// What a press of Retry does in the world of the test (it is given the number of the press, from 1), after it was made.
+    pub fn on_authorize_retry(&self, effect: impl Fn(usize) + Send + Sync + 'static) {
+        self.lock().authorize_effect = Some(std::sync::Arc::new(effect));
     }
 
     /// The playlist row that is selected on screen now (what ProPresenter's `/v1/playlist/focused` says).
@@ -790,6 +813,27 @@ impl ProPresenterHost for FakeHost {
             effect(request);
         }
         Ok(())
+    }
+
+    async fn authorize_panel(&self) -> Result<AuthorizePanel, LinkError> {
+        self.lock()
+            .authorize_panel
+            .ok_or_else(|| LinkError::CannotImport(super::screen::NO_AUTHORIZE_PANEL.into()))
+    }
+
+    async fn press_authorize_retry(&self) -> Result<AuthorizePanel, LinkError> {
+        let seen = self.authorize_panel().await?;
+        if seen != AuthorizePanel::Retry {
+            return Ok(seen);
+        }
+        let mut s = self.begin("press_authorize_retry()".into())?;
+        s.authorize_presses += 1;
+        let (presses, effect) = (s.authorize_presses, s.authorize_effect.clone());
+        drop(s);
+        if let Some(effect) = effect {
+            effect(presses);
+        }
+        Ok(AuthorizePanel::Retry)
     }
 
     async fn select_library(&self, name: &str) -> Result<SelectOutcome, LinkError> {

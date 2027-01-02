@@ -44,6 +44,7 @@ use std::time::{Duration, Instant};
 
 pub(crate) mod live;
 pub(crate) mod reimport;
+pub(crate) mod unopened;
 
 type Rt = Arc<Runtime>;
 
@@ -485,6 +486,9 @@ enum By {
     Agent(String, AgentGate),
     /// Live mode (AG-38): touches no row StagePilot did not add, and stops when it is switched off or a service starts.
     Live,
+    /// The rows an earlier import left unopened ([`unopened`]): Live mode's guard without its switch. For rows of an approved request also
+    /// that request's cut-off.
+    Unopened(Option<AgentGate>),
 }
 
 struct PlayingGuard(Rt, By);
@@ -497,6 +501,12 @@ impl Guard for PlayingGuard {
             By::Live => {
                 if !crate::live_mode::is_on(&self.0) {
                     return Err("Live mode was switched off.".into());
+                }
+                crate::lyric_lines::outside_service_live(&self.0, chrono::Utc::now())?;
+            }
+            By::Unopened(gate) => {
+                if let Some(gate) = gate {
+                    gate.check()?;
                 }
                 crate::lyric_lines::outside_service_live(&self.0, chrono::Utc::now())?;
             }
@@ -1315,7 +1325,7 @@ async fn engine(rt: &Rt, templates: bool) -> Result<AddSongs, Json> {
 async fn engine_for(rt: &Rt, by: &By) -> Result<AddSongs, Json> {
     match by {
         By::Person => engine(rt, true).await,
-        By::Agent(..) => engine(rt, false).await,
+        By::Agent(..) | By::Unopened(_) => engine(rt, false).await,
         By::Live => Ok(engine(rt, false).await?.leaving_other_rows()),
     }
 }
@@ -1638,6 +1648,12 @@ async fn apply_for(rt: &Rt, stored: Stored, plan_id: String, skip: &[String], by
         crate::live_mode::note_import(rt, &playlist_id, header.as_deref());
     }
     let dashboard = matches!(by, By::Person);
+    // Live mode opens the rows of its own imports itself.
+    let live = matches!(by, By::Live);
+    let run = match &by {
+        By::Agent(_, gate) => Some(gate.run.clone()),
+        _ => None,
+    };
     tokio::spawn(async move {
         let mut ending = Ending {
             rt: task_rt.clone(),
@@ -1665,6 +1681,7 @@ async fn apply_for(rt: &Rt, stored: Stored, plan_id: String, skip: &[String], by
             .collect();
         crate::live_mode::note_added(&task_rt, &engine, &playlist_id, &prepared.plan, &report)
             .await;
+        unopened::note(&task_rt, &engine, &playlist_id, &report, run, live).await;
         if report.playlist_changed || !files.is_empty() {
             task_rt
                 .propresenter_follow
@@ -2188,6 +2205,9 @@ mod tests {
         assert_eq!(gate.check(), Ok(()));
         store.revoke_all(now()).unwrap();
         assert_eq!(guard.check(), Err(REVOKED_STOPPED.to_string()));
+        // Nor is a row it left unopened clicked later.
+        let later = PlayingGuard(rt.clone(), By::Unopened(Some(gate)));
+        assert_eq!(later.check(), Err(REVOKED_STOPPED.to_string()));
         // A dashboard job (no gate) is untouched by any of this.
         assert_eq!(PlayingGuard(rt, By::Person).check(), Ok(()));
     }

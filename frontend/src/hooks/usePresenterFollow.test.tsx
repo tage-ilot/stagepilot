@@ -30,6 +30,7 @@ describe("usePresenterFollow", () => {
 
   it("looks every 30 seconds while the switch is off and every 2 while it is on", async () => {
     vi.useFakeTimers();
+    vi.mocked(api.getPresenterFollowStatus).mockResolvedValue(followStatus({ enabled: false }));
     const off = renderHook(() => usePresenterFollow(true, true, withFollow(), noop));
     await act(async () => { await vi.advanceTimersByTimeAsync(10); });
     expect(api.getPresenterFollowStatus).toHaveBeenCalledTimes(1);
@@ -38,10 +39,39 @@ describe("usePresenterFollow", () => {
     expect(api.getPresenterFollowStatus).toHaveBeenCalledTimes(1);
     off.unmount();
     vi.mocked(api.getPresenterFollowStatus).mockClear();
+    vi.mocked(api.getPresenterFollowStatus).mockResolvedValue(followStatus({ offset_ms: 150 }));
     const on = renderHook(() => usePresenterFollow(true, true, withFollow({ enabled: true, offset_ms: 150 }), noop));
     await act(async () => { await vi.advanceTimersByTimeAsync(FOLLOW_REFRESH_MS * 3 + 50); });
     expect(vi.mocked(api.getPresenterFollowStatus).mock.calls.length).toBeGreaterThanOrEqual(3);
     expect(on.result.current).toMatchObject({ enabled: true, offsetMs: 150 });
+  });
+
+  it("shows what the status says, not the page's own older settings, when it was turned on elsewhere", async () => {
+    vi.mocked(api.getPresenterFollowStatus).mockResolvedValue(followStatus({ enabled: true, offset_ms: 120 }));
+    const { result } = renderHook(() => usePresenterFollow(true, true, withFollow({ enabled: false, offset_ms: 0 }), noop));
+    expect(result.current).toMatchObject({ enabled: false, offsetMs: 0 });
+    await act(async () => undefined);
+    expect(result.current).toMatchObject({ enabled: true, offsetMs: 120 });
+  });
+
+  it("shows a save at once, and an answer that was asked for before it never overwrites it", async () => {
+    vi.mocked(api.getPresenterFollowStatus).mockResolvedValueOnce(followStatus({ enabled: true, offset_ms: 40 }));
+    vi.mocked(api.getSettings).mockResolvedValue(withFollow({ enabled: true, offset_ms: 40 }));
+    vi.useFakeTimers();
+    const settings = withFollow({ enabled: false, offset_ms: 0 });
+    const { result } = renderHook(() => usePresenterFollow(true, true, settings, noop));
+    await act(async () => { await vi.advanceTimersByTimeAsync(10); });
+    expect(result.current.enabled).toBe(true);
+    // The next look is asked before the save and answers after it; the look after the save does not answer at all.
+    let old: (status: ReturnType<typeof followStatus>) => void = noop;
+    vi.mocked(api.getPresenterFollowStatus)
+      .mockImplementationOnce(() => new Promise((answer) => { old = answer; }))
+      .mockImplementation(() => new Promise(() => undefined));
+    await act(async () => { await vi.advanceTimersByTimeAsync(FOLLOW_REFRESH_MS); });
+    await act(async () => { void result.current.setEnabled(false); await vi.advanceTimersByTimeAsync(10); });
+    expect(result.current).toMatchObject({ enabled: false, offsetMs: 40 });
+    await act(async () => { old(followStatus({ enabled: true, offset_ms: 40 })); await vi.advanceTimersByTimeAsync(10); });
+    expect(result.current.enabled).toBe(false);
   });
 
   it("is off, with no offset, when the settings carry no presenter_follow", () => {
@@ -77,6 +107,7 @@ describe("usePresenterFollow", () => {
 
   it("says in words that a save failed and leaves the switch where it was", async () => {
     vi.mocked(api.updateSettings).mockRejectedValue(new Error("boom"));
+    vi.mocked(api.getPresenterFollowStatus).mockResolvedValue(followStatus({ enabled: false }));
     const onSettings = vi.fn();
     const { result } = renderHook(() => usePresenterFollow(true, true, withFollow(), onSettings));
     await act(async () => { expect(await result.current.setEnabled(true)).toBe(false); });

@@ -427,6 +427,17 @@ pub trait ProPresenterHost: Send + Sync {
         ))
     }
 
+    /// Whether ProPresenter's "Unable to authorize the presentation ..." panel is open in its main window. Only reads. A computer that
+    /// cannot tell (an older helper or Companion, not a Mac) refuses with `CannotImport`.
+    async fn authorize_panel(&self) -> Result<screen::AuthorizePanel, LinkError> {
+        Err(LinkError::CannotImport(screen::NO_AUTHORIZE_PANEL.into()))
+    }
+
+    /// Looks again and presses the one Retry of that panel, and nothing else. `Ok(Retry)`: it was pressed; any other answer: nothing was.
+    async fn press_authorize_retry(&self) -> Result<screen::AuthorizePanel, LinkError> {
+        Err(LinkError::CannotImport(screen::NO_AUTHORIZE_PANEL.into()))
+    }
+
     /// [`Self::playlist_add_by_screen`] that chooses Add to by the TITLES of its list (no key, so it may run while something is live).
     /// The arrow keys are only the fallback for a list with no readable titles and only when `keys_allowed` (the caller saw a clear
     /// screen). A host that does not know the difference adds the old way when keys are allowed and refuses otherwise.

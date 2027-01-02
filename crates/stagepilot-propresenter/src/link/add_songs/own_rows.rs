@@ -8,12 +8,15 @@
 //!   the editor and changes no output: the step the screen add already makes ([`super::screen_add`]), here for a copy that the playlist
 //!   write put in. It is checked with two reads: the row is the focused one, and ProPresenter gives the presentation.
 
+use super::authorize::{Authorized, Left, LoadedSong, NoClick, NotReady};
 use super::plan::{item_name, items_of};
 use super::{AddSongs, Guard, PLAYBACK_ARRANGEMENT};
 use crate::link::api::ApiError;
 use crate::link::playlist_steps::{
-    entries, moved, put_loses_nothing, repair_arrangements, Entry, Guard as ScreenGuard, Steps,
+    entries, moved, note_own_step, put_loses_nothing, repair_arrangements, Entry,
+    Guard as ScreenGuard, Steps,
 };
+use crate::link::screen::AuthorizePanel;
 use crate::link::{LinkError, ScreenSelect};
 use serde_json::{json, Value};
 
@@ -48,6 +51,8 @@ pub enum Opened {
     Later(String),
     /// It was clicked (or could not be) and ProPresenter did not say that it is open.
     Unsure(String),
+    /// ProPresenter loaded it and refuses it. Unless it may be tried `again`, only a person can do more.
+    Refused(Left),
 }
 
 /// The one row with this name, or how many there are.
@@ -291,7 +296,52 @@ impl AddSongs {
         }
     }
 
-    /// Opens the copy `file` by one click on its row, and asks ProPresenter whether it has it open. Never while something is on screen.
+    /// Which of these rows are in the playlist as StagePilot left them: the same name with the same presentation.
+    pub async fn rows_left(
+        &self,
+        playlist_id: &str,
+        rows: &[OwnRow],
+    ) -> Result<Vec<OwnRow>, ApiError> {
+        let now = entries(&items_of(&self.api.playlist(playlist_id).await?));
+        let there = |row: &&OwnRow| {
+            now.iter().any(|e| {
+                !e.is_header() && e.name == row.file && e.uuid.eq_ignore_ascii_case(&row.uuid)
+            })
+        };
+        Ok(rows.iter().filter(there).cloned().collect())
+    }
+
+    /// Which of these presentations ProPresenter has open now, whoever opened them: the one in its window and the one it showed last. Only
+    /// reads. Nothing is said of the others: `GET /v1/presentation/{uuid}` is no proof for them. With why ProPresenter refuses it, when its
+    /// window shows the authorize message in the song's place.
+    pub async fn seen_open(&self, uuids: &[String]) -> Vec<(String, Option<NotReady>)> {
+        let window = self.api.focused_presentation().await.ok().flatten();
+        let shown = self.api.active_presentation().await.ok().flatten();
+        let is = |named: &Option<String>, uuid: &str| {
+            named
+                .as_deref()
+                .is_some_and(|n| n.eq_ignore_ascii_case(uuid))
+        };
+        let mut open = Vec::new();
+        for uuid in uuids {
+            if is(&shown, uuid) {
+                open.push((uuid.clone(), None));
+            } else if is(&window, uuid) && self.is_open(uuid).await {
+                let refused = match self.host.authorize_panel().await {
+                    Ok(AuthorizePanel::Licence) => Some(NotReady::LicenceQuestion),
+                    Ok(AuthorizePanel::Retry | AuthorizePanel::Unclear) => {
+                        Some(NotReady::NotAuthorized)
+                    }
+                    Ok(AuthorizePanel::None) | Err(_) => None,
+                };
+                open.push((uuid.clone(), refused));
+            }
+        }
+        open
+    }
+
+    /// Opens the copy `file` by one click on its row, and asks ProPresenter whether it has it open. Never while something is on screen or
+    /// somebody uses the computer.
     pub async fn open_own_row(
         &self,
         playlist_id: &str,
@@ -304,13 +354,8 @@ impl AddSongs {
             item: file.to_string(),
         };
         let mut said = String::from("ProPresenter did not say that the song is open.");
+        let mut refused = false;
         for _ in 0..2 {
-            if let Err(why) = guard.check() {
-                return Opened::Later(why);
-            }
-            if let Some(block) = self.screen_problem().await {
-                return Opened::Later(block.words());
-            }
             let items = match self.api.playlist(playlist_id).await {
                 Ok(value) => items_of(&value),
                 Err(error) => return Opened::Later(error.words()),
@@ -320,7 +365,15 @@ impl AddSongs {
                 return Opened::Unsure("Its row is not in the playlist once.".into());
             };
             debug_assert_eq!(item_name(&items[at]), file);
+            // The last thing before the click.
+            match self.may_click(guard).await {
+                Ok(()) => {}
+                Err(NoClick::Later(why)) => return Opened::Later(why),
+                // That does not go away by itself, so it is no reason to wait for ever.
+                Err(NoClick::Never(why)) => return Opened::Unsure(why),
+            }
             let selected = self.host.select_item_by_screen(&asked).await;
+            note_own_step(&*self.host).await;
             // Right after the click: did something reach the outputs? Then nothing more is clicked.
             if let Some(words) = self.output_hazard(file).await {
                 return Opened::Unsure(words);
@@ -335,6 +388,22 @@ impl AddSongs {
                     continue;
                 }
             }
+            let song = LoadedSong {
+                name: file,
+                playlist: Some((playlist_id, playlist_name)),
+                uuid: Some(&rows[at].uuid),
+            };
+            match self.settle_authorization(song, guard).await {
+                Authorized::Yes { .. } => {}
+                Authorized::No(why) => return Opened::Refused(Left { why, again: false }),
+                // As long as ProPresenter never had it open, a click is what opens it: it is tried as often as any other.
+                Authorized::Unseen => {
+                    refused = true;
+                    continue;
+                }
+                Authorized::Later(why) => return Opened::Later(why),
+                Authorized::Hazard(words) => return Opened::Unsure(words),
+            }
             let focused = matches!(self.api.focused_item().await, Ok(Some(f))
                 if f.playlist_uuid.eq_ignore_ascii_case(playlist_id)
                     && f.item_name == file
@@ -342,6 +411,12 @@ impl AddSongs {
             if focused && self.is_open(&rows[at].uuid).await {
                 return Opened::Open;
             }
+        }
+        if refused {
+            return Opened::Refused(Left {
+                why: NotReady::NotAuthorized,
+                again: true,
+            });
         }
         Opened::Unsure(said)
     }

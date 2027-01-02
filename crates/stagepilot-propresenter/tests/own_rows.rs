@@ -3,8 +3,8 @@
 
 use serde_json::Value;
 use stagepilot_propresenter::link::add_songs::{
-    AddSongs, Event, Guard, Opened, OwnRow, Place, PlanRequest, Progress, SongAction, SongStatus,
-    Swapped, Timing, WantedSong,
+    AddSongs, Event, Guard, Left, NotReady, Opened, OwnRow, Place, PlanRequest, Progress,
+    SongAction, SongStatus, Swapped, Timing, WantedSong,
 };
 use stagepilot_propresenter::link::api::fake::{entry_uuid, FakeApi, Loading};
 use stagepilot_propresenter::link::api::{Layers, ProPresenterApi};
@@ -62,6 +62,14 @@ struct Playing;
 impl Guard for Playing {
     fn check(&self) -> Result<(), String> {
         Err("A song is playing.".into())
+    }
+}
+/// A slide goes live right after the guard said yes.
+struct GoesLive(Arc<FakeApi>);
+impl Guard for GoesLive {
+    fn check(&self) -> Result<(), String> {
+        self.0.set_layers(slides());
+        Ok(())
     }
 }
 #[derive(Default)]
@@ -345,7 +353,13 @@ async fn one_click_opens_a_new_copy_and_a_read_says_so() {
     rig.api.forbid_presentation("Playback", &row.file);
     // Still 403 after the click: said, never taken for open.
     let clicks = rig.host.item_selects().len();
-    assert!(matches!(open(&Quiet).await, Opened::Unsure(_)));
+    assert_eq!(
+        open(&Quiet).await,
+        Opened::Refused(Left {
+            why: NotReady::NotAuthorized,
+            again: true
+        })
+    );
     assert_eq!(
         rig.host.item_selects().len(),
         clicks + 2,
@@ -357,6 +371,22 @@ async fn one_click_opens_a_new_copy_and_a_read_says_so() {
     assert!(matches!(open(&Quiet).await, Opened::Later(_)));
     rig.api.set_layers(Layers::default());
     assert!(matches!(open(&Playing).await, Opened::Later(_)));
+    // It goes on screen between that check and the click.
+    let late = GoesLive(rig.api.clone());
+    let opened = rig
+        .engine()
+        .open_own_row(&rig.playlist, PLAYLIST, &row.file, &late)
+        .await;
+    assert!(matches!(opened, Opened::Later(_)), "{opened:?}");
+    assert_eq!(rig.host.item_selects().len(), clicks);
+    rig.api.set_layers(Layers::default());
+    // Somebody uses the computer: later. It cannot be told whether: not at all, and not for ever.
+    rig.host.set_pointer(vec![Some((640, 480))]);
+    rig.host.set_idle(Some(5));
+    assert!(matches!(open(&Quiet).await, Opened::Later(_)));
+    rig.host.set_idle(None);
+    assert!(matches!(open(&Quiet).await, Opened::Unsure(_)));
+    rig.host.set_idle(Some(3600));
     assert_eq!(rig.host.item_selects().len(), clicks);
     // The click opens it (403 until then). No slide and no item is triggered.
     rig.api.forbid_presentation_times("Playback", &row.file, 0);
