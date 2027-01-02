@@ -283,6 +283,8 @@ pub struct Feed {
     clear_since: Option<f64>,
     /// This file, as it was then, does not say what ProPresenter plays.
     distrusted: Option<(PathBuf, SystemTime)>,
+    /// The same after another song: it gets a new chance, but shows nothing until ProPresenter agrees with it.
+    doubted: Option<(PathBuf, SystemTime)>,
     /// The file being read, and whether it is the song already on screen. Kept over a poll that ran out
     /// of time, so that there is never a second one.
     loading: Option<(bool, JoinHandle<Option<Playing>>)>,
@@ -448,8 +450,9 @@ impl Feed {
                             .is_none_or(|(path, stamp)| (path, stamp) != (&s.path, &s.stamp))
                 });
                 if let Some(s) = new {
-                    // What was wrong with another song can be over when it comes back.
-                    self.distrusted = self.distrusted.take().filter(|(path, _)| *path == s.path);
+                    if self.distrusted.as_ref().is_some_and(|(p, _)| *p != s.path) {
+                        self.doubted = self.distrusted.take();
+                    }
                     self.song = Some(s);
                 } else {
                     self.lookup_after = t + 5.;
@@ -510,7 +513,15 @@ impl Feed {
                 .order
                 .contradicted(&next.id, t)
                 .is_some_and(|c| s.words.get(c).is_none_or(|w| w.trim() != next.text.trim()));
-            if !wrong {
+            let doubted = self
+                .doubted
+                .as_ref()
+                .is_some_and(|(path, stamp)| (path, stamp) == (&s.path, &s.stamp));
+            let agrees = s.order.agrees(&next.id);
+            if doubted && agrees {
+                self.doubted = None;
+            }
+            if !wrong && (!doubted || agrees) {
                 return Ok(s.picture(self.notation));
             }
             // Show what ProPresenter says instead of what the file says, until the file changes.
@@ -518,9 +529,11 @@ impl Feed {
                 text: s.words.get(&cur.id).cloned().unwrap_or_default(),
                 ..cur
             };
-            self.distrusted = Some((s.path.clone(), s.stamp));
-            self.song = None;
-            self.lookup_after = t + 5.;
+            if wrong {
+                self.distrusted = Some((s.path.clone(), s.stamp));
+                self.song = None;
+                self.lookup_after = t + 5.;
+            }
             Ok(Some(self.loose.picture(cur, next, t)))
         } else {
             Ok(Some(self.loose.picture(cur, next, t)))

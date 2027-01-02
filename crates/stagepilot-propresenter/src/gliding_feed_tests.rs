@@ -288,8 +288,16 @@ async fn the_playlist_row_and_what_propresenter_shows_win_over_the_arrangement_i
         s.slide = slide(0, 1);
         s.active = known;
     }
-    feed.poll(&api, d.path(), 30.).await;
-    assert_eq!(feed.poll(&api, d.path(), 30.4).await.unwrap().song, p.uuid);
+    // Not before ProPresenter and the file agree, though: no known wrong line in between.
+    s.lock().unwrap().slide = slide(0, 3);
+    for t in [30., 30.4, 31.] {
+        let own = feed.poll(&api, d.path(), t).await.unwrap();
+        assert!(own.song.starts_with("loose-"), "{t}: {}", own.song);
+        assert!(!words(&own).contains(&text[1].to_owned()));
+    }
+    s.lock().unwrap().slide = slide(0, 1);
+    feed.poll(&api, d.path(), 31.2).await;
+    assert_eq!(feed.poll(&api, d.path(), 31.8).await.unwrap().song, p.uuid);
     server.abort();
 }
 

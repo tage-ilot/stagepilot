@@ -11,6 +11,8 @@ pub struct Follower {
     back: bool,
     index: Option<usize>,
     index_at: f64,
+    /// This number was late for a repeated slide. It counts again when ProPresenter sends another one.
+    late: bool,
     next: String,
     next_at: f64,
 }
@@ -28,6 +30,7 @@ impl Follower {
             back: false,
             index: None,
             index_at: -9.,
+            late: false,
             next: String::new(),
             next_at: -9.,
         }
@@ -66,6 +69,7 @@ impl Follower {
         if index != self.index {
             self.index = index;
             self.index_at = t;
+            self.late = false;
         }
         if next != self.next {
             next.clone_into(&mut self.next);
@@ -125,6 +129,7 @@ impl Follower {
             }
         } else if let Some((i, _)) = index.zip(self.pos).filter(|&(i, p)| {
             i != p
+                && !self.late
                 && at(i)
                 // The number can be seconds late. The next cue comes together with the current one.
                 && !(named && next_matches(order, p) && !next_matches(order, i))
@@ -132,17 +137,19 @@ impl Follower {
         }) {
             self.go(i);
         }
-        // A repeated slide whose number is late: the place where both cues fit, the nearest one ahead first.
+        // The same slide several times in a row and a late number: the one of them where both cues fit, ahead
+        // first. Never another part of the song: a disabled slide looks the same from here.
         if let Some(p) = self
             .pos
             .filter(|&p| named && matches(self.order(), p) && !next_matches(self.order(), p))
         {
             let order = self.order();
-            let place = (0..order.len())
-                .filter(|&i| matches(order, i) && next_matches(order, i))
-                .min_by_key(|&i| (i < p, i.abs_diff(p)));
+            let ahead = (p + 1..order.len()).take_while(|&i| matches(order, i));
+            let behind = (0..p).rev().take_while(|&i| matches(order, i));
+            let place = ahead.chain(behind).find(|&i| next_matches(order, i));
             if let Some(i) = place {
                 self.go(i);
+                self.late = index != Some(i);
             }
         }
         let p = self.pos;
@@ -168,6 +175,11 @@ impl Follower {
         self.pos != before
     }
 
+    /// ProPresenter names the next cue of this order.
+    pub fn agrees(&self, next: &str) -> bool {
+        let here = self.known_at().and_then(|p| self.order().get(p + 1));
+        here.is_some_and(|c| c == next)
+    }
     /// ProPresenter names another next cue than this order.
     pub fn disputed(&self, next: &str) -> bool {
         let here = self.known_at().and_then(|p| self.order().get(p + 1));
@@ -393,6 +405,42 @@ mod tests {
         f.report("b", Some(4), 12., "q");
         f.report("b", Some(4), 14., "q");
         assert_eq!(f.contradicted("q", 14.).map(String::as_str), Some("z"));
+    }
+
+    #[test]
+    fn a_disabled_slide_does_not_lead_to_a_later_chorus() {
+        let order = "i c d x a c x b";
+        let mut f = Follower::new(vec![order.split(' ').map(str::to_owned).collect()]);
+        f.report("i", Some(0), 0., "c");
+        // "d" is disabled.
+        for t in [2., 2.3, 2.6, 3.] {
+            f.report("c", Some(1), t, "x");
+            assert_eq!(f.known_at(), Some(1), "{t}");
+        }
+        f.report("c", Some(1), 4., "x");
+        assert_eq!(f.contradicted("x", 4.).map(String::as_str), Some("d"));
+        f.report("x", Some(3), 4.1, "a");
+        assert_eq!(f.known_at(), Some(3));
+    }
+
+    #[test]
+    fn a_number_found_late_once_is_not_believed_again_until_it_changes() {
+        let order = "i c c b x c d";
+        let mut f = Follower::new(vec![order.split(' ').map(str::to_owned).collect()]);
+        f.report("i", Some(0), 0., "c");
+        f.report("c", Some(1), 2., "c");
+        for t in [3., 3.3, 3.5, 4.] {
+            f.report("c", Some(1), t, "b");
+        }
+        assert_eq!(f.known_at(), Some(2));
+        // A jump to the later "c"; the number still says 1.
+        for t in [5., 5.2, 5.5, 6.] {
+            f.report("c", Some(1), t, "d");
+            assert_ne!(f.known_at(), Some(1), "{t}");
+        }
+        f.report("c", Some(5), 6.1, "d");
+        f.report("c", Some(5), 6.2, "d");
+        assert_eq!(f.known_at(), Some(5));
     }
 
     #[test]
