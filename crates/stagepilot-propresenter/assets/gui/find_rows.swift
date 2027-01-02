@@ -16,11 +16,20 @@ struct RowTitle {
     let text: String
 }
 
+// Rows are 24 points apart. A title and its label may differ by a fraction of a point, so texts this close share a row.
+let sameRowWithin = 8.0
+
 func rowTitles(_ texts: [RowTitle]) -> [Int: [RowTitle]] {
     Dictionary(grouping: texts, by: \.area).mapValues { inArea in
-        Dictionary(grouping: inArea, by: \.y).values.compactMap { onRow in
-            onRow.min { ($0.x, $0.index) < ($1.x, $1.index) }
-        }.sorted { $0.y < $1.y }
+        var rows: [[RowTitle]] = []
+        for text in inArea.sorted(by: { ($0.y, $0.x, $0.index) < ($1.y, $1.x, $1.index) }) {
+            if let top = rows.last?.first, text.y - top.y < sameRowWithin {
+                rows[rows.count - 1].append(text)
+            } else {
+                rows.append([text])
+            }
+        }
+        return rows.compactMap { onRow in onRow.min { ($0.x, $0.index) < ($1.x, $1.index) } }
     }
 }
 

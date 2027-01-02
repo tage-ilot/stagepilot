@@ -27,6 +27,14 @@ precondition(rows.map(\.index) == Array(19...37))
 precondition(rows[3].text == "Slides" && rows[3].x == 27)
 precondition(rows[17].text == "Verses" && rows[17].x == 27)
 
+// A label a little above or below its title is still on the title's row.
+for offset in [-1.5, -0.5, 0.5, 1.5] {
+    let uneven = entries.map { row in
+        RowTitle(index: row.index, area: row.area, x: row.x, y: row.y + (row.index > 100 ? offset : 0), text: row.text)
+    }
+    precondition(rowTitles(uneven)[playlist]?.map(\.index) == Array(19...37))
+}
+
 // Rows above AND below the visible frame are still members. A header named like a library is also a title.
 let scrolled = entries.map { row in
     RowTitle(index: row.index, area: row.area, x: row.x, y: row.y - (row.area == playlist ? 144 : 0),
@@ -46,4 +54,4 @@ precondition(rowTitles(entries)[playlist]?[3].text == "Unexpected")
 var wrongOrder = expected
 wrongOrder.swapAt(0, 1)
 precondition(!grouped.values.contains { $0.map(\.text) == wrongOrder })
-print("27 legacy matches; 19 titles; duplicates, header, scrolling and wrong order checked")
+print("27 legacy matches; 19 titles; duplicates, header, uneven labels, scrolling and wrong order checked")
