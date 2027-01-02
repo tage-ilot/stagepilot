@@ -410,7 +410,7 @@ fn design(layout: &[u8]) -> String {
 /// ProPresenter writes the whole layout again after any edit, and numbers can differ in the last bit then.
 /// That is no change of the design. Everything else counts, also a zero that was not there before.
 fn settle(b: &[u8], out: &mut Vec<u8>) {
-    let text = b.iter().all(|c| (32..127).contains(c));
+    let text = std::str::from_utf8(b).is_ok_and(|s| !s.chars().any(char::is_control));
     let Some(records) = (!text).then(|| rs(b).ok()).flatten() else {
         out.extend(b);
         return;
@@ -492,16 +492,24 @@ fn replace_path(b: &[u8], path: &[u32], body: &[u8]) -> Result<Vec<u8>> {
     }
 }
 
+/// Written as ProPresenter itself does, without zeros: it saves our layout again together with the person's,
+/// and then it must still be the one we made.
 fn video(id: &str, index: u64, [x, y, w, h]: [f64; 4]) -> Result<Vec<u8>> {
+    let at = |n, v: f64| if v == 0. { vec![] } else { df(n, v) };
     let bounds = [
-        len_record(1, &[df(1, x), df(2, y)].concat()),
-        len_record(2, &[df(1, w), df(2, h)].concat()),
+        len_record(1, &[at(1, x), at(2, y)].concat()),
+        len_record(2, &[at(1, w), at(2, h)].concat()),
     ]
     .concat();
+    let index = if index == 0 {
+        vec![]
+    } else {
+        varint_record(3, index)
+    };
     let b = replace_path(VIDEO_BOX, &[1, 1], &uuid_message(id))?;
     let b = replace_path(&b, &[1, 3], &bounds)?;
     let b = replace_path(&b, &[1, 9, 3, 1], &uuid_message(&newid()))?;
-    replace_path(&b, &[1, 9, 3, 7, 3], &varint_record(3, index))
+    replace_path(&b, &[1, 9, 3, 7, 3], &index)
 }
 
 pub fn install(stage: &[u8], workspace: &[u8], original_id: &str, slot: usize) -> Result<Install> {

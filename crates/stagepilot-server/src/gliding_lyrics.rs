@@ -6,7 +6,7 @@ use stagepilot_propresenter::{
     gliding_api::Screen,
     gliding_helper::Helper,
     gliding_layout::{self, Installed, LayoutChoice, Scene, MAX_LAYOUTS},
-    gliding_live::{Follow, Lease, Live, State},
+    gliding_live::{Follow, Lease, Live, State, OFF},
     gliding_setup::{self, atomic_write, read_limited},
     link::api::HttpApi,
 };
@@ -453,10 +453,15 @@ impl GlidingLyrics {
         if inner.lives.is_empty() {
             return;
         }
+        let usable: Vec<_> = (0..inner.saved.installed.len())
+            .map(|n| inner.usable(n))
+            .collect();
         let (notes, note) = (&mut inner.notes, &mut inner.note);
         inner.lives.retain(|s| {
             let state = *s.live.status.borrow();
             if let State::Off(why) | State::Restoring(why) = state {
+                let stale = why == OFF && usable.get(s.layout) == Some(&false);
+                let why = if stale { UPDATE } else { why };
                 notes.insert(s.id.clone(), why);
                 *note = Some(why);
             }

@@ -272,10 +272,52 @@ fn numbers_that_propresenter_only_writes_differently_are_no_change() {
     assert_ne!(plain(&at(x, b"")), plain(&at(x, &varint_record(3, 1))));
     // Left out, an opacity is the usual one; zero is transparent.
     assert_ne!(plain(&at(x, b"")), plain(&at(x, &df(5, 0.))));
-    // A name that could also be read as a number.
+    // Names that could also be read as numbers.
+    assert_ne!(
+        plain(&len_record(2, "!Café!!! (animated)".as_bytes())),
+        plain(&len_record(2, "!Thé!!!! (animated)".as_bytes()))
+    );
     assert_ne!(
         plain(&len_record(2, b"I12345678")),
         plain(&len_record(2, b"I22345678"))
+    );
+}
+
+/// What ProPresenter 19.1 does with every layout when one of them is edited.
+fn saved_by_propresenter(b: &[u8]) -> Vec<u8> {
+    let plain = std::str::from_utf8(b).is_ok_and(|s| !s.chars().any(char::is_control));
+    let Some(records) = (!plain).then(|| rs(b).ok()).flatten() else {
+        return b.to_vec();
+    };
+    let mut out = Vec::new();
+    for r in records {
+        let whole = &b[r.start..r.end];
+        match r.wire {
+            2 => out.extend(len_record(r.number, &saved_by_propresenter(payload(b, &r)))),
+            1 if whole.ends_with(&[0; 8]) => {}
+            5 if whole.ends_with(&[0; 4]) => {}
+            0 if whole.ends_with(&[0]) => {}
+            _ => out.extend(whole),
+        }
+    }
+    out
+}
+
+#[test]
+fn a_save_by_propresenter_does_not_look_like_an_edit_of_the_generated_layout() {
+    for (index, frame) in [(0, [0., 0., 1920., 1080.]), (3, [-0., -60., 1920., 1080.])] {
+        let b = video(&id(1), index, frame).unwrap();
+        for path in [&[1, 3][..], &[1, 9, 3, 7, 3]] {
+            let part = sub(&b, path).unwrap();
+            assert_eq!(saved_by_propresenter(part), part, "{path:?}");
+        }
+    }
+    let (stage, workspace) = fixture();
+    let made = install(&saved_by_propresenter(&stage), &workspace, &id(10), 0).unwrap();
+    let copy = find_layout(&made.stage, &made.installed.copy_id).unwrap();
+    assert_eq!(
+        design(&saved_by_propresenter(copy)),
+        made.installed.copy_design
     );
 }
 

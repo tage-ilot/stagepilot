@@ -110,6 +110,7 @@ static CALayer *picture(NSAttributedString *a, CGFloat size, Box *shade) {
 }
 
 // A chord as ProPresenter draws it: the note in full size, what follows half as big and raised ("F^sus4", "Am^7"), a bass note in full size again.
+// The slash before the bass note belongs to the small part when there is one ("C^2/^E", but "C/E").
 static NSAttributedString *chordText(NSString *name, Box *b, CGFloat size) {
     NSMutableDictionary *big = [[b attributes:size] mutableCopy];
     big[NSForegroundColorAttributeName] = b->chordInk;
@@ -119,7 +120,7 @@ static NSAttributedString *chordText(NSString *name, Box *b, CGFloat size) {
     small[NSBaselineOffsetAttributeName] = @(size * 0.42);
     small[(NSString *)kCTBaselineOffsetAttributeName] = @(size * 0.42);
     static NSRegularExpression *form;
-    if (!form) form = [NSRegularExpression regularExpressionWithPattern:@"^([A-G][#b\u266f\u266d]?(?:m(?!aj))?|[#b\u266f\u266d]?[1-7]|[#b\u266f\u266d]?[ivIV]+|(?:Do|Re|Mi|Fa|Sol|La|Si|Ti)[#b\u266f\u266d]?)([^/]*)(/.*)?$" options:0 error:nil];
+    if (!form) form = [NSRegularExpression regularExpressionWithPattern:@"^([A-G][#b\u266f\u266d]?(?:m(?!aj))?|[#b\u266f\u266d]?[1-7]|[#b\u266f\u266d]?[ivIV]+|(?:Do|Re|Mi|Fa|Sol|La|Si|Ti)[#b\u266f\u266d]?)([^/]+/?)?(.*)$" options:0 error:nil];
     NSTextCheckingResult *m = [form firstMatchInString:name options:0 range:NSMakeRange(0, name.length)];
     if (!m) return [[NSAttributedString alloc] initWithString:name attributes:big];
     NSMutableAttributedString *o = [NSMutableAttributedString new];

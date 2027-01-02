@@ -29,6 +29,7 @@ const STREAMS: [&str; 3] = [
     "/v1/presentation/slide_index",
     "/v1/status/layers",
 ];
+pub const OFF: &str = "Stage Screen Animated Movement is off.";
 const MANUAL: &str = "The stage layout changed. Stage Screen Animated Movement is off.";
 
 #[derive(Debug, Clone, Copy)]
@@ -259,7 +260,7 @@ async fn run(
     let reason = 'live: {
         loop {
             if *stop.borrow() {
-                break 'live "Stage Screen Animated Movement is off.";
+                break 'live OFF;
             }
             if ready(&seen.borrow(), pipe.report.borrow().as_ref(), since, false) {
                 break;
@@ -274,7 +275,7 @@ async fn run(
         // Give the helper one keepalive cycle before touching the first screen.
         sleep(Duration::from_millis(180)).await;
         if *stop.borrow() {
-            break 'live "Stage Screen Animated Movement is off.";
+            break 'live OFF;
         }
         // The helper may have stopped while we waited.
         if !ready(&seen.borrow(), pipe.report.borrow().as_ref(), since, false) {
@@ -291,7 +292,7 @@ async fn run(
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tokio::select! {
-                _ = stop.changed() => break 'live "Stage Screen Animated Movement is off.",
+                _ = stop.changed() => break 'live OFF,
                 ok = &mut switching, if !switched => {
                     if !ok { break 'live SWITCH_FAILED; }
                     switched = true;
@@ -299,7 +300,7 @@ async fn run(
                 _ = tick.tick() => {}
             }
             if *stop.borrow() {
-                break 'live "Stage Screen Animated Movement is off.";
+                break 'live OFF;
             }
             let now = Instant::now();
             let map = maps.borrow();
