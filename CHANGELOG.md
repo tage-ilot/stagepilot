@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [2.48.5-rc.4] - 2027-01-02
+
 - Stage Screen Animated Movement, on a Mac with ProPresenter on the same computer: on your own stage layout, the next lyric line glides up into the current one. Choose the layout and a glide time from 0.5 to 5 seconds in the ProPresenter settings. Two stage screens can move at once, each with its own layout; with more than two you choose which. StagePilot keeps your original layouts and switches a screen back to its own by itself if the picture stops keeping up. You keep designing your layouts in ProPresenter: lyric changes show at once, and everything else the next time ProPresenter starts. Off until you set it up.
 
 ## [2.48.5-rc.3] - 2026-12-31
