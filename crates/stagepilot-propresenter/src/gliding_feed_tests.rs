@@ -129,10 +129,16 @@ async fn real_poll_uses_the_active_file_survives_early_next_short_clear_edit_and
     assert_eq!(changed.lines[1].text, text[0]);
     listener.abort();
     let _ = listener.await;
-    assert_eq!(
-        feed.poll(&api, d.path(), 2.8).await.unwrap(),
-        Picture::blank("closed")
-    );
+    // A connection that was still open can break off first; the next question finds nobody there.
+    let mut closed = None;
+    for _ in 0..50 {
+        closed = feed.poll(&api, d.path(), 2.8).await;
+        if closed.as_ref().is_some_and(|p| p.song == "closed") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(closed, Some(Picture::blank("closed")));
     let listener = serve(tokio::net::TcpListener::bind(addr).await.unwrap());
     let returned = feed.poll(&api, d.path(), 3.2).await.unwrap();
     assert_eq!(returned, changed);
