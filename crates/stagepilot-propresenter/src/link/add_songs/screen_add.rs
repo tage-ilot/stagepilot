@@ -1105,9 +1105,10 @@ impl AddSongs {
                         None
                     }
                     Authorized::No(why) => Some(Left { why, again: false }),
+                    // The message may come a moment after the click: the row is clicked again later.
                     Authorized::Unseen => Some(Left {
                         why: NotReady::NotAuthorized,
-                        again: false,
+                        again: true,
                     }),
                     Authorized::Later(why) => {
                         log_screen_step("authorize", &why, std::time::Duration::ZERO);

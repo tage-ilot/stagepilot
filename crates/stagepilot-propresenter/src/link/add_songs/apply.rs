@@ -2233,7 +2233,8 @@ impl AddSongs {
     }
 
     /// The songs this write put in although ProPresenter answers 403 for them (a file that was there already and is added again, too): what
-    /// its authorize message needs, else the warning on the song.
+    /// its authorize message needs, else the warning on the song. No row was clicked for them: unless a person must act, the click that has
+    /// ProPresenter load the song, and so brings its message up, is made later.
     async fn settle_refused(
         &self,
         run: &Run<'_>,
@@ -2243,6 +2244,12 @@ impl AddSongs {
         guard: &dyn Guard,
         results: &mut [SongResult],
     ) {
+        const LATER: Left = Left {
+            why: NotReady::NotAuthorized,
+            again: true,
+        };
+        // Something reached the outputs: no further step on the screen, and the songs that are left are for later too.
+        let mut stop = false;
         for result in results
             .iter_mut()
             // One whose row was clicked and refused has had its Retry already.
@@ -2258,35 +2265,20 @@ impl AddSongs {
                 playlist: Some((&plan.playlist.id, &plan.playlist.name)),
                 uuid: uuids.get(&result.ref_id).map(String::as_str),
             };
-            let came = self.settle_authorization(song, guard).await;
+            let (left, hazard) = if stop {
+                (Some(LATER), None)
+            } else {
+                match self.settle_authorization(song, guard).await {
+                    Authorized::Yes { .. } => (None, None),
+                    Authorized::No(why) => (Some(Left { why, again: false }), None),
+                    Authorized::Unseen | Authorized::Later(_) => (Some(LATER), None),
+                    Authorized::Hazard(words) => (Some(LATER), Some(words)),
+                }
+            };
+            stop |= hazard.is_some();
             let title = result.title.clone();
             no_longer_refused(&mut result.warning, &title);
-            let (left, hazard) = match came {
-                Authorized::Yes { .. } => continue,
-                Authorized::No(why) => (Left { why, again: false }, None),
-                Authorized::Unseen => (
-                    Left {
-                        why: NotReady::NotAuthorized,
-                        again: false,
-                    },
-                    None,
-                ),
-                Authorized::Later(_) => (
-                    Left {
-                        why: NotReady::NotAuthorized,
-                        again: true,
-                    },
-                    None,
-                ),
-                Authorized::Hazard(words) => (
-                    Left {
-                        why: NotReady::NotAuthorized,
-                        again: false,
-                    },
-                    Some(words),
-                ),
-            };
-            let stop = hazard.is_some();
+            let Some(left) = left else { continue };
             let said = [result.warning.take(), Some(left.why.words(&title)), hazard];
             let said = said.into_iter().flatten().collect::<Vec<_>>().join(" ");
             run.say(
@@ -2297,10 +2289,6 @@ impl AddSongs {
             );
             result.warning = Some(said);
             result.left = Some(left);
-            // Something reached the outputs: no further step on the screen.
-            if stop {
-                break;
-            }
         }
     }
 

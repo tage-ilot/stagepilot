@@ -966,3 +966,101 @@ async fn a_row_that_propresenter_does_not_authorize_is_left_to_a_person_until_it
         rig.rt.stop().await;
     }
 }
+
+impl Rig {
+    /// Lantern's copy is there, but not in the playlist. ProPresenter refuses it, and shows its message only when the row is clicked; one
+    /// Retry helps.
+    async fn lantern_is_there_and_refused(&self) {
+        self.import_by_hand(12).await;
+        let mut rows = self.api.stored(&self.playlist);
+        rows.retain(|i| i["id"]["name"] != LANTERN);
+        self.api.put_playlist(&self.playlist, &rows).await.unwrap();
+        self.api.forbid_presentation("Playback", LANTERN);
+        let helped = Arc::new(AtomicBool::new(false));
+        let (host, done) = (Arc::downgrade(&self.host), helped.clone());
+        self.host.on_item_select(move |ask| {
+            let up = ask.item == LANTERN && !done.load(Ordering::SeqCst);
+            if let Some(host) = host.upgrade() {
+                host.set_authorize_panel(Some(if up {
+                    AuthorizePanel::Retry
+                } else {
+                    AuthorizePanel::None
+                }));
+            }
+        });
+        let (api, host) = (self.api.clone(), Arc::downgrade(&self.host));
+        self.host.on_authorize_retry(move |_| {
+            helped.store(true, Ordering::SeqCst);
+            api.forbid_presentation_times("Playback", LANTERN, 0);
+            if let Some(host) = host.upgrade() {
+                host.set_authorize_panel(Some(AuthorizePanel::None));
+            }
+        });
+    }
+}
+
+/// A file that is there already goes in by the playlist write, without a click: what ProPresenter asks for it is answered later.
+#[tokio::test]
+async fn a_refused_file_that_is_added_again_is_finished_later() {
+    for slide in [false, true] {
+        let rig = rig().await;
+        let start = Utc::now();
+        rig.lantern_is_there_and_refused().await;
+        let clicks = rig.clicks();
+        if slide {
+            rig.api.set_layers(a_slide());
+        }
+        rig.import_by_hand(12).await;
+        let (rows, puts) = (rig.rows(), rig.api.puts().len());
+        assert!(rows.contains(&format!("{LANTERN} [Playback]")), "{rows:?}");
+        assert_eq!(rig.rt.unopened_rows_for_test(), [LANTERN]);
+        assert_eq!((rig.clicks(), rig.host.authorize_presses()), (clicks, 0));
+
+        rig.api.set_layers(Layers::default());
+        for s in [0, 61, 122] {
+            rig.look(start, s).await;
+        }
+        assert_eq!(rig.host.authorize_presses(), 1, "slide: {slide}");
+        assert_eq!(rig.clicks(), clicks + 2, "the click, and loading it again");
+        assert!(rig.rt.unopened_rows_for_test().is_empty());
+        assert_eq!(rig.rows(), rows, "the playlist is as it was");
+        assert_eq!(rig.api.puts().len(), puts);
+        assert!(rig.api.triggers().is_empty(), "no output was touched");
+        rig.rt.stop().await;
+    }
+}
+
+/// The same when Live mode adds it: Auto-Presenter says it until it is over, and one of the two finishes it, once.
+#[tokio::test]
+async fn a_refused_file_that_live_mode_adds_again_says_so_and_is_finished_once() {
+    let rig = rig().await;
+    let start = Utc::now();
+    rig.lantern_is_there_and_refused().await;
+    let clicks = rig.clicks();
+    // Somebody is at the computer, so the row cannot be clicked yet.
+    rig.host.set_idle(Some(3));
+    rig.host.set_pointer(vec![Some((700, 500))]);
+    rig.switch(true).await;
+    for s in [0, 61] {
+        rig.rt
+            .live_mode_tick_for_test(start + Span::seconds(s))
+            .await;
+    }
+    assert!(rig.rows().contains(&format!("{LANTERN} [Playback]")));
+    assert_eq!(rig.clicks(), clicks);
+    assert_eq!(rig.rt.unopened_rows_for_test(), [LANTERN]);
+
+    rig.host.set_idle(Some(3600));
+    for s in [122, 183, 244] {
+        rig.rt
+            .live_mode_tick_for_test(start + Span::seconds(s))
+            .await;
+        rig.look(start, s).await;
+    }
+    assert_eq!(rig.host.authorize_presses(), 1);
+    assert_eq!(rig.clicks(), clicks + 2);
+    assert!(rig.rt.unopened_rows_for_test().is_empty());
+    let said = rig.said().await;
+    assert!(!said.contains("Press Retry"), "{said}");
+    rig.rt.stop().await;
+}

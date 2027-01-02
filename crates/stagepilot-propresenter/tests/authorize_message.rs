@@ -11,7 +11,7 @@ use stagepilot_propresenter::link::api::{Layers, ProPresenterApi};
 use stagepilot_propresenter::link::fake::FakeHost;
 use stagepilot_propresenter::link::screen::AuthorizePanel;
 use stagepilot_propresenter::pro_file::synthetic::SyntheticSong;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 
 const PLAYLIST: &str = "Sunday";
@@ -19,6 +19,11 @@ const SENTENCE: &str = "ProPresenter has not authorized Harbour with MultiTracks
 const REFUSED: Left = Left {
     why: NotReady::NotAuthorized,
     again: false,
+};
+/// It is clicked later, when the screen is free.
+const FOR_LATER: Left = Left {
+    why: NotReady::NotAuthorized,
+    again: true,
 };
 
 fn song(id: u64, name: &str, seed: u32) -> Vec<u8> {
@@ -123,16 +128,20 @@ impl Rig {
     }
 
     async fn add(&self, id: u64, action: SongAction) -> ApplyReport {
+        self.add_all(vec![harbour(id)], action).await
+    }
+
+    async fn add_all(&self, songs: Vec<WantedSong>, action: SongAction) -> ApplyReport {
         let engine = self.engine();
         let request = PlanRequest {
-            songs: vec![harbour(id)],
+            songs,
             playlist_id: self.playlist.clone(),
             place: Place::End,
             sources: Default::default(),
             fallbacks: Default::default(),
         };
         let plan = engine.preview(&request).await.unwrap();
-        assert_eq!(plan.songs[0].action, action);
+        assert!(plan.songs.iter().all(|s| s.action == action), "{plan:#?}");
         engine
             .apply(&request, &plan.plan_id, &[], &Quiet, &Quiet)
             .await
@@ -173,6 +182,42 @@ impl Rig {
                 }
             }
         });
+    }
+
+    /// As in the real app: ProPresenter refuses the file, and its message comes up only when the file's row is clicked. One Retry helps.
+    fn message_comes_with_the_click(&self, file: &str) {
+        self.api.forbid_presentation("Playback", file);
+        let helped = Arc::new(AtomicBool::new(false));
+        let (host, name, done) = (Arc::downgrade(&self.host), file.to_string(), helped.clone());
+        self.host.on_item_select(move |ask| {
+            let up = ask.item == name && !done.load(Ordering::SeqCst);
+            if let Some(host) = host.upgrade() {
+                host.set_authorize_panel(Some(if up {
+                    AuthorizePanel::Retry
+                } else {
+                    AuthorizePanel::None
+                }));
+            }
+        });
+        let (api, host, name) = (
+            self.api.clone(),
+            Arc::downgrade(&self.host),
+            file.to_string(),
+        );
+        self.host.on_authorize_retry(move |_| {
+            helped.store(true, Ordering::SeqCst);
+            api.forbid_presentation_times("Playback", &name, 0);
+            if let Some(host) = host.upgrade() {
+                host.set_authorize_panel(Some(AuthorizePanel::None));
+            }
+        });
+    }
+
+    /// A person takes these rows out of the playlist; the files stay.
+    async fn take_out(&self, files: &[&str]) {
+        let mut rows = self.rows();
+        rows.retain(|i| !files.contains(&i["id"]["name"].as_str().unwrap()));
+        self.api.put_playlist(&self.playlist, &rows).await.unwrap();
     }
 
     /// Copies go in on ProPresenter's screen, as on a real computer, and each new row is then clicked once.
@@ -418,12 +463,7 @@ async fn the_search_import_presses_retry_and_imports_once() {
 async fn a_file_that_is_there_already_and_is_added_again_gets_the_same() {
     for (presses, pressed) in [(1, 1), (usize::MAX, 3)] {
         let (rig, file, _) = with_a_row().await;
-        let without: Vec<Value> = rig
-            .rows()
-            .into_iter()
-            .filter(|i| i["id"]["name"] != file.as_str())
-            .collect();
-        rig.api.put_playlist(&rig.playlist, &without).await.unwrap();
+        rig.take_out(&[&file]).await;
         rig.refuse_until(Some(&file), presses);
         let report = rig.add(1001, SongAction::Reuse).await;
         assert_eq!(report.outcome, ApplyOutcome::Done, "{report:#?}");
@@ -437,6 +477,100 @@ async fn a_file_that_is_there_already_and_is_added_again_gets_the_same() {
         assert_eq!(rig.host.authorize_presses(), pressed);
         rig.nothing_was_shown();
     }
+}
+
+/// It goes in by the playlist write, so nothing has ProPresenter load it and there is no message to see: its row is clicked later, also when
+/// a slide was live during the import, and then Retry is pressed.
+#[tokio::test]
+async fn a_file_that_is_added_again_and_was_never_clicked_is_left_for_later() {
+    for live in [false, true] {
+        let (rig, file, before) = with_a_row().await;
+        rig.take_out(&[&file]).await;
+        rig.message_comes_with_the_click(&file);
+        if live {
+            rig.api.set_layers(slides());
+        }
+        let report = rig.add(1001, SongAction::Reuse).await;
+        assert_eq!(report.outcome, ApplyOutcome::Done, "{report:#?}");
+        let song = &report.songs[0];
+        assert_eq!(song.status, SongStatus::Added);
+        assert_eq!(song.left, Some(FOR_LATER), "{live}");
+        assert_eq!(song.warning.as_deref(), Some(SENTENCE));
+        assert_eq!(rig.host.authorize_presses(), 0);
+        assert_eq!(rig.clicks().len(), before);
+
+        rig.api.set_layers(Layers::default());
+        let rows = rig.rows();
+        assert_eq!(rig.open(&file).await, Opened::Open);
+        assert_eq!(rig.host.authorize_presses(), 1);
+        assert_eq!(rig.clicks()[before..], [&file, "Lantern", &file]);
+        assert_eq!(rig.rows(), rows, "the playlist is as it was");
+        rig.nothing_was_shown();
+    }
+}
+
+/// The click of the import was made, ProPresenter refuses the song, and its message is not there yet.
+#[tokio::test]
+async fn an_import_click_with_a_403_and_no_message_yet_is_left_for_later() {
+    let rig = rig();
+    rig.copies_go_in_on_screen();
+    let api = rig.api.clone();
+    rig.host
+        .on_item_select(move |ask| api.forbid_presentation("Playback", &ask.item));
+    let report = rig.add(1001, SongAction::Copy).await;
+    assert_eq!(report.outcome, ApplyOutcome::Done, "{report:#?}");
+    assert!(!rig.clicks().is_empty());
+    assert_eq!(report.songs[0].left, Some(FOR_LATER));
+    assert_eq!(report.songs[0].warning.as_deref(), Some(SENTENCE));
+    assert_eq!(rig.host.authorize_presses(), 0);
+    rig.nothing_was_shown();
+}
+
+/// Something goes live as Retry is pressed for the first of two: no further step on the screen, and both are for later.
+#[tokio::test]
+async fn a_hazard_on_the_first_refused_song_leaves_the_others_for_later_too() {
+    let rig = rig();
+    let both = || {
+        let lantern = WantedSong {
+            ref_id: "2".into(),
+            title: "Lantern".into(),
+            position: 2,
+            ..harbour(1002)
+        };
+        vec![harbour(1001), lantern]
+    };
+    let report = rig.add_all(both(), SongAction::Copy).await;
+    let files: Vec<String> = report
+        .songs
+        .iter()
+        .map(|s| s.file.clone().unwrap())
+        .collect();
+    rig.take_out(&[&files[0], &files[1]]).await;
+    for file in &files {
+        rig.api.forbid_presentation("Playback", file);
+    }
+    rig.host.set_authorize_panel(Some(AuthorizePanel::Retry));
+    let api = rig.api.clone();
+    rig.host
+        .on_authorize_retry(move |_| api.set_layers(slides()));
+    // A while after the first import's own steps.
+    rig.host.set_idle(Some(3600));
+    let before = rig.clicks().len();
+    let report = rig.add_all(both(), SongAction::Reuse).await;
+    assert_eq!(rig.host.authorize_presses(), 1);
+    assert_eq!(rig.clicks().len(), before);
+    for song in &report.songs {
+        assert_eq!(song.status, SongStatus::Added);
+        assert_eq!(song.left, Some(FOR_LATER), "{}", song.title);
+        let said = song.warning.as_deref().unwrap();
+        assert!(said.contains(&NotReady::NotAuthorized.words(&song.title)));
+    }
+    assert_eq!(
+        report.songs[1].warning,
+        Some(NotReady::NotAuthorized.words("Lantern")),
+        "what went live is said once"
+    );
+    rig.nothing_was_shown();
 }
 
 // ---- when it is over ---------------------------------------------------------------------------------------------------------------

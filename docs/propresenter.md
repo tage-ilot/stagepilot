@@ -530,6 +530,12 @@ guards above. A `403` alone never presses anything. With a `Continue` in the win
 credit. What is left is a warning on the song, never a failed import. Only the ProPresenter computer itself can read the panel: through the
 Presenter Link helper or the Companion a `403` gives the warning and nothing is pressed.
 
+A file that is there already and is added again goes in by the playlist write, so no row is clicked, ProPresenter does not load it, and there is
+usually no panel yet. A `403` for it then gives the warning, and the song is left for later like the rows above (`not_authorized`, the same three
+tries): the later click on its row brings the panel up, and then Retry is pressed. The same goes for a `403` right after the click of an import
+when no panel is there yet, and for every refused song that is left when something reaches the outputs during the import. Only a song that three
+rounds of Retry did not help, or that has a `Continue`, is left to a person at once.
+
 **MultiTracks 403.** ProPresenter answers 403 for a song until MultiTracks has authorised it ("usually on the second attempt").
 Every place StagePilot opens or reads a song through the API asks again (3 tries, 3 s apart; `Waiting for MultiTracks to authorise
 <song>...` in the step text): reading a new copy, the playlist write, and the Auto-Presenter's item and slide triggers. A song that

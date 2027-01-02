@@ -5,8 +5,9 @@
 //! A row is forgotten when ProPresenter has it open (whoever opened it) or when it is not in the playlist any more. After [`OPEN_TRIES`]
 //! clicks that were not confirmed it stays in the list, for what Auto-Presenter says of the song, and only a person clicks it.
 //!
-//! A song that ProPresenter has not authorized with MultiTracks, also after Retry, is in the same list and is not clicked any more: it is
-//! forgotten once ProPresenter answers normally for it.
+//! A song that ProPresenter has not authorized with MultiTracks is in the same list. When Retry did not help it is not clicked any more;
+//! when its message was not seen yet (nothing clicked its row, or something was on screen) it is clicked like the others. It is forgotten
+//! once ProPresenter answers normally for it.
 
 use super::live::{has_playlist, open_row};
 use super::{engine, AgentGate, By, PlayingGuard, Rt};
@@ -177,7 +178,7 @@ impl UnopenedRows {
 }
 
 /// Remembers the rows this import added that ProPresenter cannot show yet. `run`: the approved request it was for. `live`: it was Live
-/// mode's, which opens its rows itself; then only what a person must do is kept, for what Auto-Presenter says of the song.
+/// mode's, which opens its rows itself; then only what ProPresenter refuses is kept, for what Auto-Presenter says of the song.
 pub(super) async fn note(
     rt: &Runtime,
     engine: &AddSongs,
@@ -190,7 +191,7 @@ pub(super) async fn note(
         .songs
         .iter()
         .filter_map(|s| Some((s.file.clone()?, s.left?)))
-        .filter(|(_, left)| !(live && left.again))
+        .filter(|(_, left)| !(live && left.again && left.why == NotReady::NotOpened))
         .collect();
     let files: Vec<String> = left.iter().map(|(file, _)| file.clone()).collect();
     if files.is_empty() {

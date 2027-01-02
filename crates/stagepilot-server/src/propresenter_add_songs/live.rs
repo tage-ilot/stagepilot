@@ -209,7 +209,10 @@ fn read_report(mut out: Imported, plan: &Plan, report: ApplyReport) -> Result<Im
             (SongStatus::Added | SongStatus::AlreadyThere, Some(content_id), Some(file)) => {
                 // Live mode opens its new rows itself and says so when it cannot, so the import's own words about that are left out.
                 let warning = song.warning.unwrap_or_default();
-                let warning = warning.replace(&unconfirmed_words(&song.title), "");
+                let mut warning = warning.replace(&unconfirmed_words(&song.title), "");
+                if let Some(left) = song.left.filter(|left| left.again) {
+                    warning = warning.replace(&left.why.words(&song.title), "");
+                }
                 if !warning.trim().is_empty() {
                     out.left
                         .push(format!("“{}”: {}", song.title, warning.trim()));
