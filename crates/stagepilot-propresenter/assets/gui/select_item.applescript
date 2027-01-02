@@ -98,9 +98,8 @@ on nameMatches(shown, wanted)
 end nameMatches
 
 -- The places in `els` that are worth a look, told by find_rows.swift, which reads the whole window in about 3 s (System Events needs about
--- 0.1 s per element: 150 s and more with a library of 272 songs open). `what` is "rows" (the elements whose text is or starts with one of
--- the names in `wanted`) or "menu" (the first open menu). It only says WHERE to look: the caller reads each of those elements again and
--- compares it exactly. When the program cannot run, or counts another number of elements than `els` has, every place is worth a look.
+-- 0.1 s per element: 150 s and more with a library of 272 songs open). For "panel", the first two values identify the scroll area
+-- below the sidebar. The caller still reads each returned element and compares it exactly. A raw search cannot replace the panel hint.
 on placesToLook(els, what, wanted)
 	set oldDelims to AppleScript's text item delimiters
 	try
@@ -121,6 +120,7 @@ on placesToLook(els, what, wanted)
 		end if
 	end try
 	set AppleScript's text item delimiters to oldDelims
+	if what is "panel" then error "Could not identify the row titles in the list below the sidebar."
 	set places to {}
 	repeat with n from 1 to (count of els)
 		set end of places to n
@@ -129,9 +129,13 @@ on placesToLook(els, what, wanted)
 end placesToLook
 
 -- Every row element of the main window whose text is exactly `wanted`: a list of {index into els, x, y, width, height}.
-on rowsNamed(els, wanted)
+on rowsNamed(els, wanted, sidebarFrame)
 	set found to {}
-	set places to my placesToLook(els, "rows", {wanted})
+	if sidebarFrame is missing value then
+		set places to my placesToLook(els, "rows", {wanted})
+	else
+		set places to my placesToLook(els, "panel", {(item 1 of sidebarFrame), ((item 2 of sidebarFrame) + (item 4 of sidebarFrame)), wanted})
+	end if
 	tell application "System Events"
 		repeat with placeNo from 1 to (count of places)
 			set idx to item placeNo of places
@@ -319,7 +323,7 @@ on run argv
 		-- Establish the playlist first: the same name could still be in the library or a different playlist.
 		set stepName to "find the playlist"
 		set els to my windowElements(procName)
-		set plRows to my rowsNamed(els, playlistName)
+		set plRows to my rowsNamed(els, playlistName, missing value)
 		if (count of plRows) is not 1 then error "The playlist \"" & my shortText(playlistName) & "\" is not exactly once on screen."
 		set plIdx to item 1 of (item 1 of plRows)
 		-- The playlists' list shows only part of its rows: scroll the playlist's row fully into it and read its place again.
@@ -336,9 +340,9 @@ on run argv
 		my assertMainWindow(procName)
 		set stepName to "find the song's row"
 		set els to my windowElements(procName)
-		set seen to my rowsNamed(els, itemName)
+		set seen to my rowsNamed(els, itemName, plf)
 		if (count of seen) is 0 then error "The song's row \"" & my shortText(itemName) & "\" is not in the playlist panel on screen."
-		-- The row of the song in the playlist panel is the one lowest on screen (the same rule playlist_add.applescript uses).
+		-- If the title repeats in the playlist panel, use the last row (the same rule playlist_add.applescript uses).
 		set theRow to missing value
 		repeat with r in seen
 			if theRow is missing value then

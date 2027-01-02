@@ -120,7 +120,7 @@ end noteRow
 -- The places in `els` that are worth a look, told by find_rows.swift, which reads the whole window in about 3 s (System Events needs about
 -- 0.1 s per element: 150 s and more with a library of 272 songs open). `what` is "rows" (the elements whose text is or starts with one of
 -- the names in `wanted`) or "menu" (the first open menu). It only says WHERE to look: the caller reads each of those elements again and
--- compares it exactly. When the program cannot run, or counts another number of elements than `els` has, every place is worth a look.
+-- compares it exactly. Without those hints, it can look for a menu everywhere, but cannot tell titles from library labels.
 on placesToLook(els, what, wanted)
 	set oldDelims to AppleScript's text item delimiters
 	try
@@ -141,6 +141,7 @@ on placesToLook(els, what, wanted)
 		end if
 	end try
 	set AppleScript's text item delimiters to oldDelims
+	if what is "rows" then error "Could not identify the row titles on screen."
 	set places to {}
 	repeat with n from 1 to (count of els)
 		set end of places to n
@@ -422,6 +423,18 @@ on listFrameOf(els, idx)
 	error "The list that holds the row could not be found on screen."
 end listFrameOf
 
+-- Only inspect the list that holds each exact title match; never test the row's y against the visible frame.
+on panelRows(els, hits, sidebarFrame)
+	set out to {}
+	repeat with r in hits
+		my checkTime()
+		set f to my listFrameOf(els, (item 1 of r))
+		set dx to (item 1 of f) - (item 1 of sidebarFrame)
+		if dx >= -2 and dx <= 2 and (item 2 of f) >= ((item 2 of sidebarFrame) + (item 4 of sidebarFrame)) then set end of out to contents of r
+	end repeat
+	return out
+end panelRows
+
 -- Whether the point lies inside the frame.
 on pointInside(x, y, f)
 	if x < (item 1 of f) or x > ((item 1 of f) + (item 3 of f)) then return false
@@ -548,8 +561,8 @@ on run argv
 		my ensureMainWindow(procName)
 		my assertFront(procName)
 
-		-- ONE read of the whole window finds every row this run needs before it presses anything: the song's row in the library and the
-		-- playlist's row in the sidebar (both are in the screen tree, the lists show only part of their rows). A move-only run
+		-- One System Events snapshot holds the playlist's sidebar row and the song's row in the list below it (including offscreen rows).
+		-- Scope the song lookup to that lower list so a library name can never stand in for it. A move-only run
 		-- (the song is already in the playlist) reads the window later, once the playlist is selected, and needs no library row.
 		if not moveOnly then
 			set stepName to "find the song's row"
@@ -562,12 +575,12 @@ on run argv
 				end tell
 			end tell
 			set found to my rowsNamedMany(els, {itemName, playlistName})
-			set libraryRows to item 1 of found
 			set plRows to item 2 of found
+			my needOnePlaylistRow(plRows, playlistName)
+			set plf to my listFrameOf(els, (item 1 of (item 1 of plRows)))
+			set libraryRows to my panelRows(els, (item 1 of found), plf)
 			if (count of libraryRows) is 0 then error "The song's row \"" & my shortText(itemName) & "\" is not in the list on screen. Select the library " & libraryName & " in ProPresenter."
 			if (count of libraryRows) is not 1 then error "There are " & (count of libraryRows) & " rows named \"" & my shortText(itemName) & "\" on screen, so the right one cannot be told."
-			-- The playlist is looked for BEFORE the song is added: when it is not there once, nothing has been done yet.
-			my needOnePlaylistRow(plRows, playlistName)
 			set rowIdx to item 1 of (item 1 of libraryRows)
 
 			-- The list shows only part of the library: the row may be below its edge. Scroll it in, then read its place again.
@@ -674,7 +687,7 @@ on run argv
 			set wanted to {itemName}
 			if afterName is not "" then set end of wanted to afterName
 			set found to my rowsNamedMany(els, wanted)
-			set seen to item 1 of found
+			set seen to my panelRows(els, (item 1 of found), plf)
 			if (count of seen) is 0 then
 				if moveOnly then return "ADDED|The song's row is not in the playlist panel on screen, so it was not moved."
 				error "The song's row is not in the playlist on screen, so the song was not added; nothing was triggered."
@@ -701,8 +714,10 @@ on run argv
 			repeat with n from 1 to (count of afterRows)
 				try
 					set candIdx to item 1 of (item n of afterRows)
-					set cf to my frameOf(item candIdx of els)
-					set end of candidates to {candIdx, (item 1 of cf), (item 2 of cf), (item 3 of cf), (item 4 of cf)}
+					if (my listFrameOf(els, candIdx)) is slf then
+						set cf to my frameOf(item candIdx of els)
+						set end of candidates to {candIdx, (item 1 of cf), (item 2 of cf), (item 3 of cf), (item 4 of cf)}
+					end if
 				end try
 			end repeat
 			set afterRow to missing value

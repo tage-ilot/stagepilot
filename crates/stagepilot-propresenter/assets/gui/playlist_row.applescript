@@ -99,7 +99,7 @@ end noteRow
 -- The places in `els` that are worth a look, told by find_rows.swift, which reads the whole window in about 3 s (System Events needs about
 -- 0.1 s per element: 150 s and more with a library of 272 songs open). `what` is "rows" (the elements whose text is or starts with one of
 -- the names in `wanted`) or "menu" (the first open menu). It only says WHERE to look: the caller reads each of those elements again and
--- compares it exactly. When the program cannot run, or counts another number of elements than `els` has, every place is worth a look.
+-- compares it exactly. In `lists` mode it says which scroll area holds each row title, which a raw search cannot replace.
 on placesToLook(els, what, wanted)
 	set oldDelims to AppleScript's text item delimiters
 	try
@@ -114,12 +114,19 @@ on placesToLook(els, what, wanted)
 		if ((item 1 of parts) as integer) is (count of els) then
 			set places to {}
 			repeat with n from 2 to (count of parts)
-				set end of places to (item n of parts) as integer
+				if what is "lists" then
+					set AppleScript's text item delimiters to ","
+					set end of places to text items of (item n of parts)
+					set AppleScript's text item delimiters to oldDelims
+				else
+					set end of places to (item n of parts) as integer
+				end if
 			end repeat
 			return places
 		end if
 	end try
 	set AppleScript's text item delimiters to oldDelims
+	if what is "lists" then error "Could not read the scroll areas and row titles, so nothing was done."
 	set places to {}
 	repeat with n from 1 to (count of els)
 		set end of places to n
@@ -446,26 +453,30 @@ on distinctNames(allNames)
 	return out
 end distinctNames
 
--- The place of `wanted` in the list of uniqueNames names, 0 when it is not there.
-on placeOf(wanted, uniqueNames)
-	repeat with k from 1 to (count of uniqueNames)
-		if my sameText((item k of uniqueNames), wanted) then return k
-	end repeat
-	return 0
-end placeOf
-
--- Every match `found` (one list per uniqueNames name, each of {index, x, y, width, height}) that lies in the horizontal range of the list
--- frame `pf`, as ONE list of {index, x, y, width, height, which} sorted by height.
-on rowsInList(found, pf)
+-- `places` is one AXScrollArea and its leftmost title per row, including rows outside the visible frame.
+-- Reread those elements: a title that is unknown (or matches two expected names) invalidates the list.
+on rowsInList(els, places, uniqueNames)
 	set out to {}
-	repeat with k from 1 to (count of found)
-		repeat with r in (item k of found)
-			set rx to item 2 of r
-			if rx >= ((item 1 of pf) - 2) and rx <= ((item 1 of pf) + (item 3 of pf)) then
-				set end of out to {(item 1 of r), (item 2 of r), (item 3 of r), (item 4 of r), (item 5 of r), k}
-			end if
+	tell application "System Events"
+		repeat with n from 2 to (count of places)
+			my checkTime()
+			set idx to (item n of places) as integer
+			set e to item idx of els
+			set r to role of e
+			if r is not "AXStaticText" and r is not "AXTextField" then return {}
+			set shown to my textOf(e)
+			set whichName to 0
+			repeat with k from 1 to (count of uniqueNames)
+				if my nameMatches(shown, item k of uniqueNames) then
+					if whichName is not 0 then return {}
+					set whichName to k
+				end if
+			end repeat
+			if whichName is 0 then return {}
+			set p to position of e
+			set end of out to {idx, (item 1 of p), (item 2 of p), 0, 0, whichName}
 		end repeat
-	end repeat
+	end tell
 	return my sortByY(out)
 end rowsInList
 
@@ -558,29 +569,34 @@ on run argv
 			end tell
 		end tell
 		set uniqueNames to my distinctNames(expected)
-		set found to my rowsNamedMany(els, uniqueNames)
-		set whichName to my placeOf(rowName, uniqueNames)
+		set screenLists to my placesToLook(els, "lists", {})
 		set goodFrames to {}
 		set goodRows to {}
-		set seenKeys to {}
-		repeat with r in (item whichName of found)
-			try
-				set pf to my listFrameOf(els, (item 1 of r))
-				set pfKey to ((item 1 of pf) as text) & "," & ((item 2 of pf) as text) & "," & ((item 3 of pf) as text) & "," & ((item 4 of pf) as text)
-				if seenKeys does not contain pfKey then
-					set end of seenKeys to pfKey
-					set sortedRows to my rowsInList(found, pf)
+		repeat with theList in screenLists
+			set places to contents of theList
+			-- The count includes the scroll area itself. A candidate of another length needn't be read by System Events.
+			if (count of places) is ((count of expected) + 1) then
+				try
+					set areaElement to item ((item 1 of places) as integer) of els
+					tell application "System Events" to set areaRole to role of areaElement
+					if areaRole is not "AXScrollArea" then error "The screen changed while reading its rows."
+					set sortedRows to my rowsInList(els, places, uniqueNames)
 					if my sameRows(sortedRows, uniqueNames, expected) then
-						set end of goodFrames to pf
+						set end of goodFrames to my frameOf(areaElement)
 						set end of goodRows to sortedRows
 					end if
-				end if
-			end try
+				on error msg
+					if msg starts with "SLOW|" then error msg
+				end try
+			end if
 		end repeat
 		if (count of goodRows) is not 1 then error "The rows of the playlist on screen are not the playlist's rows in order (" & (count of goodRows) & " lists of rows on screen fit, " & (count of expected) & " rows were expected), so nothing was done."
 		set lf to item 1 of goodFrames
+		set dx to (item 1 of lf) - (item 1 of plf)
+		if dx < -2 or dx > 2 or (item 2 of lf) < ((item 2 of plf) + (item 4 of plf)) then error "The rows are not in the playlist panel below the sidebar, so nothing was done."
 		set rowsOnScreen to item 1 of goodRows
 		set theRowIdx to item 1 of (item (rowPlace + 1) of rowsOnScreen)
+		if (my listFrameOf(els, theRowIdx)) is not lf then error "The row is no longer in the playlist panel, so nothing was done."
 
 		if mode is "move" then
 			set stepName to "work out the drag"
@@ -590,6 +606,7 @@ on run argv
 			if extraSide is "before" and targetPlace > 0 then set anchorPlace to targetPlace - 1
 			if anchorPlace is rowPlace then error "The row is already where it should go."
 			set anchorIdx to item 1 of (item (anchorPlace + 1) of rowsOnScreen)
+		if (my listFrameOf(els, anchorIdx)) is not lf then error "The row to move next to is no longer in the playlist panel, so nothing was done."
 			set topIdx to theRowIdx
 			set bottomIdx to anchorIdx
 			if anchorPlace < rowPlace then
