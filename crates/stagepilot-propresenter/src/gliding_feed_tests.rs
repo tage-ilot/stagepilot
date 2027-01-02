@@ -288,7 +288,9 @@ async fn the_playlist_row_and_what_propresenter_shows_win_over_the_arrangement_i
         s.slide = slide(0, 1);
         s.active = known;
     }
-    // Not before ProPresenter and the file agree, though: no known wrong line in between.
+    // Not before ProPresenter and the file agree, though: no known wrong line in between. Also when another
+    // song was given up since.
+    feed.distrusted = Some((d.path().join("third.pro"), SystemTime::UNIX_EPOCH));
     s.lock().unwrap().slide = slide(0, 3);
     for t in [30., 30.4, 31.] {
         let own = feed.poll(&api, d.path(), t).await.unwrap();

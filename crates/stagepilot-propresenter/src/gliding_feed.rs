@@ -283,8 +283,9 @@ pub struct Feed {
     clear_since: Option<f64>,
     /// This file, as it was then, does not say what ProPresenter plays.
     distrusted: Option<(PathBuf, SystemTime)>,
-    /// The same after another song: it gets a new chance, but shows nothing until ProPresenter agrees with it.
-    doubted: Option<(PathBuf, SystemTime)>,
+    /// All files that were given up. After another song they get a new chance, but show nothing until
+    /// ProPresenter agrees with them.
+    doubted: HashMap<PathBuf, SystemTime>,
     /// The file being read, and whether it is the song already on screen. Kept over a poll that ran out
     /// of time, so that there is never a second one.
     loading: Option<(bool, JoinHandle<Option<Playing>>)>,
@@ -451,7 +452,7 @@ impl Feed {
                 });
                 if let Some(s) = new {
                     if self.distrusted.as_ref().is_some_and(|(p, _)| *p != s.path) {
-                        self.doubted = self.distrusted.take();
+                        self.distrusted = None;
                     }
                     self.song = Some(s);
                 } else {
@@ -513,13 +514,10 @@ impl Feed {
                 .order
                 .contradicted(&next.id, t)
                 .is_some_and(|c| s.words.get(c).is_none_or(|w| w.trim() != next.text.trim()));
-            let doubted = self
-                .doubted
-                .as_ref()
-                .is_some_and(|(path, stamp)| (path, stamp) == (&s.path, &s.stamp));
-            let agrees = s.order.agrees(&next.id);
+            let doubted = self.doubted.get(&s.path) == Some(&s.stamp);
+            let agrees = s.order.agrees(&next.id, t);
             if doubted && agrees {
-                self.doubted = None;
+                self.doubted.remove(&s.path);
             }
             if !wrong && (!doubted || agrees) {
                 return Ok(s.picture(self.notation));
@@ -530,6 +528,10 @@ impl Feed {
                 ..cur
             };
             if wrong {
+                if self.doubted.len() > 200 {
+                    self.doubted.clear();
+                }
+                self.doubted.insert(s.path.clone(), s.stamp);
                 self.distrusted = Some((s.path.clone(), s.stamp));
                 self.song = None;
                 self.lookup_after = t + 5.;

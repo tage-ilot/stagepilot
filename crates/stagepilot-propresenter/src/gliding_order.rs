@@ -42,6 +42,7 @@ impl Follower {
                 let order = self.orders.remove(i);
                 self.orders.insert(0, order);
                 self.pos = None;
+                self.late = false;
             }
         }
     }
@@ -106,6 +107,7 @@ impl Follower {
             let other = self.orders.remove(other);
             self.orders.insert(0, other);
             self.pos = None;
+            self.late = false;
         }
         let named =
             !next.is_empty() && t - self.changed > Self::LATE && t - self.next_at > Self::LATE;
@@ -129,7 +131,8 @@ impl Follower {
             }
         } else if let Some((i, _)) = index.zip(self.pos).filter(|&(i, p)| {
             i != p
-                && !self.late
+                // Late once: only when it fits what ProPresenter says and the present place does not.
+                && (!self.late || named && next_matches(order, i) && !next_matches(order, p))
                 && at(i)
                 // The number can be seconds late. The next cue comes together with the current one.
                 && !(named && next_matches(order, p) && !next_matches(order, i))
@@ -175,10 +178,13 @@ impl Follower {
         self.pos != before
     }
 
-    /// ProPresenter names the next cue of this order.
-    pub fn agrees(&self, next: &str) -> bool {
-        let here = self.known_at().and_then(|p| self.order().get(p + 1));
-        here.is_some_and(|c| c == next)
+    /// ProPresenter names the next cue of this order, or nothing of this song after its last slide.
+    pub fn agrees(&self, next: &str, t: f64) -> bool {
+        self.known_at()
+            .is_some_and(|p| match self.order().get(p + 1) {
+                Some(c) => c == next,
+                None => t - self.changed.max(self.next_at) > Self::LATE && !self.contains(next),
+            })
     }
     /// ProPresenter names another next cue than this order.
     pub fn disputed(&self, next: &str) -> bool {
@@ -441,6 +447,52 @@ mod tests {
         f.report("c", Some(5), 6.1, "d");
         f.report("c", Some(5), 6.2, "d");
         assert_eq!(f.known_at(), Some(5));
+    }
+
+    #[test]
+    fn a_late_number_that_is_right_again_is_used() {
+        let orders =
+            ["i c c b x c d", "i c c b x c e"].map(|o| o.split(' ').map(str::to_owned).collect());
+        let mut f = Follower::new(orders.to_vec());
+        f.report("i", Some(0), 0., "c");
+        f.report("c", Some(1), 2., "c");
+        for t in [3., 3.3, 3.5, 4.] {
+            f.report("c", Some(1), t, "b");
+        }
+        f.report("b", Some(1), 5., "x");
+        f.report("x", Some(1), 6., "c");
+        assert_eq!(f.known_at(), Some(4));
+        // Back to the first "c", where the number is still from.
+        for t in [7., 7.3, 7.5, 7.6] {
+            f.report("c", Some(1), t, "c");
+        }
+        assert_eq!(f.known_at(), Some(1));
+        for t in [8., 8.3, 8.5, 9.] {
+            f.report("c", Some(1), t, "b");
+        }
+        assert!(f.late);
+        f.prefer(
+            &"i c c b x c e"
+                .split(' ')
+                .map(str::to_owned)
+                .collect::<Vec<_>>(),
+        );
+        assert!(!f.late);
+    }
+
+    #[test]
+    fn the_last_slide_agrees_when_nothing_of_the_song_follows() {
+        let mut f = Follower::new(vec!["a d x".split(' ').map(str::to_owned).collect()]);
+        f.report("x", Some(2), 0., "");
+        assert!(!f.agrees("", 0.2), "perhaps only not there yet");
+        f.report("x", Some(2), 0.6, "");
+        assert!(f.agrees("", 0.6));
+        f.report("x", Some(2), 1., "another song");
+        assert!(f.agrees("another song", 1.6));
+        assert!(!f.agrees("d", 1.6));
+        f.report("a", Some(0), 2., "");
+        f.report("a", Some(0), 3., "");
+        assert!(!f.agrees("", 3.));
     }
 
     #[test]
