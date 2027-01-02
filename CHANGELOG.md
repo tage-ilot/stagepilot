@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- ProPresenter playlist steps no longer mistake library labels for playlist rows when moving, removing or selecting an item.
+
 ## [2.48.5-rc.3] - 2026-12-31
 
 ### Fixed
