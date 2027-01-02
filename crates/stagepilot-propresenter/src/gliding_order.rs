@@ -103,6 +103,8 @@ impl Follower {
             self.orders.insert(0, other);
             self.pos = None;
         }
+        let named =
+            !next.is_empty() && t - self.changed > Self::LATE && t - self.next_at > Self::LATE;
         let order = self.order();
         let at = |i| matches(order, i);
         let after = self.pos.and_then(|p| p.checked_add(1)).filter(|&i| at(i));
@@ -124,9 +126,24 @@ impl Follower {
         } else if let Some((i, _)) = index.zip(self.pos).filter(|&(i, p)| {
             i != p
                 && at(i)
+                // The number can be seconds late. The next cue comes together with the current one.
+                && !(named && next_matches(order, p) && !next_matches(order, i))
                 && (settled || (i == p + 1 && !self.back && (fresh || self.index_at == t)))
         }) {
             self.go(i);
+        }
+        // A repeated slide whose number is late: the place where both cues fit, the nearest one ahead first.
+        if let Some(p) = self
+            .pos
+            .filter(|&p| named && matches(self.order(), p) && !next_matches(self.order(), p))
+        {
+            let order = self.order();
+            let place = (0..order.len())
+                .filter(|&i| matches(order, i) && next_matches(order, i))
+                .min_by_key(|&i| (i < p, i.abs_diff(p)));
+            if let Some(i) = place {
+                self.go(i);
+            }
         }
         let p = self.pos;
         if !next.is_empty()
@@ -352,6 +369,30 @@ mod tests {
         assert!(!f.report("t", Some(3), 0.3, "z"));
         assert!(f.report("t", Some(3), 0.6, "z"));
         assert_eq!(f.known_at(), Some(8));
+    }
+
+    /// Seen with ProPresenter 19.1: the same slide three times in a row, and its number more than a second late.
+    #[test]
+    fn a_late_number_on_a_repeated_slide_is_no_reason_to_distrust_the_song() {
+        let order = "i c c c b z c c x";
+        let mut f = Follower::new(vec![order.split(' ').map(str::to_owned).collect()]);
+        f.report("i", Some(0), 0., "c");
+        f.report("c", Some(1), 2., "c");
+        f.report("c", Some(1), 2.5, "c");
+        // Two slides on, the number still says 1.
+        for t in [5., 5.3, 5.5, 6., 6.2, 9.] {
+            f.report("c", Some(1), t, "b");
+            assert_eq!(f.contradicted("b", t), None, "{t}");
+        }
+        assert_eq!(f.known_at(), Some(3));
+        f.report("c", Some(3), 9.1, "b");
+        assert_eq!(f.known_at(), Some(3));
+        f.report("b", Some(3), 10., "z");
+        assert_eq!(f.known_at(), Some(4));
+        // What the song has nowhere is still a contradiction.
+        f.report("b", Some(4), 12., "q");
+        f.report("b", Some(4), 14., "q");
+        assert_eq!(f.contradicted("q", 14.).map(String::as_str), Some("z"));
     }
 
     #[test]

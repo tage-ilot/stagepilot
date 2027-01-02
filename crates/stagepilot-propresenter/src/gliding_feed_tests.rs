@@ -254,6 +254,36 @@ async fn the_playlist_row_and_what_propresenter_shows_win_over_the_arrangement_i
         assert!(own.song.starts_with("loose-"), "{t}: {}", own.song);
         assert_eq!(words(&own), [text[0], text[3]][..lines]);
     }
+
+    // Only until another song has been on: what was wrong then can be over.
+    let mut bytes = SyntheticSong::new("Other").group("A", &["Other A"]).build();
+    // Ids of its own: the first digit of every one.
+    for i in 36..=bytes.len() {
+        let id =
+            std::str::from_utf8(&bytes[i - 36..i]).is_ok_and(|s| uuid::Uuid::parse_str(s).is_ok());
+        if id {
+            bytes[i - 36] = if bytes[i - 36] == b'F' { b'E' } else { b'F' };
+        }
+    }
+    std::fs::write(d.path().join("other.pro"), &bytes).unwrap();
+    let o = Song::read(&bytes).unwrap();
+    assert_ne!(o.uuid, p.uuid);
+    assert!(!ids.contains(&o.groups[0].cue_ids[0]));
+    let known = s.lock().unwrap().active.clone();
+    {
+        let mut s = s.lock().unwrap();
+        s.slide = json!({"current":{"uuid":o.groups[0].cue_ids[0],"text":"Other A"}});
+        s.active = json!({"presentation":{"id":{"uuid":o.uuid},"presentation_path":"other.pro","groups":[{"slides":[{"text":"Other A"}]}]}});
+    }
+    feed.poll(&api, d.path(), 20.).await;
+    assert_eq!(feed.poll(&api, d.path(), 20.4).await.unwrap().song, o.uuid);
+    {
+        let mut s = s.lock().unwrap();
+        s.slide = slide(0, 1);
+        s.active = known;
+    }
+    feed.poll(&api, d.path(), 30.).await;
+    assert_eq!(feed.poll(&api, d.path(), 30.4).await.unwrap().song, p.uuid);
     server.abort();
 }
 

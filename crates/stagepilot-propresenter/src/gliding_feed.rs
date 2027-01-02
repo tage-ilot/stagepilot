@@ -447,8 +447,10 @@ impl Feed {
                             .as_ref()
                             .is_none_or(|(path, stamp)| (path, stamp) != (&s.path, &s.stamp))
                 });
-                if new.is_some() {
-                    self.song = new;
+                if let Some(s) = new {
+                    // What was wrong with another song can be over when it comes back.
+                    self.distrusted = self.distrusted.take().filter(|(path, _)| *path == s.path);
+                    self.song = Some(s);
                 } else {
                     self.lookup_after = t + 5.;
                     if !same {
