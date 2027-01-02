@@ -12,7 +12,7 @@ export type FollowState = "off" | "idle" | "ready" | "following" | "held" | "pau
 export type FollowCode =
   | "cues" | "cues_aligned" | "cues_by_lines" | "cues_by_section" | "cues_by_key" | "cues_skipping" | "cues_repaired" | "no_cues" | "too_few_cues" | "cues_do_not_match" | "cues_unusable" | "arrangement_changed" | "old_copy_open" | "not_in_playlist" | "no_active_playlist" | "link_not_ready" | "switch_off"
   | "not_in_playback" | "sections_changed" | "no_sections" | "library_not_ready"
-  | "not_shown";
+  | "not_shown" | "not_opened" | "not_authorized" | "licence_question";
 
 export interface FollowSong {
   /** The plan song's key (the Playback library plan's key, or the Planning Center id while Playback has not given the songs). */
@@ -189,6 +189,9 @@ const CHIP: Record<FollowCode, Omit<StatusWords, "word">> = {
   no_sections: { mark: "?", tone: "idle" },
   // ProPresenter answered 403 to the song's item trigger after every try: the chip names the song, the hover text says what to do (click it once in the playlist, or restart ProPresenter).
   not_shown: { mark: "!", tone: "danger" },
+  not_opened: { mark: "!", tone: "danger" },
+  not_authorized: { mark: "!", tone: "danger" },
+  licence_question: { mark: "!", tone: "danger" },
 };
 
 export function songChipWords(song: Pick<FollowSong, "code" | "text">): StatusWords {

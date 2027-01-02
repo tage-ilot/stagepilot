@@ -13,9 +13,9 @@ export interface PresenterFollowController {
   status: FollowStatus | null;
   /** Why the status could not be read, or the last save could not be made. */
   error: string | null;
-  /** The master switch as saved (`propresenter.presenter_follow.enabled`; off when it was never set). */
+  /** The master switch: what the status says once there is one, before that the saved one (`propresenter.presenter_follow.enabled`; off when it was never set). */
   enabled: boolean;
-  /** The timing offset as saved, in ms (positive shows every slide earlier). */
+  /** The timing offset in ms, from the same place (positive shows every slide earlier). */
   offsetMs: number;
   lyricLines: LyricLines;
   legacyImportOnly: boolean;
@@ -51,9 +51,11 @@ export function usePresenterFollow(
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState<PresenterFollowController["pending"]>(null);
   const generation = useRef(0);
-  // Settings that are loaded and carry no `presenter_follow` mean off (the file leaves the key out while it holds the defaults).
-  const enabled = settings ? (saved?.enabled ?? false) : (status?.enabled ?? false);
-  const offsetMs = settings ? (saved?.offset_ms ?? 0) : (status?.offset_ms ?? 0);
+  // The page's settings are as old as the page: another window or an agent may have changed the switch since. The status is read again and
+  // again, so it counts once there is one. Settings that carry no `presenter_follow` mean off (the file leaves the key out while it holds
+  // the defaults).
+  const enabled = status?.enabled ?? saved?.enabled ?? false;
+  const offsetMs = status?.offset_ms ?? saved?.offset_ms ?? 0;
   const lyricLines = status?.lyric_lines?.lines ?? saved?.lyric_lines_per_slide ?? 0;
   const legacyImportOnly = status?.lyric_lines?.legacy_import_only ?? (saved?.lyric_lines_per_slide === undefined && !!saved?.allow_template_change);
   const [lyricError, setLyricError] = useState<string | null>(null);
@@ -61,17 +63,26 @@ export function usePresenterFollow(
   const active = canConfigure && wanted;
   // A save that is running. The reading stops looking while it runs (and once after), so an old answer never overwrites a newer one.
   const saving = useRef(false);
+  // Every question has a number. An answer to one that is not newer than what is shown (or than the last save) is old and is not shown.
+  const asked = useRef(0);
+  const shown = useRef(0);
+  const show = useCallback((turn: number, next: FollowStatus) => {
+    if (turn <= shown.current) return false;
+    shown.current = turn;
+    setStatus(next);
+    return true;
+  }, []);
 
   const read = useCallback(async (current: number) => {
+    const turn = ++asked.current;
     try {
       const next = await getPresenterFollowStatus();
       if (generation.current !== current || saving.current) return;
-      setStatus(next);
-      setError(null);
+      if (show(turn, next)) setError(null);
     } catch (cause) {
       if (generation.current === current) setError(describeError(cause, "The state of following Playback could not be read."));
     }
-  }, []);
+  }, [show]);
 
   useEffect(() => {
     const current = ++generation.current;
@@ -111,6 +122,10 @@ export function usePresenterFollow(
         },
       }, now.settings);
       onSettings(next);
+      // What was just saved shows at once; whatever was asked before it is older.
+      shown.current = asked.current;
+      const kept = next.settings.propresenter.presenter_follow;
+      setStatus((was) => was && { ...was, enabled: kept?.enabled ?? false, offset_ms: kept?.offset_ms ?? 0 });
       saving.current = false;
       await read(generation.current);
       return true;
@@ -147,21 +162,23 @@ export function usePresenterFollow(
     saving.current = true;
     setPending("reimport");
     setReimportError(null);
+    const turn = ++asked.current;
     void reimportFollowSong(song)
-      .then((next) => setStatus(next))
+      .then((next) => show(turn, next))
       .catch((cause) => setReimportError({ song, text: describeError(cause, "The song could not be imported again.") }))
       .finally(() => { saving.current = false; setPending(null); });
-  }, [canConfigure]);
+  }, [canConfigure, show]);
 
   const tryAgain = useCallback(() => {
     if (!canConfigure) return;
     setPending("retry");
     setError(null);
+    const turn = ++asked.current;
     void presenterFollowTryAgain()
-      .then((next) => { setStatus(next); })
+      .then((next) => show(turn, next))
       .catch((cause) => setError(describeError(cause, "Following could not be tried again.")))
       .finally(() => setPending(null));
-  }, [canConfigure]);
+  }, [canConfigure, show]);
 
   return { status, error, enabled, offsetMs, lyricLines, legacyImportOnly, lyricError, reimportError, pending, setEnabled, setOffset, setLyricLines, checkLyrics, tryAgain, reimport };
 }

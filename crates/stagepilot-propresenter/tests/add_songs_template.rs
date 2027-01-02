@@ -41,6 +41,7 @@ const SECTIONS: [&str; 5] = ["Count Off", "Verse 1", "Chorus", "Bridge", "Chorus
 
 fn song_input(song: &WantedSong, cues: &[LyricCue]) -> SongInput {
     SongInput {
+        lyric_cue_type_id: None,
         key: song.ref_id.clone(),
         title: song.title.clone(),
         playback_song_id: Some(11),

@@ -154,6 +154,9 @@ impl AddSongs {
             return with(reason(&failed));
         }
         let mut notes = Vec::new();
+        let (why, hazard) = self.settle_import(&file, guard).await;
+        notes.extend(why.map(|why| why.words(title)));
+        notes.extend(hazard);
         let showing = self.api.layers().await.map(|l| l.on_screen().join(", "));
         if let Some(showing) = showing.ok().filter(|s| !s.is_empty()) {
             notes.push(format!("Something is on ProPresenter's output since the import ({showing}). StagePilot cleared nothing, because someone may be live: look at ProPresenter's outputs."));

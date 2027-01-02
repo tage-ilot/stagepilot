@@ -269,6 +269,7 @@ fn own(song: &SeenSong) -> OwnRow {
         uuid: "U".into(),
         opened: true,
         tries: 0,
+        refused: None,
         swap_tries: 0,
         replaced_by: None,
         left: None,
@@ -763,7 +764,8 @@ async fn while_something_is_on_screen_a_new_copy_waits_and_is_opened_afterwards(
     }]);
     hands.set(|s| s.open = Some(Open::Later("Slides are on screen.".into())));
     ticks(&live, &hands, 0, 1800).await;
-    assert!(notes(&live).contains("StagePilot does it when nothing is on screen"));
+    assert!(notes(&live)
+        .contains("StagePilot does it when nothing is on screen and nobody uses the computer"));
     assert!(!notes(&live).contains("Click “Harbour"));
     hands.set(|s| s.open = None);
     ticks(&live, &hands, 1805, 1900).await;

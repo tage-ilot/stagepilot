@@ -1701,3 +1701,98 @@ async fn song_timeline_agent_projection_matches_the_dashboard_and_cleans_text() 
         StatusCode::UNPROCESSABLE_ENTITY
     );
 }
+
+// ---- AG-42: songs that cannot be shown yet, and advice that is no advice ------------------------------------------------------------
+
+/// Keeps these rows as the ones an import left, as after a restart.
+fn left_by_an_import(w: &World, folder: &tempfile::TempDir, rows: &Value) {
+    let path = folder.path().join("unopened-rows.json");
+    std::fs::write(&path, rows.to_string()).unwrap();
+    w.rt.keep_unopened_rows_in_for_test(path);
+}
+
+fn left_row(w: &World, file: &str, why: &str) -> Value {
+    json!([{"playlist_id": w.playlist, "file": file, "why": why, "tries": 3,
+        "uuid": entry_uuid("Playback", "Test Song.pro")}])
+}
+
+#[tokio::test]
+async fn a_song_that_propresenter_has_not_opened_says_so_instead_of_following() {
+    let w = world(true).await;
+    let folder = tempfile::tempdir().unwrap();
+    w.switch_direct(true, 0);
+    w.start();
+    let before = loop_status(&w, |s| s["songs"][0]["code"] == "cues").await;
+    assert_eq!(before["summary"]["followable"], 1);
+
+    // A row of another copy changes nothing.
+    left_by_an_import(&w, &folder, &left_row(&w, "Test Song (1)", "not_opened"));
+    assert_eq!(w.status().await["songs"], before["songs"]);
+
+    left_by_an_import(&w, &folder, &left_row(&w, "Test Song", "not_opened"));
+    let now = w.status().await;
+    let song = &now["songs"][0];
+    assert_eq!(song["code"], "not_opened");
+    assert_eq!(song["text"], "Not available yet: ProPresenter has not opened Test Song. Click it once in the ProPresenter playlist");
+    assert_eq!(song["advice"], "ProPresenter may refuse to show Test Song until you click it once in the playlist, or restart ProPresenter.");
+    assert_eq!(now["summary"]["followable"], 0);
+    assert_eq!(now["summary"]["not_available"][0]["code"], "not_opened");
+    // Also in the line of the song that is loaded in Playback.
+    w.play(1.0);
+    let now = loop_status(&w, |s| s["song"]["key"] == "song-1").await;
+    assert!(
+        !now["message"].as_str().unwrap().contains("Following"),
+        "{now}"
+    );
+
+    // Forgotten: as it was.
+    left_by_an_import(&w, &folder, &json!([]));
+    assert_eq!(w.status().await["songs"], before["songs"]);
+}
+
+#[tokio::test]
+async fn a_song_that_is_not_authorized_says_the_same_sentence_until_propresenter_answers_normally()
+{
+    const SENTENCE: &str = "ProPresenter has not authorized Test Song with MultiTracks yet. Press Retry in ProPresenter, then load the song again.";
+    let w = world(true).await;
+    let folder = tempfile::tempdir().unwrap();
+    w.switch_direct(true, 0);
+    w.start();
+    let before = loop_status(&w, |s| s["songs"][0]["code"] == "cues").await;
+    w.api.forbid_presentation("Playback", "Test Song");
+    left_by_an_import(&w, &folder, &left_row(&w, "Test Song", "not_authorized"));
+    let start = chrono::Utc::now();
+    w.rt.unopened_rows_tick_for_test(start).await;
+    let now = w.status().await;
+    assert_eq!(now["songs"][0]["text"], SENTENCE);
+    assert_eq!(now["songs"][0]["advice"], Value::Null);
+    assert_eq!(now["summary"]["not_available"][0]["text"], SENTENCE);
+    // ProPresenter answers normally: gone by itself.
+    w.api.forbid_presentation_times("Playback", "Test Song", 0);
+    let later = start + chrono::Duration::seconds(61);
+    w.rt.unopened_rows_tick_for_test(later).await;
+    assert_eq!(
+        w.status().await["songs"][0]["text"],
+        before["songs"][0]["text"]
+    );
+    assert!(w.rt.unopened_rows_for_test().is_empty());
+}
+
+#[tokio::test]
+async fn a_song_that_uses_the_one_line_template_is_not_told_to_choose_it() {
+    for (choice, advised) in [(Some(0), false), (Some(-1), true), (None, true)] {
+        let w = world(false).await;
+        let mut plan = library_plan(false);
+        plan.songs[0].library.as_mut().unwrap().lyric_cue_type_id = choice;
+        w.rt.propresenter_add_songs.set_plan_for_test(Some(plan));
+        w.switch_direct(true, 0);
+        w.start();
+        let now = loop_status(&w, |s| s["songs"][0]["code"] == "no_cues").await;
+        let advice = now["songs"][0]["advice"].as_str();
+        assert_eq!(
+            advice.is_some_and(|a| a.contains("1 Line Template")),
+            advised,
+            "{choice:?} {now}"
+        );
+    }
+}

@@ -1213,7 +1213,7 @@ impl AddSongs {
             return AutoPresenterVerdict::new(&Readiness::ArrangementChanged, None);
         };
         let (readiness, _) = assess_keyed(&map, input, &self.song_keys);
-        AutoPresenterVerdict::new(&readiness, map.lines_per_slide())
+        AutoPresenterVerdict::knowing(&readiness, map.lines_per_slide(), wanted.lyric_cue_type_id)
     }
 
     /// Run the real copy builder in memory: its selected arrangement (including any blank Count Off) is what the follower will see.

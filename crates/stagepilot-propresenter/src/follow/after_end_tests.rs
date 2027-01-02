@@ -79,6 +79,7 @@ fn input(
     cues: Vec<LyricCue>,
 ) -> SongInput {
     SongInput {
+        lyric_cue_type_id: None,
         key: "k".into(),
         title: "T".into(),
         playback_song_id: Some(1),

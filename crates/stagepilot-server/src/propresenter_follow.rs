@@ -19,7 +19,9 @@
 //!   nothing here changes the header's Ready or Check-system verdict.
 
 use crate::playback_library::effective_settings;
-use crate::propresenter_add_songs::{coded, parse_object, plain_text, reimport};
+use crate::propresenter_add_songs::{
+    coded, parse_object, plain_text, reimport, unopened::Unopened,
+};
 use crate::runtime::Runtime;
 use crate::validation::{ok, Json};
 use axum::body::Bytes;
@@ -41,6 +43,7 @@ use stagepilot_propresenter::follow::prepare::{
     SongInput, SongStatus,
 };
 use stagepilot_propresenter::follow::{LyricCue, Section};
+use stagepilot_propresenter::link::add_songs::NotReady;
 use stagepilot_propresenter::link::api::{HttpApi, ProPresenterApi};
 use stagepilot_propresenter::link::status::LinkState;
 use std::collections::{BTreeSet, HashMap};
@@ -70,6 +73,27 @@ const CHECKING: &str = "Auto-Presenter is checking this song.";
 const CHECKING_OFF: &str = "Looking up the slide changes.";
 const NO_SLIDES_OFF: &str =
     "None to show for this song. Turn on Auto-Presenter to see what it needs.";
+
+/// A song ProPresenter has not opened since StagePilot added it: it answers 403 until somebody clicks the row once.
+const NOT_OPENED_CODE: &str = "not_opened";
+/// One whose MultiTracks message is not gone.
+const NOT_AUTHORIZED_CODE: &str = "not_authorized";
+const LICENCE_QUESTION_CODE: &str = "licence_question";
+pub(crate) const NOT_READY_CODES: [&str; 3] =
+    [NOT_OPENED_CODE, NOT_AUTHORIZED_CODE, LICENCE_QUESTION_CODE];
+
+/// The code, the words and the advice of a song that is followed and cannot be shown yet.
+fn not_ready(why: NotReady, title: &str) -> (&'static str, String, Option<String>) {
+    match why {
+        NotReady::NotOpened => (
+            NOT_OPENED_CODE,
+            format!("Not available yet: ProPresenter has not opened {title}. Click it once in the ProPresenter playlist"),
+            Some(why.words(title)),
+        ),
+        NotReady::NotAuthorized => (NOT_AUTHORIZED_CODE, why.words(title), None),
+        NotReady::LicenceQuestion => (LICENCE_QUESTION_CODE, why.words(title), None),
+    }
+}
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -729,10 +753,14 @@ impl FollowService {
     /// The status the window shows.
     pub fn status_json(&self, rt: &Runtime) -> Value {
         let follow = self.config(rt).settings.presenter_follow.clone();
-        let status = self.current_status();
+        let mut status = self.current_status();
         let (mut songs, mut summary) = if follow.enabled {
             let snapshot = lock(&self.inner).snapshot.clone();
-            let (mut songs, summary) = status_songs(snapshot.songs.iter());
+            let (mut songs, summary) =
+                status_songs(snapshot.songs.iter().enumerate().map(|(i, song)| {
+                    let input = snapshot.inputs.get(i);
+                    (song, input.and_then(|i| i.lyric_cue_type_id))
+                }));
             for (i, song) in songs.iter_mut().enumerate() {
                 let service = &rt.propresenter_add_songs;
                 let said = service.reimport_status(&snapshot.songs[i], snapshot.inputs.get(i));
@@ -757,15 +785,30 @@ impl FollowService {
                         worth_importing: Vec::new(),
                     })
                     .collect();
-                status_songs(songs.iter())
+                status_songs(songs.iter().map(|song| (song, None)))
             })
         };
         if follow.enabled {
-            say_which_songs_would_not_show(
-                &mut songs,
-                &mut summary,
-                &self.handle.not_shown_songs(),
-            );
+            let not_shown = self.handle.not_shown_songs();
+            let snapshot = lock(&self.inner).snapshot.clone();
+            let waiting: Vec<NotReadySong> =
+                not_ready_songs(&snapshot.songs, &rt.unopened_rows.all())
+                    .into_iter()
+                    // A trigger that was refused says the same of a copy that is not open.
+                    .filter(|song| {
+                        song.why != NotReady::NotOpened
+                            || !not_shown.iter().any(|(key, _)| *key == song.key)
+                    })
+                    .collect();
+            say_which_songs_would_not_show(&mut songs, &mut summary, &not_shown);
+            say_which_songs_are_not_ready(&mut songs, &mut summary, &waiting);
+            // The line of the song that is loaded says "Following ..." in the same words.
+            let loaded = status.song_key.as_ref();
+            if let Some(song) = waiting.iter().find(|song| Some(&song.key) == loaded) {
+                if matches!(status.state, FollowState::Following | FollowState::Ready) {
+                    status.message = not_ready(song.why, &song.title).1;
+                }
+            }
         }
         json!({
             "enabled": follow.enabled,
@@ -787,11 +830,15 @@ impl FollowService {
     }
 }
 
-fn status_songs<'a>(statuses: impl Iterator<Item = &'a SongStatus>) -> (Vec<Value>, FollowSummary) {
+/// Each song with Playback's Lyrics Bus choice for it, when that is known.
+fn status_songs<'a>(
+    statuses: impl Iterator<Item = (&'a SongStatus, Option<i64>)>,
+) -> (Vec<Value>, FollowSummary) {
     let mut summary = FollowSummary::default();
     let songs = statuses
-        .map(|song| {
-            let verdict = AutoPresenterVerdict::new(&song.readiness, song.lines_per_slide());
+        .map(|(song, choice)| {
+            let verdict =
+                AutoPresenterVerdict::knowing(&song.readiness, song.lines_per_slide(), choice);
             let json = song_json(song, &verdict);
             summary.total += 1;
             if verdict.works {
@@ -811,6 +858,50 @@ fn status_songs<'a>(statuses: impl Iterator<Item = &'a SongStatus>) -> (Vec<Valu
     (songs, summary)
 }
 
+/// A followed song whose copy is one of the rows an import left ([`Unopened`]).
+struct NotReadySong {
+    key: String,
+    title: String,
+    why: NotReady,
+}
+
+fn not_ready_songs(songs: &[SongStatus], rows: &[Unopened]) -> Vec<NotReadySong> {
+    songs
+        .iter()
+        .filter_map(|song| {
+            let binding = &song.prepared.as_ref()?.binding;
+            let row = rows.iter().find(|row| {
+                row.uuid.eq_ignore_ascii_case(&binding.presentation_uuid)
+                    && binding.file.strip_suffix(".pro") == Some(row.file.as_str())
+            })?;
+            Some(NotReadySong {
+                key: song.key.clone(),
+                title: song.title.clone(),
+                why: row.why,
+            })
+        })
+        .collect()
+}
+
+/// Such a song would be followed and cannot be shown: it says so, with what helps. No other song changes.
+fn say_which_songs_are_not_ready(
+    songs: &mut [Value],
+    summary: &mut FollowSummary,
+    waiting: &[NotReadySong],
+) {
+    for song in waiting {
+        let (code, text, advice) = not_ready(song.why, &song.title);
+        say_instead(
+            songs,
+            summary,
+            (&song.key, &song.title),
+            code,
+            &text,
+            advice.as_deref(),
+        );
+    }
+}
+
 /// A song whose item trigger still answered 403 after every try says so in its own chip: the code `not_shown`, the words that name the
 /// song, and what to do. The song is then not one the follower can show, so the summary counts it as not available.
 fn say_which_songs_would_not_show(
@@ -819,21 +910,47 @@ fn say_which_songs_would_not_show(
     not_shown: &[(String, String)],
 ) {
     for (key, title) in not_shown {
-        if let Some(song) = songs.iter_mut().find(|s| s["key"].as_str() == Some(key)) {
-            if song["following"] == "cues" {
-                summary.followable = summary.followable.saturating_sub(1);
-                summary.not_available.push(NotAvailableSong {
-                    key: key.clone(),
-                    title: title.clone(),
-                    code: NOT_SHOWN_CODE.to_string(),
-                    text: not_shown_words(title),
-                    advice: Some(NOT_SHOWN_ADVICE.to_string()),
-                });
+        say_instead(
+            songs,
+            summary,
+            (key, title),
+            NOT_SHOWN_CODE,
+            &not_shown_words(title),
+            Some(NOT_SHOWN_ADVICE),
+        );
+    }
+}
+
+/// Puts these words in the place of the song's verdict, and counts the song as not available.
+fn say_instead(
+    songs: &mut [Value],
+    summary: &mut FollowSummary,
+    (key, title): (&str, &str),
+    code: &str,
+    text: &str,
+    advice: Option<&str>,
+) {
+    if let Some(song) = songs.iter_mut().find(|s| s["key"].as_str() == Some(key)) {
+        if song["following"] == "cues" {
+            let said = NotAvailableSong {
+                key: key.to_string(),
+                title: title.to_string(),
+                code: code.to_string(),
+                text: text.to_string(),
+                advice: advice.map(str::to_string),
+            };
+            // Counted once, also when something else was said of it just before.
+            match summary.not_available.iter_mut().find(|s| s.key == key) {
+                Some(earlier) => *earlier = said,
+                None => {
+                    summary.followable = summary.followable.saturating_sub(1);
+                    summary.not_available.push(said);
+                }
             }
-            song["code"] = json!(NOT_SHOWN_CODE);
-            song["text"] = json!(not_shown_words(title));
-            song["advice"] = json!(NOT_SHOWN_ADVICE);
         }
+        song["code"] = json!(code);
+        song["text"] = json!(text);
+        song["advice"] = json!(advice);
     }
 }
 
@@ -868,6 +985,7 @@ fn song_inputs(
                 plan.songs
                     .iter()
                     .map(|s| SongInput {
+                        lyric_cue_type_id: None,
                         key: s.source_song_id.clone().unwrap_or_else(|| s.id.clone()),
                         title: s.title.clone(),
                         playback_song_id: None,
@@ -894,6 +1012,7 @@ pub(crate) fn library_song_input(
     own: Option<&LibrarySong>,
 ) -> SongInput {
     SongInput {
+        lyric_cue_type_id: own.and_then(|l| l.lyric_cue_type_id),
         key,
         title,
         playback_song_id: own.and_then(|l| l.setlist_song_id),

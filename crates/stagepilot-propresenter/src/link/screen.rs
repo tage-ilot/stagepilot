@@ -38,6 +38,17 @@ pub const SCROLL_SWIFT: &str = include_str!("../../assets/gui/scroll.swift");
 /// Tells the scripts where in the window the rows and the open menu are (reads only).
 pub const FIND_ROWS_SWIFT: &str = include_str!("../../assets/gui/find_rows.swift");
 pub const SELECT_ITEM: &str = include_str!("../../assets/gui/select_item.applescript");
+pub const AUTHORIZE_PANEL_SWIFT: &str = include_str!("../../assets/gui/authorize_panel.swift");
+
+/// The names `authorize_panel.swift` looks for, all of them here: the main window, ProPresenter's sentence, the one button it may press and
+/// the one that means it must press nothing. From what ProPresenter shows; how they stand in its accessibility tree is not measured yet.
+pub const AUTHORIZE_NAMES: [&str; 4] = [
+    "ProPresenter",
+    "Unable to authorize the presentation for use with the MultiTracks organization",
+    "Retry",
+    "Continue",
+];
+const AUTHORIZE_PANEL_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Why a song cannot be imported on a computer that is not a Mac.
 pub const NOT_A_MAC: &str = "Importing a song needs a Mac; this computer is not one.";
@@ -141,6 +152,14 @@ pub trait Screen: Send + Sync {
             "Selecting a playlist row on screen is not possible from here.".into(),
         ))
     }
+    /// Whether ProPresenter's "Unable to authorize ..." panel is open in its main window. Only reads.
+    async fn authorize_panel(&self) -> Result<AuthorizePanel, LinkError> {
+        Err(LinkError::CannotImport(NO_AUTHORIZE_PANEL.into()))
+    }
+    /// Looks again and presses the panel's one Retry button, and nothing else. `Ok(Retry)`: it was pressed. Any other answer: nothing was.
+    async fn press_authorize_retry(&self) -> Result<AuthorizePanel, LinkError> {
+        Err(LinkError::CannotImport(NO_AUTHORIZE_PANEL.into()))
+    }
     /// [`Self::playlist_add`] that chooses Add to by TITLE (no key) and uses the arrow keys only as the fallback for a submenu with no
     /// readable titles, and only when `keys_allowed` (the caller saw a clear screen). A screen that does not know the difference
     /// does the old add (with keys) when keys are allowed and refuses otherwise, so nothing ever presses a key with something live.
@@ -191,6 +210,23 @@ pub trait Screen: Send + Sync {
         None
     }
 }
+
+/// ProPresenter's "Unable to authorize the presentation ..." panel as the screen shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthorizePanel {
+    /// The sentence is not on screen.
+    None,
+    /// The panel with exactly one Retry and no Continue.
+    Retry,
+    /// There is a Continue, which can spend a MultiTracks credit: a real licence question, for a person.
+    Licence,
+    /// The sentence is there and the panel is not as expected: nothing in it may be pressed.
+    Unclear,
+}
+
+/// Why the authorize panel cannot be seen from here.
+pub const NO_AUTHORIZE_PANEL: &str =
+    "ProPresenter's authorize message can only be read on the ProPresenter computer itself, with StagePilot running there.";
 
 /// Why a song cannot be added by title from here (and the arrow keys are not allowed).
 pub const NO_KEY_FREE_ADD: &str =
@@ -456,6 +492,46 @@ impl MacScreen {
                     .into(),
             }),
         }
+    }
+
+    /// Runs `authorize_panel.swift`: what it saw, and whether it pressed Retry.
+    async fn authorize_job(&self, mode: &str) -> Result<(AuthorizePanel, bool), LinkError> {
+        if !cfg!(target_os = "macos") {
+            return Err(LinkError::CannotImport(NOT_A_MAC.to_string()));
+        }
+        self.step_allowed().await.map_err(LinkError::CannotImport)?;
+        let started = Instant::now();
+        let script = self
+            .script("authorize_panel.swift", AUTHORIZE_PANEL_SWIFT)
+            .map_err(|_| LinkError::Io("The screen programs could not be prepared.".into()))?;
+        let run = tokio::process::Command::new("/usr/bin/xcrun")
+            .arg("swift")
+            .arg(script)
+            .arg(mode)
+            .args(AUTHORIZE_NAMES)
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .output();
+        let output = match tokio::time::timeout(AUTHORIZE_PANEL_TIMEOUT, run).await {
+            Ok(Ok(output)) => output,
+            Ok(Err(_)) => {
+                return Err(LinkError::Io(
+                    "The screen programs could not be started on this computer.".into(),
+                ))
+            }
+            Err(_) => {
+                return Err(LinkError::Timeout(
+                    "ProPresenter did not answer on screen in time.".into(),
+                ))
+            }
+        };
+        let answer = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        log_screen_step(
+            &format!("authorize_panel.swift {mode}"),
+            &answer,
+            started.elapsed(),
+        );
+        parse_authorize_answer(&answer)
     }
 
     /// The last line osascript printed.
@@ -724,6 +800,21 @@ impl Screen for MacScreen {
             )
             .await?;
         parse_select_answer(&line)
+    }
+
+    async fn authorize_panel(&self) -> Result<AuthorizePanel, LinkError> {
+        match self.authorize_job("look").await? {
+            (seen, false) => Ok(seen),
+            (_, true) => Err(LinkError::Unreadable),
+        }
+    }
+
+    async fn press_authorize_retry(&self) -> Result<AuthorizePanel, LinkError> {
+        match self.authorize_job("press").await? {
+            // `RETRY` is the answer of a look: nothing says that it was pressed.
+            (AuthorizePanel::Retry, false) => Err(LinkError::Unreadable),
+            (seen, _) => Ok(seen),
+        }
     }
 
     async fn locked(&self) -> Option<bool> {
@@ -1096,6 +1187,24 @@ pub fn parse_select_answer(line: &str) -> Result<(), LinkError> {
         step: "answer".into(),
         message: "The screen script gave an answer that was not understood.".into(),
     })
+}
+
+/// `authorize_panel.swift`'s answer: what it saw, and whether it pressed Retry. Anything else is an error, never "no panel".
+pub fn parse_authorize_answer(line: &str) -> Result<(AuthorizePanel, bool), LinkError> {
+    match line {
+        "NONE" => Ok((AuthorizePanel::None, false)),
+        "RETRY" => Ok((AuthorizePanel::Retry, false)),
+        "PRESSED" => Ok((AuthorizePanel::Retry, true)),
+        "LICENCE" => Ok((AuthorizePanel::Licence, false)),
+        "UNCLEAR" => Ok((AuthorizePanel::Unclear, false)),
+        other => Err(LinkError::Screen {
+            step: "read the authorize message".into(),
+            message: match other.strip_prefix("ERR|") {
+                Some(why) => loggable(why),
+                None => "The screen program stopped without an answer.".into(),
+            },
+        }),
+    }
 }
 
 /// What `select_item.applescript` says when it finds no standard window named "ProPresenter" (BUILD-22A). The same words are the
@@ -2597,6 +2706,60 @@ mod tests {
         );
     }
 
+    /// AG-42: Continue in the authorize panel can spend a MultiTracks credit. The program has one press, on the element it read as the one
+    /// Retry, after it looked for a Continue in the whole window, and no other way to act.
+    #[test]
+    fn the_authorize_program_can_only_press_the_one_retry_and_nothing_when_there_is_a_continue() {
+        let code = code_of_swift(AUTHORIZE_PANEL_SWIFT);
+        assert_eq!(code.matches("AXUIElementPerformAction(").count(), 1);
+        assert!(code.contains("AXUIElementPerformAction(button, kAXPressAction as CFString)"));
+        for other in [
+            "CGEvent",
+            "AXUIElementSetAttributeValue",
+            "AXUIElementPostKeyboardEvent",
+            "Process(",
+            "activate(",
+        ] {
+            assert!(!code.contains(other), "{other}");
+        }
+        let licence = code.find("return .licence").unwrap();
+        assert!(licence < code.find(".retry(button) : .unclear").unwrap());
+        let last_look = code.find("guard isRetry(button)").unwrap();
+        assert!(last_look < code.find("AXUIElementPerformAction(").unwrap());
+        // The names are StagePilot's, in one place.
+        assert_eq!(AUTHORIZE_NAMES[2..], ["Retry", "Continue"]);
+        for name in [
+            AUTHORIZE_NAMES[1],
+            "\"Retry\"",
+            "\"Continue\"",
+            "MultiTracks.com",
+        ] {
+            assert!(!code.contains(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_authorize_answers_are_read_whole_and_an_unknown_one_is_never_no_panel() {
+        use AuthorizePanel::{Licence, None as Nothing, Retry, Unclear};
+        for (line, want) in [
+            ("NONE", (Nothing, false)),
+            ("RETRY", (Retry, false)),
+            ("PRESSED", (Retry, true)),
+            ("LICENCE", (Licence, false)),
+            ("UNCLEAR", (Unclear, false)),
+        ] {
+            assert_eq!(parse_authorize_answer(line), Ok(want));
+        }
+        for line in [
+            "",
+            "not trusted",
+            "ERR|the main window is not open once",
+            "NONE|x",
+        ] {
+            assert!(parse_authorize_answer(line).is_err(), "{line}");
+        }
+    }
+
     /// Where macOS has them, the real compilers read the bundled scripts: `osacompile` for the AppleScripts, `swiftc -parse` for the
     /// Swift programs. A computer without them (any other CI job) skips this.
     #[test]
@@ -2632,11 +2795,18 @@ mod tests {
             ("rclick.swift", RCLICK_SWIFT),
             ("scroll.swift", SCROLL_SWIFT),
             ("find_rows.swift", FIND_ROWS_SWIFT),
+            ("authorize_panel.swift", AUTHORIZE_PANEL_SWIFT),
         ] {
+            // The one that presses a button is type checked too: nothing else runs it before the real computer.
+            let check = if name == "authorize_panel.swift" {
+                "-typecheck"
+            } else {
+                "-parse"
+            };
             let source = dir.path().join(name);
             std::fs::write(&source, text).unwrap();
             let Ok(out) = std::process::Command::new("/usr/bin/xcrun")
-                .args(["swiftc", "-parse"])
+                .args(["swiftc", check])
                 .arg(&source)
                 .output()
             else {

@@ -51,6 +51,8 @@ pub(crate) async fn note_added(
                 planned.content_id?,
                 s.title.clone(),
                 s.file.clone()?,
+                // What only a person can do more about is not clicked again.
+                s.left.filter(|left| !left.again).map(|left| left.why),
             ))
         })
         .collect();
@@ -64,7 +66,7 @@ pub(crate) async fn note_added(
     else {
         return;
     };
-    let files: Vec<String> = added.iter().map(|(_, _, file)| file.clone()).collect();
+    let files: Vec<String> = added.iter().map(|(_, _, file, _)| file.clone()).collect();
     let rows = match engine.own_rows(playlist_id, &files).await {
         Ok(rows) => rows,
         Err(error) => {
@@ -75,7 +77,7 @@ pub(crate) async fn note_added(
     let opened = !super::is_on(rt);
     let own = added
         .into_iter()
-        .filter_map(|(content_id, title, file)| {
+        .filter_map(|(content_id, title, file, refused)| {
             let row = rows.iter().find(|r| r.file == file)?;
             Some(OwnRow {
                 setlist_id,
@@ -85,7 +87,12 @@ pub(crate) async fn note_added(
                 file,
                 uuid: row.uuid.clone(),
                 opened,
-                tries: 0,
+                tries: if refused.is_some() {
+                    super::OPEN_TRIES
+                } else {
+                    0
+                },
+                refused,
                 swap_tries: 0,
                 replaced_by: None,
                 left: None,
@@ -389,6 +396,11 @@ impl Hands for Real {
             .into_iter()
             .flatten()
             .filter(|song| !NOT_NEWS.contains(&song["code"].as_str().unwrap_or_default()))
+            .filter(|song| {
+                !crate::propresenter_follow::NOT_READY_CODES
+                    .contains(&song["code"].as_str().unwrap_or_default())
+                    || !self.0.live_mode.says_unopened(&text(&song["title"]))
+            })
             .map(|song| {
                 format!(
                     "Auto-Presenter, “{}”: {}",

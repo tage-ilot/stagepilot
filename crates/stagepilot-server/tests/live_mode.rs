@@ -12,6 +12,7 @@ use stagepilot_core::config::{IntegrationModes, ServiceSource, TimerOutput};
 use stagepilot_core::settings::{
     PersistentPlanningCenterSettings, PersistentSettings, SettingsService,
 };
+use stagepilot_core::state::TimerStatus;
 use stagepilot_pco::runtime::PcoOptions;
 use stagepilot_playback::library::{
     LibraryPlan, LibraryPlanSong, LibrarySection, LibrarySetlist, LibrarySong, LibraryState,
@@ -20,13 +21,15 @@ use stagepilot_playback::library::{
 use stagepilot_playback::testkit::FakePlayback;
 use stagepilot_propresenter::link::add_songs::Timing;
 use stagepilot_propresenter::link::api::fake::{entry_uuid, FakeApi, Loading};
-use stagepilot_propresenter::link::api::ProPresenterApi;
+use stagepilot_propresenter::link::api::{Layers, ProPresenterApi};
 use stagepilot_propresenter::link::fake::FakeHost;
+use stagepilot_propresenter::link::screen::AuthorizePanel;
+use stagepilot_propresenter::link::{ProPresenterHost, ScreenSelect};
 use stagepilot_propresenter::pro_file::synthetic::SyntheticSong;
 use stagepilot_server::{build_app, AppOptions, Runtime};
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tower::ServiceExt;
@@ -720,4 +723,246 @@ async fn a_key_file_is_no_song_for_live_mode() {
     let made: Vec<&str> = made.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(made, ["Harbour (1).pro", "Lantern Acoustic (1).pro"]);
     assert!(rig.host.import_requests().is_empty());
+}
+
+// ---- AG-42: the rows a manual import could not have ProPresenter open ----------------------------------------------------------------
+
+const LANTERN: &str = "Lantern (1)";
+
+fn a_slide() -> Layers {
+    Layers {
+        slide: true,
+        ..Layers::default()
+    }
+}
+
+/// As on a real computer: ProPresenter's API refuses new copies, and its own screen takes them.
+fn copies_go_in_on_screen(rig: &Rig) {
+    rig.api.set_unopened_copies(true);
+    rig.api.keep_added_copies_unopened(true);
+    let (api, playlist) = (rig.api.clone(), rig.playlist.clone());
+    rig.host.on_screen_add(move |ask| {
+        assert!(api.add_with_arrangement(&playlist, &ask.library, &ask.item, "Playback"));
+        if let Some(after) = &ask.after {
+            api.move_after(&playlist, &ask.item, Some(after));
+        }
+        Ok(())
+    });
+}
+
+impl Rig {
+    /// Lantern goes in by hand while a slide is live: it is in the playlist, and not one click was made for it.
+    async fn lantern_with_a_slide_live(&self) {
+        copies_go_in_on_screen(self);
+        self.api.set_layers(a_slide());
+        self.import_by_hand(12).await;
+        assert!(self.rows().contains(&format!("{LANTERN} [Playback]")));
+        assert_eq!(self.clicks(), 0);
+        assert_eq!(self.rt.unopened_rows_for_test(), [LANTERN]);
+    }
+
+    /// The clicks on Lantern's row.
+    fn clicks(&self) -> usize {
+        let clicks = self.host.item_selects();
+        clicks.iter().filter(|c| c.item == LANTERN).count()
+    }
+
+    async fn look(&self, at: DateTime<Utc>, seconds: i64) {
+        let at = at + Span::seconds(seconds);
+        self.rt.unopened_rows_tick_for_test(at).await;
+    }
+}
+
+/// The real setup, 2026-12-31: a song imported while a slide was on screen stayed shut, and a second import said there was nothing to do.
+#[tokio::test]
+async fn a_row_an_import_left_shut_is_opened_once_when_the_screen_is_free_also_after_a_restart() {
+    let rig = rig().await;
+    let folder = tempfile::tempdir().unwrap();
+    let kept = folder.path().join("unopened-rows.json");
+    rig.rt.keep_unopened_rows_in_for_test(kept.clone());
+    let start = Utc::now();
+    rig.lantern_with_a_slide_live().await;
+    let (rows, puts) = (rig.rows(), rig.api.puts().len());
+
+    // The slide is still there; then a song plays; then the screen is locked; then somebody is at the computer: nothing is clicked.
+    rig.look(start, 0).await;
+    rig.api.set_layers(Layers::default());
+    let timer = |status| rig.rt.store.mutate(|s| s.timer.status = status);
+    timer(TimerStatus::Running);
+    rig.look(start, 61).await;
+    timer(TimerStatus::Stopped);
+    rig.host.set_locked(Some(true));
+    rig.look(start, 122).await;
+    rig.host.set_locked(Some(false));
+    rig.host.set_idle(Some(3));
+    rig.host.set_pointer(vec![Some((700, 500))]);
+    rig.look(start, 183).await;
+    rig.host.set_idle(Some(3600));
+    assert_eq!(rig.clicks(), 0);
+    assert_eq!(rig.rt.unopened_rows_for_test(), [LANTERN]);
+
+    // StagePilot starts again, and everything is free.
+    rig.rt.keep_unopened_rows_in_for_test(kept.clone());
+    assert_eq!(rig.rt.unopened_rows_for_test(), [LANTERN]);
+    rig.look(start, 244).await;
+    assert_eq!(rig.clicks(), 1);
+    assert!(rig.rt.unopened_rows_for_test().is_empty());
+    rig.look(start, 305).await;
+    assert_eq!(rig.clicks(), 1, "once");
+    rig.rt.keep_unopened_rows_in_for_test(kept);
+    assert!(rig.rt.unopened_rows_for_test().is_empty());
+    assert_eq!(rig.rows(), rows, "the playlist is as it was");
+    assert_eq!(rig.api.puts().len(), puts);
+    assert!(rig.api.triggers().is_empty(), "no output was touched");
+    rig.rt.stop().await;
+}
+
+#[tokio::test]
+async fn a_slide_that_goes_live_between_the_check_and_the_click_leaves_the_row_for_later() {
+    let rig = rig().await;
+    let start = Utc::now();
+    rig.lantern_with_a_slide_live().await;
+    rig.api.set_layers(Layers::default());
+    // The click does not take.
+    rig.host.miss_item_selects(1);
+    let live = Arc::new(AtomicBool::new(true));
+    let (api, now) = (rig.api.clone(), live.clone());
+    rig.host.on_item_select(move |_| {
+        if now.load(Ordering::SeqCst) {
+            api.set_layers(a_slide());
+        }
+    });
+    rig.look(start, 0).await;
+    assert_eq!(rig.clicks(), 1, "no second click with the slide live");
+    rig.look(start, 61).await;
+    assert_eq!(rig.clicks(), 1);
+    assert_eq!(rig.rt.unopened_rows_for_test(), [LANTERN]);
+    live.store(false, Ordering::SeqCst);
+    rig.api.set_layers(Layers::default());
+    rig.look(start, 122).await;
+    assert_eq!(rig.clicks(), 2);
+    assert!(rig.rt.unopened_rows_for_test().is_empty());
+    rig.rt.stop().await;
+}
+
+#[tokio::test]
+async fn a_row_that_a_person_took_out_or_opened_is_forgotten_without_a_click() {
+    let rig = rig().await;
+    let start = Utc::now();
+    rig.lantern_with_a_slide_live().await;
+    let all = rig.api.stored(&rig.playlist);
+    let without: Vec<Value> = all
+        .iter()
+        .filter(|i| i["id"]["name"] != LANTERN)
+        .cloned()
+        .collect();
+    rig.api.set_unopened_copies(false);
+    rig.api.put_playlist(&rig.playlist, &without).await.unwrap();
+    rig.api.set_layers(Layers::default());
+    rig.look(start, 0).await;
+    assert!(rig.rt.unopened_rows_for_test().is_empty());
+    assert_eq!(rig.clicks(), 0);
+    rig.rt.stop().await;
+
+    // A person clicks it while the slide is still live: seen at the next look.
+    let rig = self::rig().await;
+    rig.lantern_with_a_slide_live().await;
+    rig.look(start, 0).await;
+    let person = ScreenSelect {
+        playlist: "Sunday".into(),
+        item: LANTERN.into(),
+    };
+    rig.host.select_item_by_screen(&person).await.unwrap();
+    // Not open as long as ProPresenter shows its authorize message there.
+    rig.host.set_authorize_panel(Some(AuthorizePanel::Retry));
+    rig.look(start, 5).await;
+    assert_eq!(rig.rt.unopened_rows_for_test(), [LANTERN]);
+    rig.host.set_authorize_panel(Some(AuthorizePanel::None));
+    rig.look(start, 61).await;
+    assert!(rig.rt.unopened_rows_for_test().is_empty());
+    rig.api.set_layers(Layers::default());
+    rig.look(start, 122).await;
+    assert_eq!(rig.clicks(), 1, "only the person's");
+    rig.rt.stop().await;
+}
+
+#[tokio::test]
+async fn with_live_mode_on_the_row_is_opened_once_whoever_comes_first() {
+    for live_first in [true, false] {
+        let rig = rig().await;
+        let start = Utc::now();
+        rig.switch(true).await;
+        rig.lantern_with_a_slide_live().await;
+        // Live mode knows the setlist and has settled; it must not add Harbour here, only care for its rows.
+        rig.rt.live_mode_tick_for_test(start).await;
+        rig.api.set_layers(Layers::default());
+        for s in [61, 122, 183] {
+            if live_first {
+                rig.rt
+                    .live_mode_tick_for_test(start + Span::seconds(s))
+                    .await;
+                rig.look(start, s).await;
+            } else {
+                rig.look(start, s).await;
+                rig.rt
+                    .live_mode_tick_for_test(start + Span::seconds(s))
+                    .await;
+            }
+        }
+        assert_eq!(rig.clicks(), 1, "live first: {live_first}");
+        assert!(rig.rt.unopened_rows_for_test().is_empty());
+        rig.rt.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn a_click_that_is_never_confirmed_is_not_made_for_ever() {
+    let rig = rig().await;
+    let start = Utc::now();
+    rig.lantern_with_a_slide_live().await;
+    rig.api.set_layers(Layers::default());
+    rig.api.keep_presentation_open(Some("ANOTHER-1"));
+    for n in 0..10 {
+        rig.look(start, n * 61).await;
+    }
+    assert_eq!(rig.clicks(), 6, "three tries of two clicks");
+    // It stays for what Auto-Presenter says, and a person's click ends it.
+    assert_eq!(rig.rt.unopened_rows_for_test(), [LANTERN]);
+    rig.api.keep_presentation_open(None);
+    rig.look(start, 11 * 61).await;
+    assert!(rig.rt.unopened_rows_for_test().is_empty());
+    assert_eq!(rig.clicks(), 6);
+    rig.rt.stop().await;
+}
+
+/// ProPresenter's MultiTracks message that Retry does not help: three rounds in all, then it is a person's, with Live mode on or off.
+#[tokio::test]
+async fn a_row_that_propresenter_does_not_authorize_is_left_to_a_person_until_it_answers_normally()
+{
+    for live in [false, true] {
+        let rig = rig().await;
+        let start = Utc::now();
+        rig.switch(live).await;
+        rig.lantern_with_a_slide_live().await;
+        rig.api.set_layers(Layers::default());
+        rig.host.set_authorize_panel(Some(AuthorizePanel::Retry));
+        for s in [0, 61, 122, 183] {
+            rig.look(start, s).await;
+        }
+        assert_eq!(rig.host.authorize_presses(), 3);
+        let clicks = rig.clicks();
+        if live {
+            rig.rt
+                .live_mode_tick_for_test(start + Span::seconds(190))
+                .await;
+            assert_eq!(rig.clicks(), clicks, "not Live mode either");
+            assert_eq!(rig.host.authorize_presses(), 3);
+        }
+        assert_eq!(rig.rt.unopened_rows_for_test(), [LANTERN]);
+        rig.host.set_authorize_panel(Some(AuthorizePanel::None));
+        rig.look(start, 250).await;
+        assert!(rig.rt.unopened_rows_for_test().is_empty());
+        assert_eq!(rig.clicks(), clicks);
+        rig.rt.stop().await;
+    }
 }

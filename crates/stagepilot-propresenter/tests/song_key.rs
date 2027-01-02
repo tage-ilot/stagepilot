@@ -21,6 +21,7 @@ const SONG: PairedSong = PairedSong {
 fn input(cues: Vec<(f64, u32)>) -> SongInput {
     let sections = SONG.sections().into_iter();
     SongInput {
+        lyric_cue_type_id: None,
         key: "k".into(),
         title: SONG.title.into(),
         playback_song_id: Some(11),

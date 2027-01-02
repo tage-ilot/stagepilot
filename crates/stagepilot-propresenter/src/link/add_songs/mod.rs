@@ -16,6 +16,7 @@
 
 mod apply;
 mod as_is;
+mod authorize;
 mod fallback;
 mod key_import;
 mod old_copy;
@@ -30,6 +31,7 @@ pub use apply::{
     SongStatus, Step, StepState, Timing, NOT_AUTHORISED_WORDS,
 };
 pub use as_is::{TitleFound, TitleMatch};
+pub use authorize::{Left, NotReady};
 pub use fallback::{CheckState, Preflight, PreflightCheck};
 pub use key_import::{is_key_file, KeyImport};
 pub use old_copy::OLD_COPY_CODE;

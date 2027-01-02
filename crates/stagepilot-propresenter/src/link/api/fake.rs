@@ -115,6 +115,8 @@ struct State {
     /// ProPresenter has not opened any file that was not there when the API started, until a person adds it by hand
     /// ([`FakeApi::add_by_hand`]) or opens it ([`FakeApi::open_in_library`]).
     unopened_copies: bool,
+    /// An add to a playlist on screen does not open the file either.
+    added_stay_unopened: bool,
     /// Every file made after the API started is LISTED with an empty id and its plain file name (until it is opened).
     no_id_copies: bool,
     opened: BTreeSet<(String, String)>,
@@ -216,6 +218,7 @@ impl FakeApi {
                 lose_slide_answers: false,
                 delay: Duration::ZERO,
                 unopened_copies: false,
+                added_stay_unopened: false,
                 no_id_copies: false,
                 forbidden: BTreeMap::new(),
                 forbid_triggers: 0,
@@ -562,6 +565,11 @@ impl FakeApi {
         self.lock().unopened_copies = on;
     }
 
+    /// `GET /v1/presentation/{uuid}` keeps answering 404 for a copy that was added to a playlist on screen, as the rig did (2026-12-30).
+    pub fn keep_added_copies_unopened(&self, on: bool) {
+        self.lock().added_stay_unopened = on;
+    }
+
     /// Every file made after the API started is listed in its library with an EMPTY id and its plain file name (no
     /// ` - [ Library ]`), as the real ProPresenter 19.0.1 lists a copy it has not opened. Adding the file to a playlist on screen
     /// ([`Self::add_with_arrangement`]) opens it: from then on it is listed with its id and the library tag.
@@ -657,7 +665,9 @@ impl FakeApi {
         let Some(at) = s.playlists.iter().position(|p| p.uuid == playlist_uuid) else {
             return false;
         };
-        s.opened.insert((library.to_string(), file));
+        if !s.added_stay_unopened {
+            s.opened.insert((library.to_string(), file));
+        }
         let items = &mut s.playlists[at].items;
         let mut item = Self::presentation_item(&uuid, stem, arrangement, 0.0);
         item["id"]["index"] = json!(items.len());

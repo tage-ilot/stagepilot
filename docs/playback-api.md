@@ -541,7 +541,7 @@ left alone.
    minute for up to 15 attempts. When it is not safe, both rows stay and the line says so.
 5. Has ProPresenter open each new copy with one click on its row (ProPresenter refuses to trigger a copy it has not opened), checks that by
    reading it (or, as ProPresenter answers 404 for a copy that was just made, by reading which presentation its window shows), and tells Auto-Presenter where the songs are. Never while
-   something is on screen: then it waits as long as it takes. At most three tries for each copy that was clicked.
+   something is on screen or somebody uses the computer: then it waits as long as it takes. At most three tries for each copy that was clicked.
 
 A change of the key alone makes a new copy, because the chords on the stage screen are transposed to it. A key StagePilot cannot read is
 named; the chords then stay in the key of the file. A song whose lyric cues Auto-Presenter cannot place (it "cannot tell which clock these
